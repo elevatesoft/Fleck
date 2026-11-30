@@ -100,10 +100,10 @@ func aboutSettingsAccessibilitySurvivesNavigationAndMetadataExpansion(isPackaged
     ] : nil,
     bundleIdentifier: "org.fleck.synthetic.about-accessibility"
   )
-  let updates = AppUpdateController(infoDictionary: nil, identity: identity) { _, _ in
+  let updates = AppUpdateController(infoDictionary: nil, bundleIdentifier: identity.bundleIdentifier, checkerFactory: { _, _ in
     Issue.record("An accessibility fixture must not create an update checker")
     return nil
-  }
+  })
   let state = AboutAccessibilityState()
   let theme = FleckThemeSnapshot.resolve(
     colorTheme: .monochrome,
@@ -154,6 +154,12 @@ func aboutSettingsAccessibilitySurvivesNavigationAndMetadataExpansion(isPackaged
     $0.identifier == SettingsSearchTarget.aboutCopyBuildInfo.accessibilityIdentifier
   })
   #expect(!collapsed.contains { $0.value == identity.copyText })
+  for (identifier, label) in [
+    ("settings-contact-support", "Contact Support"),
+    ("settings-send-feedback", "Send Feedback"),
+  ] {
+    #expect(collapsed.contains { $0.identifier == identifier && $0.label == label })
+  }
   let expectedValues: [(String, String)] = isPackaged
     ? [
       ("Product version", "1.0.0-beta.1"),

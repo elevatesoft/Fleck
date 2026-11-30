@@ -206,6 +206,7 @@
         }
           .environmentObject(appState)
           .environment(\.menuPanelGeometryStore, menuPanelGeometry)
+          .environment(\.appUpdateController, updateController)
           .fleckTheme(appState)
           .focusEffectDisabled()
       }
@@ -240,6 +241,7 @@
           #endif
         }
           .environmentObject(appState)
+          .environment(\.appUpdateController, updateController)
           .fleckTheme(appState)
           .background(FloatingWindowConfigurator())
           .focusEffectDisabled()

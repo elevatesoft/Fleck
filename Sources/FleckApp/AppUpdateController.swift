@@ -9,6 +9,15 @@ import CryptoKit
 struct AppUpdateInformation: Equatable, Sendable {
   let productVersion: String
   let bundleVersion: String
+  var notes: BundledReleaseNotes? = nil
+}
+
+enum AppUpdateEvent {
+  case available(AppUpdateInformation, decide: @MainActor (Bool) -> Void)
+  case downloading(Double?, cancel: @MainActor () -> Void)
+  case verifying
+  case ready(installAndRelaunch: @MainActor () -> Void)
+  case installing
 }
 
 enum AppUpdateResult: Equatable, Sendable {
@@ -54,6 +63,11 @@ enum AppUpdateState: Equatable, Sendable {
   case unavailable(String)
   case idle
   case checking
+  case available(AppUpdateInformation)
+  case downloading(Double?)
+  case verifying
+  case ready
+  case installing
   case current
   case completed
   case error(String)
@@ -65,6 +79,7 @@ enum AppUpdateState: Equatable, Sendable {
 protocol AppUpdateChecking: AnyObject {
   var canCheckForUpdates: Bool { get }
   func startManualCheck(
+    onEvent: @escaping @MainActor (AppUpdateEvent) -> Void,
     completion: @escaping @MainActor (AppUpdateResult) -> Void
   )
 }
@@ -472,6 +487,17 @@ typealias AppUpdateCheckerFactory = @MainActor (
 @MainActor
 final class AppUpdateController: ObservableObject {
   @Published private(set) var state: AppUpdateState
+  @Published private(set) var bannerDismissed = false
+  @Published private(set) var availableVersion: String?
+  @Published private(set) var failurePhase: AppUpdateState?
+  @Published private var reviewOwner: UUID?
+  let installedNotes: BundledReleaseNotes?
+  private let notesHistory: InstalledReleaseNotesHistory
+  private var pendingNotes: Bool
+  private var offerDecision: (@MainActor (Bool) -> Void)?
+  private var cancelDownload: (@MainActor () -> Void)?
+  private var relaunch: (@MainActor () -> Void)?
+  private var downloadCancellationRequested = false
 
   private let configuration: AppUpdateConfiguration?
   private let currentIdentity: AppUpdateCurrentIdentity?
@@ -493,8 +519,8 @@ final class AppUpdateController: ObservableObject {
     )
     #else
     self.init(
-      infoDictionary: nil,
-      bundleIdentifier: nil,
+      infoDictionary: Bundle.main.infoDictionary,
+      bundleIdentifier: Bundle.main.bundleIdentifier,
       checkerFactory: nil
     )
     #endif
@@ -503,13 +529,27 @@ final class AppUpdateController: ObservableObject {
   init(
     infoDictionary: [String: Any]?,
     bundleIdentifier: String?,
-    checkerFactory: AppUpdateCheckerFactory?
+    checkerFactory: AppUpdateCheckerFactory?,
+    releaseNotes: ((String) -> BundledReleaseNotes?) = { BundledReleaseNotes.installed(version: $0) },
+    defaults: UserDefaults = .standard
   ) {
     self.configuration = AppUpdateConfiguration(infoDictionary: infoDictionary)
     self.currentIdentity = AppUpdateCurrentIdentity(
       infoDictionary: infoDictionary, bundleIdentifier: bundleIdentifier
     )
     self.checkerFactory = checkerFactory
+    let history = InstalledReleaseNotesHistory(defaults: defaults)
+    notesHistory = history
+    if let version = infoDictionary?["CFBundleShortVersionString"] as? String,
+      let semanticVersion = AppUpdateSemanticVersion(version), !semanticVersion.isPrerelease,
+      infoDictionary?["FleckVersion"] as? String == version {
+      let notes = releaseNotes(version)
+      installedNotes = notes
+      pendingNotes = history.isPending(version: version, hasSummary: notes != nil)
+    } else {
+      installedNotes = nil
+      pendingNotes = false
+    }
     self.state = configuration != nil && currentIdentity != nil && checkerFactory != nil
       ? .idle
       : .unavailable("Update checking is unavailable.")
@@ -520,6 +560,12 @@ final class AppUpdateController: ObservableObject {
       && activeCheckID == nil
   }
 
+  var canReview: Bool {
+    reviewOwner == nil && offerDecision != nil
+  }
+
+  var canCancelDownload: Bool { cancelDownload != nil }
+
   var statusText: String {
     switch state {
     case .unavailable(let message), .error(let message), .verificationFailure(let message):
@@ -527,13 +573,74 @@ final class AppUpdateController: ObservableObject {
     case .idle:
       return "Check for signed Fleck updates."
     case .checking:
-      return "Follow the Software Update window to continue."
+      return "Checking for signed updates…"
+    case .available(let update):
+      return "Fleck \(update.productVersion) is available."
+    case .downloading:
+      return "Downloading update"
+    case .verifying:
+      return "Verifying update"
+    case .ready:
+      return "Update ready. Installs the next time you quit Fleck."
+    case .installing:
+      return "Installing update"
     case .current:
       return "No newer compatible release is listed in the signed feed."
     case .completed:
       return "The update completed."
     case .cancelled:
       return "The update was cancelled."
+    }
+  }
+
+  func claimWhatsNew() -> BundledReleaseNotes? {
+    guard pendingNotes, let installedNotes else { return nil }
+    pendingNotes = false
+    notesHistory.markShown(installedNotes.version)
+    return installedNotes
+  }
+
+  func beginReview(owner: UUID) -> AppUpdateInformation? {
+    guard canReview, case .available(let update) = state else { return nil }
+    reviewOwner = owner
+    return update
+  }
+
+  func endReview(owner: UUID, install: Bool) {
+    guard reviewOwner == owner, let offerDecision else { return }
+    reviewOwner = nil
+    self.offerDecision = nil
+    if install {
+      state = .downloading(nil)
+    } else {
+      bannerDismissed = true
+    }
+    offerDecision(install)
+  }
+
+  func cancelUpdateDownload() {
+    guard case .downloading = state, let cancelDownload else { return }
+    downloadCancellationRequested = true
+    self.cancelDownload = nil
+    cancelDownload()
+  }
+
+  func installAndRelaunch() {
+    guard case .ready = state, let relaunch else { return }
+    self.relaunch = nil
+    state = .installing
+    bannerDismissed = false
+    relaunch()
+  }
+
+  func dismissBanner() {
+    if case .available = state {
+      guard reviewOwner == nil, let offerDecision else { return }
+      self.offerDecision = nil
+      bannerDismissed = true
+      offerDecision(false)
+    } else {
+      bannerDismissed = true
     }
   }
 
@@ -547,6 +654,10 @@ final class AppUpdateController: ObservableObject {
     let checkID = UUID()
     activeCheckID = checkID
     state = .checking
+    bannerDismissed = false
+    availableVersion = nil
+    failurePhase = nil
+    downloadCancellationRequested = false
 
     guard let checker = checkerFactory(configuration, currentIdentity) else {
       complete(.error, checkID: checkID)
@@ -558,7 +669,12 @@ final class AppUpdateController: ObservableObject {
     }
 
     activeChecker = checker
-    checker.startManualCheck { [weak self, weak checker] result in
+    checker.startManualCheck(onEvent: { [weak self, weak checker] event in
+      guard let self, let checker, self.activeCheckID == checkID,
+        self.activeChecker === checker
+      else { return }
+      self.receive(event)
+    }) { [weak self, weak checker] result in
       guard let self,
         let checker,
         self.activeCheckID == checkID,
@@ -569,10 +685,40 @@ final class AppUpdateController: ObservableObject {
     }
   }
 
+  private func receive(_ event: AppUpdateEvent) {
+    switch event {
+    case .available(let information, let decide):
+      guard state == .checking else { return }
+      availableVersion = information.productVersion
+      offerDecision = decide
+      state = .available(information)
+    case .downloading(let progress, let cancel):
+      guard case .downloading = state, !downloadCancellationRequested else { return }
+      cancelDownload = cancel
+      state = .downloading(progress.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil })
+    case .verifying:
+      guard case .downloading = state, !downloadCancellationRequested else { return }
+      cancelDownload = nil
+      state = .verifying
+    case .ready(let installAndRelaunch):
+      guard state == .verifying || state == .installing else { return }
+      relaunch = installAndRelaunch
+      state = .ready
+    case .installing:
+      guard state == .verifying || state == .ready || state == .installing else { return }
+      relaunch = nil
+      state = .installing
+    }
+  }
+
   private func complete(_ result: AppUpdateResult, checkID: UUID) {
     guard activeCheckID == checkID else { return }
     activeCheckID = nil
     activeChecker = nil
+    offerDecision = nil
+    cancelDownload = nil
+    relaunch = nil
+    reviewOwner = nil
 
     switch result {
     case .current:
@@ -580,8 +726,12 @@ final class AppUpdateController: ObservableObject {
     case .completed:
       state = .completed
     case .error:
+      failurePhase = state
+      bannerDismissed = false
       state = .error("The update could not be completed.")
     case .verificationFailure:
+      failurePhase = state
+      bannerDismissed = false
       state = .verificationFailure("The update could not be verified.")
     case .cancelled:
       state = .cancelled

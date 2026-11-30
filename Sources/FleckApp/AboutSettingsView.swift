@@ -16,6 +16,9 @@
     @ScaledMetric(relativeTo: .callout) private var detailSize = 12
     @State private var copyConfirmation: String?
     @State private var isMetadataExpanded = false
+    @State private var reviewOwner = UUID()
+    @State private var review: AppUpdateInformation?
+    @State private var whatsNew: BundledReleaseNotes?
 
     init(
       identity: BuildIdentity = .current(),
@@ -38,22 +41,60 @@
           updateRow
         }
 
-        Text("Fleck checks only when you ask. Choose Install Update to let Fleck update when it quits.")
-          .font(uiFont.font(size: detailSize))
-          .foregroundStyle(darkSolid ? AnyShapeStyle(SettingsPaperStyle.secondary(theme))
-            : AnyShapeStyle(.secondary))
-          .frame(minHeight: darkSolid ? 17 : nil, alignment: .leading)
-          .fixedSize(horizontal: false, vertical: darkSolid)
+        if case .unavailable = updateController.state {
+          EmptyView()
+        } else {
+          Text("Checking for updates doesn’t authorize an installation.")
+            .font(uiFont.font(size: detailSize))
+            .foregroundStyle(darkSolid ? AnyShapeStyle(SettingsPaperStyle.secondary(theme))
+              : AnyShapeStyle(.secondary))
+            .frame(minHeight: darkSolid ? 17 : nil, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: darkSolid)
+        }
+
+        paneRows("Contact") {
+          preferenceRow("Help with Fleck", detail: "Ask a setup question or report a problem.") {
+            contactLink("Contact Support", destination: Self.supportURL, id: "settings-contact-support")
+          }
+          buildRowSeparator
+          preferenceRow("Product feedback", detail: "Share an idea or tell us what could work better.") {
+            contactLink("Send Feedback", destination: Self.feedbackURL, id: "settings-send-feedback")
+          }
+        }
 
         metadata
         copyActions
       }
       .frame(maxWidth: .infinity, alignment: .leading)
+      .sheet(item: $review, onDismiss: { updateController.endReview(owner: reviewOwner, install: false) }) { update in
+        AppUpdateReviewSheet(update: update) { install in
+          updateController.endReview(owner: reviewOwner, install: install)
+          review = nil
+        }
+      }
+      .sheet(item: $whatsNew) { AppWhatsNewSheet(notes: $0) }
+      .onChange(of: updateController.state) { _, state in
+        if case .available = state { return }
+        review = nil
+      }
+      .onDisappear { updateController.endReview(owner: reviewOwner, install: false) }
       .onChange(of: searchRequest?.id, initial: true) { _, _ in
         if searchRequest?.anchor == .aboutMetadata {
           isMetadataExpanded = true
         }
       }
+    }
+
+    static let supportURL = URL(string: "mailto:support@tryfleck.app")!
+    static let feedbackURL = URL(string: "mailto:feedback@tryfleck.app")!
+
+    @ViewBuilder
+    private func contactLink(_ title: String, destination: URL, id: String) -> some View {
+      let link = Link(title, destination: destination)
+        .accessibilityHint("Opens a new message in your email app")
+        .accessibilityIdentifier(id)
+      if darkSolid { link.buttonStyle(AboutPaperButtonStyle()) }
+      else { link }
     }
 
     @ViewBuilder
@@ -166,9 +207,10 @@
       }
     }
 
+    @ViewBuilder
     private var updateRow: some View {
       preferenceRow(
-        darkSolid ? "Check for Updates" : "Updates",
+        "Software update",
         detail: darkSolid ? paperUpdateDetail : updateController.statusText,
         detailColor: paperUpdateDetailColor,
         minHeight: 62
@@ -179,20 +221,38 @@
           checkForUpdates
         }
       }
+      if let notes = updateController.installedNotes {
+        buildRowSeparator
+        preferenceRow("What’s New", detail: "See what changed in the installed version.") {
+          let button = Button("Read What’s New") { whatsNew = notes }
+            .accessibilityIdentifier("settings-about-whats-new")
+          if darkSolid { button.buttonStyle(AboutPaperButtonStyle()) }
+          else { button }
+        }
+      }
     }
 
     private var checkForUpdates: some View {
-      Button(darkSolid ? paperUpdateAction : "Check for Updates…") {
-        updateController.checkForUpdates()
+      Button(paperUpdateAction) {
+        switch updateController.state {
+        case .available: review = updateController.beginReview(owner: reviewOwner)
+        case .ready: updateController.installAndRelaunch()
+        default: updateController.checkForUpdates()
+        }
       }
-      .disabled(!updateController.canCheckForUpdates)
+      .disabled(!updateController.canCheckForUpdates && !updateController.canReview
+        && updateController.state != .ready)
       .accessibilityIdentifier("settings-about-check-for-updates")
-      .accessibilityHint("Checks for signed updates. Nothing downloads unless you choose Install Update.")
     }
 
     private var paperUpdateAction: String {
       switch updateController.state {
       case .checking: "Checking…"
+      case .available: "Review Update"
+      case .downloading: "Downloading…"
+      case .verifying: "Verifying…"
+      case .ready: "Install and Relaunch"
+      case .installing: "Installing…"
       case .current, .completed, .error, .verificationFailure, .cancelled: "Check Again"
       case .unavailable, .idle: "Check for Updates…"
       }

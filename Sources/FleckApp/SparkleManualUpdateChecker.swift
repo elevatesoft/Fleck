@@ -43,7 +43,10 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
 
   var canCheckForUpdates: Bool { completion == nil }
 
-  func startManualCheck(completion: @escaping @MainActor (AppUpdateResult) -> Void) {
+  func startManualCheck(
+    onEvent: @escaping @MainActor (AppUpdateEvent) -> Void,
+    completion: @escaping @MainActor (AppUpdateResult) -> Void
+  ) {
     guard canCheckForUpdates else {
       completion(.error)
       return
@@ -54,7 +57,8 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
     signedAppcastLoaded = false
     result = nil
     userDriver.approvedItem = nil
-    userDriver.noUpdateResult = nil
+    userDriver.approvedInformation = nil
+    userDriver.onEvent = onEvent
     userDriver.didInstall = false
     let updater = self.updater
     updater.automaticallyChecksForUpdates = false
@@ -121,12 +125,18 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
     updateCheck: SPUUpdateCheck
   ) throws {
     guard updater === self.updater, completion != nil, updateCheck == .updates,
-      result == nil, case .newer = assess(item)
+      result == nil, case .newer(var information) = assess(item)
     else {
       result = .verificationFailure
       throw Self.updateError(.verificationFailure)
     }
     userDriver.approvedItem = item
+    let properties = item.propertiesDictionary
+    if let title = properties["fleck:summaryTitle"] as? String {
+      let bullets = (1...3).compactMap { properties["fleck:summary\($0)"] as? String }
+      information.notes = BundledReleaseNotes(version: information.productVersion, title: title, bullets: bullets)
+    }
+    userDriver.approvedInformation = information
   }
 
   func updater(
@@ -146,7 +156,6 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
     if result == nil {
       result = noUpdateResult(error as NSError)
     }
-    userDriver.noUpdateResult = result
   }
 
   func updater(
@@ -250,6 +259,7 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
   private func finish(_ result: AppUpdateResult) {
     let callback = completion
     completion = nil
+    userDriver.clearSession()
     callback?(result)
   }
 }
@@ -265,8 +275,21 @@ enum ManualUpdateOfferPolicy {
 @MainActor
 private final class ManualUpdateUserDriver: SPUStandardUserDriver {
   var approvedItem: SUAppcastItem?
-  var noUpdateResult: AppUpdateResult?
+  var approvedInformation: AppUpdateInformation?
+  var onEvent: (@MainActor (AppUpdateEvent) -> Void)?
   var didInstall = false
+  private var expectedLength: UInt64 = 0
+  private var downloadedLength: UInt64 = 0
+  private var cancel: (() -> Void)?
+
+  func clearSession() {
+    approvedItem = nil
+    approvedInformation = nil
+    onEvent = nil
+    cancel = nil
+  }
+
+  override func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {}
 
   override func showUpdateFound(
     with appcastItem: SUAppcastItem,
@@ -276,23 +299,80 @@ private final class ManualUpdateUserDriver: SPUStandardUserDriver {
     if let rejection = ManualUpdateOfferPolicy.rejectionChoice(
       approved: appcastItem === approvedItem, userInitiated: state.userInitiated, stage: state.stage
     ) {
-      showUpdaterError(SparkleManualUpdateChecker.updateError(.verificationFailure)) {
-        reply(rejection)
-      }
+      reply(rejection)
       return
     }
-    super.showUpdateFound(with: appcastItem, state: state, reply: reply)
+    guard let approvedInformation, let onEvent else {
+      reply(.dismiss)
+      return
+    }
+    onEvent(.available(approvedInformation, decide: { install in
+      reply(install ? .install : .dismiss)
+    }))
   }
 
   override func showUpdateNotFoundWithError(
     _ error: any Error,
     acknowledgement: @escaping () -> Void
   ) {
-    if let noUpdateResult, noUpdateResult != .current {
-      showUpdaterError(
-        SparkleManualUpdateChecker.updateError(noUpdateResult), acknowledgement: acknowledgement)
+    acknowledgement()
+  }
+
+  override func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+    acknowledgement()
+  }
+
+  override func showDownloadInitiated(cancellation: @escaping () -> Void) {
+    expectedLength = 0
+    downloadedLength = 0
+    cancel = cancellation
+    publishProgress()
+  }
+
+  override func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+    expectedLength = expectedContentLength
+    publishProgress()
+  }
+
+  override func showDownloadDidReceiveData(ofLength length: UInt64) {
+    let (total, overflow) = downloadedLength.addingReportingOverflow(length)
+    downloadedLength = overflow ? .max : total
+    publishProgress()
+  }
+
+  private func publishProgress() {
+    guard cancel != nil else { return }
+    let progress = expectedLength > 0 ? min(1, Double(downloadedLength) / Double(expectedLength)) : nil
+    onEvent?(.downloading(progress, cancel: { [weak self] in
+      guard let self, let cancel = self.cancel else { return }
+      self.cancel = nil
+      cancel()
+    }))
+  }
+
+  override func showDownloadDidStartExtractingUpdate() {
+    cancel = nil
+    onEvent?(.verifying)
+  }
+
+  override func showExtractionReceivedProgress(_ progress: Double) {}
+
+  override func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+    guard let onEvent else {
+      reply(.dismiss)
+      return
+    }
+    onEvent(.ready(installAndRelaunch: { reply(.install) }))
+  }
+
+  override func showInstallingUpdate(
+    withApplicationTerminated applicationTerminated: Bool,
+    retryTerminatingApplication: @escaping () -> Void
+  ) {
+    if applicationTerminated {
+      onEvent?(.installing)
     } else {
-      super.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
+      onEvent?(.ready(installAndRelaunch: { retryTerminatingApplication() }))
     }
   }
 
@@ -300,7 +380,7 @@ private final class ManualUpdateUserDriver: SPUStandardUserDriver {
     _ relaunched: Bool, acknowledgement: @escaping () -> Void
   ) {
     didInstall = true
-    super.showUpdateInstalledAndRelaunched(relaunched, acknowledgement: acknowledgement)
+    acknowledgement()
   }
 }
 #endif

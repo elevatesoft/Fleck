@@ -12,6 +12,7 @@ import re
 import runpy
 import subprocess
 import tempfile
+import unicodedata
 import uuid
 import zipfile
 
@@ -22,6 +23,7 @@ FEED_URL = "https://raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml
 ASSET_ROOT = "https://github.com/elevatesoft/Fleck/releases/download"
 BUNDLE_ID = "com.harryjin.fleck"
 SPARKLE_INSTALL_NAME = "@executable_path/../Frameworks/Sparkle.framework/Versions/B/Sparkle"
+NOTES_PATH = Path("Contents/Resources/FleckWhatsNew.json")
 POLICY = {
     "SURequireSignedFeed": True,
     "SUVerifyUpdateBeforeExtraction": True,
@@ -61,13 +63,62 @@ def signing_configuration(public_key, team_id):
     require(re.fullmatch(r"[A-Z0-9]{10}", team_id), "an approved Developer ID Team ID is required")
 
 
-def stable_stamp(version, source, tree, number, build_id, build_date, public_key, team_id):
-    signing_configuration(public_key, team_id)
+def validate_stable_version(version):
     require(
         re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)
         and all(int(part) <= 2**64 - 1 for part in version.split(".")),
         "VERSION must be a canonical stable version",
     )
+
+
+def release_summary(version, markdown):
+    validate_stable_version(version)
+    lines = markdown.splitlines()
+    heading = "## In-app summary"
+    require(lines.count(heading) == 1, "expected one ## In-app summary in versioned release notes")
+    section = []
+    for line in lines[lines.index(heading) + 1:]:
+        if re.match(r"^#{1,2}(?: |$)", line):
+            break
+        if line.strip():
+            section.append(line)
+    require(2 <= len(section) <= 4 and section[0].startswith("### ")
+            and all(line.startswith("- ") for line in section[1:]),
+            "use a ### headline and one to three - bullets in the in-app summary")
+    title, bullets = section[0][4:], [line[2:] for line in section[1:]]
+    for text, limit in [(title, 120), *((bullet, 240) for bullet in bullets)]:
+        require(0 < len(text) <= limit and text == text.strip()
+                and not any(unicodedata.category(char) == "Cc" or char in "<>[]`" for char in text),
+                "in-app summary lines must be bounded plain text")
+    return {"version": version, "title": title, "bullets": bullets}
+
+
+def summary_bytes(summary):
+    data = (json.dumps(summary, ensure_ascii=False, sort_keys=True) + "\n").encode()
+    require(len(data) <= 4096, "in-app summary exceeds the bundled resource limit")
+    return data
+
+
+def write_summary(app, summary):
+    resource = app / NOTES_PATH
+    require(resource.parent.is_dir() and not resource.parent.is_symlink()
+            and not resource.parent.parent.is_symlink()
+            and not (app / "Contents/_CodeSignature").exists(),
+            "write release notes only to an unsigned stage with a real Resources directory")
+    with resource.open("xb") as handle:
+        handle.write(summary_bytes(summary))
+
+
+def validate_summary(app, summary):
+    resource = app / NOTES_PATH
+    require(resource.is_file() and not resource.is_symlink()
+            and resource.read_bytes() == summary_bytes(summary),
+            "the signed app has a missing or mismatched in-app summary")
+
+
+def stable_stamp(version, source, tree, number, build_id, build_date, public_key, team_id):
+    signing_configuration(public_key, team_id)
+    validate_stable_version(version)
     require(all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (source, tree)),
             "public source commit and tree must be canonical")
     require(str(uuid.UUID(build_id)) == build_id, "allocate a canonical lowercase build UUID")
@@ -99,6 +150,8 @@ def validate_public_plist(info):
             and info.get("FleckAppleDictationOnly") is True,
             "expected the canonical Apple Speech-only Fleck bundle")
     require(not PRIVATE_FIELDS.intersection(info), "private build metadata or a legacy key is present")
+    require(info.get("FleckDevelopmentAccess", False) is False,
+            "public stages must not enable development access")
     require("NSAppTransportSecurity" not in info, "the stable package must use default transport security")
 
 
@@ -146,12 +199,13 @@ def validate_signed_app(app, expected, team_id):
     run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
 
 
-def package(app, output, stamp, team_id, name):
+def package(app, output, stamp, team_id, name, summary):
     require(output.is_dir() and not output.is_symlink() and output.name == name,
             "output must be the versioned release directory")
     final = output / (name + "-arm64.zip")
     require(not final.exists() and not final.is_symlink(), "refusing to overwrite a versioned ZIP")
     validate_signed_app(app, stamp, team_id)
+    validate_summary(app, summary)
     with tempfile.TemporaryDirectory(dir=output) as stage:
         stage = Path(stage)
         archive = stage / final.name
@@ -164,6 +218,7 @@ def package(app, output, stamp, team_id, name):
                     "ZIP must contain exactly the versioned app and pass CRC validation")
         run("/usr/bin/ditto", "-x", "-k", archive, stage / "extracted")
         validate_signed_app(stage / "extracted" / app.name, stamp, team_id)
+        validate_summary(stage / "extracted" / app.name, summary)
         asset_name = final.name.replace(" ", ".")
         digest = hashlib.sha256()
         with archive.open("rb") as handle:
@@ -176,23 +231,33 @@ def package(app, output, stamp, team_id, name):
             "bundleVersion": stamp["CFBundleVersion"],
             "length": final.stat().st_size,
             "sha256": digest.hexdigest(),
+            "appcastSummary": {
+                "fleck:summaryTitle": summary["title"],
+                **{f"fleck:summary{index}": text for index, text in enumerate(summary["bullets"], 1)},
+            },
         }
 
 
 def main():
     parser = argparse.ArgumentParser(description="Stamp and locally package an approved public stable app.")
-    parser.add_argument("mode", choices=("stamp", "package"))
+    parser.add_argument("mode", choices=("stamp", "package", "stamp-notes"))
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--public-key", required=True)
-    parser.add_argument("--team-id", required=True)
+    parser.add_argument("--public-key")
+    parser.add_argument("--team-id")
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--build-number", type=int, required=True)
-    parser.add_argument("--build-id", required=True)
-    parser.add_argument("--build-date", required=True)
+    parser.add_argument("--build-id")
+    parser.add_argument("--build-date")
     args = parser.parse_args()
 
-    signing_configuration(args.public_key, args.team_id)
+    if args.mode == "stamp-notes":
+        if any((args.public_key, args.team_id, args.build_id, args.build_date, args.output)):
+            parser.error("stamp-notes cannot accept signing, stamp, or package settings")
+    else:
+        if not all((args.public_key, args.team_id, args.build_id, args.build_date)):
+            parser.error("stamp and package require --public-key, --team-id, --build-id and --build-date")
+        signing_configuration(args.public_key, args.team_id)
     repo = SCRIPTS.parent
     head = run("git", "-C", repo, "rev-parse", "HEAD")
     public_main = run("git", "-C", repo, "rev-parse", "refs/remotes/origin/main")
@@ -204,27 +269,40 @@ def main():
     }, "origin must be the canonical public repository")
     tree = run("git", "-C", repo, "rev-parse", "HEAD^{tree}")
     version, _ = IDENTITY["product_version"](repo)
-    expected = stable_stamp(version, head, tree, args.build_number, args.build_id,
-                            args.build_date, args.public_key, args.team_id)
+    summary = release_summary(version, (repo / "docs/release-notes" / (version + ".md")).read_text(encoding="utf-8"))
     name = f"Fleck {version} Build {args.build_number}"
     app = args.app
     require(app.is_dir() and not app.is_symlink() and app.name == name + ".app",
             "use a fresh, versioned stage app")
-    if args.mode == "stamp":
+    if args.mode in ("stamp", "stamp-notes"):
         plist = app / "Contents/Info.plist"
         require(not plist.is_symlink() and not (app / "Contents/_CodeSignature").exists(),
                 "stamp only an unsigned staged app")
         info = plistlib.loads(plist.read_bytes())
         validate_public_plist(info)
+        if args.mode == "stamp-notes":
+            require("SUFeedURL" not in info and "SUPublicEDKey" not in info
+                    and info.get("CFBundleShortVersionString") == version
+                    and info.get("FleckVersion") == version
+                    and info.get("CFBundleVersion") == IDENTITY["bundle_version"](args.build_number)
+                    and info.get("FleckBuildFlavor") in (None, "public-stable"),
+                    "notes-only requires a matching public stage without updater configuration")
+            write_summary(app, summary)
+            return
         require(not any(key in info for key in ("SUFeedURL", "SUPublicEDKey", "FleckBuildFlavor",
                                                "FleckDevelopmentAccess")),
                 "refusing to restamp a development, private, or preconfigured app")
         require(all(type(info.get(k)) is type(v) and info[k] == v for k, v in POLICY.items()),
                 "staged app does not use the required Sparkle defaults")
+        expected = stable_stamp(version, head, tree, args.build_number, args.build_id,
+                                args.build_date, args.public_key, args.team_id)
+        write_summary(app, summary)
         plist.write_bytes(plistlib.dumps({**info, **expected}))
     else:
         require(args.output is not None, "--output is required for packaging")
-        print(json.dumps(package(app, args.output, expected, args.team_id, name), sort_keys=True))
+        expected = stable_stamp(version, head, tree, args.build_number, args.build_id,
+                                args.build_date, args.public_key, args.team_id)
+        print(json.dumps(package(app, args.output, expected, args.team_id, name, summary), sort_keys=True))
 
 
 if __name__ == "__main__":

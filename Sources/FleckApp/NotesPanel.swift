@@ -983,6 +983,7 @@
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.fleckThemeSnapshot) private var appTheme
+    @Environment(\.appUpdateController) private var updateController
     @Environment(\.menuPanelGeometryStore) private var menuPanelGeometryStore
     @ObservedObject var dictationRuntime: NotesDictationRuntime
     let isPinned: Bool
@@ -1109,6 +1110,12 @@
               folderNavigator
               tabStrip
               navigationDivider
+            }
+            if let updateController {
+              AppUpdateBanner(controller: updateController)
+                .padding(solidChrome.windowEdgePadding(
+                  horizontal: 10, after: menuPanelResizePaintInsets
+                ))
             }
             #if !FLECK_APPLE_DICTATION_ONLY
             if let failure = dictationRuntime.captureFailure {
@@ -1377,6 +1384,7 @@
       )
       .tint(theme.color(.accent))
       .foregroundStyle(theme.color(.textPrimary))
+      .modifier(AppWhatsNewPresenter(controller: updateController))
       .environment(\.fleckThemeSnapshot, theme)
       .environment(\.fleckChromeAppearance, appState.preferences.chromeAppearance)
       .background(

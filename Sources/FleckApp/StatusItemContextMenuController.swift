@@ -199,6 +199,8 @@
     }
 
     @objc private func checkForUpdates(_ sender: Any?) {
+      guard updateController?.canCheckForUpdates == true else { return }
+      openAboutAction?()
       updateController?.checkForUpdates()
       refreshUpdateItems()
     }

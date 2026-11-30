@@ -214,6 +214,7 @@ struct AppleDictationTests {
     let store = LocalStore(rootURL: root)
     var preferences = AppPreferences()
     preferences.theme = .dark
+    preferences.colorTheme = .monochrome
     preferences.chromeAppearance = .solid
     try await store.save(workspace: Workspace(), preferences: preferences)
     let state = AppState(store: store, agentProfileStore: AgentProfileStore(
@@ -253,7 +254,15 @@ struct AppleDictationTests {
     ] {
       #expect(nativeView(in: host, identifiedBy: target.accessibilityIdentifier) != nil)
     }
-    #expect(nativeView(in: host, identifiedBy: SettingsSearchTarget.dictationStatusCapsule.accessibilityIdentifier) == nil)
+    try #require(nativeView(in: host, identifiedBy: "settings-paper-navigation-title-Dictation") != nil)
+    for identifier in [
+      "settings-paper-navigation-title-Models",
+      "settings-paper-navigation-title-Vocabulary",
+      SettingsSearchTarget.dictationModifier.accessibilityIdentifier,
+      SettingsSearchTarget.dictationStatusCapsule.accessibilityIdentifier,
+    ] {
+      #expect(nativeView(in: host, identifiedBy: identifier) == nil)
+    }
     let captureName = largerText ? "apple-dictation-settings-large-text.png" : "apple-dictation-settings.png"
     try capture(host, to: support.appendingPathComponent(captureName))
 

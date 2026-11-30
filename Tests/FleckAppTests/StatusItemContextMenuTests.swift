@@ -15,6 +15,7 @@
     private(set) var starts = 0
 
     func startManualCheck(
+      onEvent: @escaping @MainActor (AppUpdateEvent) -> Void,
       completion: @escaping @MainActor (AppUpdateResult) -> Void
     ) {
       starts += 1
@@ -194,6 +195,8 @@
     let checker = MenuUpdateChecker()
     let updates = menuUpdates(checker: checker)
     let controller = StatusItemContextMenuController(installEventMonitor: false)
+    var openedAbout = 0
+    controller.installActions(showNotes: {}, openSettings: {}, openAbout: { openedAbout += 1 })
     controller.bindUpdateController(updates)
     _ = AboutSettingsView(updateController: updates)
     let item = try #require(controller.contextMenu.item(withTitle: "Check for Updates…"))
@@ -203,10 +206,16 @@
     #expect(item.isEnabled)
     #expect(dispatch(item))
     #expect(checker.starts == 1)
+    #expect(openedAbout == 1)
     #expect(updates.state == .checking)
     #expect(!item.isEnabled)
     #expect(item.action == nil)
     updates.checkForUpdates()
     #expect(checker.starts == 1)
+  }
+
+  @Test @MainActor func AboutContactLinksUseOnlyThePublicInboxAddress() {
+    #expect(AboutSettingsView.supportURL.absoluteString == "mailto:support@tryfleck.app")
+    #expect(AboutSettingsView.feedbackURL.absoluteString == "mailto:feedback@tryfleck.app")
   }
 #endif

@@ -18,6 +18,13 @@ KEY = base64.b64encode(bytes.fromhex(
 
 
 class StableUpdatePackagingTests(unittest.TestCase):
+    def summary(self):
+        return MODULE["release_summary"](
+            "1.13.0",
+            "# Fleck 1.13.0\n\n## In-app summary\n\n### Capture and write\n\n"
+            "- One change & another\n- Another change\n\n## Fixes\n- Not in the app\n",
+        )
+
     def stamp(self, **overrides):
         args = dict(
             version="1.13.0", source="a" * 40, tree="b" * 40, number=10204,
@@ -104,24 +111,117 @@ class StableUpdatePackagingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check(linkage(*names))
 
+    def test_versioned_markdown_has_one_bounded_plain_text_summary(self):
+        self.assertEqual(self.summary(), {
+            "version": "1.13.0", "title": "Capture and write",
+            "bullets": ["One change & another", "Another change"],
+        })
+        for section in (
+            "", "## in-app summary\n### Title\n- Valid",
+            "## In-app summary\n### Title\n- Only\n## In-app summary\n### More\n- Other",
+            "## In-app summary\n### Title\n- [link](https://example.invalid)",
+            "## In-app summary\n### Title\n- One\n- Two\n- Three\n- Four",
+            "## In-app summary\n### Title\n- First line\n  Second line",
+            "## In-app summary\n### Title\n- " + "a" * 241,
+        ):
+            with self.subTest(section=section), self.assertRaises(ValueError):
+                MODULE["release_summary"]("1.13.0", section)
+
+    def test_notes_only_admits_only_public_stages_and_never_restamps_plist(self):
+        main = MODULE["main"]
+        commit = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            notes = repo / "docs/release-notes/1.13.0.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text("## In-app summary\n### Release\n- A change\n")
+            (repo / "VERSION").write_text("1.13.0\n")
+            app = repo / "Fleck 1.13.0 Build 10204.app"
+            resource = app / MODULE["NOTES_PATH"]
+            resource.parent.mkdir(parents=True)
+            plist = app / "Contents/Info.plist"
+            public_info = dict(
+                CFBundleIdentifier="com.harryjin.fleck", CFBundleExecutable="Fleck",
+                FleckAppleDictationOnly=True, CFBundleShortVersionString="1.13.0",
+                FleckVersion="1.13.0", CFBundleVersion="2.2.3", FleckBuildFlavor="public-stable",
+            )
+            commands = {
+                ("rev-parse", "HEAD"): commit,
+                ("rev-parse", "refs/remotes/origin/main"): commit,
+                ("status", "--porcelain"): "",
+                ("remote", "get-url", "origin"): "https://github.com/elevatesoft/Fleck.git",
+                ("rev-parse", "HEAD^{tree}"): "b" * 40,
+            }
+            argv = [str(SCRIPT), "stamp-notes", "--app", str(app),
+                    "--source-commit", commit, "--build-number", "10204"]
+            with patch.object(sys, "argv", argv), patch.dict(main.__globals__, {
+                "SCRIPTS": repo / "Scripts", "run": lambda *args: commands[args[3:]],
+            }):
+                for overrides in (
+                    {"FleckDevelopmentAccess": True}, {"FleckDevelopmentAccess": "false"},
+                    {"FleckDevelopmentAccess": 0}, {"SUPublicEDKey": KEY},
+                    {"SUFeedURL": "https://example.invalid/feed"},
+                ):
+                    with self.subTest(overrides=overrides):
+                        resource.unlink(missing_ok=True)
+                        before = plistlib.dumps(public_info | overrides)
+                        plist.write_bytes(before)
+                        with self.assertRaises(ValueError):
+                            main()
+                        self.assertFalse(resource.exists())
+                        self.assertEqual(before, plist.read_bytes())
+                for overrides in ({}, {"FleckDevelopmentAccess": False}):
+                    before = plistlib.dumps(public_info | overrides)
+                    plist.write_bytes(before)
+                    main()
+                    self.assertTrue(resource.exists())
+                    self.assertEqual(before, plist.read_bytes())
+                    resource.unlink()
+
+    def test_summary_is_immutable_and_verified_against_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "Synthetic.app"
+            resource = app / MODULE["NOTES_PATH"]
+            resource.parent.mkdir(parents=True)
+            summary = self.summary()
+            with self.assertRaisesRegex(ValueError, "missing or mismatched"):
+                MODULE["validate_summary"](app, summary)
+            (app / "Contents/_CodeSignature").mkdir()
+            with self.assertRaisesRegex(ValueError, "unsigned stage"):
+                MODULE["write_summary"](app, summary)
+            (app / "Contents/_CodeSignature").rmdir()
+            MODULE["write_summary"](app, summary)
+            MODULE["validate_summary"](app, summary)
+            with self.assertRaises(FileExistsError):
+                MODULE["write_summary"](app, summary)
+            resource.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "missing or mismatched"):
+                MODULE["validate_summary"](app, summary)
+
     @unittest.skipUnless(sys.platform == "darwin", "uses the macOS archive tool")
     def test_package_preserves_local_name_and_reports_exact_tagged_asset(self):
         package = MODULE["package"]
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "Fleck 1.13.0 Build 10204"
             app = output / (output.name + ".app")
-            app.mkdir(parents=True)
-            (app / "synthetic.txt").write_text("fixture")
+            (app / "Contents/Resources").mkdir(parents=True)
+            summary = self.summary()
+            MODULE["write_summary"](app, summary)
             with patch.dict(package.__globals__, {"validate_signed_app": lambda *_: None}):
-                receipt = package(app, output, self.stamp(), "AB12CD34EF", output.name)
+                receipt = package(app, output, self.stamp(), "AB12CD34EF", output.name, summary)
                 with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
-                    package(app, output, self.stamp(), "AB12CD34EF", output.name)
+                    package(app, output, self.stamp(), "AB12CD34EF", output.name, summary)
             archive = output / "Fleck 1.13.0 Build 10204-arm64.zip"
             self.assertEqual(archive.stat().st_size, receipt["length"])
             self.assertEqual(
                 "https://github.com/elevatesoft/Fleck/releases/download/"
                 "v1.13.0/Fleck.1.13.0.Build.10204-arm64.zip", receipt["assetURL"],
             )
+            self.assertEqual({
+                "fleck:summaryTitle": "Capture and write",
+                "fleck:summary1": "One change & another",
+                "fleck:summary2": "Another change",
+            }, receipt["appcastSummary"])
 
 
 if __name__ == "__main__":

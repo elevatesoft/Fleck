@@ -4,7 +4,7 @@ The Apple Speech-only public stable edition checks for updates when someone
 chooses **Check for Updates…** in About or the status menu. Checking does not
 download the app. Sparkle shows **Install Update** only for an eligible update.
 Choosing it authorizes the verified update to replace Fleck when it quits; use
-**Install and Relaunch** to finish immediately. Choosing **Skip This Version**
+**Install and Relaunch** to finish immediately. Choosing **Not now**
 doesn't download or install anything. There are no scheduled checks, automatic
 downloads, or system profiling. Development, preview, and private packages have
 no update feed or key and must stay that way.
@@ -14,6 +14,26 @@ installation, the user renames only their installed copy to `Fleck.app` once;
 Fleck does not rename it. Downloaded ZIPs, packaged apps, and retained builds
 stay versioned and immutable. Verify the installed build in About, not from
 the filename.
+
+## Offline release notes
+
+The public release's single `docs/release-notes/<VERSION>.md` contains an
+`## In-app summary` section with a plain `### Title` and one to three plain,
+single-line `- ` bullets. The packaged app reads its summary without going
+online. A fresh install seeds the installed version; a subsequent upgrade can
+show its summary once, and About can reopen it. The full release notes link
+opens the corresponding public release tag on request.
+
+On clean canonical public `main`, use the following for a manual-download
+release after writing the matching release plist and before signing:
+
+```sh
+Scripts/fleck-stable-update-package.py stamp-notes --app "$APP" \
+  --source-commit "$COMMIT" --build-number "$NUMBER"
+```
+
+This writes only the notes resource and rejects an updater key or feed URL.
+It does not sign, package, enable updates, or authorize releases.
 
 ## Stable package gate
 
@@ -25,6 +45,15 @@ allocator build number and UUID, and create a fresh Release configuration
 Apple Speech-only arm64 stage. It must not contain a development stamp, model
 weights, or private provenance. Keep the established Fleck app identity and
 versioned filename.
+
+Without Developer ID and notarization, this updater packaging path remains
+unavailable. Do not stamp a Sparkle feed or key into a manual-download build
+as a workaround.
+
+Sparkle 2.10 supports a same-team Developer ID fallback for archive-key
+rotation. Before enabling in-app updates on a future Developer ID release,
+verify the required Ed25519 archive enforcement on that distribution
+identity, independently of the signed appcast and the release-time checks.
 
 Use `Scripts/fleck-stable-update-package.py stamp` before signing. Pass the
 staged `--app`, the verified public `--source-commit`, allocated
@@ -45,6 +74,9 @@ signatures, hardened runtime, model exclusion, staple and Gatekeeper on the
 staged and freshly extracted app before leaving an immutable ZIP and printing
 its exact asset URL, length, and SHA-256. Separately verify a quarantined
 download on a clean Mac; a local staging assessment is not that test.
+The stamp bundles the offline summary before signing. Packaging checks that
+resource against the source after extraction and includes the same text as
+`appcastSummary` in the receipt.
 
 The production stage builder, allocator reservation, Developer ID identity and
 entitlements, notarization authorization, and separately held Sparkle signing
@@ -71,6 +103,10 @@ edit the appcast, or authorize release.
   `com.harryjin.fleck`. Keep every listed item on this contract, including older
   items. Reject duplicate encoded versions. Both product and encoded build
   versions must increase for an upgrade, with a distinct build UUID.
+- Write the receipt's `fleck:summaryTitle` and `fleck:summary1` through
+  `fleck:summary3` fields that are present as XML text in that version's item,
+  before signing the appcast. Escape values for XML rather than treating them
+  as markup. The review sheet only uses the offered item's signed summary.
 - With the approved Sparkle release tools and signing environment, sign the
   final ZIP's bytes and record its `length` and `sparkle:edSignature` on the
   application enclosure; sign the complete appcast after adding the entry.

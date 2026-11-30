@@ -119,17 +119,22 @@ private func data(hex: String) -> Data? {
 }
 
 @MainActor
-private final class MockUpdateChecker: AppUpdateChecking {
+final class MockUpdateChecker: AppUpdateChecking {
   var canCheckForUpdates = true
   private(set) var startCount = 0
   private var completion: (@MainActor (AppUpdateResult) -> Void)?
+  private var onEvent: (@MainActor (AppUpdateEvent) -> Void)?
 
   func startManualCheck(
+    onEvent: @escaping @MainActor (AppUpdateEvent) -> Void,
     completion: @escaping @MainActor (AppUpdateResult) -> Void
   ) {
     startCount += 1
+    self.onEvent = onEvent
     self.completion = completion
   }
+
+  func emit(_ event: AppUpdateEvent) { onEvent?(event) }
 
   func finish(_ result: AppUpdateResult) {
     completion?(result)
@@ -402,11 +407,130 @@ private final class MockUpdateChecker: AppUpdateChecking {
 
   controller.checkForUpdates()
   #expect(checkers.count == 2)
+  firstChecker.emit(.available(AppUpdateInformation(productVersion: "1.6.0", bundleVersion: "2.2.4")) { _ in })
   firstChecker.finish(.error)
   #expect(controller.state == .checking)
 
   checkers[1].finish(.error)
   #expect(controller.state == .error("The update could not be completed."))
+}
+
+@Test @MainActor func AppUpdateReviewRequiresOneAffirmativeChoiceForTheExactOffer() throws {
+  let checker = MockUpdateChecker()
+  let controller = AppUpdateController(
+    infoDictionary: stableUpdateFixtureInfo(), bundleIdentifier: "com.harryjin.fleck",
+    checkerFactory: { _, _ in checker }
+  )
+  let offer = AppUpdateInformation(productVersion: "1.6.0", bundleVersion: "2.2.4")
+  var decisions: [Bool] = []
+  var relaunchCount = 0
+  let owner = UUID()
+  let otherWindow = UUID()
+  controller.checkForUpdates()
+  checker.emit(.available(offer) { decisions.append($0) })
+  #expect(try #require(controller.beginReview(owner: owner)) == offer)
+  #expect(controller.beginReview(owner: otherWindow) == nil)
+  controller.endReview(owner: otherWindow, install: true)
+  checker.emit(.downloading(0.1) {})
+  checker.emit(.ready { relaunchCount += 1 })
+  #expect(decisions.isEmpty)
+  #expect(controller.state == .available(offer))
+
+  controller.endReview(owner: owner, install: true)
+  controller.endReview(owner: owner, install: true)
+  #expect(decisions == [true])
+  #expect(checker.startCount == 1)
+  #expect(controller.state == .downloading(nil))
+  checker.emit(.downloading(0.25) {})
+  #expect(controller.state == .downloading(0.25))
+  checker.emit(.verifying)
+  #expect(controller.state == .verifying)
+  checker.emit(.ready { relaunchCount += 1 })
+  controller.dismissBanner()
+  #expect(controller.bannerDismissed)
+  #expect(controller.state == .ready)
+  #expect(relaunchCount == 0)
+  controller.installAndRelaunch()
+  controller.installAndRelaunch()
+  #expect(relaunchCount == 1)
+  #expect(controller.state == .installing)
+}
+
+@Test @MainActor func AppUpdateDeclineCancelAndRetryNeverReuseConsent() {
+  let checker = MockUpdateChecker()
+  let controller = AppUpdateController(
+    infoDictionary: stableUpdateFixtureInfo(), bundleIdentifier: "com.harryjin.fleck",
+    checkerFactory: { _, _ in checker }
+  )
+  let offer = AppUpdateInformation(productVersion: "1.6.0", bundleVersion: "2.2.4")
+  let owner = UUID()
+  var decisions: [Bool] = []
+  var cancellations = 0
+  controller.checkForUpdates()
+  checker.emit(.available(offer) { decisions.append($0) })
+  _ = controller.beginReview(owner: owner)
+  controller.endReview(owner: owner, install: false)
+  #expect(controller.bannerDismissed)
+  #expect(decisions == [false])
+  checker.finish(.cancelled)
+
+  controller.checkForUpdates()
+  checker.emit(.available(offer) { decisions.append($0) })
+  _ = controller.beginReview(owner: owner)
+  controller.endReview(owner: owner, install: true)
+  checker.emit(.downloading(nil) { cancellations += 1 })
+  controller.cancelUpdateDownload()
+  checker.emit(.downloading(0.5) { cancellations += 1 })
+  controller.cancelUpdateDownload()
+  #expect(cancellations == 1)
+  checker.finish(.error)
+  #expect(controller.failurePhase == .downloading(nil))
+
+  controller.checkForUpdates()
+  checker.emit(.available(offer) { decisions.append($0) })
+  #expect(controller.failurePhase == nil)
+  #expect(!controller.bannerDismissed)
+  #expect(decisions == [false, true])
+  controller.dismissBanner()
+  #expect(decisions == [false, true, false])
+}
+
+@Test @MainActor func AppWhatsNewTracksTheInstalledVersionWithoutAnUpdater() throws {
+  let suite = "FleckTests.WhatsNew.\(UUID())"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  func launch(_ version: String, hasSummary: Bool = true) -> AppUpdateController {
+    AppUpdateController(
+      infoDictionary: ["CFBundleShortVersionString": version, "FleckVersion": version],
+      bundleIdentifier: "com.harryjin.fleck", checkerFactory: nil,
+      releaseNotes: {
+        hasSummary ? BundledReleaseNotes(version: $0, title: "Write", bullets: ["Changes"]) : nil
+      }, defaults: defaults
+    )
+  }
+
+  #expect(launch("1.0.0-beta.1").installedNotes == nil)
+  #expect(launch("1.0.0").claimWhatsNew() == nil)
+  let next = launch("1.1.0")
+  #expect(!next.canCheckForUpdates)
+  #expect(next.claimWhatsNew()?.version == "1.1.0")
+  #expect(next.claimWhatsNew() == nil)
+  #expect(next.installedNotes?.version == "1.1.0")
+  #expect(launch("1.0.0").claimWhatsNew() == nil)
+  #expect(launch("1.1.0").claimWhatsNew() == nil)
+  #expect(launch("1.2.0", hasSummary: false).claimWhatsNew() == nil)
+  #expect(launch("1.2.0").claimWhatsNew() == nil)
+}
+
+@Test func BundledReleaseNotesReadsOnlyTheExactBoundedPlainTextVersion() {
+  let data = Data(#"{"version":"1.2.3","title":"The changes","bullets":["One change"]}"#.utf8)
+  #expect(BundledReleaseNotes.decode(data, version: "1.2.3")?.bullets == ["One change"])
+  #expect(BundledReleaseNotes.decode(data, version: "1.2.4") == nil)
+  #expect(BundledReleaseNotes.decode(data + Data(repeating: 32, count: 4096), version: "1.2.3") == nil)
+  #expect(BundledReleaseNotes(version: "1.2.3", title: "Title", bullets: ["<a>"]) == nil)
+  #expect(BundledReleaseNotes.fullNotesURL(for: "1.2.3")?.absoluteString
+    == "https://github.com/elevatesoft/Fleck/releases/tag/v1.2.3")
+  #expect(BundledReleaseNotes.fullNotesURL(for: "1.2.3-beta.1") == nil)
 }
 
 @Test @MainActor func AppUpdateControllerRejectsInvalidConfigurationOrIdentityWithoutCreatingChecker() {
