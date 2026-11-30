@@ -1400,9 +1400,7 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
         sidebarSurface.convert(sidebarSurface.bounds, to: nil),
         outerSidebarSurfaceFrame
       ))
-      let currentTrafficLightFrames = trafficLightButtons.compactMap { button in
-        button.map { $0.convert($0.bounds, to: nil) }
-      }
+      let (_, currentTrafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
       #expect(currentTrafficLightFrames.allSatisfy { !$0.intersects(sidebarFrame) })
 
       if destination == .models {
@@ -1942,9 +1940,7 @@ func DictationSettingsHostedWindowAlignsSidebarAndContainsTrafficLights()
     let sidebarFrame = sidebar.convert(sidebar.bounds, to: nil)
     #expect(!sidebar.isHidden)
     #expect(!sidebarFrame.isEmpty)
-    let currentTrafficLightFrames = trafficLightButtons.compactMap { button in
-      button.map { $0.convert($0.bounds, to: nil) }
-    }
+    let (_, currentTrafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
     #expect(currentTrafficLightFrames.allSatisfy { !$0.intersects(sidebarFrame) })
 
     let detailScroll = try #require(
@@ -2273,7 +2269,6 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
   window.makeKeyAndOrderFront(nil)
   await settleSettingsHost(host)
 
-  let contentLayoutRect = window.contentLayoutRect
   let (titlebarFrame, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
   let outline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
   let sidebarTable = try #require(settingsSidebarTableView(of: host))
