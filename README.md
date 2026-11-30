@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="#download-and-launch-fleck">Download &amp; launch</a> ·
-  <a href="https://github.com/elevatesoft/Fleck/releases">Release notes</a> ·
+  <a href="https://github.com/elevatesoft/Fleck/releases/latest">Latest stable release</a> ·
   <a href="#first-launch">First launch</a> ·
   <a href="#what-is-here">Features</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -29,7 +29,7 @@
 
 ---
 
-Fleck lives in your menu bar. Click it to jot a note, hold a shortcut to dictate, or let a local AI tool you have explicitly authorized read and edit the specific notes you chose. Notes are readable Markdown files on your Mac. Speech recognition runs on-device; optional text cleanup uses Apple's on-device language model when it is available. The ordinary app needs no Fleck account, cloud sync, separate Fleck model download, or browser runtime.
+Fleck lives in your menu bar. Open it to jot a note, dictate from the Notes toolbar, or let an authorized local AI tool work with the notes you choose to share. Fleck stores readable Markdown on your Mac. Apple Speech recognition runs on-device. The stable app needs no Fleck account, cloud sync, separate model download, or browser runtime.
 
 | | |
 | --- | --- |
@@ -41,9 +41,10 @@ Fleck lives in your menu bar. Click it to jot a note, hold a shortcut to dictate
 
 ## Download and launch Fleck
 
-Open [GitHub Releases](https://github.com/elevatesoft/Fleck/releases) and choose
-a release with a prebuilt app for your Mac. Its release notes list what's
-included, system requirements, signing information, and the checksum.
+Open the [latest stable release](https://github.com/elevatesoft/Fleck/releases/latest).
+Its release notes list what's included, the verified system requirements, signing
+information, and the checksum. Earlier downloads are in
+[GitHub Releases](https://github.com/elevatesoft/Fleck/releases).
 
 ### Installing the app release
 
@@ -53,9 +54,12 @@ included, system requirements, signing information, and the checksum.
    Do **not** choose **Source code (zip)** or **Source code (tar.gz)**; neither
    contains a ready-to-run app. Verify the ZIP against the SHA-256 checksum in
    the release notes before opening it.
-2. Double-click the ZIP in Finder to extract it, then drag the app into
-   **Applications**, keeping its name.
-3. Open **Applications** and double-click Fleck. If macOS blocks it, check the
+2. Quit any older Fleck app. If you're upgrading from the Developer Preview,
+   back up your local notes and follow the current release's migration steps.
+3. Extract the ZIP in Finder and copy the app into **Applications**. If an
+   older `Fleck.app` is already there, move it aside first. Rename only the new
+   installed copy to `Fleck.app` once; keep the ZIP and extracted copy unchanged.
+4. Open **Applications** and double-click Fleck. If macOS blocks it, check the
    release's signing notes and [Apple's guidance](https://support.apple.com/en-us/102445)
    rather than disabling Gatekeeper or removing quarantine protection.
 
@@ -65,10 +69,12 @@ included, system requirements, signing information, and the checksum.
    open the workspace. Fleck is a menu-bar app, so don't look for it in the Dock.
 2. Create a note, give it a title, and start typing. Fleck saves it
    automatically on your Mac; you don't need dictation or agent access to write.
-3. To try dictation, click the microphone in the formatting toolbar. If macOS
+3. To try dictation, place the caret in a note and click the microphone in the
+   formatting toolbar. Click it again to stop and insert the transcript. If macOS
    prompts you for **Microphone** or **Speech Recognition** permission, allow
-   those only if you want to dictate. Standard dictation uses Apple's
-   on-device speech recognition.
+   those only if you want to dictate. Stable dictation uses Apple Speech on
+   device in English (US). Settings → Dictation links to macOS sound input and
+   privacy settings.
 4. To connect an AI tool, set up the optional [Agent Connector](#agent-connector)
    in Settings. It gets no note access until you grant capabilities and choose
    which notes or folders to share.
@@ -92,7 +98,7 @@ for the current release gates.
 
 Fleck Notes design preview, rendered from Paper.
 
-The ordinary build from public `main` contains:
+The stable app contains:
 
 | Area | Current implementation |
 | --- | --- |
@@ -100,12 +106,13 @@ The ordinary build from public `main` contains:
 | Notes and organization | Local notes, tabs, folders, search, backlinks, 30-day Trash, recovery, text/Markdown import, and plain-text/Markdown/RTF export. |
 | File shortcuts | A native single-file chooser adds local file references; compact rows can open, reveal, relink, or remove them. Shortcuts stay on this Mac and are not included in note exports. |
 | Native editor | An AppKit `NSTextView` editor with native undo, formatting, lists, checklists, and inline display of image files pasted or dropped from Finder. |
-| On-device dictation | Apple on-device speech recognition, optional faithful local cleanup, and Inbox-safe Smart Capture routing. |
+| On-device dictation | Start and stop from the Notes toolbar. Apple Speech recognizes English (US) locally and inserts into the active note. There is no global dictation shortcut, status capsule, or model or cloud fallback. |
+| Updates | Check the current release notes for update availability. When in-app updates aren't enabled, download and install the release manually. |
 | Agent Connector | A separately packaged local helper with profile-scoped capabilities, explicit note or folder grants, visible activity, revision checks, and Undo. |
 | Local persistence | Readable local storage with atomic replacement and a previous-generation recovery snapshot. |
 
 Inline image import accepts image **file URLs**, such as files copied or dragged
-from Finder; it does not import raw PNG or TIFF bitmap clipboard payloads.
+from Finder, and PNG or TIFF images pasted from other apps.
 Fleck copies valid images of up to 100 MiB and 100 million pixels into its local
 image library, keeps the imported original bytes across editor undo and redo,
 and initially fits the displayed image proportionally to the available
@@ -118,8 +125,7 @@ Copying a selection that mixes text and images puts real image data on the
 clipboard: rich HTML with embedded PNG images, an RTFD flavor with in-memory
 attachments, and sanitized plain and RTF fallbacks that describe images instead
 of exposing local file paths. Pasting that content back into Fleck restores the
-managed images and formatting through a private pasteboard payload, while raw
-PNG or TIFF bitmap payloads from other apps are still not imported.
+managed images and formatting through a private pasteboard payload.
 
 Selected-text drags retain AppKit formatting. The editor has optional scroll-edge
 blur, and Agent Activity shows line diffs for eligible edits.
@@ -132,7 +138,7 @@ roadmap and [Architecture](ARCHITECTURE.md) for the system boundaries.
 Fleck has three everyday flows. Each one ends in the same place: a single state owner (`AppState`) that applies the change and saves it.
 
 1. **Write.** Click the menu-bar icon (or open the pinned window) and type. The editor is a real macOS text view with native selection, input methods, spelling, undo, and VoiceOver support. Edits go to `AppState`, which hands them to `LocalStore` to save.
-2. **Dictate.** Hold the global shortcut and speak. Apple's on-device recognizer transcribes, your personal dictionary corrects known terms, and optional cleanup is checked against the transcript. The result is inserted where you are, or filed by Smart Capture. If Fleck is unsure where it belongs, it goes to your Inbox.
+2. **Dictate.** Click the Notes microphone, speak, then click again. Apple Speech transcribes on-device and Fleck inserts the result into the note where you started.
 3. **Connect an agent (optional, off by default).** Create a profile, grant it capabilities, and share specific notes or an explicitly confirmed folder. A local MCP client talks to the `fleck-agent` helper, which talks to the app over a private socket. Every write names the revision it expects, so it cannot silently overwrite newer work, and applied changes show up in Activity, with Undo for eligible edits.
 
 ## Architecture
@@ -232,6 +238,9 @@ Fleck stores readable Markdown note bodies, optional RTF sidecars, and JSON work
 See the [storage boundary](ARCHITECTURE.md#storage-boundary) for more detail.
 
 ### Dictation pipeline
+
+The stable app uses the toolbar-only route described above. The pipeline below
+documents the fuller development graph, which is not included in the stable app.
 
 Standard dictation uses **Apple Speech** for transcription and keeps audio
 on-device. On macOS 26 or later it uses `SpeechAnalyzer` with
@@ -476,6 +485,16 @@ standard text system over embedded web views or replacement controls; avoid
 background services and dependencies without a demonstrated need; keep notes
 local by default; and preserve keyboard access, VoiceOver semantics, Reduce
 Motion, contrast, and resource efficiency as features evolve.
+
+## Support
+
+- For installation, migration, or help using Fleck, email
+  [support@tryfleck.app](mailto:support@tryfleck.app).
+- Send suggestions to [feedback@tryfleck.app](mailto:feedback@tryfleck.app),
+  or use [GitHub Issues](https://github.com/elevatesoft/Fleck/issues) with a
+  synthetic example. Don't include personal notes or recordings.
+- Report security vulnerabilities through the private route in
+  [Security](SECURITY.md).
 
 ## Contributing
 

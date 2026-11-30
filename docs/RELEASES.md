@@ -60,10 +60,11 @@ allocates a new build number and UUID, not a new public release.
 
 ## Update channel and preview upgrades
 
-- **Check for Updates…** in the menu-bar menu and Settings → About checks
-  signed update information only. It doesn't download or install. Until the
-  approved signed stable feed is verified, use the GitHub Releases page for
-  downloads and don't promise in-app discovery.
+- With approved distribution signing and a verified stable feed, use
+  **Check for Updates…** in the menu-bar menu or Settings → About. Fleck does
+  not contact the feed on a schedule. Nothing downloads until the user
+  chooses **Install Update**. Until discovery is verified and enabled in the
+  packaged app, direct users to GitHub Releases for manual downloads.
 - Before enabling discovery, verify the packaged feed URL and public key,
   the appcast signature, and the final ZIP enclosure signature, URL and byte
   length. Check the actual GitHub asset URL against the client's allowlists,
@@ -81,6 +82,39 @@ allocates a new build number and UUID, not a new public release.
   alongside the new one against the same store. Rehearse restoring the
   backup; don't assume an older app can read the upgraded store. Publish
   manual steps and limitations only after verifying them.
+
+## Fleck 1.13.0: manual release exception
+
+For 1.13.0 only, the maintainer approved a manual GitHub release with an ad-hoc
+code signature and no Apple notarization. Build the approved public
+Apple Speech-only edition in Release mode from the exact green `main`
+commit. Do not reuse a private, development, or `ci-unverified` artifact.
+Verify the version, source, allocator identity, Apple silicon executable and
+helper, strict ad-hoc signatures, fresh ZIP extraction, and SHA-256. Verify
+fresh installation and migration with the quarantined download on a clean
+test Mac. Record what Gatekeeper actually did; do not claim notarization or
+instruct users to disable Gatekeeper globally.
+
+Keep in-app download and install disabled for this release. The ad-hoc
+signature and ZIP checksum are separate from Sparkle's Ed25519 verification;
+neither is a substitute for the trusted updater distribution and feed gates
+above. The package must omit the production feed and public key. The Developer
+ID and notarization requirements for the Sparkle path and later releases are
+unchanged. Disclose the exception in the published release notes.
+
+From a clean checkout of the approved final commit, the manual packager checks
+the exact GitHub CI run and public `main`, then builds and verifies the app and
+ZIP without publishing anything:
+
+```sh
+python3 Scripts/fleck-manual-release.py \
+  --source-commit "$RELEASE_COMMIT" --ci-run "$CI_RUN_ID" --output "$RELEASE_OUTPUT"
+```
+
+`RELEASE_OUTPUT` is an existing directory outside the checkout. Keep
+`release-receipt.json` with the local evidence. Publish only the approved
+versioned ZIP, its checksum, and release notes once the fresh-install and
+migration gates pass.
 
 ## First public Developer Preview: 1.1.2-beta.2 (historical)
 
