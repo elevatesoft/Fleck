@@ -1945,15 +1945,19 @@
       }
       try #require(
         probe.menu != nil,
-        "The native Notes \(label) menu did not begin matching tracking"
-          + " (begin notifications: \(probe.beginNotifications), end: \(probe.endNotifications),"
-          + " owning window key: \(owner.isKeyWindow), active app: \(NSApp.isActive))"
+        """
+        The native Notes \(label) menu did not begin matching tracking \
+        (begin notifications: \(probe.beginNotifications), end: \(probe.endNotifications), \
+        owning window key: \(owner.isKeyWindow), active app: \(NSApp.isActive))
+        """
       )
       try #require(
         probe.didEndTracking,
-        "The native Notes \(label) menu began tracking but did not end"
-          + " (drive ran: \(probe.didDriveMenu), cleanup requested: \(probe.cancelledForCleanup),"
-          + " end notifications: \(probe.endNotifications))"
+        """
+        The native Notes \(label) menu began tracking but did not end \
+        (drive ran: \(probe.didDriveMenu), cleanup requested: \(probe.cancelledForCleanup), \
+        end notifications: \(probe.endNotifications))
+        """
       )
       try #require(probe.didDriveMenu, "The native Notes \(label) menu closed before the test drove it")
       switch expectation {

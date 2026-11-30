@@ -293,15 +293,15 @@ struct SaveFeedbackPresentationTests {
     #expect(feedback.state == .saved)
   }
 
-  @Test(arguments: [AppTheme.light, .dark])
-  func slowWriteRevealsSavingFromTheActualWrite(theme: AppTheme) async throws {
+  @Test(arguments: [AppTheme.light, .dark], FleckChromeAppearance.allCases)
+  func slowWriteRevealsSavingFromTheActualWrite(theme: AppTheme, appearance: FleckChromeAppearance) async throws {
     let scheduler = RevealScheduler()
     let feedback = SaveFeedbackPresentation(scheduleReveal: scheduler.schedule)
     let gate = PersistenceWriteGate()
     var preferences = AppPreferences()
     preferences.theme = theme
     preferences.colorTheme = .monochrome
-    preferences.chromeAppearance = .solid
+    preferences.chromeAppearance = appearance
     let fixture = try await SaveFeedbackFixture(
       feedback: feedback, initialPreferences: preferences
     ) { _, _, _, _ in
@@ -316,7 +316,7 @@ struct SaveFeedbackPresentationTests {
     await gate.waitUntilStarted(1)
     #expect(feedback.state == .pending)
     #expect(scheduler.delays == [
-      theme == .dark ? SaveFeedbackPresentation.darkSolidNotesRevealDelay
+      appearance == .solid ? SaveFeedbackPresentation.darkSolidNotesRevealDelay
         : SaveFeedbackPresentation.revealDelay
     ])
 

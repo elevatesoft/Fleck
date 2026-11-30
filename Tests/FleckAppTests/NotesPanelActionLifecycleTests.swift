@@ -106,6 +106,10 @@ struct NotesPanelActionLifecycleTests {
 
   @Test(arguments: PanelHostCase.all)
   func trashRestoreAndDoneStayInsideOwningPanel(hostCase: PanelHostCase) async throws {
+    let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+    NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+    defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("notes-panel-trash-" + UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -155,12 +159,9 @@ struct NotesPanelActionLifecycleTests {
     #expect(refreshedTrash?.map(\.id) == [trashed.id])
     await settle(host)
 
-    let cardFrame = try #require(
-      descendants(in: host, as: NSVisualEffectView.self)
-        .map { material in
-          material.superview?.convert(material.frame, to: host) ?? material.frame
-        }
-        .max { $0.width * $0.height < $1.width * $1.height }
+    let cardFrame = host.convert(
+      window.convertFromScreen(try #require(hostedNotesAccessibilityFrame(labeled: "Trash", in: host))),
+      from: nil
     )
     #expect(host.bounds.contains(cardFrame))
     #expect(host.fittingSize.width <= host.bounds.width + 0.5)

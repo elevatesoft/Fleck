@@ -118,7 +118,7 @@
       $0.trimmingCharacters(in: .whitespaces)
     }.joined(separator: "\n")
     #expect(notesWithoutIndentation.contains("Text(\"Could not save: \\(error)\")\n.fleckUIFont(.caption)"))
-    #expect(notes.contains("Text(error)\n                .fleckUIFont(.caption)"))
+    #expect(notesWithoutIndentation.contains("Text(error)\n.fleckUIFont(.caption)"))
     #expect(notes.contains("Text(\"Fleck needs your help\")\n          .fleckUIFont(.headline)"))
     let composerStart = try #require(notes.range(of: "private var folderComposer: some View"))
     let composerEnd = try #require(notes.range(
@@ -163,14 +163,14 @@
     let theme = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"), encoding: .utf8)
     let settings = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"), encoding: .utf8)
     let typography = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckUIFont.swift"), encoding: .utf8)
-    let rowStart = try #require(settings.range(of: "    private var appearanceFont: some View"))
+    let rowStart = try #require(settings.range(of: "\n          \"Interface font\",\n"))
     let suffix = settings[rowStart.lowerBound...]
-    let rowEnd = try #require(suffix.range(of: "    private var appearanceWindow: some View"))
+    let rowEnd = try #require(suffix.range(of: "\n          \"Window appearance\",\n"))
     let row = suffix[..<rowEnd.lowerBound]
     #expect(theme.contains(".fleckUIFontFamily(appState.preferences.uiFontFamily, size: appState.preferences.uiFontSize)"))
     #expect(row.contains("FontFamilyPicker("))
     #expect(row.contains("appState.updatePreferences { $0.uiFontFamily = family }"))
-    #expect(row.contains("preferenceBinding(\\.uiFontSize)"))
+    #expect(row.contains("appState.preferences.uiFontFamily ?? \".AppleSystemUIFont\""))
     #expect(!row.contains("$0.fontFamily"))
     #expect(!row.contains("commands."))
     #expect(settings.contains("(unavailable — using System)"))

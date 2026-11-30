@@ -4207,15 +4207,17 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
     source.components(separatedBy: "private struct FolderNavigator").last
   )
   let bodyStart = try #require(navigator.range(of: "var body: some View"))
-  let rootDefinition = try #require(navigator.range(of: "private var rootRow"))
-  let body = String(navigator[bodyStart.upperBound..<rootDefinition.lowerBound])
+  let navigationDefinition = try #require(navigator.range(of: "private var folderNavigationLayer"))
+  let body = String(navigator[bodyStart.upperBound..<navigationDefinition.lowerBound])
+  let navigationEnd = try #require(navigator.range(of: "private func overflowControls"))
+  let navigation = String(navigator[navigationDefinition.lowerBound..<navigationEnd.lowerBound])
   let folderScroll = try #require(
-    body.components(separatedBy: "ScrollView(.horizontal, showsIndicators: false)").last?
-      .components(separatedBy: "beginNewFolder()").first
+    navigation.components(separatedBy: "ScrollView(.horizontal, showsIndicators: false)")
+      .dropFirst().first?.components(separatedBy: ".accessibilityLabel(\"Folders\")").first
   )
   let trashBlock = try #require(
-    body.components(separatedBy: "Divider()").last?
-      .components(separatedBy: ".accessibilityValue(").first
+    navigator.components(separatedBy: "private var trashRow: some View")
+      .dropFirst().first?.components(separatedBy: ".accessibilityIdentifier(\"folder-trash\")").first
   )
   let rootRow = try #require(
     navigator.components(separatedBy: "private var rootRow").last?
@@ -4238,10 +4240,10 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   #expect(trashBlock.contains("onOpenTrash()"))
   #expect(trashBlock.contains("name: \"Trash\""))
   #expect(trashBlock.contains(".fixedSize(horizontal: true, vertical: false)"))
-  #expect(
-    body.components(separatedBy: ".fixedSize(horizontal: true, vertical: false)").count
-      - 1 == 1
-  )
+  #expect(body.contains("folderNavigationLayer\n          .frame(maxWidth: .infinity)"))
+  #expect(body.contains("trashRow\n"))
+  #expect(!body.contains(".fixedSize(horizontal: true, vertical: false)"))
+  #expect(folderScroll.contains("}\n            .frame(maxWidth: .infinity)"))
   #expect(rootRow.contains(".fixedSize(horizontal: true, vertical: false)"))
   #expect(!rootRow.contains(".fixedSize(horizontal: isUnfiledCompact, vertical: false)"))
   #expect(!folderRow.contains(".fixedSize(horizontal: true, vertical: false)"))

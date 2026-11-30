@@ -151,6 +151,7 @@ import Testing
   #expect(!formattingBar.contains(".background(.bar)"))
   #expect(normalizedFormattingBar.contains(
     "frame(maxWidth: .infinity) .modifier(FormattingBarSurface(isPinned: isPinned)) "
+      + ".background { if let glassSurface, glassSurface.isDark { glassSurface.formattingBar } } "
       + ".padding(solidChrome.isActive "
       + "? solidChrome.windowEdgePadding(horizontal: 11, after: windowReserve) "
       + ": EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)) "
