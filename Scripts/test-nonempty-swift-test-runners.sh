@@ -3165,6 +3165,25 @@ normalized_workflow, guarded_suffixes = re.subn(
 )
 if guarded_prefixes + guarded_suffixes != len(existing_jobs):
     raise SystemExit("declared qualification guard normalization lost a job condition")
+for job_id, prior in (
+    ("macos-validation", "macos-build"),
+    ("macos-enhanced", "macos-validation"),
+):
+    start, end, block = job_block(normalized_workflow, job_id)
+    serial_gate = (
+        f"    needs: [detect-changes, {prior}]\n"
+        "    if: ${{ !cancelled() && " + full_graph_predicate + " }}\n"
+    )
+    original_gate = (
+        "    needs: detect-changes\n"
+        "    if: ${{ " + full_graph_predicate + " }}\n"
+    )
+    if block.count(serial_gate) != 1:
+        raise SystemExit(f"CI {job_id} must wait for {prior} without requiring its success")
+    normalized_workflow = (
+        normalized_workflow[:start] + block.replace(serial_gate, original_gate, 1)
+        + normalized_workflow[end:]
+    )
 for job_id, _, _, _ in supplemental_jobs:
     start, end, _ = job_block(normalized_workflow, job_id)
     if start >= 2 and normalized_workflow[start - 2:start] == "\n\n":
@@ -3219,7 +3238,7 @@ if hashlib.sha256(normalized_workflow.encode()).hexdigest() != (
     "233bed77d0ba5836d08b9d0b1eb24e8e2ad6cbae258040d06bf24045fc9028a1"
 ):
     raise SystemExit(
-        "CI changed outside the declared qualification, native routing, split, "
+        "CI changed outside the declared qualification, native routing, serial checks, split, "
         "and native-capture boundary fixture"
     )
 
