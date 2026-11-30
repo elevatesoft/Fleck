@@ -191,6 +191,8 @@ func candidateStartupUsesActivatedConfigurationAndRefreshesItsInstaller() throws
 
 @Test @MainActor
 func DictationSettingsSidebarFitsMinimumWindowAtAccessibilitySizes() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
   let size = NSSize(width: 760, height: 520)
   for typeSize in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
@@ -205,6 +207,7 @@ func DictationSettingsSidebarFitsMinimumWindowAtAccessibilitySizes() async throw
       window.contentView = nil
       window.orderOut(nil)
     }
+    try #require(await activateSettingsTestApplication(NSApp, keyWindow: window))
     await settleSettingsHost(host)
     let (titlebar, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
     let surface = try #require(settingsSidebarSurface(of: host))
@@ -218,6 +221,9 @@ func DictationSettingsSidebarFitsMinimumWindowAtAccessibilitySizes() async throw
     #expect(host.convert(host.bounds, to: nil).insetBy(dx: -1, dy: -1).contains(frame))
 
     if isRail {
+      try #require(await waitForSettingsAppKitState {
+        !settingsAccessibilityElements(in: host, identifier: "settings-rail-vocabulary").isEmpty
+      })
       let vocabulary = try #require(
         settingsAccessibilityElements(in: host, identifier: "settings-rail-vocabulary").first
       )
