@@ -2281,7 +2281,7 @@ func personalDictionarySortPopoverKeepsSearchAndKeyboardInteractionsAccessible()
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
-  let sortStart = try #require(settingsSource.range(of: "private var sortPopover: some View"))
+  let sortStart = try #require(settingsSource.range(of: "private var sortOrdersForCurrentFilter:"))
   let reloadStart = try #require(
     settingsSource.range(
       of: "private var reloadControl: some View",
@@ -2290,89 +2290,34 @@ func personalDictionarySortPopoverKeepsSearchAndKeyboardInteractionsAccessible()
   )
   let sortSource = settingsSource[sortStart.lowerBound..<reloadStart.lowerBound]
 
-  let themeSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"),
-    encoding: .utf8
-  )
-  let surfaceStart = try #require(themeSource.range(of: "private struct FleckThemedSurface: ViewModifier"))
-  let surfaceEnd = try #require(
-    themeSource.range(
-      of: "struct FleckQuietButtonStyle: ButtonStyle",
-      range: surfaceStart.upperBound..<themeSource.endIndex
-    )
-  )
-  let surfaceSource = themeSource[surfaceStart.lowerBound..<surfaceEnd.lowerBound]
-  #expect(surfaceSource.contains("@Environment(\\.fleckThemeSnapshot) private var theme"))
-  #expect(surfaceSource.contains("content.background("))
-  #expect(surfaceSource.contains("theme.color(.card)"))
-  #expect(surfaceSource.contains("in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)"))
-
-  #expect(sortSource.contains("Text(\"SORT BY\")"))
-  #expect(sortSource.contains(".fleckThemedSurface(cornerRadius: 12)"))
-  #expect(sortSource.contains("sortPopover\n          .fleckPopoverTheme(theme)"))
-  #expect(sortSource.contains("sortOrdersForCurrentFilter"))
+  #expect(sortSource.contains("Picker(\"Sort vocabulary\", selection: Binding("))
+  #expect(sortSource.contains("sortPicker.pickerStyle(.inline)"))
+  #expect(sortSource.contains("sortPicker.pickerStyle(.menu)"))
+  #expect(sortSource.contains(".menuOrder(.fixed)"))
+  #expect(sortSource.contains("DictionaryPaper.button(theme)"))
+  #expect(sortSource.contains("ForEach(sortOrdersForCurrentFilter)"))
   #expect(sortSource.contains("SettingsVocabularySortOrder.allCases"))
   #expect(sortSource.contains("viewModel.filter == .suggestions"))
   #expect(sortSource.contains("sortOrder.suggestionSortOrder"))
-  #expect(sortSource.contains("if viewModel.filter != .suggestions"))
-  #expect(sortSource.contains("Text(\"Usage reflects saved data, not live dictation.\")"))
   #expect(sortSource.contains("sortOrder = order"))
-  #expect(sortSource.contains("Image(systemName: \"checkmark\")"))
-  #expect(sortSource.contains("isHovered || isFocused"))
-  #expect(sortSource.contains(".onHover"))
-  #expect(sortSource.contains(".focused($focusedSortOrder, equals: order)"))
-  #expect(sortSource.contains(".accessibilityLabel(\"Sort by \\(order.rawValue)\")"))
-  #expect(
-    sortSource.contains(".accessibilityValue(isSelected ? \"Selected\" : \"Not selected\")")
-  )
-  #expect(sortSource.contains(".accessibilityAddTraits(isSelected ? .isSelected : [])"))
-  #expect(sortSource.contains(".popover(isPresented: $isSortPresented, arrowEdge: .bottom)"))
-  #expect(sortSource.contains(".onExitCommand"))
-  #expect(sortSource.contains("isSortPresented = false"))
-  #expect(!sortSource.contains("Picker("))
-  #expect(!sortSource.contains(".animation("))
-  #expect(
-    settingsSource.contains(
-      ".settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)"
-    )
-  )
-  #expect(
-    settingsSource.contains(
-      "if isSortPresented {\n          isSortPresented = false\n          return\n        }"
-    )
-  )
+  #expect(sortSource.contains("if isSearchExpanded { isSearchFocused = true }"))
+  #expect(sortSource.contains(".help(\"Usage reflects saved data, not live dictation.\")"))
+  #expect(sortSource.contains(".accessibilityLabel(\"Sort vocabulary\")"))
+  #expect(sortSource.contains(".accessibilityValue(sortOrderForCurrentFilter.rawValue)"))
+  #expect(sortSource.contains(".settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)"))
+  #expect(!sortSource.contains(".popover("))
   #expect(settingsSource.contains(".onChange(of: searchRequest?.id, initial: true)"))
   #expect(settingsSource.contains(".onChange(of: hasModalPresentation)"))
-  guard let sortEscapeStart = settingsSource.range(
-    of: ".onExitCommand {\n        if isSortPresented {"
-  ) else {
-    Issue.record("The parent Escape handler must dismiss Sort by before search.")
-    return
-  }
-  guard let sortEscapeEnd = settingsSource.range(
-    of: "      .onAppear {",
-    range: sortEscapeStart.upperBound..<settingsSource.endIndex
-  ) else {
-    Issue.record("The parent Escape handler must remain within the settings body.")
-    return
-  }
-  let sortEscapeSource = settingsSource[sortEscapeStart.lowerBound..<sortEscapeEnd.lowerBound]
-  let sortDismissal = try #require(sortEscapeSource.range(of: "if isSortPresented"))
-  let searchDismissal = try #require(sortEscapeSource.range(of: "guard isSearchExpanded"))
-
-  #expect(sortDismissal.lowerBound < searchDismissal.lowerBound)
-  #expect(sortEscapeSource.contains("closeSearch(source: .keyboard)"))
+  #expect(settingsSource.contains("guard isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }"))
+  #expect(settingsSource.contains("closeSearch(source: .keyboard)"))
 
   let optionsStart = try #require(
-    settingsSource.range(of: "private var optionsPopover: some View")
-  )
-  let sortPopoverStart = try #require(
     settingsSource.range(
-      of: "private var sortPopover: some View",
-      range: optionsStart.upperBound..<settingsSource.endIndex
+      of: "private var optionsPopover: some View",
+      range: settingsSource.startIndex..<sortStart.lowerBound
     )
   )
-  let optionsSource = settingsSource[optionsStart.lowerBound..<sortPopoverStart.lowerBound]
+  let optionsSource = settingsSource[optionsStart.lowerBound..<sortStart.lowerBound]
   let optionsEscapeStart = try #require(optionsSource.range(of: ".onExitCommand {"))
   let optionsEscapeDismissal = try #require(
     optionsSource.range(

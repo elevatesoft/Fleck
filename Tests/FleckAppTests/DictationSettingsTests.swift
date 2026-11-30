@@ -428,12 +428,12 @@ func SettingsPaperIconRailKeepsSelectionAndNativeSearchFocus() async throws {
   #expect(window.firstResponder === field.currentEditor())
   try capture("no-matches")
   let background = host.convert(NSPoint(x: host.bounds.maxX - 16, y: host.bounds.midY), to: nil)
-  try settingsClickInWindow(background, in: window, queued: true)
+  try postSettingsClick(at: background, in: window)
   try #require(await waitForSettingsAppKitState { field.currentEditor() == nil })
   #expect(probe("settings-rail-search-panel") != nil)
   #expect(field.stringValue == "wallpaper" && window.isKeyWindow)
   try capture("outside-background")
-  try settingsClickInWindow(field.convert(field.bounds, to: nil).center, in: window, queued: true)
+  try postSettingsClick(at: field.convert(field.bounds, to: nil).center, in: window)
   try #require(await waitForSettingsAppKitState { field.currentEditor() != nil })
   #expect(field.stringValue == "wallpaper")
   try sendSettingsKey(53, characters: "\u{1B}", ownedWindows: [window])
@@ -1626,8 +1626,8 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize(expectsRea
       NSPoint(x: readinessAnchor.bounds.midX, y: readinessAnchor.bounds.midY),
       to: nil
     )
-    if expectsReady {
-      _ = try settingsAppearanceFrame("dictation-actions-resting", window: window)
+    if expectsReady, let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+      try settingsCapture(host.superview ?? host, named: "dictation-actions-resting.png", in: directory)
     }
     try #require(
       await waitForSettingsAppKitState {
@@ -1856,8 +1856,8 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize(expectsRea
     )
     #expect(focusedAXTarget() == "readiness-trigger")
     #expect(focusCue != nil)
-    if expectsReady {
-      _ = try settingsAppearanceFrame("dictation-actions-keyboard-focus", window: window)
+    if expectsReady, let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+      try settingsCapture(host.superview ?? host, named: "dictation-actions-keyboard-focus.png", in: directory)
     }
     if usesFullKeyboardAccess {
       try sendSettingsKey(49, characters: " ", ownedWindows: [window])
@@ -2684,6 +2684,21 @@ private func sendSettingsKey(
     )
     if queued { NSApp.postEvent(event, atStart: false) }
     else { NSApp.sendEvent(event) }
+  }
+}
+
+@MainActor
+private func postSettingsClick(at point: NSPoint, in window: NSWindow) throws {
+  try #require(window.isKeyWindow && NSApp.keyWindow === window)
+  let host = try #require(window.contentView)
+  try #require(host.convert(host.bounds, to: nil).contains(point))
+  for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+    let event = try #require(NSEvent.mouseEvent(
+      with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+      pressure: type == .leftMouseDown ? 1 : 0
+    ))
+    NSApp.postEvent(event, atStart: false)
   }
 }
 

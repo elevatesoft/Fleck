@@ -47,10 +47,10 @@ func FocusEffectSuppressionDisablesProductHostingRoots() throws {
 
   let settingsRoot = try focusSection(
     of: app,
-    from: "Settings {",
-    to: ".defaultSize(width: 840, height: 600)"
+    from: "static func settingsSceneContent(",
+    to: ".toolbarBackground(.hidden, for: .windowToolbar)"
   )
-  #expect(settingsRoot.contains("SettingsView(runtime: dictationRuntime,"))
+  #expect(settingsRoot.contains("let content = SettingsView(runtime:"))
   #expect(settingsRoot.contains(".focusEffectDisabled()"))
 
   let historyRoot = try focusSection(
