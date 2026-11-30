@@ -1605,8 +1605,11 @@ import Testing
       options: [.documentType: NSAttributedString.DocumentType.rtf],
       documentAttributes: nil
     )
-    #expect(canonical.string.contains(first))
-    #expect(canonical.string.contains(second))
+    let firstToken = try clipboardReference(first)
+    let secondToken = try clipboardReference(second)
+    #expect(canonical.string == "\(firstToken)\n\(secondToken)")
+    #expect(!canonical.string.contains("file://"))
+    #expect(!canonical.string.contains(fixture.root.path))
     let copied = try #require(pasteboard.string(forType: .string))
     #expect(!copied.contains(first))
     #expect(!copied.contains(second))
