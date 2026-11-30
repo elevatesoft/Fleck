@@ -72,8 +72,11 @@ import Testing
     at: fixture.makeImage(name: "fixture.png", width: 20, height: 10)
   ).reference
   let literal = try clipboardReference(reference)
+  let prefix = "Type ![ before "
   let canonical = "\(reference) and literal \(literal)"
   let source = mixedImageEditor(fixture, canonical: canonical)
+  let sourceStorage = try #require(source.textStorage)
+  sourceStorage.insert(NSAttributedString(string: prefix, attributes: source.typingAttributes), at: 0)
   let pasteboard = NSPasteboard.withUniqueName()
   defer { pasteboard.releaseGlobally() }
   source.selectAll(nil)
@@ -83,8 +86,12 @@ import Testing
   let window = offscreenWindow(containing: destination)
   defer { window.orderOut(nil) }
   try #require(destination.readSelection(from: pasteboard))
-  #expect(destination.string == "\u{fffc} and literal \(literal)")
-  #expect(InlineNoteImageProjection.expanded(try #require(destination.textStorage)).string == canonical)
+  #expect(destination.string == "\(prefix)\u{fffc} and literal \(literal)")
+  let attachment = (try #require(destination.textStorage)).attribute(
+    .attachment, at: prefix.utf16.count, effectiveRange: nil
+  ) as? InlineNoteImageAttachment
+  #expect(attachment?.sourceReference == reference)
+  #expect(InlineNoteImageProjection.expanded(try #require(destination.textStorage)).string == prefix + canonical)
 }
 
 @Test @MainActor func richClipboardTableTakesPrecedenceOverItsRasterPreview() throws {

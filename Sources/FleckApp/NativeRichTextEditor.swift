@@ -2986,6 +2986,11 @@
     static func matchedStylePasteboardContent(
       from pasteboard: NSPasteboard
     ) -> NSAttributedString? {
+      richClipboardText(from: pasteboard)
+        ?? pasteboard.string(forType: .string).map { NSAttributedString(string: $0) }
+    }
+
+    private static func richClipboardText(from pasteboard: NSPasteboard) -> NSAttributedString? {
       let formats: [(NSPasteboard.PasteboardType, NSAttributedString.DocumentType)] = [
         (.rtfd, .rtfd),
         (.rtf, .rtf),
@@ -3002,8 +3007,7 @@
         else { continue }
         return attributed
       }
-      guard let text = pasteboard.string(forType: .string) else { return nil }
-      return NSAttributedString(string: text)
+      return nil
     }
 
     static func mergePaste(
@@ -4289,10 +4293,13 @@
         {
           return readImageFiles(urls, from: pasteboard, store: inlineImageStore)
         }
-        let richTypes: [NSPasteboard.PasteboardType] = [.rtfd, .rtf, .html]
-        if let richType = preferredPasteboardType(
-          from: pasteboard.types ?? [], restrictedToTypesFrom: richTypes
-        ), super.readSelection(from: pasteboard, type: richType) {
+        let richTypes: [NSPasteboard.PasteboardType] = [.rtfd, .rtf]
+        for richType in richTypes where pasteboard.types?.contains(richType) == true {
+          if super.readSelection(from: pasteboard, type: richType) { return true }
+        }
+        if let richText = Self.richClipboardText(from: pasteboard), richText.length > 0,
+          insertProjectedPaste(richText)
+        {
           return true
         }
         if readRasterImage(from: pasteboard, store: inlineImageStore) {

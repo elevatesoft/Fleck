@@ -305,13 +305,20 @@
     func projectClipboardReferences(
       in source: NSAttributedString, markedOnly: Bool = false
     ) -> NSAttributedString? {
-      let matches = InlineNoteImageReference.matches(in: source.string, clipboard: true).filter { match in
-        guard markedOnly else { return true }
-        var effectiveRange = NSRange()
-        let link = source.attribute(.link, at: match.range.location, effectiveRange: &effectiveRange)
-        return NSIntersectionRange(effectiveRange, match.range) == match.range
-          && ((link as? URL) == Self.clipboardAttachmentLink
-            || (link as? String) == Self.clipboardAttachmentLink.absoluteString)
+      var matches: [InlineNoteImageReference.Match] = []
+      if markedOnly {
+        source.enumerateAttribute(.link, in: NSRange(location: 0, length: source.length)) { link, range, _ in
+          guard (link as? URL) == Self.clipboardAttachmentLink
+            || (link as? String) == Self.clipboardAttachmentLink.absoluteString
+          else { return }
+          let markedText = (source.string as NSString).substring(with: range)
+          matches.append(contentsOf: InlineNoteImageReference.matches(in: markedText, clipboard: true).map {
+            .init(range: NSRange(location: range.location + $0.range.location, length: $0.range.length),
+              reference: $0.reference)
+          })
+        }
+      } else {
+        matches = InlineNoteImageReference.matches(in: source.string, clipboard: true)
       }
       guard !matches.isEmpty else { return nil }
       let projected = NSMutableAttributedString(attributedString: source)
