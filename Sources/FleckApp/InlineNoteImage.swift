@@ -194,6 +194,7 @@
     static let directoryName = "InlineNoteImages"
     static let maximumFileSize = 100 * 1_024 * 1_024
     static let maximumPixelCount = 100_000_000
+    static let clipboardAttachmentLink = URL(string: "fleck-image:attachment")!
 
     let rootURL: URL
     private let fileManager: FileManager
@@ -301,8 +302,17 @@
         ? token : nil
     }
 
-    func projectClipboardReferences(in source: NSAttributedString) -> NSAttributedString? {
-      let matches = InlineNoteImageReference.matches(in: source.string, clipboard: true)
+    func projectClipboardReferences(
+      in source: NSAttributedString, markedOnly: Bool = false
+    ) -> NSAttributedString? {
+      let matches = InlineNoteImageReference.matches(in: source.string, clipboard: true).filter { match in
+        guard markedOnly else { return true }
+        var effectiveRange = NSRange()
+        let link = source.attribute(.link, at: match.range.location, effectiveRange: &effectiveRange)
+        return NSIntersectionRange(effectiveRange, match.range) == match.range
+          && ((link as? URL) == Self.clipboardAttachmentLink
+            || (link as? String) == Self.clipboardAttachmentLink.absoluteString)
+      }
       guard !matches.isEmpty else { return nil }
       let projected = NSMutableAttributedString(attributedString: source)
       for match in matches.reversed() {

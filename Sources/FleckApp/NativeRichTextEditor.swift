@@ -4283,13 +4283,19 @@
         return insertProjectedPaste(projected)
           || super.readSelection(from: pasteboard)
       }
-      if let inlineImageStore, let bitmapType = pasteboard.availableType(from: [.png, .tiff]) {
+      if let inlineImageStore, pasteboard.availableType(from: Self.publicImagePasteboardTypes) != nil {
         if pasteboard.availableType(from: [.fileURL]) != nil,
           let urls = declaredImageFileURLs(from: pasteboard, store: inlineImageStore)
         {
           return readImageFiles(urls, from: pasteboard, store: inlineImageStore)
         }
-        if readRasterImage(from: pasteboard, type: bitmapType, store: inlineImageStore) {
+        let richTypes: [NSPasteboard.PasteboardType] = [.rtfd, .rtf, .html]
+        if let richType = preferredPasteboardType(
+          from: pasteboard.types ?? [], restrictedToTypesFrom: richTypes
+        ), super.readSelection(from: pasteboard, type: richType) {
+          return true
+        }
+        if readRasterImage(from: pasteboard, store: inlineImageStore) {
           return true
         }
         let otherTypes = readablePasteboardTypes.filter {
@@ -4329,10 +4335,8 @@
         return insertProjectedPaste(projected)
           || super.readSelection(from: pasteboard, type: type)
       }
-      if type == Self.managedImageReferenceType,
-        let fallback = pasteboard.availableType(from: [.png, .tiff])
-      {
-        return readSelection(from: pasteboard, type: fallback)
+      if type == Self.managedImageReferenceType, let inlineImageStore {
+        return readRasterImage(from: pasteboard, store: inlineImageStore)
       }
       if pasteboard.name != .drag, let inlineImageStore, Self.isInlineImagePasteboardType(type) {
         return readRasterImage(from: pasteboard, type: type, store: inlineImageStore)
@@ -4420,20 +4424,23 @@
 
     private func readRasterImage(
       from pasteboard: NSPasteboard,
-      type: NSPasteboard.PasteboardType,
+      type: NSPasteboard.PasteboardType? = nil,
       store: InlineNoteImageStore
     ) -> Bool {
-      guard isEditable, let data = pasteboard.data(forType: type) else { return false }
-      do {
-        let imported = try store.importImage(data: data)
-        guard let attachment = projectedManagedImageReference(imported.reference, store: store)
-        else { throw InlineNoteImageError.unsupportedImage }
-        return insertProjectedPaste(attachment)
-      } catch let error as InlineNoteImageError {
-        onInlineImageError?(error.message)
-      } catch {
-        onInlineImageError?(InlineNoteImageError.importFailed.message)
+      guard isEditable else { return false }
+      var failure: InlineNoteImageError?
+      for candidate in type.map({ [$0] }) ?? [.png, .tiff] {
+        guard let data = pasteboard.data(forType: candidate) else { continue }
+        do {
+          let imported = try store.importImage(data: data)
+          guard let attachment = projectedManagedImageReference(imported.reference, store: store)
+          else { throw InlineNoteImageError.unsupportedImage }
+          return insertProjectedPaste(attachment)
+        } catch {
+          failure = error as? InlineNoteImageError ?? .importFailed
+        }
       }
+      if let failure { onInlineImageError?(failure.message) }
       return false
     }
 
@@ -5048,7 +5055,7 @@
     private func canonicalSelectionRTF(_ display: NSAttributedString) -> Data? {
       guard let inlineImageStore else { return nil }
       var unresolved = false
-      let text = sanitizedSelectionText(display) { image in
+      let text = sanitizedSelectionText(display, link: InlineNoteImageStore.clipboardAttachmentLink) { image in
         guard let reference = inlineImageStore.clipboardReference(for: image) else {
           unresolved = true
           return ""
@@ -5066,6 +5073,7 @@
 
     private func sanitizedSelectionText(
       _ display: NSAttributedString,
+      link: URL? = nil,
       replacement: (InlineNoteImageAttachment) -> String = { clipboardAltText(for: $0) }
     ) -> NSAttributedString {
       let sanitized = NSMutableAttributedString(attributedString: display)
@@ -5077,7 +5085,7 @@
         guard let attachment = value as? InlineNoteImageAttachment else { return }
         var attributes = display.attributes(at: range.location, effectiveRange: nil)
         attributes.removeValue(forKey: .attachment)
-        attributes.removeValue(forKey: .link)
+        attributes[.link] = link
         replacements.append((
           range,
           NSAttributedString(
@@ -5274,7 +5282,7 @@
         ),
         !Self.containsAttachment(in: decoded)
       else { return nil }
-      if let projected = store.projectClipboardReferences(in: decoded) { return projected }
+      if let projected = store.projectClipboardReferences(in: decoded, markedOnly: true) { return projected }
       let expectedImages = InlineNoteImageStore.referenceRanges(in: decoded.string).count
       guard expectedImages > 0 else { return nil }
       let projected = store.projectedContent(from: decoded)

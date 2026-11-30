@@ -65,6 +65,74 @@ import Testing
   #expect(destination.string == "start end")
 }
 
+@Test @MainActor func mixedImageClipboardKeepsLiteralReferenceText() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let reference = try fixture.store.importImage(
+    at: fixture.makeImage(name: "fixture.png", width: 20, height: 10)
+  ).reference
+  let literal = try clipboardReference(reference)
+  let canonical = "\(reference) and literal \(literal)"
+  let source = mixedImageEditor(fixture, canonical: canonical)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  source.selectAll(nil)
+  try #require(source.writeSelection(to: pasteboard, types: source.writablePasteboardTypes))
+
+  let destination = fixture.editor()
+  let window = offscreenWindow(containing: destination)
+  defer { window.orderOut(nil) }
+  try #require(destination.readSelection(from: pasteboard))
+  #expect(destination.string == "\u{fffc} and literal \(literal)")
+  #expect(InlineNoteImageProjection.expanded(try #require(destination.textStorage)).string == canonical)
+}
+
+@Test @MainActor func richClipboardTableTakesPrecedenceOverItsRasterPreview() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  let item = NSPasteboardItem()
+  let html = "<html><body><table><tr><td>Alpha</td><td>Beta</td></tr></table></body></html>"
+  try #require(item.setData(Data(html.utf8), forType: .html))
+  try #require(item.setData(Data(contentsOf: fixture.makeImage(name: "preview.png", width: 20, height: 10)), forType: .png))
+  try #require(pasteboard.writeObjects([item]))
+
+  let editor = fixture.editor()
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  try #require(editor.readSelection(from: pasteboard))
+  let storage = try #require(editor.textStorage)
+  #expect(storage.string.contains("Alpha") && storage.string.contains("Beta"))
+  #expect(!storage.string.contains("\u{fffc}"))
+}
+
+@Test(arguments: [false, true])
+@MainActor func invalidPNGDoesNotHideValidTIFF(typed: Bool) throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "valid.png", width: 20, height: 10)
+  let tiff = try #require(NSImage(contentsOf: source)?.tiffRepresentation)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  let item = NSPasteboardItem()
+  let type = managedImageReferencePasteboardType()
+  try #require(item.setString("Unavailable managed image", forType: type))
+  try #require(item.setData(Data([0, 1, 2]), forType: .png))
+  try #require(item.setData(tiff, forType: .tiff))
+  try #require(pasteboard.writeObjects([item]))
+
+  let editor = fixture.editor()
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  var errors: [String] = []
+  editor.onInlineImageError = { errors.append($0) }
+  try #require(typed ? editor.readSelection(from: pasteboard, type: type)
+    : editor.readSelection(from: pasteboard))
+  #expect(editor.string == "\u{fffc}")
+  #expect(errors.isEmpty)
+}
+
 @Test(arguments: [false, true])
 @MainActor func fileClipboardImportsOriginalPixelsInsteadOfCompanionTIFF(
   useFileReference: Bool
