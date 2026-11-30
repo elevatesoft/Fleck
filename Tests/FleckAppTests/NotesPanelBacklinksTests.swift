@@ -92,7 +92,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     #expect(dismissed, "Clicking the linked note did not select it and dismiss the child")
 
     #expect(!backlinks.isExpanded)
-    #expect(window.childWindows?.contains(where: { $0.isVisible }) == false)
+    #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)
     #expect(state.workspace.selectedNoteID == source.id)
   }
 }
