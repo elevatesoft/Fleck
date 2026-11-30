@@ -3852,7 +3852,8 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   await settleHostedView(host)
   #expect(commands.isFontSizeMixed)
   if width == 800 {
-    #expect(field.currentEditor() == nil)
+    #expect(unchangedEditor.string.isEmpty)
+    try await finishEditing(field)
   }
   field = try await presentedField()
   #expect(field.stringValue.isEmpty)
