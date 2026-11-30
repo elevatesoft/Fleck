@@ -208,6 +208,7 @@ try:
             assert "downloading" in log.read_text() and "verifying" in log.read_text()
             assert plistlib.loads((host/"Contents/Info.plist").read_bytes())["FleckVersion"] == "1.0.0"
             (fixture/"relaunch").touch()
+            wait_for(log, "upgraded process kernel guard confirmed")
             wait_for(log, "relaunched upgraded synthetic app with a visible window")
             assert hashlib.sha256((host/"Contents/Info.plist").read_bytes()).digest() == expected
             run("/usr/bin/codesign", "--verify", "--deep", "--strict", host)

@@ -18,11 +18,11 @@ private func checkFixtureSandbox(_ pid: pid_t, _ operation: UnsafePointer<CChar>
 
 private func protectNormalAppSupport() throws {
   let env = ProcessInfo.processInfo.environment
-  guard let rawHome = env["CFFIXED_USER_HOME"], let rawTemp = env["TMPDIR"],
+  guard let rawHome = getenv("CFFIXED_USER_HOME"), let rawTemp = getenv("TMPDIR"),
     let record = getpwuid(getuid())
   else { throw HostError("isolated Settings fixture lacks the disposable home or OS user identity") }
-  let home = URL(fileURLWithPath: rawHome, isDirectory: true).resolvingSymlinksInPath()
-  let temp = URL(fileURLWithPath: rawTemp, isDirectory: true).resolvingSymlinksInPath()
+  let home = URL(fileURLWithPath: String(cString: rawHome), isDirectory: true).resolvingSymlinksInPath()
+  let temp = URL(fileURLWithPath: String(cString: rawTemp), isDirectory: true).resolvingSymlinksInPath()
   guard home.path.hasPrefix(temp.path + "/"), home.lastPathComponent.hasPrefix("settings-home-")
   else { throw HostError("isolated Settings host location or capture environment is unsafe") }
   let normal = String(cString: record.pointee.pw_dir)
@@ -103,6 +103,19 @@ struct AppUpdateTransportFixture {
       try? file.close()
     }
     if version == "1.0.1" {
+      let temp = directory.appendingPathComponent("temp", isDirectory: true)
+      let values = try temp.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard values.isDirectory == true, values.isSymbolicLink == false,
+        temp.path == temp.resolvingSymlinksInPath().path
+      else { throw HostError("the relaunched fixture has no canonical disposable temp directory") }
+      let home = temp.appendingPathComponent("settings-home-relaunch-" + UUID().uuidString, isDirectory: true)
+      try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+      guard setenv("CFFIXED_USER_HOME", home.path, 1) == 0,
+        setenv("HOME", home.path, 1) == 0, setenv("TMPDIR", temp.path, 1) == 0
+      else { throw HostError("could not configure the relaunched fixture's disposable home") }
+      try protectNormalAppSupport()
+      record("upgraded process kernel guard confirmed")
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
       let window = NSWindow(

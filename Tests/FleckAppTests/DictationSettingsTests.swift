@@ -85,7 +85,12 @@ import Testing
   #expect(modelsViewSource.contains(#".accessibilityIdentifier("models-action-\(entry.id)")"#))
   #expect(modelsViewSource.contains("Button(role: action == .remove ? .destructive : nil)"))
   #expect(!runtimeSource.contains("Window(\"Models\", id:"))
-  #expect(runtimeSource.contains("SettingsView(runtime: dictationRuntime, updateController: updateController)"))
+  #expect(runtimeSource.contains("Self.settingsSceneContent(runtime: settingsRuntime, appState: appState,"))
+  #expect(runtimeSource.range(of:
+    #"private var settingsRuntime: SettingsNavigationRuntime \{\s*#if FLECK_APPLE_DICTATION_ONLY\s*settingsNavigation\s*#else\s*dictationRuntime\s*#endif\s*\}"#,
+    options: .regularExpression
+  ) != nil)
+  #expect(runtimeSource.contains("SettingsView(runtime: runtime, updateController: updateController)"))
   #expect(runtimeSource.contains(".windowResizability(.contentMinSize)"))
   #expect(!source.contains("cleanupModelLabel"))
   #expect(!source.contains("runtime.availability.foundationModelAvailability"))

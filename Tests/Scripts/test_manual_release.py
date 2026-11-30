@@ -66,15 +66,66 @@ class ManualReleaseTests(unittest.TestCase):
 
     def test_link_map_requires_audited_library_set(self):
         with tempfile.TemporaryDirectory() as temp:
-            link_map = Path(temp) / "helper.map"
-            entries = "/objects/MCP.build/MCP.o\n/objects/FleckAgentBridge.build/Main.o\n"
-            link_map.write_text(entries)
-            MANUAL["check_link_maps"]([link_map], ("MCP",))
+            root = Path(temp).resolve()
+            build, sdk, toolchain = (root / leaf for leaf in ("build", "sdk", "toolchain"))
+            link_map = root / "helper.map"
+            entries = [
+                "linker synthesized", build / "MCP.build/MCP.o", build / "FleckAgentBridge.build/Main.o",
+                sdk / "usr/lib/libSystem.tbd",
+                str(toolchain / "usr/lib/swift/macosx/libswiftCompatibility56.a") + "(CompatibilityOverride.o)",
+            ]
+
+            def write_map(objects):
+                rows = "".join(f"[{i:3d}] {item}\n" for i, item in enumerate(objects))
+                link_map.write_text("# Arch: arm64\n# Object files:\n" + rows + "# Sections:\n")
+
+            write_map(entries)
+            MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
             with self.assertRaisesRegex(ValueError, "missing expected"):
-                MANUAL["check_link_maps"]([link_map], ("MCP", "EventSource"))
-            link_map.write_text(entries + "/objects/UnexpectedLibrary.build/Code.o\n")
+                MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP", "EventSource"))
+            write_map(entries + [build / "UnexpectedLibrary.build/Code.o"])
             with self.assertRaisesRegex(ValueError, "unaudited module"):
-                MANUAL["check_link_maps"]([link_map], ("MCP",))
+                MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+
+            for unknown in (
+                root / "injected/MCP.build/Code.o",
+                root / "loose.o",
+                str(root / "libUnreviewed.a") + "(Code.o)",
+                sdk / "System/Library/PrivateFrameworks/Private.tbd",
+            ):
+                with self.subTest(unknown=unknown):
+                    write_map(entries + [unknown])
+                    with self.assertRaisesRegex(ValueError, "unclassified link input"):
+                        MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+
+    def test_dynamic_library_and_rpaths_must_be_system_only(self):
+        def library(path):
+            return f"\t{path} (compatibility version 1.0.0, current version 1.0.0)\n"
+
+        def rpath(path):
+            return f"Load command 10\n          cmd LC_RPATH\n      cmdsize 32\n         path {path} (offset 12)\n"
+
+        with tempfile.TemporaryDirectory() as temp:
+            sdk = Path(temp).resolve()
+            for path in ("usr/lib/libSystem.B.tbd", "usr/lib/swift/libswift_Concurrency.tbd",
+                         "System/Library/Frameworks/Speech.framework/Versions/A/Speech.tbd"):
+                stub = sdk / path
+                stub.parent.mkdir(parents=True, exist_ok=True)
+                stub.touch()
+            base = "Fleck:\n" + library("/usr/lib/libSystem.B.dylib")
+            MANUAL["check_dynamic_links"](base, "", sdk)
+            swift = base + library("@rpath/libswift_Concurrency.dylib")
+            speech = library("/System/Library/Frameworks/Speech.framework/Versions/A/Speech")
+            MANUAL["check_dynamic_links"](swift + speech.replace("1.0.0)", "1.0.0, weak)"),
+                                          rpath("/usr/lib/swift"), sdk)
+            for path in ("/opt/local/lib/libCustom.dylib", "@loader_path/libExtra.dylib",
+                         "/usr/lib/../../tmp/libCustom.dylib", "@rpath/Sparkle.framework/Sparkle"):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "non-system dynamic library"):
+                    MANUAL["check_dynamic_links"](base + library(path), rpath("/usr/lib/swift"), sdk)
+            with self.assertRaisesRegex(ValueError, "not in the macOS SDK"):
+                MANUAL["check_dynamic_links"](base + library("/usr/lib/libCustom.dylib"), "", sdk)
+            with self.assertRaisesRegex(ValueError, "non-system runtime search path"):
+                MANUAL["check_dynamic_links"](swift, rpath("/usr/lib/swift") + rpath("@loader_path"), sdk)
 
 
 if __name__ == "__main__":

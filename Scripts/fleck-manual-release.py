@@ -43,6 +43,10 @@ LIBRARIES = {
         "NOTICE.txt": "879b241d49b407215a0ad8e1c6a71c358d7b29591b090cf379d37a5f50cff918",
     }),
 }
+FIRST_PARTY_MODULES = {
+    "Fleck", "FleckApp", "FleckCore", "FleckAgentProtocol", "FleckAgentBridge",
+    "fleck-agent", "CFleckEventHTTP",
+}
 
 
 def require(condition, message):
@@ -105,7 +109,7 @@ def manual_plist(base, identity):
     return info
 
 
-def verify_bundle(app, info, files):
+def verify_bundle(app, info, files, sdk):
     contents = app / "Contents"
     require(plistlib.loads((contents / "Info.plist").read_bytes()) == info,
             "application metadata does not match the manual release identity")
@@ -122,26 +126,74 @@ def verify_bundle(app, info, files):
         load_commands = run("xcrun", "vtool", "-show-build", binary)
         require(re.search(r"platform\s+MACOS\b[\s\S]*?minos\s+14\.0\b", load_commands),
                 "unexpected deployment target")
-        libraries = run("xcrun", "otool", "-L", binary)
-        require("Sparkle" not in libraries, "manual release must not link Sparkle")
+        check_dynamic_links(run("xcrun", "otool", "-L", binary), run("xcrun", "otool", "-l", binary), sdk)
     for item in (app, contents / "SharedSupport/fleck-agent"):
         require("Signature=adhoc" in run("/usr/bin/codesign", "--display", "--verbose=4", item).splitlines(),
                 "expected the explicitly approved ad-hoc signature")
     run(SCRIPTS / "check-release-size.sh", app)
 
 
-def check_link_maps(maps, names):
-    joined = "\n".join(path.read_text() for path in maps)
-    modules = set(re.findall(r"/([A-Za-z0-9_-]+)\.build/", joined))
+def check_dynamic_links(listing, load_commands, sdk):
+    rpaths = re.findall(r"^\s*cmd LC_RPATH\s*\n\s*cmdsize \d+\s*\n\s*path (.+) \(offset \d+\)$",
+                        load_commands, re.MULTILINE)
+    require(len(rpaths) == len(re.findall(r"^\s*cmd LC_RPATH\s*$", load_commands, re.MULTILINE)),
+            "unrecognized LC_RPATH entry")
+    require(all(path == "/usr/lib/swift" for path in rpaths), "non-system runtime search path")
+    lines = listing.splitlines()
+    require(len(lines) > 1 and lines[0].endswith(":"), "missing dynamic library listing")
+    for row in lines[1:]:
+        match = re.fullmatch(r"\s*(.+) \(compatibility version [^,]+, current version [^,)]+(?:, weak)?\)", row)
+        require(match is not None, "unrecognized dynamic library entry")
+        path = match[1]
+        if "/usr/lib/swift" in rpaths and re.fullmatch(r"@rpath/libswift\w*\.dylib", path):
+            path = path.replace("@rpath/", "/usr/lib/swift/", 1)
+        system = path.startswith(("/usr/lib/", "/System/Library/Frameworks/")) and ".." not in path.split("/")
+        require(system, f"non-system dynamic library: {path}")
+        stub = sdk / path.lstrip("/")
+        stub = stub.with_suffix(".tbd") if stub.suffix == ".dylib" else stub.with_name(stub.name + ".tbd")
+        require(stub.is_file() and stub.resolve().is_relative_to(sdk), f"library is not in the macOS SDK: {path}")
+
+
+def check_link_maps(maps, build_dir, sdk, toolchain, names):
     required = set(names)
-    require(required <= modules, "missing expected third-party modules in release link maps")
-    require(modules <= required | {
-        "Fleck", "FleckApp", "FleckCore", "FleckAgentProtocol", "FleckAgentBridge",
-        "fleck-agent", "CFleckEventHTTP", "CSystem",
-    }, "unaudited module present in release link maps")
+    allowed = FIRST_PARTY_MODULES | required | {"CSystem"}
+    linked = set()
+    require(maps, "missing release link maps")
+    for link_map in maps:
+        text = link_map.read_text()
+        require("# Arch: arm64" in text.splitlines(), "unexpected release map architecture")
+        _, marker, remainder = text.partition("# Object files:\n")
+        objects, end, _ = remainder.partition("# Sections:")
+        require(marker and end, "unrecognized release link map format")
+        indices = set()
+        for row in objects.strip("\n").splitlines():
+            match = re.fullmatch(r"\[\s*(\d+)\]\s+(.+)", row)
+            require(match and match[1] not in indices, "unrecognized release link map entry")
+            indices.add(match[1])
+            item = match[2]
+            if match[1] == "0" and item == "linker synthesized":
+                continue
+            require(item.startswith("/"), f"unclassified link input: {item}")
+            path = Path(re.sub(r"(?<=\.a)\([^/]+\)$", "", item)).resolve()
+            if path.is_relative_to(build_dir):
+                parts = path.relative_to(build_dir).parts
+                require(len(parts) > 1 and parts[0].endswith(".build")
+                        and parts[0][:-6] in allowed and path.suffix == ".o",
+                        f"unaudited module or object in release link map: {item}")
+                linked.add(parts[0][:-6])
+                continue
+            sdk_stub = path.suffix == ".tbd" and any(path.is_relative_to(sdk / folder)
+                for folder in ("usr/lib", "System/Library/Frameworks"))
+            swift_toolchain = path.is_relative_to(toolchain / "usr/lib/swift/macosx") and re.fullmatch(
+                r"libswift(?:Compatibility\w*\.a|\w*\.tbd)", path.name)
+            clang_runtime = path.is_relative_to(toolchain / "usr/lib/clang") and re.fullmatch(
+                r"libclang_rt\.osx\.a", path.name)
+            require(sdk_stub or swift_toolchain or clang_runtime, f"unclassified link input: {item}")
+        require(len(indices) > 1, "release map is missing linked objects")
+    require(required <= linked, "missing expected third-party modules in release link maps")
 
 
-def archive(app, archive_path, info, files):
+def archive(app, archive_path, info, files, sdk):
     run("/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", app, archive_path)
     with zipfile.ZipFile(archive_path) as zipped:
         names = zipped.namelist()
@@ -151,7 +203,7 @@ def archive(app, archive_path, info, files):
                 "ZIP must contain only the versioned app and pass CRC validation")
     with tempfile.TemporaryDirectory(dir=archive_path.parent) as extraction:
         run("/usr/bin/ditto", "-x", "-k", archive_path, extraction)
-        verify_bundle(Path(extraction) / app.name, info, files)
+        verify_bundle(Path(extraction) / app.name, info, files, sdk)
 
 
 def build(args, output, scratch):
@@ -169,16 +221,19 @@ def build(args, output, scratch):
 
     env = dict(os.environ, FLECK_APPLE_DICTATION_ONLY="1", FLECK_BUILD_WITHOUT_SPARKLE="1")
     sdk = run("xcrun", "--sdk", "macosx", "--show-sdk-version")
+    sdk_path = Path(run("xcrun", "--sdk", "macosx", "--show-sdk-path")).resolve(strict=True)
+    toolchain = Path(run("xcrun", "--find", "swiftc")).resolve(strict=True).parents[2]
     products = "Fleck", "fleck-agent"
     maps = [scratch / (product + ".map") for product in products]
     args_base = ("swift", "build", "-c", "release", "--arch", "arm64",
-                 "--scratch-path", scratch, "--disable-automatic-resolution")
+                 "--scratch-path", scratch, "--disable-automatic-resolution", "--disable-local-rpath")
     for product, link_map in zip(products, maps):
         subprocess.run((*args_base, "--product", product, "-Xlinker", "-map", "-Xlinker", link_map,
                         "-Xlinker", "-platform_version", "-Xlinker", "macos",
                         "-Xlinker", "14.0", "-Xlinker", sdk), cwd=ROOT, env=env, check=True)
-    bin_dir = Path(run(*args_base, "--show-bin-path", env=env))
-    check_link_maps(maps, (module for module, _ in LIBRARIES.values()))
+    bin_dir = Path(run(*args_base, "--show-bin-path", env=env)).resolve(strict=True)
+    require(bin_dir.is_relative_to(scratch.resolve(strict=True)), "release build escaped its scratch directory")
+    check_link_maps(maps, bin_dir, sdk_path, toolchain, (module for module, _ in LIBRARIES.values()))
 
     IDENTITY["source_state"](ROOT, {"sourceCommit": commit, "sourceTree": tree})
     verify_main(commit)
@@ -227,10 +282,10 @@ def build(args, output, scratch):
     run("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", BUNDLE_ID, app)
     files = {p.relative_to(contents): digest(p) for p in contents.rglob("*")
              if p.is_file() and "_CodeSignature" not in p.parts}
-    verify_bundle(app, info, files)
+    verify_bundle(app, info, files, sdk_path)
     with tempfile.TemporaryDirectory(dir=directory) as stage:
         candidate = Path(stage) / (name + "-arm64.zip")
-        archive(app, candidate, info, files)
+        archive(app, candidate, info, files, sdk_path)
         IDENTITY["source_state"](ROOT, identity)
         verify_main(commit)
         checksum = digest(candidate)
