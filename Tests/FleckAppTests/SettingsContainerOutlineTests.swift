@@ -36,13 +36,11 @@ func settingsRestingContainerOutlinesRenderLightDarkAndIncreasedContrast() async
         )
         let host = NSHostingView(
           rootView: HStack(spacing: 24) {
-            SettingsSidebarSurface {
-              VStack(alignment: .leading) {
-                Text("General")
-                Text("Appearance")
-              }
-            }
-            .frame(width: 180, height: 280)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .fill(theme.color(.card))
+              .overlay { SettingsContainerOutline(cornerRadius: 12) }
+              .frame(width: 179, height: 280)
+              .padding(.horizontal, 0.5)
             VStack(alignment: .leading, spacing: 16) {
               SettingsSectionCard("Startup") {
                 Text("Launch at login")

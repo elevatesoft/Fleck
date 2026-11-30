@@ -110,8 +110,9 @@
     #expect(settings.contains(".fleckUIFont(.callout, weight: .medium)"))
     #expect(settings.contains(".fleckUIFont(.footnote, weight: .medium)"))
     #expect(settings.contains(".fleckUIFont(.title2, weight: .semibold)"))
-    #expect(settings.contains(".font(uiFont.font(size: 10, weight: .bold, design: .rounded))"))
-    #expect(settings.contains(".font(uiFont.font(size: 13, weight: isSelected ? .semibold : .regular))"))
+    #expect(settings.contains(".font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize),"))
+    #expect(settings.contains("weight: isSelected ? .semibold : .regular))"))
+    #expect(settings.contains(".font(uiFont.font(size: captionSize, weight: isSelected ? .semibold : .regular))"))
     #expect(settings.contains("Text(detail).fleckUIFont(.caption)"))
 
     let notesWithoutIndentation = notes.split(separator: "\n").map {

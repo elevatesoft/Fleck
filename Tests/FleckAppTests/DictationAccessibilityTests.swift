@@ -3336,12 +3336,14 @@ private actor AccessibilitySleepGate {
   #expect(headerSource.contains("Returns to all dictionary entries"))
   #expect(viewModelSource.contains("if filter == .suggestions { return \"Back to words\" }"))
   #expect(viewModelSource.contains("return \"Review suggestions (\\(suggestions.count))\""))
-  #expect(settingsSource.contains("Toggle(\"Use this word in dictation\", isOn: $isEnabled)"))
+  #expect(settingsSource.contains("Toggle(\"Use in dictation\", isOn: $isEnabled)"))
+  #expect(settingsSource.contains("accessibilityLabel(\"Use in dictation\")"))
   #expect(settingsSource.contains(
     ".accessibilityHint(\"Keeps this vocabulary entry active for dictation\")"
   ))
   #expect(settingsSource.contains("accessibilityLabel(\"Word or phrase\")"))
-  #expect(settingsSource.contains("accessibilityLabel(\"Correct from\")"))
+  #expect(settingsSource.contains("accessibilityLabel(\"Replace this\")"))
+  #expect(settingsSource.contains("paperField(\"Replace this\", text: $aliases, field: .correction,"))
   #expect(settingsSource.contains("accessibilityLabel(\"Delete vocabulary word\")"))
   #expect(settingsSource.contains("accessibilityHint(\"Searches saved words and corrections\")"))
   #expect(!settingsSource.contains(".searchable("))

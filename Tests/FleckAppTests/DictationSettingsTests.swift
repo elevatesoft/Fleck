@@ -191,58 +191,48 @@ func candidateStartupUsesActivatedConfigurationAndRefreshesItsInstaller() throws
 
 @Test @MainActor
 func DictationSettingsSidebarFitsMinimumWindowAtAccessibilitySizes() async throws {
-  var selection = SettingsSection.appearance
-  let selected = Binding(
-    get: { selection },
-    set: { selection = $0 }
-  )
-
-  for dynamicTypeSize in [DynamicTypeSize.large, DynamicTypeSize.accessibility3] {
-    let host = NSHostingView(
-      rootView: SettingsSectionSidebar(selection: selected)
-        .environment(\.dynamicTypeSize, dynamicTypeSize)
-        .frame(width: 200, height: 520)
-    )
-    host.frame = NSRect(x: 0, y: 0, width: 200, height: 520)
-    let window = NSWindow(
-      contentRect: host.frame,
-      styleMask: [.borderless],
-      backing: .buffered,
-      defer: false
-    )
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  let size = NSSize(width: 760, height: 520)
+  for typeSize in [DynamicTypeSize.large, .accessibility3] {
+    let host = NSHostingView(rootView: SettingsView(runtime: fixture.runtime)
+      .environmentObject(fixture.appState)
+      .environment(\.dynamicTypeSize, typeSize))
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+      styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
     window.contentView = host
-    window.orderFront(nil)
-    host.layoutSubtreeIfNeeded()
-    await settleSettingsHost(host)
-
-    let visibleFrames = settingsSidebarDescendants(of: host)
-      .filter { !$0.isHidden && $0.alphaValue > 0 && !$0.bounds.isEmpty }
-      .map { $0.convert($0.bounds, to: host) }
-    #expect(!visibleFrames.isEmpty)
-    #expect(visibleFrames.allSatisfy { host.bounds.insetBy(dx: -1, dy: -1).contains($0) })
-
-    let table = try #require(settingsSidebarTableView(of: host))
-    let outline = try #require(table as? NSOutlineView)
-    let selectableRows = (0..<outline.numberOfRows).filter { row in
-      guard let item = outline.item(atRow: row) else { return false }
-      return !(outline.delegate?.outlineView?(outline, isGroupItem: item) ?? false)
-    }
-    let vocabularyIndex = try #require(SettingsSection.allCases.firstIndex(of: .vocabulary))
-    try #require(selectableRows.indices.contains(vocabularyIndex))
-    let vocabularyRow = selectableRows[vocabularyIndex]
     window.makeKeyAndOrderFront(nil)
-    table.selectRowIndexes(IndexSet(integer: vocabularyRow), byExtendingSelection: false)
-    NotificationCenter.default.post(
-      name: NSTableView.selectionDidChangeNotification,
-      object: table
-    )
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
     await settleSettingsHost(host)
+    let (titlebar, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+    let surface = try #require(settingsSidebarSurface(of: host))
+    let frame = surface.convert(surface.bounds, to: nil)
+    let isRail = abs(frame.width - 56) <= 1
+    if typeSize.isAccessibilitySize { #expect(isRail) }
+    #expect(abs(frame.maxY - titlebar.minY) <= 1)
+    #expect(host.convert(host.bounds, to: nil).insetBy(dx: -1, dy: -1).contains(frame))
 
-    #expect(selection == .vocabulary)
-    #expect(table.selectedRow == vocabularyRow)
-
-    window.contentView = nil
-    window.orderOut(nil)
+    if isRail {
+      let vocabulary = try #require(
+        settingsAccessibilityElements(in: host, identifier: "settings-rail-vocabulary").first
+      )
+      let button = try #require(settingsAccessibilityFrame(vocabulary))
+      #expect(window.convertToScreen(frame).contains(button))
+      try #require(performSettingsAccessibilityPress(vocabulary))
+    } else {
+      #expect(abs(frame.width - 210) <= 1)
+      let outline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
+      let row = try #require(settingsSidebarRow(.vocabulary, in: outline))
+      let rowFrame = outline.convert(outline.rect(ofRow: row), to: nil)
+      #expect(frame.insetBy(dx: -1, dy: -1).contains(rowFrame))
+      outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+      NotificationCenter.default.post(name: NSTableView.selectionDidChangeNotification, object: outline)
+    }
+    try #require(await waitForSettingsAppKitState {
+      settingsView(withAccessibilityIdentifier: "settings-page-vocabulary", in: host) != nil
+    })
   }
 }
 
@@ -1037,7 +1027,7 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
 }
 
 @Test @MainActor
-func DictationSettingsHostedWindowDoesNotEnableFullSizeContentViewChrome()
+func DictationSettingsHostedWindowPlacesPaperChromeInFullSizeContent()
   async throws
 {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
@@ -1055,7 +1045,8 @@ func DictationSettingsHostedWindowDoesNotEnableFullSizeContentViewChrome()
   window.makeKeyAndOrderFront(nil)
   await settleSettingsHost(host)
 
-  #expect(!window.styleMask.contains(.fullSizeContentView))
+  #expect(window.styleMask.contains(.fullSizeContentView))
+  _ = try settingsTitlebarAndNativeButtons(in: host, window: window)
 
   window.contentView = nil
   window.orderOut(nil)
@@ -1297,7 +1288,7 @@ func DictationSettingsHostedWindowUsesNormalMinimizableChromeWithoutFullScreen()
   #expect(minimizeButton.isEnabled)
   #expect(minimizeButton.target === window)
   #expect(minimizeButton.action == #selector(NSWindow.miniaturize(_:)))
-  #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
+  _ = try settingsTitlebarAndNativeButtons(in: host, window: window)
   #expect(window.collectionBehavior.contains(.fullScreenNone))
   #expect(!window.collectionBehavior.contains(.fullScreenPrimary))
   #expect(!window.collectionBehavior.contains(.fullScreenAuxiliary))
@@ -1353,7 +1344,8 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
 
     #expect(window.standardWindowButton(.closeButton)?.isHidden == false)
     #expect(window.standardWindowButton(.miniaturizeButton)?.isHidden == false)
-    #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
+    let (titlebarFrame, trafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+    #expect(window.toolbar == nil && !toolbar.isVisible)
     let contentView = try #require(window.contentView)
     #expect(settingsNativeSplitViewController(of: contentView) == nil)
     let toolbarItemIdentifiers = toolbar.items.map(\.itemIdentifier)
@@ -1374,25 +1366,9 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
     #expect(!baselineLayoutRect.isEmpty)
     #expect(!baselineSidebarFrame.isEmpty)
     #expect(!outerSidebarSurfaceFrame.isEmpty)
-    #expect(outerSidebarSurfaceFrame.minX >= baselineContentFrame.minX + 8)
+    #expect(abs(outerSidebarSurfaceFrame.minX - baselineContentFrame.minX) <= 1)
+    #expect(abs(outerSidebarSurfaceFrame.maxY - titlebarFrame.minY) <= 1)
     #expect(outerSidebarSurfaceFrame.maxX <= baselineContentFrame.maxX - 8)
-    let trafficLightButtons: [NSButton?] = [
-      window.standardWindowButton(.closeButton),
-      window.standardWindowButton(.miniaturizeButton),
-    ]
-    let trafficLightFrames: [NSRect] = trafficLightButtons.compactMap { button in
-      guard let button else { return nil }
-      return button.convert(button.bounds, to: nil)
-    }
-    #expect(!trafficLightFrames.isEmpty)
-    #expect(trafficLightFrames.allSatisfy {
-      settingsRoundedSurfaceContains(
-        $0,
-        in: outerSidebarSurfaceFrame,
-        cornerRadius: 22,
-        margin: 8
-      )
-    })
     #expect(trafficLightFrames.allSatisfy { !$0.intersects(baselineSidebarFrame) })
 
     for destination in destinations {
@@ -1474,9 +1450,7 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
       #expect(detailDocumentFrame.maxX <= baselineLayoutRect.maxX + 1)
       #expect(detailDocumentFrame.maxY <= baselineLayoutRect.maxY + 1)
       #expect(detailDocumentFrame.intersects(baselineLayoutRect))
-      let detailTopGap = baselineLayoutRect.maxY - detailDocumentFrame.maxY
-      #expect(detailTopGap >= -1)
-      #expect(detailTopGap <= 20)
+      #expect(abs(titlebarFrame.minY - detailDocumentFrame.maxY - 26) <= 1)
       let pageTitleName = destination == .vocabulary ? "Dictionary" : destination.rawValue
       let pageTitleProbes = settingsSidebarDescendants(of: detailDocument).filter {
         String(reflecting: type(of: $0)).contains("SettingsPageHeaderProbe")
@@ -1490,9 +1464,7 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
       #expect(detailFrame.contains(pageTitleFrame.center))
       #expect(pageTitleFrame.minX >= detailDocumentFrame.minX - 1)
       #expect(pageTitleFrame.maxX <= detailDocumentFrame.maxX + 1)
-      let pageTitleTopGap = baselineLayoutRect.maxY - pageTitleFrame.maxY
-      #expect(pageTitleTopGap >= -1)
-      #expect(pageTitleTopGap <= 20)
+      #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
 
     }
 
@@ -1913,7 +1885,7 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize(expectsRea
 }
 
 @Test @MainActor
-func DictationSettingsHostedWindowKeepsInsetSidebarAndTrafficLightsContained()
+func DictationSettingsHostedWindowAlignsSidebarAndContainsTrafficLights()
   async throws
 {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
@@ -1945,36 +1917,15 @@ func DictationSettingsHostedWindowKeepsInsetSidebarAndTrafficLightsContained()
   let sidebarSurface = try #require(settingsSidebarSurface(of: host))
   let contentFrame = contentView.convert(contentView.bounds, to: nil)
   let surfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
-  let topInset = contentFrame.maxY - surfaceFrame.maxY
-  let bottomInset = surfaceFrame.minY - contentFrame.minY
-
-  #expect(surfaceFrame.minX >= contentFrame.minX + 8)
-  #expect(topInset >= 8)
-  #expect(topInset <= 12)
-  #expect(bottomInset >= 8)
-  #expect(bottomInset <= 12)
+  let (titlebarFrame, trafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+  #expect(abs(surfaceFrame.minX - contentFrame.minX) <= 1)
+  #expect(abs(surfaceFrame.maxY - titlebarFrame.minY) <= 1)
+  #expect(abs(surfaceFrame.minY - contentFrame.minY) <= 1)
   #expect(window.titleVisibility == .hidden)
   #expect(window.titlebarSeparatorStyle == .none)
   #expect(window.titlebarAppearsTransparent)
 
-  let trafficLightButtons: [NSButton?] = [
-    window.standardWindowButton(.closeButton),
-    window.standardWindowButton(.miniaturizeButton),
-  ]
-  let trafficLightFrames: [NSRect] = trafficLightButtons.compactMap { button in
-    guard let button else { return nil }
-    return button.convert(button.bounds, to: nil)
-  }
-  #expect(trafficLightFrames.count == 2)
-  #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
-  #expect(trafficLightFrames.allSatisfy {
-    settingsRoundedSurfaceContains(
-      $0,
-      in: surfaceFrame,
-      cornerRadius: 22,
-      margin: 12
-    )
-  })
+  #expect(trafficLightFrames.allSatisfy { !$0.intersects(surfaceFrame) })
 
   for destination in SettingsSection.allCases where destination != .models {
     let row = try #require(settingsSidebarRow(destination, in: outline))
@@ -2009,7 +1960,7 @@ func DictationSettingsHostedWindowKeepsInsetSidebarAndTrafficLightsContained()
 }
 
 @Test @MainActor
-func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderAtMinimumSizes()
+func DictationSettingsHostedSidebarSearchStaysReachableAtMinimumSizes()
   async throws
 {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
@@ -2038,7 +1989,26 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       window.contentView = host
       window.setContentSize(size)
       window.makeKeyAndOrderFront(nil)
+      defer {
+        window.contentView = nil
+        window.orderOut(nil)
+      }
       await settleSettingsHost(host)
+
+      let (titlebar, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+      let sidebarSurface = try #require(settingsSidebarSurface(of: host))
+      let sidebarSurfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
+      if abs(sidebarSurfaceFrame.width - 56) <= 1 {
+        let search = try #require(settingsAccessibilityElements(in: host, identifier: "settings-rail-search").first)
+        try #require(performSettingsAccessibilityPress(search))
+        await settleSettingsHost(host)
+        let searchField = try #require(
+          settingsView(withAccessibilityIdentifier: "settings-search-field", in: host) as? NSSearchField
+        )
+        #expect(searchField.currentEditor() != nil)
+        #expect(!titlebar.intersects(searchField.convert(searchField.bounds, to: nil)))
+        continue
+      }
 
       let closeButton = try #require(window.standardWindowButton(.closeButton))
       let minimizeButton = try #require(window.standardWindowButton(.miniaturizeButton))
@@ -2048,7 +2018,7 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       let sidebar = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
       let fleckHeading = try #require(
         settingsView(
-          withAccessibilityIdentifier: "settings-fleck-sidebar-heading",
+          withAccessibilityIdentifier: "settings-sidebar-disclosure-workspace",
           in: sidebar
         )
       )
@@ -2062,8 +2032,6 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
         settingsView(withAccessibilityIdentifier: "settings-page-header", in: host)
       )
       let pageHeaderFrame = pageHeader.convert(pageHeader.bounds, to: nil)
-      let sidebarSurface = try #require(settingsSidebarSurface(of: host))
-      let sidebarSurfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
       let generalRow = try #require(settingsSidebarRow(.editing, in: sidebar))
       let generalRowView = try #require(sidebar.rowView(atRow: generalRow, makeIfNecessary: true))
       let generalRowFrame = generalRowView.convert(generalRowView.bounds, to: nil)
@@ -2072,7 +2040,7 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       let gapAboveSearch = trafficLightsBottom - searchFieldFrame.maxY
       let gapBelowSearch = searchFieldFrame.minY - fleckHeaderTop
       let fleckHeaders = settingsSidebarDescendants(of: host)
-        .filter { $0.accessibilityIdentifier() == "settings-fleck-sidebar-heading" }
+        .filter { $0.accessibilityIdentifier() == "settings-sidebar-disclosure-workspace" }
 
       #expect(!fleckHeadingFrame.isEmpty)
       #expect(!searchFieldFrame.isEmpty)
@@ -2085,9 +2053,7 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       #expect(searchFieldFrame.minY >= fleckHeaderTop - 1)
       #expect(gapAboveSearch >= 0)
       #expect(gapBelowSearch >= 0)
-      #expect(abs(gapAboveSearch - gapBelowSearch) <= 1)
-      #expect(searchFieldFrame.minY < size.height - 74)
-      #expect(abs(fleckHeaderTop - (size.height - 95)) <= 1)
+      #expect(abs(titlebar.minY - searchFieldFrame.maxY - 20) <= 1)
       #expect(abs(trafficLightFrames[0].midY - trafficLightFrames[1].midY) <= 1)
       #expect(trafficLightFrames.allSatisfy { !$0.intersects(fleckHeadingFrame) })
       #expect(trafficLightFrames.allSatisfy { !$0.intersects(searchFieldFrame) })
@@ -2197,8 +2163,6 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
           || window.firstResponder === searchFieldAfterSwitch.currentEditor()
       )
 
-      window.contentView = nil
-      window.orderOut(nil)
     }
   }
 }
@@ -2269,30 +2233,16 @@ func DictationSettingsTrafficLightsRecoverAfterNativeTitlebarReset() async throw
   window.makeKeyAndOrderFront(nil)
   await settleSettingsHost(host)
 
-  let surface = try #require(settingsSidebarSurface(of: host))
-  let surfaceFrame = surface.convert(surface.bounds, to: nil)
-  #expect(buttons.allSatisfy {
-    settingsRoundedSurfaceContains(
-      $0.convert($0.bounds, to: nil),
-      in: surfaceFrame,
-      cornerRadius: 22,
-      margin: 12
-    )
-  })
+  let (titlebar, baselineFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
 
   for (button, origin) in zip(buttons, nativeOrigins) {
     button.setFrameOrigin(origin)
   }
   for _ in 0..<10 { await Task.yield() }
 
-  #expect(buttons.allSatisfy {
-    settingsRoundedSurfaceContains(
-      $0.convert($0.bounds, to: nil),
-      in: surfaceFrame,
-      cornerRadius: 22,
-      margin: 12
-    )
-  })
+  let (restoredTitlebar, restoredFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+  #expect(approximatelyEqual(restoredTitlebar, titlebar))
+  #expect(zip(restoredFrames, baselineFrames).allSatisfy { approximatelyEqual($0.0, $0.1) })
 
   window.contentView = nil
   window.orderOut(nil)
@@ -2324,6 +2274,7 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
   await settleSettingsHost(host)
 
   let contentLayoutRect = window.contentLayoutRect
+  let (titlebarFrame, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
   let outline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
   let sidebarTable = try #require(settingsSidebarTableView(of: host))
   let sidebarScroll = try #require(settingsScrollViewAncestor(of: sidebarTable))
@@ -2375,9 +2326,7 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
     )
     let pageTitleFrame = pageTitle.convert(pageTitle.bounds, to: nil)
     #expect(!pageTitleFrame.isEmpty)
-    let pageTitleTopGap = contentLayoutRect.maxY - pageTitleFrame.maxY
-    #expect(pageTitleTopGap >= -1)
-    #expect(pageTitleTopGap <= 20)
+    #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
   }
 
   window.contentView = nil
@@ -2501,39 +2450,19 @@ func DictationSettingsHostedWindowKeepsChromeAfterSameWindowResize() async throw
     let sidebarScroll = try #require(settingsScrollViewAncestor(of: sidebar))
     let sidebarSurface = try #require(settingsSidebarSurface(of: host))
     let sidebarSurfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
-    let topInset = contentFrame.maxY - sidebarSurfaceFrame.maxY
-    let bottomInset = sidebarSurfaceFrame.minY - contentFrame.minY
+    let (titlebarFrame, trafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
 
     #expect(!contentFrame.isEmpty)
     #expect(!layoutRect.isEmpty)
-    #expect(sidebarSurfaceFrame.minX >= contentFrame.minX + 8)
+    #expect(abs(sidebarSurfaceFrame.minX - contentFrame.minX) <= 1)
     #expect(sidebarSurfaceFrame.maxX <= contentFrame.maxX - 8)
-    #expect(topInset >= 8)
-    #expect(topInset <= 12)
-    #expect(bottomInset >= 8)
-    #expect(bottomInset <= 12)
-    #expect(window.toolbar === toolbar)
+    #expect(abs(sidebarSurfaceFrame.maxY - titlebarFrame.minY) <= 1)
+    #expect(abs(sidebarSurfaceFrame.minY - contentFrame.minY) <= 1)
+    #expect(window.toolbar == nil && !toolbar.isVisible)
     let toolbarItemIdentifiers = toolbar.items.map(\.itemIdentifier)
     #expect(!toolbarItemIdentifiers.contains(.toggleSidebar))
     #expect(!toolbarItemIdentifiers.contains(.sidebarTrackingSeparator))
 
-    let trafficLightButtons: [NSButton?] = [
-      window.standardWindowButton(.closeButton),
-      window.standardWindowButton(.miniaturizeButton),
-    ]
-    let trafficLightFrames = trafficLightButtons.compactMap { button in
-      button.map { $0.convert($0.bounds, to: nil) }
-    }
-    #expect(trafficLightFrames.count == 2)
-    #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
-    #expect(trafficLightFrames.allSatisfy {
-      settingsRoundedSurfaceContains(
-        $0,
-        in: sidebarSurfaceFrame,
-        cornerRadius: 22,
-        margin: 12
-      )
-    })
 
     let sidebarFrame = sidebar.convert(sidebar.bounds, to: nil)
     #expect(!sidebar.isHidden)
@@ -2554,15 +2483,34 @@ func DictationSettingsHostedWindowKeepsChromeAfterSameWindowResize() async throw
       settingsView(withAccessibilityIdentifier: "settings-page-header", in: detailDocument)
     )
     let pageTitleFrame = pageTitle.convert(pageTitle.bounds, to: nil)
-    let pageTitleTopGap = layoutRect.maxY - pageTitleFrame.maxY
     #expect(!pageTitleFrame.isEmpty)
-    #expect(pageTitleTopGap >= -1)
-    #expect(pageTitleTopGap <= 20)
+    #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
     #expect(outline.numberOfRows > 0)
   }
 
   window.contentView = nil
   window.orderOut(nil)
+}
+
+@MainActor
+private func settingsTitlebarAndNativeButtons(
+  in host: NSView, window: NSWindow
+) throws -> (NSRect, [NSRect]) {
+  let titleBar = try #require(settingsView(withAccessibilityIdentifier: "settings-paper-titlebar", in: host))
+  let frame = titleBar.convert(titleBar.bounds, to: nil)
+  #expect(abs(frame.maxY - host.convert(host.bounds, to: nil).maxY) <= 1)
+  #expect(abs(frame.height - 48) <= 1)
+  let trafficLights: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+  let buttons = try zip(trafficLights, [CGFloat(24), 44, 64]).map { type, center in
+    let button = try #require(window.standardWindowButton(type))
+    let buttonFrame = button.convert(button.bounds, to: nil)
+    #expect(!button.isHidden && button.isEnabled)
+    #expect(frame.contains(buttonFrame))
+    #expect(abs(buttonFrame.midX - frame.minX - center) <= 1)
+    #expect(abs(frame.maxY - buttonFrame.midY - 23.5) <= 1)
+    return buttonFrame
+  }
+  return (frame, buttons)
 }
 
 @MainActor
@@ -2746,28 +2694,6 @@ private func performSettingsAccessibilityPress(_ element: NSObject) -> Bool {
     return true
   }
   return false
-}
-
-@MainActor
-private func settingsRoundedSurfaceContains(
-  _ candidate: NSRect,
-  in surface: NSRect,
-  cornerRadius: CGFloat,
-  margin: CGFloat
-) -> Bool {
-  guard surface.insetBy(dx: margin, dy: margin).contains(candidate) else { return false }
-  let path = NSBezierPath(
-    roundedRect: surface,
-    xRadius: cornerRadius,
-    yRadius: cornerRadius
-  )
-  let corners = [
-    NSPoint(x: candidate.minX, y: candidate.minY),
-    NSPoint(x: candidate.minX, y: candidate.maxY),
-    NSPoint(x: candidate.maxX, y: candidate.minY),
-    NSPoint(x: candidate.maxX, y: candidate.maxY),
-  ]
-  return corners.allSatisfy(path.contains)
 }
 
 @MainActor
