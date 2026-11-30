@@ -168,7 +168,11 @@
     case about = "About"
 
     static let fleckCases: [SettingsSection] = [.editing, .appearance, .shortcuts]
-    static let voiceAndWritingCases: [SettingsSection] = [.dictation, .models, .vocabulary]
+    #if FLECK_APPLE_DICTATION_ONLY
+      static let voiceAndWritingCases: [SettingsSection] = [.dictation]
+    #else
+      static let voiceAndWritingCases: [SettingsSection] = [.dictation, .models, .vocabulary]
+    #endif
 
     func paneAppearance(for shellAppearance: FleckChromeAppearance) -> FleckChromeAppearance {
       switch self {
@@ -231,7 +235,11 @@
       case .editing: "Set how Fleck starts and handles notes."
       case .appearance: "Choose Fleck’s look and window style."
       case .shortcuts: "Change the keys for common note actions."
+      #if FLECK_APPLE_DICTATION_ONLY
+      case .dictation: description
+      #else
       case .dictation: "Set up your microphone, shortcut, and history."
+      #endif
       case .models: "Optional local models for speech and text cleanup."
       case .vocabulary: "Save spellings and corrections Fleck uses when you dictate."
       default: description
@@ -247,7 +255,11 @@
       case .shortcuts:
         "Set the keyboard shortcuts you use across Fleck."
       case .dictation:
+        #if FLECK_APPLE_DICTATION_ONLY
+        "Use the Notes toolbar to dictate with Apple’s on-device speech recognition."
+        #else
         "Configure voice capture, microphones, experience, and history."
+        #endif
       case .models:
         "Browse and manage optional local recognition and cleanup models."
       case .vocabulary:
@@ -319,6 +331,8 @@
     case workspace = "Workspace"
     case voice = "Voice"
     case intelligence = "Intelligence"
+
+    static let allCases: [Self] = [.workspace, .voice, .intelligence].filter { !$0.sections.isEmpty }
 
     var sections: [SettingsSection] {
       switch self {
@@ -455,7 +469,9 @@
             .background(SettingsSearchProbe(identifier: "settings-fleck-sidebar-heading"))
             .background(SettingsSidebarSelectionConfigurator())
         }
-        sectionGroup("Voice & Writing", sections: SettingsSection.voiceAndWritingCases)
+        if !SettingsSection.voiceAndWritingCases.isEmpty {
+          sectionGroup("Voice & Writing", sections: SettingsSection.voiceAndWritingCases)
+        }
         sectionGroup("Connections", sections: SettingsSection.connectionCases)
         sectionGroup("Information", sections: SettingsSection.informationCases)
       }
@@ -639,8 +655,10 @@
         }
         separator
         sectionButtons(SettingsSection.fleckCases)
-        separator
-        sectionButtons(SettingsSection.voiceAndWritingCases)
+        if !SettingsSection.voiceAndWritingCases.isEmpty {
+          separator
+          sectionButtons(SettingsSection.voiceAndWritingCases)
+        }
         separator
         sectionButtons(SettingsSection.connectionCases)
         Spacer(minLength: 6)
@@ -2185,12 +2203,14 @@
     @Environment(\.settingsReadinessReturnObservationSource)
       private var readinessReturnObservationSource: AnyObject?
     #endif
-    @ObservedObject var runtime: DictationRuntime
+    @ObservedObject var runtime: SettingsNavigationRuntime
+    #if !FLECK_APPLE_DICTATION_ONLY
     @ObservedObject private var personalDictionarySettingsViewModel:
       PersonalDictionarySettingsViewModel
     @ObservedObject private var historyController: DictationHistoryController
-    private let buildIdentity: BuildIdentity
     private let openSystemSettingsAction: @MainActor (DictationSystemSettingsAction) -> Void
+    #endif
+    private let buildIdentity: BuildIdentity
     private let updateController: AppUpdateController?
     @State private var sectionHistory = SettingsSectionHistory()
     @State private var collapsedSidebarGroups: Set<SettingsSidebarGroup> = []
@@ -2224,7 +2244,7 @@
     }
 
     init(
-      runtime: DictationRuntime,
+      runtime: SettingsNavigationRuntime,
       buildIdentity: BuildIdentity = .current(),
       updateController: AppUpdateController? = nil,
       openSystemSettingsAction: (@MainActor (DictationSystemSettingsAction) -> Void)? = nil
@@ -2232,6 +2252,7 @@
       self.runtime = runtime
       self.buildIdentity = buildIdentity
       self.updateController = updateController
+      #if !FLECK_APPLE_DICTATION_ONLY
       self.openSystemSettingsAction = openSystemSettingsAction ?? { action in
         runtime.openSystemSettings(action)
       }
@@ -2239,6 +2260,7 @@
         wrappedValue: runtime.personalDictionarySettingsViewModel
       )
       _historyController = ObservedObject(wrappedValue: runtime.historyController)
+      #endif
     }
 
     var body: some View {
@@ -2606,11 +2628,15 @@
         settingsSidebar
         ZStack(alignment: .topLeading) {
           if selectedSection == .models {
+            #if FLECK_APPLE_DICTATION_ONLY
+            EmptyView()
+            #else
             modelsBrowser
               .safeAreaPadding(.top, 26)
               .frame(maxWidth: usesPaperPane
                 ? SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset : .infinity)
               .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            #endif
           } else {
             ScrollViewReader { proxy in
               ScrollView {
@@ -2624,8 +2650,7 @@
                     SettingsPageHeader(
                       section: selectedSection,
                       searchRequest: searchRequest,
-                      accessory: selectedSection == .dictation
-                        ? AnyView(dictationReadinessButton) : nil
+                      accessory: settingsHeaderAccessory
                     )
                   }
                   switch selectedSection {
@@ -2637,10 +2662,15 @@
                     shortcuts
                   case .dictation:
                     dictation
+                  #if FLECK_APPLE_DICTATION_ONLY
+                  case .models, .vocabulary:
+                    EmptyView()
+                  #else
                   case .models:
                     modelsBrowser
                   case .vocabulary:
                     vocabulary
+                  #endif
                   case .agents:
                     AgentSettingsView()
                   case .about:
@@ -2702,14 +2732,17 @@
       }
       .onDisappear { recordingSelection.cancel() }
       .task {
+        #if !FLECK_APPLE_DICTATION_ONLY
         await runtime.awaitStartupAssessment()
         await personalDictionarySettingsViewModel.load()
         recoveryActions = runtime.permissionRecoveryActions()
         microphones = DictationMicrophoneOption.available()
         runtime.preferencesDidChange()
+        #endif
         await appState.refreshAgentProfiles()
         appState.refreshAgentActivity()
       }
+      #if !FLECK_APPLE_DICTATION_ONLY
       .confirmationDialog(
         "Clear all dictation history?",
         isPresented: $showsHistoryClearConfirmation
@@ -2740,6 +2773,15 @@
       } message: {
         Text(historyController.errorMessage ?? "")
       }
+      #endif
+    }
+
+    private var settingsHeaderAccessory: AnyView? {
+      #if FLECK_APPLE_DICTATION_ONLY
+        nil
+      #else
+        selectedSection == .dictation ? AnyView(dictationReadinessButton) : nil
+      #endif
     }
 
     private func consumePendingSettingsRoute() {
@@ -2748,6 +2790,7 @@
     }
 
     private func showSettingsSection(_ section: SettingsSection) {
+      guard SettingsSection.allCases.contains(section) else { return }
       dismissRailSearch()
       if section == .models {
         openModelsFromSettingsNavigation()
@@ -2807,6 +2850,7 @@
       Binding(
         get: { selectedSection },
         set: { section in
+          guard SettingsSection.allCases.contains(section) else { return }
           dismissRailSearch()
           if section == .models {
             openModelsFromSettingsNavigation()
@@ -2844,6 +2888,7 @@
     }
 
     private func activateSearchResult(_ result: SettingsSearchResult) {
+      guard SettingsSection.allCases.contains(result.destination) else { return }
       dismissRailSearch()
       if result.destination == .models {
         openModelsFromSettingsNavigation()
@@ -3417,6 +3462,51 @@
       }
     }
 
+    #if FLECK_APPLE_DICTATION_ONLY
+    private var dictation: some View {
+      dictationRows(.capture) {
+        dictationPreferenceRow(
+          "Microphone",
+          detail: "Dictation uses the input you select in macOS Sound settings."
+        ) {
+          Link(
+            "Open Sound Settings",
+            destination: URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension?input")!
+          )
+          .buttonStyle(DictationPaperButtonStyle())
+        }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
+        .settingsSearchAnchor(.dictationMicrophone, request: searchRequest)
+        dictationPreferenceRow(
+          "Recognition language",
+          detail: "Language used to recognize your dictation."
+        ) {
+          Text("English (US)")
+            .font(usesPaperPane ? uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)) : nil)
+            .foregroundStyle(usesPaperPane ? SettingsPaperStyle.glyph(theme) : theme.color(.textSecondary))
+        }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
+        .settingsSearchAnchor(.dictationRecognitionLanguage, request: searchRequest)
+        dictationPreferenceRow(
+          "Microphone access",
+          detail: "Allow Fleck to capture audio when you use the Notes toolbar."
+        ) {
+          Link("Open Microphone Privacy", destination: DictationPrivacyPane.microphone.url)
+            .buttonStyle(DictationPaperButtonStyle())
+        }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
+        .settingsSearchAnchor(.dictationMicrophoneAccess, request: searchRequest)
+        dictationPreferenceRow(
+          "Speech Recognition access",
+          detail: "Allow Fleck to use Apple’s on-device speech recognition."
+        ) {
+          Link("Open Speech Privacy", destination: DictationPrivacyPane.speechRecognition.url)
+            .buttonStyle(DictationPaperButtonStyle())
+        }
+        .settingsSearchAnchor(.dictationSpeechRecognitionAccess, request: searchRequest)
+      }
+    }
+    #else
     private var dictation: some View {
       VStack(alignment: .leading, spacing: usesPaperPane ? 18 : 12) {
         if usesPaperPane {
@@ -3985,6 +4075,7 @@
       }
       .overlay(alignment: .bottom) { dictationPaperDivider }
     }
+    #endif
 
     @ViewBuilder
     private func dictationPreferenceRow<Control: View>(
@@ -4061,6 +4152,7 @@
       }
     }
 
+    #if !FLECK_APPLE_DICTATION_ONLY
     private var vocabulary: some View {
       PersonalDictionarySettingsSection(
         viewModel: personalDictionarySettingsViewModel,
@@ -4144,6 +4236,8 @@
         }
       )
     }
+
+    #endif
 
     private func preferenceBinding<Value>(_ keyPath: WritableKeyPath<AppPreferences, Value>)
       -> Binding<Value>

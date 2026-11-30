@@ -1,0 +1,84 @@
+# Public stable updates
+
+The Apple Speech-only public stable edition checks for updates when someone
+chooses **Check for Updates…** in About or the status menu. Checking does not
+download the app. Sparkle shows **Install Update** only for an eligible update.
+Choosing it authorizes the verified update to replace Fleck when it quits; use
+**Install and Relaunch** to finish immediately. Choosing **Skip This Version**
+doesn't download or install anything. There are no scheduled checks, automatic
+downloads, or system profiling. Development, preview, and private packages have
+no update feed or key and must stay that way.
+
+Sparkle replaces the installed app at the same filename and path. On first
+installation, the user renames only their installed copy to `Fleck.app` once;
+Fleck does not rename it. Downloaded ZIPs, packaged apps, and retained builds
+stay versioned and immutable. Verify the installed build in About, not from
+the filename.
+
+## Stable package gate
+
+Use this only for an owner-approved public release after the gates in
+[Releases](RELEASES.md) pass. Start from a clean checkout of the exact reviewed
+canonical public `main` commit with green required CI. Confirm the live
+`origin/main` SHA, reserve a stable `VERSION` and monotonically increasing
+allocator build number and UUID, and create a fresh Release configuration
+Apple Speech-only arm64 stage. It must not contain a development stamp, model
+weights, or private provenance. Keep the established Fleck app identity and
+versioned filename.
+
+Use `Scripts/fleck-stable-update-package.py stamp` before signing. Pass the
+staged `--app`, the verified public `--source-commit`, allocated
+`--build-number` and `--build-id`, UTC `--build-date`, and the owner-approved
+Sparkle `--public-key` and Developer ID `--team-id`. The public key and team
+must be provisioned before enabling this path; there are no defaults. The
+packager cannot convert a development candidate into a public release.
+
+Sign the intended arm64 app and helper and the pinned Sparkle framework and
+all nested code with the intended Developer ID, hardened runtime and reviewed
+entitlements. Before signing, ensure Fleck links Sparkle directly as
+`@executable_path/../Frameworks/Sparkle.framework/Versions/B/Sparkle`, not
+through a build-cache path or an unresolved runpath. Notarize and staple the
+app. Then run
+`Scripts/fleck-stable-update-package.py package` with the same arguments and
+a fresh versioned `--output` directory. It verifies identity, strict nested
+signatures, hardened runtime, model exclusion, staple and Gatekeeper on the
+staged and freshly extracted app before leaving an immutable ZIP and printing
+its exact asset URL, length, and SHA-256. Separately verify a quarantined
+download on a clean Mac; a local staging assessment is not that test.
+
+The production stage builder, allocator reservation, Developer ID identity and
+entitlements, notarization authorization, and separately held Sparkle signing
+key are release prerequisites. This gate does not provide them, upload assets,
+edit the appcast, or authorize release.
+
+## Canonical feed and promotion
+
+- The only feed URL is
+  `https://raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml`. Use the
+  intended stable public repository only; do not rely on an owner rename or
+  redirect for the feed or its enclosure URL.
+- Upload the exact ZIP bytes at
+  `https://github.com/elevatesoft/Fleck/releases/download/v<VERSION>/Fleck.<VERSION>.Build.<NUMBER>-arm64.zip`.
+  Keep the versioned display filename locally; use the exact dot-separated
+  asset filename above on GitHub. Never use a source archive, a prerelease,
+  a `latest` alias, an encoded-space path, a package, or a delta.
+- Every appcast item explicitly declares `sparkle:channel` as `stable` and
+  `sparkle:hardwareRequirements` as `arm64`, with `sparkle:minimumSystemVersion`
+  from the sealed app. `sparkle:version` equals `CFBundleVersion` and
+  `sparkle:shortVersionString` equals the stable `VERSION`. The `fleck:` item
+  fields `productVersion`, `buildID`, `bundleIdentifier`, and `buildFlavor`
+  match the sealed app; the flavor is `public-stable` and the identifier is
+  `com.harryjin.fleck`. Keep every listed item on this contract, including older
+  items. Reject duplicate encoded versions. Both product and encoded build
+  versions must increase for an upgrade, with a distinct build UUID.
+- With the approved Sparkle release tools and signing environment, sign the
+  final ZIP's bytes and record its `length` and `sparkle:edSignature` on the
+  application enclosure; sign the complete appcast after adding the entry.
+  Independently verify both signatures against the shipped public key, the
+  signed metadata against the sealed app, and the ZIP length and SHA-256
+  against the release record. Never commit or print a private signing key.
+- After the owner authorizes publication, verify the stable release and exact
+  tagged asset signed out before promoting the signed feed. Keep a previously
+  verified signed appcast for withdrawal and restore it if needed; don't point
+  users to a prerelease or a lower build to compensate for a broken stable
+  entry. Preview-to-stable migration stays a separate manual download.

@@ -30,6 +30,7 @@
     }
   }
 
+  #if !FLECK_APPLE_DICTATION_ONLY
   struct FleckMenuBarRoot: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.openWindow) private var openWindow
@@ -70,14 +71,22 @@
       openWindow(id: OnboardingWindowPresenter.windowIdentifier)
     }
   }
+  #endif
 
   struct FleckPinnedNotesRoot: View {
     @EnvironmentObject private var appState: AppState
+    #if FLECK_APPLE_DICTATION_ONLY
+    @ObservedObject var dictationRuntime: AppleToolbarDictation
+    #else
     @ObservedObject var onboarding: OnboardingCoordinator
     @ObservedObject var dictationRuntime: DictationRuntime
+    #endif
 
     var body: some View {
       Group {
+        #if FLECK_APPLE_DICTATION_ONLY
+        NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+        #else
         switch FleckRootPresentation.pinned(for: onboarding.gateState) {
         case .loading:
           ProgressView("Opening Fleck…")
@@ -94,10 +103,11 @@
         case .resumeOnboarding:
           EmptyView()
         }
+        #endif
       }
       .background(
         OnboardingWindowPresenter(
-          gateState: onboarding.gateState,
+          gateState: gateState,
           completedSize: NSSize(
             width: appState.preferences.pinnedPanelWidth,
             height: appState.preferences.pinnedPanelHeight
@@ -113,9 +123,19 @@
           }
         )
       )
+      #if !FLECK_APPLE_DICTATION_ONLY
       .task {
         await onboarding.bootstrap()
       }
+      #endif
+    }
+
+    private var gateState: OnboardingGateState {
+      #if FLECK_APPLE_DICTATION_ONLY
+        .complete
+      #else
+        onboarding.gateState
+      #endif
     }
   }
 

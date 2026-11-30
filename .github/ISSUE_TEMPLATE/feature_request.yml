@@ -1,11 +1,12 @@
 name: Feature request
 description: Propose one focused improvement
 title: "[Feature]: "
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Fleck favors a small native surface, local data, accessibility, and low resource use. Explain the user problem before the solution.
+        Fleck favors a small native surface, local data, accessibility, and low resource use. Search existing issues first, then explain the user problem before the solution. Use synthetic examples.
   - type: textarea
     id: problem
     attributes:

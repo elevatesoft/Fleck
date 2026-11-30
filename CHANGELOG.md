@@ -3,6 +3,28 @@
 All notable Fleck development changes are recorded here. This is development history, not a
 public release log. Packaging unchanged source does not add a changelog entry.
 
+## [1.13.0] - 2026-11-30
+
+### Changed
+
+- Notes has a more compact toolbar and clearer folder and tab navigation in
+  both the menu-bar and pinned windows.
+- Notes and Settings offer Solid and Liquid Glass appearances. Settings has
+  a collapsible sidebar, search, and back and forward navigation.
+- Start and stop Apple on-device dictation from the Notes toolbar. Dictation
+  in Settings shows English (US) as the recognition language and links to
+  macOS sound input and privacy settings.
+- Stable builds can check for signed updates on request. Nothing downloads
+  until you choose Install Update.
+
+### Fixed
+
+- Closing a pinned Notes window with Command-W leaves the note intact.
+- Search won't open a stale result while a new query is still updating.
+
+See the [draft release notes](docs/release-notes/1.13.0.md) for scope and upgrade
+limitations.
+
 ## [1.9.34-beta.1] - 2026-11-27
 
 ### Changed

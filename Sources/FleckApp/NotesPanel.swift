@@ -958,6 +958,12 @@
     }
   }
 
+  #if FLECK_APPLE_DICTATION_ONLY
+    typealias NotesDictationRuntime = AppleToolbarDictation
+  #else
+    typealias NotesDictationRuntime = DictationRuntime
+  #endif
+
   struct NotesPanel: View {
     private enum EditorFocus: Hashable {
       case title
@@ -978,7 +984,7 @@
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.fleckThemeSnapshot) private var appTheme
     @Environment(\.menuPanelGeometryStore) private var menuPanelGeometryStore
-    @ObservedObject var dictationRuntime: DictationRuntime
+    @ObservedObject var dictationRuntime: NotesDictationRuntime
     let isPinned: Bool
     private let isEmbedded: Bool
     let sizing: NotesPanelSizing
@@ -1014,7 +1020,7 @@
     private let filePicker: NoteFilePicker
 
     init(
-      dictationRuntime: DictationRuntime,
+      dictationRuntime: NotesDictationRuntime,
       isPinned: Bool = false,
       isEmbedded: Bool = false,
       sizing: NotesPanelSizing = .storedPreferences,
@@ -1104,6 +1110,7 @@
               tabStrip
               navigationDivider
             }
+            #if !FLECK_APPLE_DICTATION_ONLY
             if let failure = dictationRuntime.captureFailure {
               let occurrence = NotesPanelBannerOccurrence.captureFailure(
                 message: failure.message,
@@ -1141,6 +1148,7 @@
                 }
               }
             }
+            #endif
             if !solidChrome.isActive || !isEditorVisible {
               agentUpdateBanner
             }
@@ -1328,6 +1336,7 @@
           ? solidChrome.outline : nil,
         glass: !isPinned && menuPanelBodyIsPainted ? glassSurface : nil
       ))
+      #if !FLECK_APPLE_DICTATION_ONLY
       .background {
         if solidChrome.isActive, isEditorVisible,
           dictationRuntime.isInputMonitoringNoticeDismissed,
@@ -1336,6 +1345,7 @@
           NotesModifierAttemptObserver(onPress: dictationRuntime.observeLocalModifierAttempt)
         }
       }
+      #endif
       .overlay {
         if !isPinned, sizing == .storedPreferences {
           if let reorderDragSession {
@@ -1395,6 +1405,9 @@
       }
       .onChange(of: appState.workspace.selectedNoteID, initial: true) { oldValue, newValue in
         if oldValue != newValue {
+          #if FLECK_APPLE_DICTATION_ONLY
+          Task { await dictationRuntime.cancel(for: editorCommands) }
+          #endif
           pendingNoteLinkTarget?.cancel()
           pendingNoteLinkTarget = nil
           editorCommands.invalidateEditorSession()
@@ -1409,13 +1422,23 @@
       .onChange(of: editorFocus, initial: true) { _, _ in
         synchronizeBodyCommandGuard()
       }
+      #if FLECK_APPLE_DICTATION_ONLY
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { event in
+        guard dictationRuntime.phase == .listening,
+          let window = event.object as? NSWindow, window === editorCommands.textView?.window
+        else { return }
+        Task { await dictationRuntime.cancel(for: editorCommands) }
+      }
+      #endif
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
         appState.refreshSelectedNoteFileReferences()
       }
+      #if !FLECK_APPLE_DICTATION_ONLY
       .onReceive(dictationRuntime.$captureFailure) { failure in
         guard failure == nil else { return }
         bannerDismissalState.forgetDismissedOccurrences(in: .captureFailure)
       }
+      #endif
       .fileImporter(
         isPresented: $isImporting,
         allowedContentTypes: [.plainText, NoteFileDocument.markdownContentType],
@@ -1432,6 +1455,7 @@
           appState.saveError = "Export failed: \(error.localizedDescription)"
         }
       }
+      #if !FLECK_APPLE_DICTATION_ONLY
       .sheet(isPresented: $isShowingDictationHistory) {
         DictationHistoryView(
           history: dictationRuntime.historyController,
@@ -1440,20 +1464,27 @@
           onOpenDestination: openHistoryDestination
         )
       }
+      #endif
       .sheet(isPresented: agentActivitySheetPresentation) {
         agentActivityContent
           .frame(minWidth: 520, minHeight: 380)
       }
+      #if !FLECK_APPLE_DICTATION_ONLY
       .onAppear {
         dictationRuntime.registerEditor(editorCommands)
       }
+      #endif
       .onDisappear {
         fluidTabDrag.cancel()
         if let source = noteDropSource {
           menuWindowDrop.deactivate(sessionID: source.dragSessionID)
         }
         noteDropSource = nil
+        #if FLECK_APPLE_DICTATION_ONLY
+        Task { await dictationRuntime.cancel(for: editorCommands) }
+        #else
         dictationRuntime.unregisterEditor(editorCommands)
+        #endif
       }
       .task {
         await appState.waitUntilInitialLoad()
@@ -1503,6 +1534,7 @@
       .modifier(PinnedNavigationChromeSurface(usesSharedGlass: glassSurface != nil))
     }
 
+    #if !FLECK_APPLE_DICTATION_ONLY
     private var modifierShortcutPresentation: DictationModifierSettingsPresentation {
       dictationRuntime.modifierShortcutPresentation
     }
@@ -1548,6 +1580,11 @@
         agentChange: agentBannerOccurrence
       )
     }
+    #else
+    private var activeBannerOccurrences: Set<NotesPanelBannerOccurrence> {
+      Set([agentBannerOccurrence].compactMap { $0 })
+    }
+    #endif
 
     private var agentBannerOccurrence: NotesPanelBannerOccurrence? {
       appState.agentBannerPresentation.map {
@@ -1568,6 +1605,7 @@
       }
     }
 
+    #if !FLECK_APPLE_DICTATION_ONLY
     @ViewBuilder
     private func darkSolidCaptureFailure(
       _ failure: DictationCaptureFailurePresentation, occurrence: NotesPanelBannerOccurrence
@@ -1603,6 +1641,7 @@
       case .inputMonitoring, nil: "exclamationmark.triangle"
       }
     }
+    #endif
 
     private func paperSaveError(_ message: String) -> some View {
       let canRetry = appState.canRetryPersistenceSave
@@ -2448,9 +2487,11 @@
         NotesMenuAction(title: "Export Rich Text…") { startExport(.richText) },
         nil,
         NotesMenuAction(title: "Trash…", symbol: "trash") { isShowingTrash = true },
-        NotesMenuAction(title: "Dictation History", symbol: "waveform") { isShowingDictationHistory = true },
-        NotesMenuAction(title: "Agent Activity", symbol: "clock.arrow.circlepath") { isShowingAgentActivity = true },
       ]
+      #if !FLECK_APPLE_DICTATION_ONLY
+      actions.append(NotesMenuAction(title: "Dictation History", symbol: "waveform") { isShowingDictationHistory = true })
+      #endif
+      actions.append(NotesMenuAction(title: "Agent Activity", symbol: "clock.arrow.circlepath") { isShowingAgentActivity = true })
       return actions
     }
 
@@ -2687,7 +2728,7 @@
       pendingNoteLinkTarget = nil
       guard !noteLinkPickerController.isPresented,
         !isNonPickerBlockingOverlayPresented,
-        !dictationRuntime.canCancel,
+        !isDictationBusy,
         !editorCommands.isFocusedDictationActive,
         editorFocus != .title,
         let insertionTarget,
@@ -2800,8 +2841,19 @@
       }
     }
 
+    private var isDictationBusy: Bool {
+      #if FLECK_APPLE_DICTATION_ONLY
+      dictationRuntime.isBusy
+      #else
+      dictationRuntime.canCancel
+      #endif
+    }
+
     private func neutralizeHiddenEditor() {
       let textView = editorCommands.textView
+      #if FLECK_APPLE_DICTATION_ONLY
+      Task { await dictationRuntime.cancel(for: editorCommands) }
+      #endif
       editorCommands.cancelFocusedDictation()
       if let window = textView?.window {
         _ = window.makeFirstResponder(nil)
@@ -2862,6 +2914,7 @@
         let editorTopPadding: CGFloat = solidChrome.isActive
           ? (toolbarDirectlyAboveEditor ? 4 : 12) : 10
         VStack(spacing: 0) {
+          #if !FLECK_APPLE_DICTATION_ONLY
           if let mode = DictationShortcutHelpMode.resolve(
             isReady: modifierShortcutPresentation.isReady,
             isCaptureActive: dictationRuntime.canCancel,
@@ -2885,6 +2938,7 @@
               )
             }
           }
+          #endif
           if showsFormattingBar {
             FormattingBar(
               appState: appState,
@@ -2997,7 +3051,6 @@
           .background(
             EditorCommandVisibilityBoundary(
               appState: appState,
-              dictationRuntime: dictationRuntime,
               commands: editorCommands,
               isVisible: isEditorVisible
             )
@@ -3023,7 +3076,6 @@
 
   private struct EditorCommandVisibilityBoundary: NSViewRepresentable {
     @ObservedObject var appState: AppState
-    @ObservedObject var dictationRuntime: DictationRuntime
     let commands: EditorCommands
     let isVisible: Bool
 
@@ -4696,7 +4748,7 @@
     @Environment(\.font) private var inheritedFont
     @ObservedObject var appState: AppState
     @ObservedObject var commands: EditorCommands
-    @ObservedObject var dictationRuntime: DictationRuntime
+    @ObservedObject var dictationRuntime: NotesDictationRuntime
     let isPinned: Bool
     let glassSurface: FleckGlassSurface?
     let isEditorVisible: Bool
@@ -4716,6 +4768,9 @@
     @State private var popoverOwner: PopoverOwner = .toolbar
     @State private var selectedVisibleCount: Int?
     @State private var nativeOverflow = NotesOverflowMenu()
+    #if FLECK_APPLE_DICTATION_ONLY
+    @State private var appleDictationError: String?
+    #endif
 
     private var solidChrome: NotesSolidChrome {
       NotesSolidChrome(theme: theme, appearance: appState.preferences.chromeAppearance)
@@ -4784,6 +4839,16 @@
       .accessibilityElement(children: .contain)
       .accessibilityLabel("Editor toolbar")
       .accessibilityHidden(!isEditorVisible)
+      #if FLECK_APPLE_DICTATION_ONLY
+      .alert("Apple Dictation", isPresented: Binding(
+        get: { appleDictationError != nil },
+        set: { if !$0 { appleDictationError = nil } }
+      )) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(appleDictationError ?? "")
+      }
+      #endif
       .popover(item: popoverBinding(for: .toolbar), arrowEdge: .bottom) { popover in
         let fontGlass = popover == .font ? glassSurface : nil
         popoverContent(popover)
@@ -5033,7 +5098,56 @@
       }
     }
 
+    #if FLECK_APPLE_DICTATION_ONLY
+    private var appleDictationLabel: String {
+      guard dictationRuntime.owns(commands) else { return "Start Apple Dictation" }
+      switch dictationRuntime.phase {
+      case .idle: return "Start Apple Dictation"
+      case .starting: return "Starting Apple Dictation"
+      case .listening: return "Finish Apple Dictation"
+      case .finishing: return "Finishing Apple Dictation"
+      case .cancelling: return "Cancelling Apple Dictation"
+      }
+    }
+
+    private var canToggleAppleDictation: Bool {
+      isEditorVisible && !isTitleFocused
+        && (!dictationRuntime.isBusy
+          || dictationRuntime.owns(commands) && dictationRuntime.phase == .listening)
+    }
+
+    private var canCancelAppleDictation: Bool {
+      dictationRuntime.owns(commands)
+        && (dictationRuntime.phase == .starting || dictationRuntime.phase == .listening)
+    }
+    #endif
+
     private var dictationButton: some View {
+      #if FLECK_APPLE_DICTATION_ONLY
+      Button(action: performDictationPrimaryAction) {
+        let listening = dictationRuntime.owns(commands) && dictationRuntime.phase == .listening
+        ToolbarIconLabel(
+          systemImage: listening ? "waveform" : "mic",
+          isActive: listening,
+          paperGlyph: solidChrome.isActive && !listening ? .microphone : nil
+        )
+      }
+      .disabled(!canToggleAppleDictation && !canCancelAppleDictation)
+      .contextMenu {
+        if canCancelAppleDictation {
+          Button("Cancel Apple Dictation", role: .destructive) {
+            Task { await dictationRuntime.cancel(for: commands) }
+          }
+        }
+      }
+      .accessibilityLabel(appleDictationLabel)
+      .accessibilityIdentifier("notes-apple-dictation")
+      .accessibilityAction(named: Text("Cancel Apple Dictation")) {
+        guard canCancelAppleDictation else { return }
+        Task { await dictationRuntime.cancel(for: commands) }
+      }
+      .help(appleDictationLabel)
+      #else
       Menu {
         Button("Cancel Dictation", role: .destructive) {
           guard isEditorVisible else { return }
@@ -5055,6 +5169,7 @@
         Task { await dictationRuntime.cancel() }
       }
       .help(dictationRuntime.microphoneHelp)
+      #endif
     }
 
     private var fontButton: some View {
@@ -5229,6 +5344,18 @@
       let enabled = !bodyCommandDisabled
       switch item {
       case .dictation:
+        #if FLECK_APPLE_DICTATION_ONLY
+        return NotesCascadeItem("Apple Dictation", icon: "mic", isEnabled: isEditorVisible, items: [
+          NotesCascadeItem(appleDictationLabel, isEnabled: canToggleAppleDictation) {
+            presentedPopover = nil
+            performDictationPrimaryAction()
+          },
+          NotesCascadeItem("Cancel Apple Dictation", isEnabled: canCancelAppleDictation, role: .destructive) {
+            presentedPopover = nil
+            Task { await dictationRuntime.cancel(for: commands) }
+          },
+        ])
+        #else
         return NotesCascadeItem("Dictation", icon: "waveform", isEnabled: isEditorVisible, items: [
           NotesCascadeItem(dictationRuntime.microphoneHelp,
             isEnabled: dictationRuntime.toolbarPresentation.primaryAction != nil) {
@@ -5241,6 +5368,7 @@
             Task { await dictationRuntime.cancel() }
           },
         ])
+        #endif
       case .undo:
         return NotesCascadeItem("Undo", shortcut: KeyboardShortcut("z"),
           isEnabled: commands.canPerformEditorHistoryCommand) {
@@ -5662,10 +5790,19 @@
     }
 
     private func performDictationPrimaryAction() {
+      #if FLECK_APPLE_DICTATION_ONLY
+      guard canToggleAppleDictation, let noteID = appState.selectedNote?.id else { return }
+      Task {
+        appleDictationError = await dictationRuntime.toggle(in: commands) { [weak appState] in
+          appState?.selectedNote?.id == noteID
+        }
+      }
+      #else
       guard isEditorVisible,
         dictationRuntime.toolbarPresentation.primaryAction != nil
       else { return }
       Task { await dictationRuntime.toggle() }
+      #endif
     }
 
     private func performOverflowAction(_ action: () -> Void) {

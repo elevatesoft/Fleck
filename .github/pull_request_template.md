@@ -30,7 +30,9 @@ Key decisions and any alternatives rejected.
 
 ## User impact
 
-What a Fleck user will notice, or "None".
+Write one sentence suitable for release notes, or "None". Describe any upgrade,
+permission, or compatibility impact. Maintainers use labels to group PRs; the
+published notes are written and reviewed separately.
 
 ## Risk and rollback
 

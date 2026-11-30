@@ -1,4 +1,4 @@
-#if os(macOS)
+#if os(macOS) && !FLECK_APPLE_DICTATION_ONLY
   import SwiftUI
   import FleckCore
 
@@ -153,7 +153,7 @@
   struct OnboardingFlowView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FleckReduceMotion private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var coordinator: OnboardingCoordinator
     @ObservedObject var dictationRuntime: DictationRuntime
@@ -268,6 +268,7 @@
       NotesPanel(
         dictationRuntime: dictationRuntime,
         isPinned: true,
+        isEmbedded: true,
         sizing: .container
       )
       .environmentObject(appState)

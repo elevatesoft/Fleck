@@ -13,8 +13,7 @@
     }
 
     static let quitTitle = "Quit Fleck"
-    static let updateUnavailableExplanation =
-      "No trusted signed update feed or checker is configured."
+    static let updateUnavailableExplanation = "Update checking is unavailable."
 
     private var eventMonitor: EventMonitorToken?
     private let quitAction: @MainActor () -> Void
@@ -153,14 +152,10 @@
       }
       updateMenuItem?.isEnabled = updateController.canCheckForUpdates
       updateMenuItem?.action = updateController.canCheckForUpdates
-        ? #selector(checkForUpdateInformation(_:)) : nil
+        ? #selector(checkForUpdates(_:)) : nil
       updateMenuItem?.target = self
       updateMenuItem?.toolTip = updateController.statusText
-      if case .newVersionAvailable = updateController.state {
-        updateExplanationItem?.title = "A newer release is listed; installation is unavailable."
-      } else {
-        updateExplanationItem?.title = updateController.statusText
-      }
+      updateExplanationItem?.title = updateController.statusText
     }
 
     private func handle(_ event: NSEvent) -> NSEvent? {
@@ -203,7 +198,7 @@
       openAboutAction?()
     }
 
-    @objc private func checkForUpdateInformation(_ sender: Any?) {
+    @objc private func checkForUpdates(_ sender: Any?) {
       updateController?.checkForUpdates()
       refreshUpdateItems()
     }

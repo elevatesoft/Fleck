@@ -29,6 +29,10 @@
     case dictationModifier
     case dictationMicrophone
     case dictationRecognitionLanguage
+    #if FLECK_APPLE_DICTATION_ONLY
+    case dictationMicrophoneAccess
+    case dictationSpeechRecognitionAccess
+    #endif
     case dictationStatusCapsule
     case dictationShortcutGuide
     case dictationLocalHistory
@@ -84,6 +88,10 @@
       case .dictationModifier: "dictation-modifier"
       case .dictationMicrophone: "dictation-microphone"
       case .dictationRecognitionLanguage: "dictation-recognition-language"
+      #if FLECK_APPLE_DICTATION_ONLY
+      case .dictationMicrophoneAccess: "dictation-microphone-access"
+      case .dictationSpeechRecognitionAccess: "dictation-speech-recognition-access"
+      #endif
       case .dictationStatusCapsule: "dictation-status-capsule"
       case .dictationShortcutGuide: "dictation-shortcut-guide"
       case .dictationLocalHistory: "dictation-local-history"
@@ -255,6 +263,7 @@
         aliases: [String] = [],
         anchor: SettingsSearchTarget? = nil
       ) {
+        guard SettingsSection.allCases.contains(destination) else { return }
         results.append(
           SettingsSearchResult(
             target: target,
@@ -340,6 +349,7 @@
       }
 
       addSection(.dictation)
+      #if !FLECK_APPLE_DICTATION_ONLY
       addSection(.models, aliases: ["model library", "optional local models"])
       add(
         .dictationStatus,
@@ -361,8 +371,14 @@
         anchor: .section(.models)
       )
       add(.dictationModifier, "Modifier key", to: .dictation)
+      #endif
       add(.dictationMicrophone, "Microphone", to: .dictation, aliases: ["audio input"])
       add(.dictationRecognitionLanguage, "Recognition language", to: .dictation)
+      #if FLECK_APPLE_DICTATION_ONLY
+      add(.dictationMicrophoneAccess, "Microphone access", to: .dictation, aliases: ["microphone permission"])
+      add(.dictationSpeechRecognitionAccess, "Speech Recognition access", to: .dictation,
+        aliases: ["speech recognition permission"])
+      #else
       add(.dictationStatusCapsule, "Show status capsule", to: .dictation)
       add(.dictationShortcutGuide, "Show shortcut guide in editor", to: .dictation)
       add(.dictationLocalHistory, "Keep local history for 30 days", to: .dictation)
@@ -387,6 +403,7 @@
         aliases: ["export entries (csv)", "export entries csv"])
       add(.vocabularyImportDictionary, "Import Vocabulary", to: .vocabulary,
         aliases: ["import dictionary"])
+      #endif
 
       addSection(.agents)
       add(

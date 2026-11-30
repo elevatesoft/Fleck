@@ -38,7 +38,7 @@
           updateRow
         }
 
-        Text("Fleck checks signed release information only. It doesn’t install updates automatically.")
+        Text("Fleck checks only when you ask. Choose Install Update to let Fleck update when it quits.")
           .font(uiFont.font(size: detailSize))
           .foregroundStyle(darkSolid ? AnyShapeStyle(SettingsPaperStyle.secondary(theme))
             : AnyShapeStyle(.secondary))
@@ -187,23 +187,20 @@
       }
       .disabled(!updateController.canCheckForUpdates)
       .accessibilityIdentifier("settings-about-check-for-updates")
-      .accessibilityHint("Checks signed release information without downloading or installing an update")
+      .accessibilityHint("Checks for signed updates. Nothing downloads unless you choose Install Update.")
     }
 
     private var paperUpdateAction: String {
       switch updateController.state {
       case .checking: "Checking…"
-      case .current, .error, .verificationFailure, .cancelled: "Check Again"
-      case .unavailable, .idle, .newVersionAvailable: "Check for Updates…"
+      case .current, .completed, .error, .verificationFailure, .cancelled: "Check Again"
+      case .unavailable, .idle: "Check for Updates…"
       }
     }
 
     private var paperUpdateDetail: String {
       switch updateController.state {
-      case .idle: "Check signed release information."
-      case .checking: "Looking up signed release information."
-      case .current: "No newer compatible release found in the signed feed."
-      case .error where updateController.canCheckForUpdates: "Couldn’t check for updates. Try again."
+      case .error where updateController.canCheckForUpdates: "Couldn’t complete the update. Try again."
       default: updateController.statusText
       }
     }

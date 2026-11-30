@@ -4,6 +4,9 @@ import Testing
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
+#if canImport(Sparkle)
+import Sparkle
+#endif
 
 @testable import FleckApp
 
@@ -17,24 +20,24 @@ private func buildIdentityInfo(
   [
     "CFBundleIdentifier": "com.harryjin.fleck",
     "CFBundleVersion": bundleVersion,
-    "FleckVersion": "1.6.0-beta.1",
+    "CFBundleShortVersionString": "1.5.9",
+    "FleckVersion": "1.5.9",
     "FleckBuildNumber": buildNumber,
     "FleckBuildID": currentBuildID,
     "FleckBuildDate": "2026-09-11T14:30:00Z",
     "FleckSourceCommit": String(repeating: "a", count: 40),
     "FleckSourceTree": String(repeating: "b", count: 40),
-    "FleckBuildFlavor": "corrected",
-    "FleckBuildConfiguration": "Debug",
-    "FleckCandidateStatus": "Candidate - not accepted",
-    "FleckBaselineManifestSHA256": String(repeating: "c", count: 64),
-    "FleckBaselineRecordID": "fixture-accepted",
-    "FleckBaselineRegistryStatus": "active",
+    "FleckBuildFlavor": "public-stable",
+    "FleckBuildConfiguration": "Release",
+    "FleckCandidateStatus": "Public stable release",
+    "FleckAppleDictationOnly": true,
+    "FleckDevelopmentAccess": false,
   ]
 }
 
-private func updateInfoDictionary() -> [String: Any] {
-  [
-    "SUFeedURL": "https://github.com/exterminatorrat/fleck/update-fixture.xml",
+func stableUpdateFixtureInfo() -> [String: Any] {
+  buildIdentityInfo().merging([
+    "SUFeedURL": "https://raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml",
     "SUPublicEDKey": data(hex: fixturePublicKey)!.base64EncodedString(),
     "SURequireSignedFeed": true,
     "SUVerifyUpdateBeforeExtraction": true,
@@ -45,31 +48,25 @@ private func updateInfoDictionary() -> [String: Any] {
     "SUEnableSystemProfiling": false,
     "SUEnableJavaScript": false,
     "SUShowReleaseNotes": false,
-  ]
-}
-
-private func identity() -> BuildIdentity {
-  BuildIdentity(
-    infoDictionary: buildIdentityInfo(),
-    bundleIdentifier: "com.harryjin.fleck"
-  )
+  ]) { _, value in value }
 }
 
 private func currentUpdateIdentity() -> AppUpdateCurrentIdentity? {
-  AppUpdateCurrentIdentity(identity())
+  AppUpdateCurrentIdentity(
+    infoDictionary: buildIdentityInfo(), bundleIdentifier: "com.harryjin.fleck"
+  )
 }
 
 private func candidate(
   productVersion: String = "1.6.0",
+  displayVersion: String? = nil,
   bundleVersion: String = "2.2.4",
   buildID: String = "17198fcc-995c-4333-a0c5-2598e2aa538b",
   bundleIdentifier: String = "com.harryjin.fleck",
-  buildFlavor: String = "corrected",
+  buildFlavor: String = "public-stable",
   minimumSystemVersion: String? = "13.0",
-  channel: String? = nil,
-  fileURL: URL? = URL(
-    string: "https://github.com/exterminatorrat/fleck/releases/download/test-fixture/Fleck.zip"
-  ),
+  channel: String? = "stable",
+  fileURL: URL? = nil,
   contentLength: UInt64 = 128,
   enclosureSignature: String? = Data(repeating: 0, count: 64).base64EncodedString(),
   installationType: String? = "application",
@@ -77,19 +74,23 @@ private func candidate(
   isInformationOnlyUpdate: Bool = false,
   supportsCurrentOS: Bool = true,
   supportsArm64: Bool = true,
-  hardwareRequirements: Set<String> = [],
+  hardwareRequirements: Set<String> = ["arm64"],
   feedSignatureValidated: Bool = true,
   itemFeedSignatureValidated: Bool = true
 ) -> AppUpdateCandidateMetadata {
   AppUpdateCandidateMetadata(
     productVersion: productVersion,
+    displayVersion: displayVersion ?? productVersion,
     bundleVersion: bundleVersion,
     buildID: buildID,
     bundleIdentifier: bundleIdentifier,
     buildFlavor: buildFlavor,
     minimumSystemVersion: minimumSystemVersion,
     channel: channel,
-    fileURL: fileURL,
+    fileURL: fileURL ?? AppUpdateDistribution.publicStable.archiveURL(
+      productVersion: productVersion,
+      buildNumber: AppUpdateBundleVersion.buildNumber(for: bundleVersion) ?? 0
+    ),
     contentLength: contentLength,
     enclosureSignature: enclosureSignature,
     installationType: installationType,
@@ -118,25 +119,25 @@ private func data(hex: String) -> Data? {
 }
 
 @MainActor
-private final class MockUpdateChecker: AppUpdateInformationChecking {
+private final class MockUpdateChecker: AppUpdateChecking {
   var canCheckForUpdates = true
   private(set) var startCount = 0
-  private var completion: (@MainActor (AppUpdateProbeResult) -> Void)?
+  private var completion: (@MainActor (AppUpdateResult) -> Void)?
 
-  func startInformationCheck(
-    completion: @escaping @MainActor (AppUpdateProbeResult) -> Void
+  func startManualCheck(
+    completion: @escaping @MainActor (AppUpdateResult) -> Void
   ) {
     startCount += 1
     self.completion = completion
   }
 
-  func finish(_ result: AppUpdateProbeResult) {
+  func finish(_ result: AppUpdateResult) {
     completion?(result)
   }
 }
 
 @Test func AppUpdateConfigurationRequiresTheExactSecurityPolicy() {
-  let valid = updateInfoDictionary()
+  let valid = stableUpdateFixtureInfo()
   #expect(AppUpdateConfiguration(infoDictionary: valid) != nil)
 
   var wrongBooleanType = valid
@@ -229,51 +230,24 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   #expect(!AppUpdateErrorPolicy.containsCancellation(in: NSError(domain: "test.other", code: 1)))
 }
 
-@Test func AppUpdatePendingResultPolicyPreservesFailuresAndCancellationAgainstLaterSuccess() {
-  let information = AppUpdateInformation(productVersion: "1.6.0", bundleVersion: "2.2.4")
-  #expect(!AppUpdatePendingResultPolicy.allowsUpdateCandidate(after: .verificationFailure))
-  #expect(AppUpdatePendingResultPolicy.allowsUpdateCandidate(after: .error))
-  #expect(AppUpdatePendingResultPolicy.allowsUpdateCandidate(after: nil))
-  #expect(
-    AppUpdatePendingResultPolicy.keepsExistingFailureOrCancellation(
-      .verificationFailure,
-      over: .current
-    )
+@Test @MainActor func AppUpdateControllerKeepsVerificationFailureAgainstLaterSuccess() {
+  let checker = MockUpdateChecker()
+  let controller = AppUpdateController(
+    infoDictionary: stableUpdateFixtureInfo(),
+    bundleIdentifier: "com.harryjin.fleck",
+    checkerFactory: { _, _ in checker }
   )
-  #expect(
-    AppUpdatePendingResultPolicy.keepsExistingFailureOrCancellation(.error, over: .current)
-  )
-  #expect(
-    AppUpdatePendingResultPolicy.keepsExistingFailureOrCancellation(
-      .error,
-      over: .updateAvailable(information)
-    )
-  )
-  #expect(
-    AppUpdatePendingResultPolicy.keepsExistingFailureOrCancellation(
-      .cancelled,
-      over: .updateAvailable(information)
-    )
-  )
-  #expect(
-    !AppUpdatePendingResultPolicy.keepsExistingFailureOrCancellation(
-      .error,
-      over: .verificationFailure
-    )
-  )
-  #expect(
-    !AppUpdatePendingResultPolicy.keepsExistingFailureOrCancellation(
-      .current,
-      over: .error
-    )
-  )
+  controller.checkForUpdates()
+  checker.finish(.verificationFailure)
+  checker.finish(.completed)
+  #expect(controller.state == .verificationFailure("The update could not be verified."))
 }
 
 @Test @MainActor func AppUpdateControllerMapsCancellationToAnHonestNonInstallState() {
   let checker = MockUpdateChecker()
   let controller = AppUpdateController(
-    infoDictionary: updateInfoDictionary(),
-    identity: identity(),
+    infoDictionary: stableUpdateFixtureInfo(),
+    bundleIdentifier: "com.harryjin.fleck",
     checkerFactory: { _, _ in checker }
   )
 
@@ -281,7 +255,7 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   checker.finish(.cancelled)
 
   #expect(controller.state == .cancelled)
-  #expect(controller.statusText == "The update check was cancelled.")
+  #expect(controller.statusText == "The update was cancelled.")
 }
 
 @Test func AppUpdateAppcastPolicyRejectsDuplicateStableItemVersionsAsAmbiguous() {
@@ -289,26 +263,44 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   #expect(AppUpdateAppcastPolicy.hasAmbiguousDuplicateItemVersions(["2.2.4", "2.2.4"]))
 }
 
+#if canImport(Sparkle)
+@Test func AppUpdateOfferRejectsResumesWithoutSkippingPreviouslyApprovedInstalls() {
+  #expect(ManualUpdateOfferPolicy.rejectionChoice(
+    approved: true, userInitiated: true, stage: .notDownloaded
+  ) == nil)
+  #expect(ManualUpdateOfferPolicy.rejectionChoice(
+    approved: false, userInitiated: true, stage: .installing
+  ) == .dismiss)
+  #expect(ManualUpdateOfferPolicy.rejectionChoice(
+    approved: true, userInitiated: true, stage: .downloaded
+  ) == .dismiss)
+  #expect(ManualUpdateOfferPolicy.rejectionChoice(
+    approved: true, userInitiated: false, stage: .notDownloaded
+  ) == .dismiss)
+}
+#endif
+
 @Test func AppUpdateConfigurationRestrictsFeedOwnershipAndURLShape() {
   let invalidURLs = [
-    "http://github.com/exterminatorrat/fleck/feed.xml",
-    "https://github.com.evil.invalid/exterminatorrat/fleck/feed.xml",
-    "https://attacker@github.com/exterminatorrat/fleck/feed.xml",
-    "https://github.com/exterminatorrat/fleck/feed.xml?token=value",
-    "https://github.com/exterminatorrat/fleck/%2e%2e/feed.xml",
-    "https://github.com/other/fleck/feed.xml",
-    "https://raw.githubusercontent.com/exterminatorrat/fleck/main",
+    "http://raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml",
+    "https://raw.githubusercontent.com.evil.invalid/elevatesoft/Fleck/main/appcast.xml",
+    "https://attacker@raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml",
+    "https://raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml?token=value",
+    "https://raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml#fragment",
+    "https://raw.githubusercontent.com/elevatesoft/Fleck/main/%61ppcast.xml",
+    "https://raw.githubusercontent.com/elevatesoft/Fleck/preview/appcast.xml",
+    "https://raw.githubusercontent.com/elevatesoft/fleck/main/appcast.xml",
+    "https://raw.githubusercontent.com/exterminatorrat/fleck/main/appcast.xml",
+    "https://github.com/elevatesoft/Fleck/raw/main/appcast.xml",
   ]
 
   for url in invalidURLs {
-    var info = updateInfoDictionary()
+    var info = stableUpdateFixtureInfo()
     info["SUFeedURL"] = url
     #expect(AppUpdateConfiguration(infoDictionary: info) == nil)
   }
 
-  var rawFeed = updateInfoDictionary()
-  rawFeed["SUFeedURL"] = "https://raw.githubusercontent.com/exterminatorrat/fleck/main/feed.xml"
-  #expect(AppUpdateConfiguration(infoDictionary: rawFeed) != nil)
+  #expect(AppUpdateConfiguration(infoDictionary: stableUpdateFixtureInfo()) != nil)
 }
 
 @Test func AppUpdateIdentityRequiresCanonicalVersionBuildAndBundleIdentity() {
@@ -322,25 +314,47 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   #expect(AppUpdateSemanticVersion("1.6.0-beta.01") == nil)
   #expect(AppUpdateSemanticVersion("1.6.0+build.1") == nil)
 
-  let mismatchedMapping = BuildIdentity(
+  let mismatchedMapping = AppUpdateCurrentIdentity(
     infoDictionary: buildIdentityInfo(buildNumber: "10", bundleVersion: "2.2.3"),
     bundleIdentifier: "com.harryjin.fleck"
   )
-  #expect(AppUpdateCurrentIdentity(mismatchedMapping) == nil)
+  #expect(mismatchedMapping == nil)
 
-  let wrongBundle = BuildIdentity(
+  let wrongBundle = AppUpdateCurrentIdentity(
     infoDictionary: buildIdentityInfo(),
     bundleIdentifier: "com.example.other"
   )
-  #expect(AppUpdateCurrentIdentity(wrongBundle) == nil)
+  #expect(wrongBundle == nil)
+}
+
+@Test func AppUpdateIdentityRejectsPrivatePreviewAndUnstampedBuilds() {
+  let changes: [(String, Any?)] = [
+    ("FleckBuildFlavor", "development"),
+    ("FleckVersion", "1.5.9-beta.1"),
+    ("CFBundleShortVersionString", "1.5.8"),
+    ("FleckAppleDictationOnly", false),
+    ("FleckAppleDictationOnly", nil),
+    ("FleckDevelopmentAccess", true),
+    ("FleckDevelopmentAccess", nil),
+    ("FleckBuildConfiguration", "Debug"),
+    ("FleckCandidateStatus", "Candidate"),
+    ("FleckBaselineRecordID", "private-registry"),
+  ]
+  for (key, value) in changes {
+    var info = buildIdentityInfo()
+    info[key] = value
+    #expect(AppUpdateCurrentIdentity(
+      infoDictionary: info, bundleIdentifier: "com.harryjin.fleck"
+    ) == nil)
+  }
 }
 
 @Test @MainActor func AppUpdateControllerIsInertUntilAnExplicitCheckAndSingleFlight() {
   let checker = MockUpdateChecker()
   var factoryCalls = 0
   let controller = AppUpdateController(
-    infoDictionary: updateInfoDictionary(),
-    identity: identity(),
+    infoDictionary: stableUpdateFixtureInfo(),
+    bundleIdentifier: "com.harryjin.fleck",
     checkerFactory: { _, _ in
       factoryCalls += 1
       return checker
@@ -362,22 +376,17 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   #expect(factoryCalls == 1)
   #expect(checker.startCount == 1)
 
-  let information = AppUpdateInformation(productVersion: "1.6.0", bundleVersion: "2.2.4")
-  checker.finish(.updateAvailable(information))
-  #expect(controller.state == .newVersionAvailable(information))
-  #expect(
-    controller.statusText
-      == "Version 1.6.0 is listed in signed update information; "
-        + "its artifact, architecture, and extraction have not been verified."
-  )
+  checker.finish(.completed)
+  #expect(controller.state == .completed)
+  #expect(controller.statusText == "The update completed.")
   #expect(controller.canCheckForUpdates)
 }
 
 @Test @MainActor func AppUpdateControllerIgnoresStaleAndRepeatedCallbacks() {
   var checkers: [MockUpdateChecker] = []
   let controller = AppUpdateController(
-    infoDictionary: updateInfoDictionary(),
-    identity: identity(),
+    infoDictionary: stableUpdateFixtureInfo(),
+    bundleIdentifier: "com.harryjin.fleck",
     checkerFactory: { _, _ in
       let checker = MockUpdateChecker()
       checkers.append(checker)
@@ -397,16 +406,16 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   #expect(controller.state == .checking)
 
   checkers[1].finish(.error)
-  #expect(controller.state == .error("The update check failed."))
+  #expect(controller.state == .error("The update could not be completed."))
 }
 
 @Test @MainActor func AppUpdateControllerRejectsInvalidConfigurationOrIdentityWithoutCreatingChecker() {
   var factoryCalls = 0
-  var invalidInfo = updateInfoDictionary()
+  var invalidInfo = stableUpdateFixtureInfo()
   invalidInfo.removeValue(forKey: "SUFeedURL")
   let invalidConfiguration = AppUpdateController(
     infoDictionary: invalidInfo,
-    identity: identity(),
+    bundleIdentifier: "com.harryjin.fleck",
     checkerFactory: { _, _ in
       factoryCalls += 1
       return MockUpdateChecker()
@@ -418,10 +427,11 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   invalidConfiguration.checkForUpdates()
   #expect(factoryCalls == 0)
 
-  let incompleteIdentity = BuildIdentity(infoDictionary: [:], bundleIdentifier: "com.harryjin.fleck")
+  var incompleteIdentity = stableUpdateFixtureInfo()
+  incompleteIdentity.removeValue(forKey: "FleckBuildID")
   let invalidIdentity = AppUpdateController(
-    infoDictionary: updateInfoDictionary(),
-    identity: incompleteIdentity,
+    infoDictionary: incompleteIdentity,
+    bundleIdentifier: "com.harryjin.fleck",
     checkerFactory: { _, _ in
       factoryCalls += 1
       return MockUpdateChecker()
@@ -435,6 +445,8 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
 @Test func AppUpdateCandidatePolicyRequiresAuthenticatedSupportedStableApplicationArchives() throws {
   let current = try #require(currentUpdateIdentity())
   let valid = candidate()
+  #expect(valid.fileURL?.absoluteString
+    == "https://github.com/elevatesoft/Fleck/releases/download/v1.6.0/Fleck.1.6.0.Build.10205-arm64.zip")
   #expect(
     AppUpdateCandidatePolicy.assess(valid, against: current)
       == .newer(AppUpdateInformation(productVersion: "1.6.0", bundleVersion: "2.2.4"))
@@ -452,7 +464,17 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
     candidate(bundleIdentifier: "com.example.other"),
     candidate(buildFlavor: "other"),
     candidate(channel: "beta"),
+    candidate(channel: nil),
+    candidate(displayVersion: "1.10.0"),
     candidate(fileURL: URL(string: "https://example.invalid/Fleck.zip")),
+    candidate(fileURL: URL(string:
+      "https://github.com/exterminatorrat/fleck/releases/download/v1.6.0/Fleck.1.6.0.Build.10205-arm64.zip")),
+    candidate(fileURL: URL(string:
+      "https://github.com/elevatesoft/Fleck/releases/latest/download/Fleck.1.6.0.Build.10205-arm64.zip")),
+    candidate(fileURL: URL(string:
+      "https://github.com/elevatesoft/Fleck/releases/download/v1.6.1/Fleck.1.6.0.Build.10205-arm64.zip")),
+    candidate(fileURL: URL(string:
+      "https://github.com/elevatesoft/Fleck/releases/download/v1.6.0/Fleck%201.6.0%20Build%2010205-arm64.zip")),
     candidate(contentLength: 0),
     candidate(enclosureSignature: nil),
     candidate(installationType: "package"),
@@ -478,6 +500,10 @@ private final class MockUpdateChecker: AppUpdateInformationChecking {
   )
   #expect(
     AppUpdateCandidatePolicy.assess(candidate(hardwareRequirements: ["x86_64"]), against: current)
+      == .incompatible
+  )
+  #expect(
+    AppUpdateCandidatePolicy.assess(candidate(hardwareRequirements: []), against: current)
       == .incompatible
   )
 }

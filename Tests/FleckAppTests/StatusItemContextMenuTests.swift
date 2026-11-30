@@ -10,12 +10,12 @@
   }
 
   @MainActor
-  private final class MenuUpdateChecker: AppUpdateInformationChecking {
+  private final class MenuUpdateChecker: AppUpdateChecking {
     var canCheckForUpdates = true
     private(set) var starts = 0
 
-    func startInformationCheck(
-      completion: @escaping @MainActor (AppUpdateProbeResult) -> Void
+    func startManualCheck(
+      completion: @escaping @MainActor (AppUpdateResult) -> Void
     ) {
       starts += 1
     }
@@ -23,40 +23,9 @@
 
   @MainActor
   private func menuUpdates(checker: MenuUpdateChecker) -> AppUpdateController {
-    let info: [String: Any] = [
-      "SUFeedURL": "https://raw.githubusercontent.com/exterminatorrat/fleck/fixture/appcast.xml",
-      "SUPublicEDKey": "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=",
-      "SURequireSignedFeed": true,
-      "SUVerifyUpdateBeforeExtraction": true,
-      "SUSignedFeedFailureExpirationInterval": 0,
-      "SUEnableAutomaticChecks": false,
-      "SUAutomaticallyUpdate": false,
-      "SUAllowsAutomaticUpdates": false,
-      "SUEnableSystemProfiling": false,
-      "SUEnableJavaScript": false,
-      "SUShowReleaseNotes": false,
-    ]
-    let identity = BuildIdentity(
-      infoDictionary: [
-        "FleckVersion": "1.6.0-beta.1",
-        "FleckBuildNumber": "10204",
-        "CFBundleVersion": "2.2.3",
-        "FleckBuildID": "4c6bf7d2-406f-4d2a-b4ea-0927f0378666",
-        "FleckBuildDate": "2026-09-11T14:30:00Z",
-        "FleckSourceCommit": String(repeating: "a", count: 40),
-        "FleckSourceTree": String(repeating: "b", count: 40),
-        "FleckBuildFlavor": "corrected",
-        "FleckBuildConfiguration": "Debug",
-        "FleckCandidateStatus": "Candidate - not accepted",
-        "FleckBaselineManifestSHA256": String(repeating: "c", count: 64),
-        "FleckBaselineRecordID": "fixture-accepted",
-        "FleckBaselineRegistryStatus": "active",
-      ],
-      bundleIdentifier: "com.harryjin.fleck"
-    )
-    return AppUpdateController(
-      infoDictionary: info,
-      identity: identity,
+    AppUpdateController(
+      infoDictionary: stableUpdateFixtureInfo(),
+      bundleIdentifier: "com.harryjin.fleck",
       checkerFactory: { _, _ in checker }
     )
   }
@@ -221,7 +190,7 @@
     #expect(dispatched == ["notes", "settings", "about"])
   }
 
-  @Test @MainActor func statusItemContextMenuExplicitCheckDispatchesOnlyOneProbe() throws {
+  @Test @MainActor func statusItemContextMenuExplicitCheckDispatchesOnlyOneSession() throws {
     let checker = MenuUpdateChecker()
     let updates = menuUpdates(checker: checker)
     let controller = StatusItemContextMenuController(installEventMonitor: false)
