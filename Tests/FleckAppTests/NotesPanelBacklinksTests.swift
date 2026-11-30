@@ -44,7 +44,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -61,28 +61,35 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     try clickHostedNotesControl(
       atWindowPoint: NSPoint(x: buttonFrame.midX, y: buttonFrame.midY), in: window
     )
-    await settleBacklinksHost(host)
-
-    #expect(backlinks.isExpanded)
-    #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === editor)
-    #expect(editor.string == originalString)
-    #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
-    #expect(window.childWindows?.contains(where: { $0.isVisible }) == true)
 
     let entry = try #require(backlinks.incoming(to: target.id).first)
     let rowLabel = BacklinksView.accessibilityLabel(for: entry, folderName: nil)
-    let popover = try #require(window.childWindows?.first { child in
-      guard child.isVisible, let content = child.contentView else { return false }
-      return hostedNotesAccessibilityFrame(labeled: rowLabel, in: content) != nil
-    })
-    let popoverContent = try #require(popover.contentView)
-    let rowFrame = popover.convertFromScreen(
-      try #require(hostedNotesAccessibilityFrame(labeled: rowLabel, in: popoverContent))
-    )
+    var linkedRow: (window: NSWindow, frame: NSRect)?
+    let expanded = try await waitForHostedNotesState(host) {
+      guard backlinks.isExpanded else { return false }
+      for child in window.childWindows ?? [] where child.isVisible {
+        guard let content = child.contentView,
+          let frame = hostedNotesAccessibilityFrame(labeled: rowLabel, in: content) else { continue }
+        linkedRow = (child, child.convertFromScreen(frame))
+        return true
+      }
+      return false
+    }
+    try #require(expanded, "Backlinks did not expand and mount the linked row in its child window")
+    #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === editor)
+    #expect(editor.string == originalString)
+    #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
+
+    let (popover, rowFrame) = try #require(linkedRow)
     try clickHostedNotesControl(
       atWindowPoint: NSPoint(x: rowFrame.midX, y: rowFrame.midY), in: popover
     )
-    await settleBacklinksHost(host)
+    let dismissed = try await waitForHostedNotesState(host) {
+      !backlinks.isExpanded
+        && window.childWindows?.contains(where: { $0.isVisible }) != true
+        && state.workspace.selectedNoteID == source.id
+    }
+    #expect(dismissed, "Clicking the linked note did not select it and dismiss the child")
 
     #expect(!backlinks.isExpanded)
     #expect(window.childWindows?.contains(where: { $0.isVisible }) == false)
@@ -132,7 +139,7 @@ func NotesPanelDoubleBracketPickerInsertsAndDerivesBacklink() async throws {
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -465,7 +472,7 @@ func NotesPanelLinkPickerRejectsStaleSourceRevisionWithoutEditing() async throws
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -660,7 +667,7 @@ func NotesPanelCrossNoteNavigationDoesNotReuseDismantledEditorUndo() async throw
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -886,23 +893,4 @@ private func requireBacklinksPickerReady(
       && picker.highlightedNoteID == targetNoteID,
     "Timed out waiting for the current note-link picker result: presented=\(picker.isPresented), query=\(String(reflecting: picker.query)), resultsAreCurrent=\(picker.resultsAreCurrent), resultIDs=\(picker.results.map(\.noteID)), highlightedNoteID=\(String(describing: picker.highlightedNoteID)), targetNoteID=\(targetNoteID)"
   )
-}
-
-@MainActor
-private func withBacklinksFixtureLifecycle(
-  window: NSWindow,
-  runtime: DictationRuntime,
-  body: @MainActor () async throws -> Void
-) async throws {
-  let result: Result<Void, Error>
-  do {
-    try await body()
-    result = .success(())
-  } catch {
-    result = .failure(error)
-  }
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
-  try result.get()
 }

@@ -1,6 +1,44 @@
 #if os(macOS)
   import AppKit
 
+  @testable import FleckApp
+
+  @MainActor
+  func withHostedNotesFixture(
+    window: NSWindow,
+    runtime: DictationRuntime,
+    body: @MainActor () async throws -> Void
+  ) async throws {
+    let result: Result<Void, Error>
+    do {
+      try await body()
+      result = .success(())
+    } catch {
+      result = .failure(error)
+    }
+    window.contentView = nil
+    window.orderOut(nil)
+    await runtime.shutdown()
+    try result.get()
+  }
+
+  @MainActor
+  func waitForHostedNotesState(
+    _ view: NSView,
+    until condition: @MainActor () -> Bool
+  ) async throws -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(2))
+    while true {
+      try Task.checkCancellation()
+      view.layoutSubtreeIfNeeded()
+      if condition() { return true }
+      let now = clock.now
+      guard now < deadline else { return false }
+      try await Task.sleep(for: min(.milliseconds(10), now.duration(to: deadline)))
+    }
+  }
+
   @MainActor
   func hostedNotesAccessibilityFrame(labeled label: String, in root: NSObject) -> NSRect? {
     let children = NSSelectorFromString("accessibilityChildren")

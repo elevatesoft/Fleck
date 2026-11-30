@@ -281,47 +281,50 @@ func WorkspaceSearchHostingKeepsCompactSurfaceInsideMinimumWidth() async throws 
     backing: .buffered,
     defer: false
   )
-  window.contentView = host
-  window.makeKeyAndOrderFront(nil)
-  await settleWorkspaceSearchHost(host)
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    await settleWorkspaceSearchHost(host)
 
-  searchController.present(presentation: .inline)
-  await settleWorkspaceSearchHost(host)
-  let queryField = try #require(
-    hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
-  )
-  let queryFrame = queryField.convert(queryField.bounds, to: host)
-
-  #expect(queryFrame.width <= 320)
-  #expect(queryFrame.minX >= 10)
-  #expect(queryFrame.maxX <= host.bounds.maxX - 10)
-
-  let closeFrame = host.convert(
-    window.convertFromScreen(try #require(hostedNotesAccessibilityFrame(labeled: "Close search", in: host))),
-    from: nil
-  )
-  #expect(host.bounds.insetBy(dx: 10, dy: 0).contains(closeFrame))
-  #expect(closeFrame.minX >= queryFrame.maxX)
-  #expect(closeFrame.midX >= host.bounds.maxX - 40)
-  let dismissPoint = NSPoint(x: closeFrame.midX, y: closeFrame.midY)
-  try clickHostedNotesControl(atWindowPoint: host.convert(dismissPoint, to: nil), in: window)
-  let dismissed = try await waitForWorkspaceSearchHostState(host) {
-    !searchController.isPresented
-  }
-  if !dismissed {
-    printCompactSearchDismissDiagnostic(
-      host: host,
-      window: window,
-      queryFrame: queryFrame,
-      dismissPoint: dismissPoint
+    searchController.present(presentation: .inline)
+    let ready = try await waitForHostedNotesState(host) {
+      hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
+        .contains { $0.placeholderString == "Search notes" }
+        && hostedNotesAccessibilityFrame(labeled: "Close search", in: host) != nil
+    }
+    try #require(ready, "The compact search query and close controls did not mount")
+    let queryField = try #require(
+      hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
+        .first { $0.placeholderString == "Search notes" }
     )
-  }
-  #expect(dismissed, "Timed out waiting for the compact search close control to dismiss search")
+    let queryFrame = queryField.convert(queryField.bounds, to: host)
 
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
+    #expect(queryFrame.width <= 320)
+    #expect(queryFrame.minX >= 10)
+    #expect(queryFrame.maxX <= host.bounds.maxX - 10)
+
+    let closeFrame = host.convert(
+      window.convertFromScreen(try #require(hostedNotesAccessibilityFrame(labeled: "Close search", in: host))),
+      from: nil
+    )
+    #expect(host.bounds.insetBy(dx: 10, dy: 0).contains(closeFrame))
+    #expect(closeFrame.minX >= queryFrame.maxX)
+    #expect(closeFrame.midX >= host.bounds.maxX - 40)
+    let dismissPoint = NSPoint(x: closeFrame.midX, y: closeFrame.midY)
+    try clickHostedNotesControl(atWindowPoint: host.convert(dismissPoint, to: nil), in: window)
+    let dismissed = try await waitForHostedNotesState(host) {
+      !searchController.isPresented
+    }
+    if !dismissed {
+      printCompactSearchDismissDiagnostic(
+        host: host,
+        window: window,
+        queryFrame: queryFrame,
+        dismissPoint: dismissPoint
+      )
+    }
+    #expect(dismissed, "Timed out waiting for the compact search close control to dismiss search")
+  }
 }
 
 @Test @MainActor func workspaceSearchActivationRestoreRunsAfterDismissal() async throws {
@@ -597,48 +600,51 @@ func WorkspaceSearchHostingPointerDismissRestoresEditorFocus() async throws {
     backing: .buffered,
     defer: false
   )
-  window.contentView = host
-  window.makeKeyAndOrderFront(nil)
-  await settleWorkspaceSearchHost(host)
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    await settleWorkspaceSearchHost(host)
 
-  let editor = try #require(
-    hostedWorkspaceSearchDescendants(in: host, as: ListAwareTextView.self)
-      .first { $0.string == note.body }
-  )
-  #expect(window.makeFirstResponder(editor))
-  let bodySelection = NSRange(location: 2, length: 4)
-  editor.setSelectedRange(bodySelection)
+    let editor = try #require(
+      hostedWorkspaceSearchDescendants(in: host, as: ListAwareTextView.self)
+        .first { $0.string == note.body }
+    )
+    try #require(window.makeFirstResponder(editor))
+    let bodySelection = NSRange(location: 2, length: 4)
+    editor.setSelectedRange(bodySelection)
 
-  let searchFrame = window.convertFromScreen(
-    try #require(hostedNotesAccessibilityFrame(labeled: "Search notes", in: host))
-  )
-  try clickHostedNotesControl(
-    atWindowPoint: NSPoint(x: searchFrame.midX, y: searchFrame.midY), in: window
-  )
-  let presented = try await waitForWorkspaceSearchHostState(host) {
-    searchController.isPresented
+    let searchFrame = window.convertFromScreen(
+      try #require(hostedNotesAccessibilityFrame(labeled: "Search notes", in: host))
+    )
+    try clickHostedNotesControl(
+      atWindowPoint: NSPoint(x: searchFrame.midX, y: searchFrame.midY), in: window
+    )
+    let presented = try await waitForHostedNotesState(host) {
+      searchController.isPresented
+    }
+    #expect(presented, "Timed out waiting for the application-delivered search click")
+
+    #expect(searchController.isPresented)
+    #expect(searchController.presentationKind == .inline)
+    guard presented, searchController.presentationKind == .inline else { return }
+    let searchHasFocus = try await waitForHostedNotesState(host) {
+      hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self).contains { field in
+        field.placeholderString == "Search notes"
+          && field.currentEditor().map { $0 === window.firstResponder } == true
+      }
+    }
+    try #require(searchHasFocus, "Inline search did not take typing focus")
+    sendWorkspaceSearchEscape(to: window)
+    let restored = try await waitForHostedNotesState(host) {
+      !searchController.isPresented && window.firstResponder === editor
+    }
+    #expect(restored, "Escape did not dismiss search and restore typing focus")
+
+    #expect(!searchController.isPresented)
+    #expect(commands.textView === editor)
+    #expect(editor.selectedRange() == bodySelection)
+    #expect(window.firstResponder === editor)
   }
-  #expect(presented, "Timed out waiting for the application-delivered search click")
-
-  #expect(searchController.isPresented)
-  #expect(searchController.presentationKind == .inline)
-  guard searchController.isPresented, searchController.presentationKind == .inline else {
-    window.contentView = nil
-    window.orderOut(nil)
-    await runtime.shutdown()
-    return
-  }
-  sendWorkspaceSearchEscape(to: window)
-  await settleWorkspaceSearchHost(host)
-
-  #expect(!searchController.isPresented)
-  #expect(commands.textView === editor)
-  #expect(editor.selectedRange() == bodySelection)
-  #expect(window.firstResponder === editor)
-
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
 }
 
 @Test @MainActor
@@ -1076,7 +1082,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextAfterCrossNoteActivation()
   await settleWorkspaceSearchHost(host)
   searchController.setQuery("Synthetic line 180", in: state.workspace.notes)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.map(\.noteID) == [target.id]
     },
@@ -1092,7 +1098,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextAfterCrossNoteActivation()
   sendWorkspaceSearchReturn(to: window)
 
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       guard state.workspace.selectedNoteID == target.id,
         !searchController.isPresented,
         let targetEditor = hostedWorkspaceSearchDescendants(
@@ -1210,7 +1216,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextInTheCurrentNote()
   await settleWorkspaceSearchHost(host)
   searchController.setQuery("Synthetic line 150", in: state.workspace.notes)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.map(\.noteID) == [note.id]
     },
@@ -1225,7 +1231,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextInTheCurrentNote()
   sendWorkspaceSearchReturn(to: window)
 
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       !searchController.isPresented
         && editor.selectedRange() == expectedSelection
         && window.firstResponder === editor
@@ -1249,7 +1255,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextInTheCurrentNote()
   await settleWorkspaceSearchHost(host)
   searchController.setQuery("Current note", in: state.workspace.notes)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.first?.match.field == .title
     },
@@ -1262,7 +1268,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextInTheCurrentNote()
   #expect(window.makeFirstResponder(titleQueryField))
   sendWorkspaceSearchReturn(to: window)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       !searchController.isPresented && window.firstResponder === editor
     },
     "Timed out waiting for the title activation to restore the editor"
@@ -1322,7 +1328,7 @@ func WorkspaceSearchHostingRestoresTheTargetEditorAfterCrossNoteActivation()
   await settleWorkspaceSearchHost(host)
   searchController.setQuery("Target", in: state.workspace.notes)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.map(\.noteID) == [target.id]
     },
@@ -1342,7 +1348,7 @@ func WorkspaceSearchHostingRestoresTheTargetEditorAfterCrossNoteActivation()
     )
   )
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       guard state.workspace.selectedNoteID == target.id,
         !searchController.isPresented,
         let targetEditor = hostedWorkspaceSearchDescendants(
@@ -1426,7 +1432,7 @@ func WorkspaceSearchHostingRestoresTheTargetTitleFieldAfterCrossNoteActivation()
   searchController.setQuery("Goal", in: state.workspace.notes)
   await settleWorkspaceSearchHost(host)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.map(\.noteID) == [target.id]
     },
@@ -1584,7 +1590,7 @@ func WorkspaceSearchHostingReturnSelectsOnlyTheCurrentUUID() async throws {
   searchController.setQuery("Target", in: state.workspace.notes)
   await settleWorkspaceSearchHost(host)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.map(\.noteID) == [target.id]
     },
@@ -1769,7 +1775,7 @@ func WorkspaceSearchHostingActivatesNamedFolderResultThroughProductionScope()
   await settleWorkspaceSearchHost(host)
   searchController.setQuery(target.title, in: state.workspace.notes)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.map(\.noteID) == [target.id]
     },
@@ -1796,7 +1802,7 @@ func WorkspaceSearchHostingActivatesNamedFolderResultThroughProductionScope()
     )
   )
   window.sendEvent(returnEvent)
-  let activated = try await waitForWorkspaceSearchHostState(host) {
+  let activated = try await waitForHostedNotesState(host) {
     guard state.workspace.selectedNoteID == target.id,
       !searchController.isPresented,
       let targetEditor = hostedWorkspaceSearchDescendants(
@@ -1912,7 +1918,7 @@ func WorkspaceSearchActivationReclaimsFocusDroppedDuringRestore() async throws {
   await settleWorkspaceSearchHost(host)
   searchController.setQuery(target.title, in: state.workspace.notes)
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       searchController.resultsAreCurrent
         && searchController.results.map(\.noteID) == [target.id]
     }
@@ -1940,7 +1946,7 @@ func WorkspaceSearchActivationReclaimsFocusDroppedDuringRestore() async throws {
   )
 
   try #require(
-    await waitForWorkspaceSearchHostState(host) {
+    await waitForHostedNotesState(host) {
       !searchController.isPresented && window.firstResponder === targetEditor
     },
     "Timed out waiting for Return activation to restore the target editor"
@@ -1948,7 +1954,7 @@ func WorkspaceSearchActivationReclaimsFocusDroppedDuringRestore() async throws {
 
   await settleWorkspaceSearchActivationRestore()
   _ = window.makeFirstResponder(nil)
-  let reclaimed = try await waitForWorkspaceSearchHostState(host) {
+  let reclaimed = try await waitForHostedNotesState(host) {
     window.firstResponder === targetEditor
   }
   #expect(reclaimed, "Focus dropped during the activation restore was never reclaimed")
@@ -2362,23 +2368,6 @@ private func settleWorkspaceSearchHost(_ view: NSView) async {
   for _ in 0..<40 {
     view.layoutSubtreeIfNeeded()
     await Task.yield()
-  }
-}
-
-@MainActor
-private func waitForWorkspaceSearchHostState(
-  _ view: NSView,
-  until condition: @MainActor () -> Bool
-) async throws -> Bool {
-  let clock = ContinuousClock()
-  let deadline = clock.now.advanced(by: .seconds(2))
-  while true {
-    try Task.checkCancellation()
-    view.layoutSubtreeIfNeeded()
-    if condition() { return true }
-    let now = clock.now
-    guard now < deadline else { return false }
-    try await Task.sleep(for: min(.milliseconds(10), now.duration(to: deadline)))
   }
 }
 
