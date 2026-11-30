@@ -831,9 +831,23 @@ class CIDocsPathTests(unittest.TestCase):
             "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
             workflow,
         )
+        build = job_block(workflow, "macos-build")
+        self.assertIn("    needs: detect-changes\n", build)
+        for job, prior in (
+            ("macos-validation", "macos-build"),
+            ("macos-enhanced", "macos-validation"),
+        ):
+            with self.subTest(job=job):
+                block = job_block(workflow, job)
+                self.assertIn(f"    needs: [detect-changes, {prior}]\n", block)
+                self.assertIn(
+                    "    if: ${{ !inputs.namespace_qualification_only && !cancelled() && "
+                    "needs.detect-changes.result == 'success' && "
+                    "needs.detect-changes.outputs.route == 'full' }}\n",
+                    block,
+                )
+                self.assertNotIn(f"needs.{prior}", block)
         validation = job_block(workflow, "macos-validation")
-        self.assertIn("    needs: detect-changes\n", validation)
-        self.assertNotIn("needs.macos-build", validation)
         for key in ("source_commit", "source_tree", "product_version"):
             self.assertIn(f"needs.detect-changes.outputs.{key}", validation)
 

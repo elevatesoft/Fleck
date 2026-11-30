@@ -2733,10 +2733,9 @@ def diagnostic_only_name(original):
         "${{ (" + diagnostic_name_predicate + ") && "
         "'Diagnostic-only / " + original + "' || '" + original + "' }}"
     )
-full_graph_condition = (
-    "if: ${{ "
-    f"{qualification_guard} && needs.detect-changes.result == 'success' && "
-    "needs.detect-changes.outputs.route == 'full' }}"
+full_graph_predicate = (
+    "needs.detect-changes.result == 'success' && "
+    "needs.detect-changes.outputs.route == 'full'"
 )
 aggregate_condition = (
     "if: ${{ "
@@ -2854,14 +2853,17 @@ for job_id, block, required_values in (
         (
             diagnostic_only_name("macOS ordinary graph and package"),
             "needs: detect-changes",
-            full_graph_condition, f"runs-on: {blacksmith_runner}", "timeout-minutes: 90",
+            "if: ${{ " + qualification_guard + " && " + full_graph_predicate + " }}",
+            f"runs-on: {blacksmith_runner}", "timeout-minutes: 90",
             "python3 -B -m unittest discover -s Tests/Scripts -p test_ci_docs_path.py",
         ),
     ),
     (
         "macos-validation", validation,
         (
-            "needs: detect-changes", full_graph_condition, f"runs-on: {blacksmith_runner}",
+            "needs: [detect-changes, macos-build]",
+            "if: ${{ " + qualification_guard + " && !cancelled() && " + full_graph_predicate + " }}",
+            f"runs-on: {blacksmith_runner}",
             "timeout-minutes: 90",
             'FLECK_NATIVE_CAPTURE_QA: "0"', "unset FLECK_ENHANCED_CANDIDATE FLECK_APP",
             "bash Tests/Scripts/validate-macos-no-launch.test.sh", "Scripts/validate-macos.sh",

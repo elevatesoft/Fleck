@@ -68,7 +68,7 @@ ORIGINAL_CONDITIONS = {
         "needs.detect-changes.outputs.route == 'full' }}"
     ),
     "macos-validation": (
-        "${{ needs.detect-changes.result == 'success' && "
+        "${{ !cancelled() && needs.detect-changes.result == 'success' && "
         "needs.detect-changes.outputs.route == 'full' }}"
     ),
     "docs-validation": "${{ needs.detect-changes.outputs.route == 'docs' }}",
@@ -77,7 +77,7 @@ ORIGINAL_CONDITIONS = {
         "inputs.ordinary_test_diagnostic_selector == '') }}"
     ),
     "macos-enhanced": (
-        "${{ needs.detect-changes.result == 'success' && "
+        "${{ !cancelled() && needs.detect-changes.result == 'success' && "
         "needs.detect-changes.outputs.route == 'full' }}"
     ),
     "own-window-capture-probe": (
