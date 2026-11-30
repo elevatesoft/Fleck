@@ -1822,6 +1822,8 @@
       let duringTracking: ((NSMenu) throws -> Void)?
       let expectation: NativeMenuTrackingExpectation?
       var menu: NSMenu?
+      var beginNotifications = 0
+      var endNotifications = 0
       var didEndTracking = false
       var didDriveMenu = false
       var cancelledForCleanup = false
@@ -1845,6 +1847,7 @@
       }
 
       @objc func beginTracking(_ notification: Notification) {
+        beginNotifications += 1
         guard owner.isKeyWindow,
           let menu = notification.object as? NSMenu,
           menu.items.contains(where: { $0.title == matchingItem })
@@ -1887,6 +1890,7 @@
       }
 
       @objc func endTracking(_ notification: Notification) {
+        endNotifications += 1
         if let menu = notification.object as? NSMenu, self.menu === menu {
           didEndTracking = true
         }
@@ -1932,12 +1936,25 @@
         watchdog.invalidate()
         center.removeObserver(probe)
       }
-      try press(label, in: root)
+      let screenFrame = try #require(hostedNotesAccessibilityFrame(labeled: label, in: root))
+      let frame = owner.convertFromScreen(screenFrame)
+      try clickHostedNotesControl(atWindowPoint: NSPoint(x: frame.midX, y: frame.midY), in: owner)
       let deadline = ContinuousClock.now + .seconds(2)
       while !probe.didEndTracking && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(25))
       }
-      try #require(probe.didEndTracking, "The native Notes \(label) menu did not finish tracking")
+      try #require(
+        probe.menu != nil,
+        "The native Notes \(label) menu did not begin matching tracking"
+          + " (begin notifications: \(probe.beginNotifications), end: \(probe.endNotifications),"
+          + " owning window key: \(owner.isKeyWindow), active app: \(NSApp.isActive))"
+      )
+      try #require(
+        probe.didEndTracking,
+        "The native Notes \(label) menu began tracking but did not end"
+          + " (drive ran: \(probe.didDriveMenu), cleanup requested: \(probe.cancelledForCleanup),"
+          + " end notifications: \(probe.endNotifications))"
+      )
       try #require(probe.didDriveMenu, "The native Notes \(label) menu closed before the test drove it")
       switch expectation {
       case .dismisses:

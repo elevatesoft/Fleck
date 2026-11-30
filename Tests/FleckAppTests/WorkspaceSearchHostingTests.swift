@@ -255,6 +255,10 @@ func WorkspaceSearchHostingUsesACompactTrailingSurfaceAt640Points() async throws
 
 @Test @MainActor
 func WorkspaceSearchHostingKeepsCompactSurfaceInsideMinimumWidth() async throws {
+  let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+  NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+  defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("workspace-search-compact-380-" + UUID().uuidString, isDirectory: true)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -293,15 +297,15 @@ func WorkspaceSearchHostingKeepsCompactSurfaceInsideMinimumWidth() async throws 
   #expect(queryFrame.minX >= 10)
   #expect(queryFrame.maxX <= host.bounds.maxX - 10)
 
-  let hStackSpacing: CGFloat = 8
-  let closeGlyphWidth: CGFloat = 15
-  let dismissPoint = NSPoint(
-    x: queryFrame.maxX + hStackSpacing + closeGlyphWidth / 2,
-    y: queryFrame.midY
+  let closeFrame = host.convert(
+    window.convertFromScreen(try #require(hostedNotesAccessibilityFrame(labeled: "Close search", in: host))),
+    from: nil
   )
-  #expect(dismissPoint.x >= host.bounds.maxX - 40)
-  #expect(dismissPoint.x <= host.bounds.maxX - 10)
-  try clickWorkspaceSearchControl(host.convert(dismissPoint, to: nil), in: window)
+  #expect(host.bounds.insetBy(dx: 10, dy: 0).contains(closeFrame))
+  #expect(closeFrame.minX >= queryFrame.maxX)
+  #expect(closeFrame.midX >= host.bounds.maxX - 40)
+  let dismissPoint = NSPoint(x: closeFrame.midX, y: closeFrame.midY)
+  try clickHostedNotesControl(atWindowPoint: host.convert(dismissPoint, to: nil), in: window)
   let dismissed = try await waitForWorkspaceSearchHostState(host) {
     !searchController.isPresented
   }
@@ -558,6 +562,10 @@ func WorkspaceSearchDismissalsUseNotesPanelAnimationContract() throws {
 
 @Test @MainActor
 func WorkspaceSearchHostingPointerDismissRestoresEditorFocus() async throws {
+  let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+  NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+  defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("workspace-search-pointer-focus-" + UUID().uuidString, isDirectory: true)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -601,8 +609,12 @@ func WorkspaceSearchHostingPointerDismissRestoresEditorFocus() async throws {
   let bodySelection = NSRange(location: 2, length: 4)
   editor.setSelectedRange(bodySelection)
 
-  let searchButton = try #require(workspaceSearchTrigger(in: host))
-  try clickWorkspaceSearchControl(searchButton, in: window)
+  let searchFrame = window.convertFromScreen(
+    try #require(hostedNotesAccessibilityFrame(labeled: "Search notes", in: host))
+  )
+  try clickHostedNotesControl(
+    atWindowPoint: NSPoint(x: searchFrame.midX, y: searchFrame.midY), in: window
+  )
   let presented = try await waitForWorkspaceSearchHostState(host) {
     searchController.isPresented
   }
@@ -2189,20 +2201,6 @@ private func hostedWorkspaceSearchScrollViews(in view: NSView) -> [NSScrollView]
 }
 
 @MainActor
-private func workspaceSearchTrigger(in view: NSView) -> NSView? {
-  let headerControls = hostedWorkspaceSearchDescendants(in: view, as: NSView.self)
-    .filter { control in
-      guard String(describing: type(of: control)) == "KeyViewProxy" else { return false }
-      let frame = control.convert(control.bounds, to: view)
-      return frame.minY < 40 && frame.minX > view.bounds.midX
-    }
-    .sorted {
-      $0.convert($0.bounds, to: view).minX < $1.convert($1.bounds, to: view).minX
-    }
-  return headerControls.dropFirst().first
-}
-
-@MainActor
 private func printCompactSearchDismissDiagnostic(
   host: NSView,
   window: NSWindow,
@@ -2267,26 +2265,17 @@ private func printCompactSearchDismissDiagnostic(
 }
 
 @MainActor
-private func clickWorkspaceSearchControl(_ control: NSView, in window: NSWindow) throws {
-  let point = control.convert(
-    NSPoint(x: control.bounds.midX, y: control.bounds.midY),
-    to: nil
-  )
-  try clickWorkspaceSearchControl(point, in: window)
-}
-
-@MainActor
-private enum WorkspaceSearchPointerEventSequence {
+private enum HostedNotesPointerEventSequence {
   static var nextEventNumber = 1
 }
 
 @MainActor
-private func clickWorkspaceSearchControl(_ windowPoint: NSPoint, in window: NSWindow) throws {
+func clickHostedNotesControl(atWindowPoint windowPoint: NSPoint, in window: NSWindow) throws {
   let timestamp = ProcessInfo.processInfo.systemUptime
-  let mouseDownEventNumber = WorkspaceSearchPointerEventSequence.nextEventNumber
-  WorkspaceSearchPointerEventSequence.nextEventNumber += 1
-  let mouseUpEventNumber = WorkspaceSearchPointerEventSequence.nextEventNumber
-  WorkspaceSearchPointerEventSequence.nextEventNumber += 1
+  let mouseDownEventNumber = HostedNotesPointerEventSequence.nextEventNumber
+  HostedNotesPointerEventSequence.nextEventNumber += 1
+  let mouseUpEventNumber = HostedNotesPointerEventSequence.nextEventNumber
+  HostedNotesPointerEventSequence.nextEventNumber += 1
   let mouseDown = try #require(
     NSEvent.mouseEvent(
       with: .leftMouseDown,

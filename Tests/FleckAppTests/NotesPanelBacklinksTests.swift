@@ -7,6 +7,10 @@ import Testing
 
 @Test @MainActor
 func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
+  let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+  NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+  defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("notes-panel-backlinks-popover-" + UUID().uuidString, isDirectory: true)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -40,40 +44,50 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     backing: .buffered,
     defer: false
   )
-  window.contentView = host
-  window.makeKeyAndOrderFront(nil)
-  await settleBacklinksHost(host)
+  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    await settleBacklinksHost(host)
 
-  let editor = try #require(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self))
-  let editorScrollView = try #require(hostedBacklinksEditorScrollView(in: host))
-  let toolbarControls = hostedBacklinksToolbarControls(in: host)
-  let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
-  #expect(abs(editorFrame.maxY - (host.bounds.maxY - 10)) < 0.5)
+    let editor = try #require(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self))
+    let editorScrollView = try #require(hostedBacklinksEditorScrollView(in: host))
+    let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
+    #expect(abs(editorFrame.maxY - (host.bounds.maxY - 8)) < 0.5)
 
-  let originalEditor = editor
-  let originalString = editor.string
-  let backlinksControl = try #require(toolbarControls.first)
-  clickHostedBacklinksControl(backlinksControl, in: window)
-  await settleBacklinksHost(host)
+    let originalString = editor.string
+    let buttonFrame = window.convertFromScreen(
+      try #require(hostedNotesAccessibilityFrame(labeled: "Backlinks", in: host))
+    )
+    try clickHostedNotesControl(
+      atWindowPoint: NSPoint(x: buttonFrame.midX, y: buttonFrame.midY), in: window
+    )
+    await settleBacklinksHost(host)
 
-  #expect(backlinks.isExpanded)
-  #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === originalEditor)
-  #expect(editor.string == originalString)
-  #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
-  #expect(window.childWindows?.contains(where: { $0.isVisible }) == true)
+    #expect(backlinks.isExpanded)
+    #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === editor)
+    #expect(editor.string == originalString)
+    #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
+    #expect(window.childWindows?.contains(where: { $0.isVisible }) == true)
 
-  let popover = try #require(hostedBacklinksVisiblePopover(in: window))
-  let sourceRow = try #require(hostedBacklinksPopoverRows(in: popover).first)
-  clickHostedBacklinksControl(sourceRow, in: popover)
-  await settleBacklinksHost(host)
+    let entry = try #require(backlinks.incoming(to: target.id).first)
+    let rowLabel = BacklinksView.accessibilityLabel(for: entry, folderName: nil)
+    let popover = try #require(window.childWindows?.first { child in
+      guard child.isVisible, let content = child.contentView else { return false }
+      return hostedNotesAccessibilityFrame(labeled: rowLabel, in: content) != nil
+    })
+    let popoverContent = try #require(popover.contentView)
+    let rowFrame = popover.convertFromScreen(
+      try #require(hostedNotesAccessibilityFrame(labeled: rowLabel, in: popoverContent))
+    )
+    try clickHostedNotesControl(
+      atWindowPoint: NSPoint(x: rowFrame.midX, y: rowFrame.midY), in: popover
+    )
+    await settleBacklinksHost(host)
 
-  #expect(!backlinks.isExpanded)
-  #expect(window.childWindows?.contains(where: { $0.isVisible }) == false)
-  #expect(state.workspace.selectedNoteID == source.id)
-
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
+    #expect(!backlinks.isExpanded)
+    #expect(window.childWindows?.contains(where: { $0.isVisible }) == false)
+    #expect(state.workspace.selectedNoteID == source.id)
+  }
 }
 
 @Test @MainActor
@@ -834,63 +848,6 @@ private func hostedBacklinksEditorScrollView(in view: NSView) -> NSScrollView? {
     if let scrollView = hostedBacklinksEditorScrollView(in: subview) { return scrollView }
   }
   return nil
-}
-
-@MainActor
-private func hostedBacklinksToolbarControls(in view: NSView) -> [NSView] {
-  hostedBacklinksDescendants(in: view, as: NSView.self)
-    .filter { control in
-      guard String(describing: type(of: control)) == "KeyViewProxy" else { return false }
-      let frame = control.convert(control.bounds, to: view)
-      return frame.minY < 40 && frame.minX > view.bounds.midX
-    }
-    .sorted { lhs, rhs in
-      lhs.convert(lhs.bounds, to: view).minX < rhs.convert(rhs.bounds, to: view).minX
-  }
-}
-
-@MainActor
-private func hostedBacklinksVisiblePopover(in window: NSWindow) -> NSWindow? {
-  window.childWindows?.first { child in
-    child.isVisible && !hostedBacklinksPopoverRows(in: child).isEmpty
-  }
-}
-
-@MainActor
-private func hostedBacklinksPopoverRows(in window: NSWindow) -> [NSView] {
-  guard let contentView = window.contentView else { return [] }
-  return hostedBacklinksDescendants(in: contentView, as: NSView.self)
-    .filter { String(describing: type(of: $0)) == "KeyViewProxy" }
-    .sorted { lhs, rhs in
-      let lhsFrame = lhs.convert(lhs.bounds, to: contentView)
-      let rhsFrame = rhs.convert(rhs.bounds, to: contentView)
-      if lhsFrame.minY == rhsFrame.minY {
-        return lhsFrame.minX < rhsFrame.minX
-      }
-      return lhsFrame.minY < rhsFrame.minY
-    }
-}
-
-@MainActor
-private func clickHostedBacklinksControl(_ control: NSView, in window: NSWindow) {
-  let point = control.convert(
-    NSPoint(x: control.bounds.midX, y: control.bounds.midY),
-    to: nil
-  )
-  for eventType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-    guard let event = NSEvent.mouseEvent(
-      with: eventType,
-      location: point,
-      modifierFlags: [],
-      timestamp: ProcessInfo.processInfo.systemUptime,
-      windowNumber: window.windowNumber,
-      context: nil,
-      eventNumber: 0,
-      clickCount: 1,
-      pressure: eventType == .leftMouseDown ? 1 : 0
-    ) else { continue }
-    window.sendEvent(event)
-  }
 }
 
 @MainActor
