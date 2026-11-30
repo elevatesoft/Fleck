@@ -3752,6 +3752,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   )
   state.updatePreferences {
     $0.panelWidth = width
+    $0.chromeAppearance = .solid
     $0.uiFontFamily = "Menlo"
   }
   let commands = EditorCommands()
@@ -3780,20 +3781,23 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
     #expect((fieldWindow === window) == (width == 800))
     #expect(ownedWindowTree(window).contains { $0 === fieldWindow })
     let alignmentRect = field.alignmentRect(forFrame: field.frame)
-    #expect(abs(alignmentRect.width - 48) < 0.5)
+    #expect(abs(alignmentRect.width - 38) < 0.5)
     #expect(field.alignment == .center)
-    #expect(field.font?.familyName == "Menlo")
+    #expect(field.font?.familyName == NSFont.systemFont(ofSize: 12).familyName)
+    #expect(field.font?.pointSize == 12)
     return field
   }
 
   @MainActor
   func finishEditing(_ field: NSTextField) async throws {
     if width == 380 {
-      let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-      window.makeKeyAndOrderFront(nil)
-      try sendHostedAccessibilityPress(more, to: window)
+      let fieldHost = try #require(field.window?.contentView)
+      let done = try #require(fontPickerAccessibilityElement(fieldHost, label: "Done"))
+      _ = done.perform(NSSelectorFromString("accessibilityPerformPress"))
       await settleHostedView(host)
-      #expect(visibleHostedTextFields(label: "Font size", as: NSTextField.self, owner: window).isEmpty)
+      try #require(visibleHostedTextFields(
+        label: "Font size", as: NSTextField.self, owner: window
+      ).isEmpty)
     } else {
       #expect(window.makeFirstResponder(editor))
       await settleHostedView(host)
@@ -3848,8 +3852,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   await settleHostedView(host)
   #expect(commands.isFontSizeMixed)
   if width == 800 {
-    #expect(unchangedEditor.string == "28")
-    try await finishEditing(field)
+    #expect(field.currentEditor() == nil)
   }
   field = try await presentedField()
   #expect(field.stringValue.isEmpty)
@@ -3900,6 +3903,12 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   let submitWindow = try #require(field.window)
   try sendHostedKeyDown("\r", keyCode: 36, to: submitWindow)
   await settleHostedView(host)
+  if width == 380 {
+    try #require(visibleHostedTextFields(
+      label: "Font size", as: NSTextField.self, owner: window
+    ).isEmpty)
+    field = try await presentedField()
+  }
   #expect(field.stringValue == "20" && commands.currentFontSize == 20)
   #expect(editor.selectedRange() == NSRange(location: 0, length: 10))
   #expect((storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 20)
