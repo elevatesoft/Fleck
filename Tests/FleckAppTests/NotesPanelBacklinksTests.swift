@@ -107,8 +107,11 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     }
     #expect(
       dismissed,
-      "Linked row click did not select the note and dismiss the child; child key at post: \(keyAtPost), "
-        + "midpoint hit view: \(hitType), events seen by app dispatch for the child: \(delivered)"
+      """
+      Linked row click did not select the note and dismiss the child.
+      Child key at post: \(keyAtPost), midpoint hit view: \(hitType),
+      local monitor installed: \(monitor != nil), child events seen before dispatch: \(delivered)
+      """
     )
 
     #expect(!backlinks.isExpanded)

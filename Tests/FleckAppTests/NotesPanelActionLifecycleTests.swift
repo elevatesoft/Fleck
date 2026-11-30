@@ -164,6 +164,8 @@ struct NotesPanelActionLifecycleTests {
     let restore = try #require(hostedNotesAccessibilityFrame(labeled: "Restore", role: .button, in: host))
     let done = try #require(hostedNotesAccessibilityFrame(labeled: "Done", role: .button, in: host))
     let hostFrame = window.convertToScreen(host.convert(host.bounds, to: nil))
+    #expect(abs(hostFrame.width - hostCase.size.width) <= 0.5)
+    #expect(abs(hostFrame.height - hostCase.size.height) <= 0.5)
     #expect(hostFrame.insetBy(dx: -0.5, dy: -0.5).contains(card))
     #expect(card.contains(restore))
     #expect(card.contains(done))
