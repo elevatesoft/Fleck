@@ -260,23 +260,42 @@
         }
       }
 
-      Settings {
-        SettingsView(runtime: dictationRuntime, updateController: updateController)
-          .environmentObject(appState)
-          .fleckTheme(appState)
-          .frame(
-            minWidth: 760,
-            idealWidth: 840,
-            minHeight: 520,
-            idealHeight: 600
-          )
-          .focusEffectDisabled()
+      Self.settingsScene {
+        Self.settingsSceneContent(runtime: dictationRuntime, appState: appState,
+          updateController: updateController)
       }
-      .defaultSize(width: 840, height: 600)
-      .windowResizability(.contentMinSize)
-      .windowToolbarStyle(.unifiedCompact)
     }
 
+    static func settingsScene<Content: View>(@ViewBuilder content: () -> Content) -> some Scene {
+      Settings(content: content)
+        .defaultSize(width: 840, height: 600)
+        .windowResizability(.contentMinSize)
+        .windowToolbarStyle(.unifiedCompact)
+    }
+
+    @ViewBuilder
+    static func settingsSceneContent(runtime dictationRuntime: DictationRuntime,
+      appState: AppState, updateController: AppUpdateController? = nil) -> some View
+    {
+      let content = SettingsView(runtime: dictationRuntime, updateController: updateController)
+        .environmentObject(appState)
+        .fleckTheme(appState, snapshot: SettingsPaperStyle.snapshot(
+          appState.themeSnapshot, preferences: appState.preferences
+        ))
+        .frame(
+          minWidth: 760,
+          idealWidth: 840,
+          minHeight: 520,
+          idealHeight: 600
+        )
+        .focusEffectDisabled()
+        .toolbarBackground(.hidden, for: .windowToolbar)
+      if #available(macOS 15, *) {
+        content.toolbar(removing: .title)
+      } else {
+        content
+      }
+    }
   }
 
   #if CLEAN_DICTATION_ENHANCED_CANDIDATE

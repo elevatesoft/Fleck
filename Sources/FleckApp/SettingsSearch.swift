@@ -12,6 +12,7 @@
     case generalConfirmTrash
 
     case appearanceTheme
+    case appearanceReduceMotion
     case appearanceColorTheme
     case appearanceChromeAppearance
     case appearanceGlassOpacity
@@ -68,6 +69,7 @@
       case .generalAutomaticLists: "general-automatic-lists"
       case .generalConfirmTrash: "general-confirm-trash"
       case .appearanceTheme: "appearance-theme"
+      case .appearanceReduceMotion: "appearance-reduce-motion"
       case .appearanceColorTheme: "appearance-color-theme"
       case .appearanceChromeAppearance: "appearance-chrome-appearance"
       case .appearanceGlassOpacity: "appearance-glass-opacity"
@@ -266,12 +268,11 @@
 
       func addSection(
         _ section: SettingsSection,
-        title: String? = nil,
         aliases: [String] = []
       ) {
         add(
           .section(section),
-          title ?? section.title,
+          section.title,
           to: section,
           aliases: [section.rawValue, section.description] + aliases
         )
@@ -299,6 +300,7 @@
 
       addSection(.appearance)
       add(.appearanceTheme, "Appearance", to: .appearance, aliases: ["light dark system"])
+      add(.appearanceReduceMotion, "Reduce motion in Fleck", to: .appearance, aliases: ["animation", "accessibility"])
       add(
         .appearanceColorTheme,
         "Color theme",
@@ -309,7 +311,7 @@
         .appearanceChromeAppearance,
         "Glass appearance",
         to: .appearance,
-        aliases: ["window appearance", "solid", "surface", "translucency", "material"]
+        aliases: ["window appearance", "liquid glass", "solid", "surface", "translucency", "material"]
       )
       add(
         .appearanceGlassOpacity,
@@ -367,8 +369,9 @@
       add(.dictationClearHistory, "Clear History", to: .dictation, aliases: ["delete history"])
       add(.dictationPrivacy, DictationSettingsGroup.privacy.rawValue, to: .dictation)
 
-      addSection(.vocabulary, title: "Dictionary", aliases: ["suggestions"])
-      add(.vocabularyAdd, "Add New", to: .vocabulary, aliases: ["new word phrase correction"])
+      addSection(.vocabulary, aliases: ["dictionary", "suggestions"])
+      add(.vocabularyAdd, "Add entry", to: .vocabulary,
+        aliases: ["add new", "new word phrase correction"])
       add(.vocabularySearch, "Search vocabulary", to: .vocabulary)
       add(
         .vocabularySort,
@@ -377,10 +380,13 @@
         aliases: ["alphabetical A to Z Z to A", "recently used", "most used"]
       )
       add(.vocabularyReload, "Reload", to: .vocabulary, aliases: ["refresh"])
-      add(.vocabularyTransfer, "Transfer", to: .vocabulary)
-      add(.vocabularyExportDictionary, "Export Dictionary", to: .vocabulary)
-      add(.vocabularyExportCSV, "Export Entries (CSV)", to: .vocabulary)
-      add(.vocabularyImportDictionary, "Import Dictionary", to: .vocabulary)
+      add(.vocabularyTransfer, "Import or export", to: .vocabulary, aliases: ["transfer"])
+      add(.vocabularyExportDictionary, "Export Vocabulary Backup", to: .vocabulary,
+        aliases: ["export dictionary"])
+      add(.vocabularyExportCSV, "Export Visible Entries as CSV", to: .vocabulary,
+        aliases: ["export entries (csv)", "export entries csv"])
+      add(.vocabularyImportDictionary, "Import Vocabulary", to: .vocabulary,
+        aliases: ["import dictionary"])
 
       addSection(.agents)
       add(
@@ -488,26 +494,138 @@
     }
   }
 
+  private final class SettingsSearchButtonCell: NSButtonCell {
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {}
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {}
+  }
+
+  private final class SettingsSearchCell: NSSearchFieldCell {
+    static let iconInset: CGFloat = 7
+    static let textInset: CGFloat = 26
+    static let fieldEditorPadding: CGFloat = 2
+
+    var stationaryIcon: NSImage?
+    var stationaryPlaceholder = NSAttributedString()
+
+    override func resetSearchButtonCell() {
+      super.resetSearchButtonCell()
+      silenceSearchButton()
+    }
+
+    func silenceSearchButton() {
+      guard let native = searchButtonCell, !(native is SettingsSearchButtonCell) else { return }
+      let silent = SettingsSearchButtonCell(imageCell: native.image)
+      silent.target = native.target
+      silent.action = native.action
+      silent.isBordered = false
+      silent.setAccessibilityElement(false)
+      searchButtonCell = silent
+    }
+
+    private func isRightToLeft(_ controlView: NSView?) -> Bool {
+      (controlView ?? self.controlView)?.userInterfaceLayoutDirection == .rightToLeft
+    }
+
+    override func searchTextRect(forBounds rect: NSRect) -> NSRect {
+      let native = super.searchTextRect(forBounds: rect)
+      if isRightToLeft(nil) {
+        let maxX = rect.maxX - Self.textInset
+        return NSRect(x: native.minX, y: native.minY,
+          width: max(0, maxX - native.minX), height: native.height)
+      }
+      let minX = rect.minX + Self.textInset
+      return NSRect(x: minX, y: native.minY,
+        width: max(0, native.maxX - minX), height: native.height)
+    }
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+      drawInterior(withFrame: cellFrame, in: controlView)
+      let rightToLeft = isRightToLeft(controlView)
+      if let icon = stationaryIcon {
+        let x = rightToLeft
+          ? cellFrame.maxX - Self.iconInset - icon.size.width : cellFrame.minX + Self.iconInset
+        icon.draw(in: NSRect(x: x, y: floor(cellFrame.midY - icon.size.height / 2),
+          width: icon.size.width, height: icon.size.height),
+          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+      }
+      let editor = (controlView as? NSSearchField)?.currentEditor()
+      guard (editor?.string ?? stringValue).isEmpty else { return }
+      let textRect = searchTextRect(forBounds: cellFrame)
+        .insetBy(dx: Self.fieldEditorPadding, dy: 0)
+      let height = ceil(stationaryPlaceholder.size().height)
+      let width = min(textRect.width, ceil(stationaryPlaceholder.size().width))
+      stationaryPlaceholder.draw(in: NSRect(
+        x: rightToLeft ? textRect.maxX - width : textRect.minX,
+        y: floor(cellFrame.midY - height / 2), width: max(0, width), height: height
+      ))
+    }
+  }
+
+  private final class SettingsNativeSearchField: FleckNativeSearchField {
+    var onFocusChange: ((Bool) -> Void)?
+
+    override class var cellClass: AnyClass? {
+      get { SettingsSearchCell.self }
+      set {}
+    }
+
+    override func becomeFirstResponder() -> Bool {
+      guard super.becomeFirstResponder() else { return false }
+      updateEditorFocus()
+      return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+      super.mouseDown(with: event)
+      updateEditorFocus()
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+      super.textDidEndEditing(notification)
+      updateEditorFocus()
+    }
+
+    func endEditingForOutsideClick(at location: NSPoint, windowNumber: Int) {
+      guard let window, window.windowNumber == windowNumber,
+        window.firstResponder === self || currentEditor().map({ window.firstResponder === $0 }) == true,
+        !bounds.contains(convert(location, from: nil))
+      else { return }
+      window.makeFirstResponder(nil)
+    }
+
+    private func updateEditorFocus() {
+      Task { @MainActor [weak self] in
+        guard let self, let window else { return }
+        onFocusChange?(window.firstResponder === self
+          || currentEditor().map { window.firstResponder === $0 } == true)
+      }
+    }
+  }
+
   struct SettingsSearchField: NSViewRepresentable {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckUIFont) private var uiFont
     @Binding var query: String
     var focusRequest: UUID? = nil
     let onMove: (SettingsSearchMove) -> Void
     let onSubmit: () -> Void
     let onBeginEditing: () -> Void
     let onFocusChange: (Bool) -> Void
+    var onCancel: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
       Coordinator(parent: self)
     }
 
     func makeNSView(context: Context) -> NSSearchField {
-      let field = NSSearchField()
-      field.delegate = context.coordinator
-      field.placeholderString = "Search settings"
+      let field = SettingsNativeSearchField()
+      let coordinator = context.coordinator
+      field.delegate = coordinator
+      field.onFocusChange = { [weak coordinator] in coordinator?.parent.onFocusChange($0) }
       field.sendsSearchStringImmediately = true
       field.sendsWholeSearchString = false
-      context.coordinator.observeInputModality()
-      Self.applyNativeMetrics(to: field)
+      context.coordinator.observeInputModality(of: field)
+      applyNativeMetrics(to: field)
       field.setAccessibilityLabel("Search settings")
       field.setAccessibilityIdentifier("settings-search-field")
       return field
@@ -515,7 +633,7 @@
 
     func updateNSView(_ field: NSSearchField, context: Context) {
       context.coordinator.parent = self
-      Self.applyNativeMetrics(to: field)
+      applyNativeMetrics(to: field)
       if field.stringValue != query {
         field.stringValue = query
       }
@@ -527,15 +645,45 @@
         guard let field, coordinator?.focusRequest == focusRequest, field.window != nil else {
           return
         }
-        field.window?.makeFirstResponder(field)
+        if let window = field.window, window.makeFirstResponder(field), field.currentEditor() != nil {
+          coordinator?.parent.onFocusChange(true)
+        }
       }
     }
 
-    private static func applyNativeMetrics(to field: NSSearchField) {
-      field.controlSize = .large
-      field.cell?.controlSize = .large
-      field.font = .systemFont(ofSize: 13)
-      field.focusRingType = .none
+    private func applyNativeMetrics(to field: NSSearchField) {
+      let pointSize = uiFont.pointSize(13)
+      let font = uiFont.fontName.flatMap { NSFont(name: $0, size: pointSize) }
+        ?? NSFont.systemFont(ofSize: pointSize)
+      if field.controlSize != .large { field.controlSize = .large }
+      if field.centersPlaceholder { field.centersPlaceholder = false }
+      if field.font != font { field.font = font }
+      if field.focusRingType != .none { field.focusRingType = .none }
+      if field.drawsBackground { field.drawsBackground = false }
+      let ink = theme.nsColor(.textPrimary)
+      if field.textColor != ink { field.textColor = ink }
+      guard let cell = field.cell as? SettingsSearchCell else { return }
+      let secondaryInk = SettingsPaperStyle.usesMonochromeInk(theme)
+        ? NSColor(hex: "#B5B5B1")! : theme.nsColor(.textSecondary)
+      let placeholder = NSAttributedString(string: "Search settings", attributes: [
+        .foregroundColor: secondaryInk,
+        .font: font
+      ])
+      guard cell.stationaryPlaceholder != placeholder else { return }
+      cell.stationaryPlaceholder = placeholder
+      field.placeholderAttributedString = NSAttributedString(string: placeholder.string, attributes: [
+        .foregroundColor: NSColor.clear,
+        .font: font
+      ])
+      let icon = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))?
+        .withSymbolConfiguration(.init(paletteColors: [secondaryInk]))
+      cell.silenceSearchButton()
+      if let icon, let nativeSize = cell.searchButtonCell?.image?.size {
+        icon.size = nativeSize
+        cell.stationaryIcon = icon
+      }
+      field.needsDisplay = true
     }
 
     static func dismantleNSView(_ field: NSSearchField, coordinator: Coordinator) {
@@ -553,7 +701,8 @@
       nsView: NSSearchField,
       context: Context
     ) -> CGSize? {
-      CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width, height: 28)
+      CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width,
+        height: proposal.height ?? 32)
     }
 
     final class Coordinator: NSObject, NSSearchFieldDelegate {
@@ -565,18 +714,22 @@
         self.parent = parent
       }
 
-      func observeInputModality() {
+      fileprivate func observeInputModality(of field: SettingsNativeSearchField) {
         guard inputModalityMonitor == nil else { return }
         inputModalityMonitor = NSEvent.addLocalMonitorForEvents(
           matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { event in
+        ) { [weak field] event in
           let windowNumber = event.windowNumber
           let isKeyboardInput = event.type == .keyDown
+          let location = event.locationInWindow
           MainActor.assumeIsolated {
             SettingsSearchInputModality.shared.record(
               isKeyboardInput: isKeyboardInput,
               windowNumber: windowNumber
             )
+            if !isKeyboardInput {
+              field?.endEditingForOutsideClick(at: location, windowNumber: windowNumber)
+            }
           }
           return event
         }
@@ -611,6 +764,7 @@
           commandSelector == #selector(NSResponder.moveUp(_:))
             || commandSelector == #selector(NSResponder.moveDown(_:))
             || commandSelector == #selector(NSResponder.insertNewline(_:))
+            || (parent.onCancel != nil && commandSelector == #selector(NSResponder.cancelOperation(_:)))
         {
           return false
         }
@@ -622,7 +776,10 @@
         case #selector(NSResponder.insertNewline(_:)):
           parent.onSubmit()
         case #selector(NSResponder.cancelOperation(_:)):
-          if parent.query.isEmpty {
+          if let onCancel = parent.onCancel {
+            control.window?.makeFirstResponder(nil)
+            onCancel()
+          } else if parent.query.isEmpty {
             control.window?.makeFirstResponder(nil)
           } else {
             parent.query = ""
@@ -638,29 +795,58 @@
   }
 
   struct SettingsSearchResultsView: View {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var chromeAppearance
+    @Environment(\.fleckUIFont) private var uiFont
+    @Environment(\.dynamicTypeSize) private var typeSize
     let results: [SettingsSearchResult]
     let highlightedTarget: SettingsSearchTarget?
     let accentPresentation: SettingsAccentPresentation
     let onHighlight: (SettingsSearchTarget) -> Void
     let onActivate: (SettingsSearchResult) -> Void
     let onCancel: () -> Void
+    var fromIconRail = false
+
+    private var railTitleSize: CGFloat { SettingsPaperStyle.scaled(13, for: typeSize) }
+    private var titleSize: CGFloat { SettingsPaperStyle.scaled(12, for: typeSize) }
+    private var detailSize: CGFloat { SettingsPaperStyle.scaled(11, for: typeSize) }
 
     var body: some View {
       if results.isEmpty {
-        ContentUnavailableView(
-          "No Settings Found",
-          systemImage: "magnifyingglass",
-          description: Text("Try another setting or section name.")
-        )
+        Group {
+          if fromIconRail {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("No Settings Found")
+                .font(uiFont.font(size: railTitleSize, weight: .semibold))
+                .foregroundStyle(SettingsPaperStyle.title(theme))
+              Text("Try another setting or section name.")
+                .font(uiFont.font(size: titleSize))
+                .foregroundStyle(SettingsPaperStyle.secondary(theme))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 2)
+          } else {
+            ContentUnavailableView(
+              "No Settings Found",
+              systemImage: "magnifyingglass",
+              description: Text("Try another setting or section name.")
+            )
+          }
+        }
         .accessibilityIdentifier("settings-search-empty")
         .background(SettingsSearchProbe(identifier: "settings-search-empty"))
       } else {
         ScrollViewReader { proxy in
-          List(results, selection: selection) { result in
-            resultRow(result)
+          Group {
+            if fromIconRail {
+              resultList.listStyle(.plain)
+                .contentMargins(.horizontal, 0, for: .scrollContent)
+            } else {
+              resultList.listStyle(.sidebar)
+            }
           }
-          .listStyle(.sidebar)
           .scrollContentBackground(.hidden)
+          .contentMargins(.top, fromIconRail ? 0 : nil, for: .scrollContent)
           .accessibilityLabel("Settings search results")
           .background {
             SettingsSearchResultsKeyHandler(
@@ -690,6 +876,12 @@
       }
     }
 
+    private var resultList: some View {
+      List(results, selection: selection) { result in
+        resultRow(result)
+      }
+    }
+
     private var selection: Binding<SettingsSearchTarget?> {
       Binding(
         get: { highlightedTarget },
@@ -703,48 +895,75 @@
     }
 
     private func resultRow(_ result: SettingsSearchResult) -> some View {
-      Button {
+      let isSelected = result.target == highlightedTarget
+      let darkSolid = SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
+      let resultInk = Color(nsColor: NSColor(hex: "#18191B")!)
+      let referenceInk = SettingsPaperStyle.usesMonochromeInk(theme)
+      let titleInk = !referenceInk ? theme.color(isSelected ? .selectionText : .textPrimary)
+        : fromIconRail ? Color(nsColor: NSColor(hex: isSelected ? "#F0F0F1" : "#EAEAEA")!) : darkSolid
+        ? (isSelected ? resultInk : Color(nsColor: NSColor(hex: "#ECEDEF")!))
+        : (isSelected ? accentPresentation.contrastingColor : accentPresentation.primaryTextColor)
+      let detailInk = !referenceInk ? theme.color(isSelected ? .selectionText : .textSecondary)
+        : fromIconRail ? Color(nsColor: NSColor(hex: isSelected ? "#C0C0C2" : "#B8B8BB")!) : darkSolid
+        ? (isSelected ? resultInk : Color(nsColor: NSColor(hex: "#96999F")!))
+        : (isSelected ? accentPresentation.contrastingColor : accentPresentation.secondaryTextColor)
+      let fill = !referenceInk ? theme.color(.selectionFill)
+        : fromIconRail ? SettingsPaperStyle.selected(theme) : darkSolid
+        ? Color(nsColor: NSColor(hex: "#D4D7DA")!) : accentPresentation.selectionColor
+      return Button {
         onActivate(result)
       } label: {
         HStack(spacing: 8) {
-          Image(systemName: result.destination.systemImage)
-            .accessibilityHidden(true)
+          if !fromIconRail {
+            if darkSolid {
+              result.destination.paperGlyph
+            } else {
+              Image(systemName: result.destination.systemImage)
+                .accessibilityHidden(true)
+            }
+          }
           VStack(alignment: .leading, spacing: 2) {
             Text(result.title)
+              .font(fromIconRail ? uiFont.font(size: railTitleSize, weight: .semibold)
+                : darkSolid ? uiFont.font(size: titleSize, weight: .medium) : nil)
               .lineLimit(2)
+              .background {
+                if darkSolid {
+                  SettingsSearchProbe(identifier: "settings-paper-search-title-\(result.target.identifier)")
+                }
+              }
             Text(result.destination.title)
-              .font(.caption)
-              .foregroundStyle(
-                result.target == highlightedTarget
-                  ? accentPresentation.contrastingColor
-                  : accentPresentation.secondaryTextColor
-              )
+              .font(darkSolid ? uiFont.font(size: detailSize,
+                weight: fromIconRail ? .medium : .regular) : .caption)
+              .foregroundStyle(detailInk)
           }
           Spacer(minLength: 0)
           if result.target == highlightedTarget {
             Image(systemName: "chevron.right")
+              .font(fromIconRail ? .system(size: 9, weight: .medium) : nil)
+              .foregroundStyle(fromIconRail ? detailInk : titleInk)
+              .frame(width: fromIconRail ? 12 : nil)
               .accessibilityHidden(true)
           }
         }
       }
       .buttonStyle(.plain)
-      .padding(.horizontal, 28)
+      .padding(.leading, fromIconRail ? 10 : darkSolid ? 8 : 28)
+      .padding(.trailing, fromIconRail ? 15 : darkSolid ? 8 : 28)
       .contentShape(Rectangle())
-      .frame(minHeight: 44)
-      .foregroundStyle(
-        result.target == highlightedTarget
-          ? accentPresentation.contrastingColor
-          : accentPresentation.primaryTextColor
-      )
+      .frame(maxWidth: .infinity, minHeight: fromIconRail
+        ? SettingsPaperStyle.scaled(44, for: typeSize) : darkSolid ? 48 : 44)
+      .foregroundStyle(titleInk)
       .background(
-        result.target == highlightedTarget
-          ? accentPresentation.selectionColor
-          : Color.clear,
+        isSelected ? fill : Color.clear,
         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
       )
       .tag(result.target)
       .id(result.target)
-      .listRowInsets(EdgeInsets(top: 0, leading: -16, bottom: 0, trailing: -16))
+      .listRowInsets(fromIconRail
+        ? EdgeInsets(top: 0, leading: -8.5, bottom: 6, trailing: -8.5)
+        : EdgeInsets(top: 0, leading: -16, bottom: 0, trailing: -16))
+      .listRowSeparator(fromIconRail ? .hidden : .automatic)
       .listRowBackground(Color.clear)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(result.accessibilityLabel)
@@ -947,7 +1166,9 @@
 
     func record(isKeyboardInput: Bool, windowNumber: Int) {
       inputID = UUID()
-      lastInput = (windowNumber: windowNumber, isKeyboard: isKeyboardInput)
+      if lastInput?.windowNumber != windowNumber || lastInput?.isKeyboard != isKeyboardInput {
+        lastInput = (windowNumber: windowNumber, isKeyboard: isKeyboardInput)
+      }
     }
   }
 

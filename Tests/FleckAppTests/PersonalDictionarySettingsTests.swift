@@ -1206,8 +1206,8 @@ func personalDictionaryRuntimeAndSettingsUseOneStoreAndNativeFormSurface() throw
   #expect(settingsSource.contains("SettingsPageHeader("))
   #expect(settingsSource.contains("section: .vocabulary,\n          title: \"Dictionary\""))
   #expect(settingsSource.contains("Text(title ?? section.title)"))
-  #expect(settingsSource.contains("Button(\"Import / Export…\")"))
-  #expect(settingsSource.contains("Button(\"Add new\")"))
+  #expect(settingsSource.contains("Text(\"Import or export…\")"))
+  #expect(settingsSource.contains("Button(\"Add entry\")"))
   #expect(settingsSource.contains("private func entryTitle("))
   #expect(settingsSource.contains("viewModel.beginEditingEntry(entry)"))
   #expect(settingsSource.contains("viewModel.requestEntryDeletion("))
@@ -1218,7 +1218,7 @@ func personalDictionaryRuntimeAndSettingsUseOneStoreAndNativeFormSurface() throw
   #expect(viewModelSource.contains("expectedRevision: request.expectedRevision"))
   #expect(settingsSource.contains("PersonalDictionaryEntryEditSheet("))
   #expect(settingsSource.contains("Toggle(\"Correct a misspelling\""))
-  #expect(settingsSource.contains("TextField(\"Correct from\""))
+  #expect(settingsSource.contains("TextField(\"Replace this\""))
   #expect(settingsSource.contains("Button(\"Delete Word\", role: .destructive)"))
   #expect(settingsSource.contains("Image(systemName: \"xmark\")"))
   #expect(!settingsSource.contains(".searchable("))
@@ -1228,9 +1228,9 @@ func personalDictionaryRuntimeAndSettingsUseOneStoreAndNativeFormSurface() throw
   #expect(settingsSource.contains("Button(\"Approve\""))
   #expect(settingsSource.contains("Button(\"Edit and Approve\""))
   #expect(settingsSource.contains("Button(\"Dismiss\""))
-  #expect(settingsSource.contains("Button(\"Export Dictionary\""))
-  #expect(settingsSource.contains("Button(\"Export Entries (CSV)\""))
-  #expect(settingsSource.contains("Button(\"Import Dictionary\""))
+  #expect(settingsSource.contains("Button(\"Export Vocabulary Backup…\""))
+  #expect(settingsSource.contains("Button(\"Export Visible Entries as CSV…\""))
+  #expect(settingsSource.contains("Button(\"Import Vocabulary…\""))
   #expect(settingsSource.contains(".fileImporter("))
   #expect(settingsSource.contains(".fileExporter("))
   #expect(settingsSource.contains("filenameExtension: \"fleckdict\""))
@@ -1254,7 +1254,7 @@ func personalDictionaryBooleanControlsUseCompactNativeSwitches() throws {
 
   #expect(settingsSource.contains("Text(\"Disabled\")"))
   #expect(settingsSource.contains("Toggle(\"Correct a misspelling\""))
-  #expect(settingsSource.contains("Toggle(\"Use this word in dictation\""))
+  #expect(settingsSource.contains("Toggle(\"Use in dictation\""))
   #expect(settingsSource.contains(".toggleStyle(.switch)"))
   #expect(settingsSource.contains(".controlSize(.small)"))
 }
@@ -1272,11 +1272,22 @@ func personalDictionaryVocabularyUsesTheTaskFlowAndLocalSortControls() throws {
 
   #expect(settingsSource.contains("title: \"Dictionary\""))
   #expect(settingsSource.contains("SettingsPageHeader("))
-  #expect(settingsSource.contains("Button(\"Import / Export…\")"))
-  #expect(settingsSource.contains("Button(\"Add new\")"))
+  #expect(settingsSource.contains("Text(\"Import or export…\")"))
+  #expect(settingsSource.contains("Button(\"Add entry\")"))
   #expect(!settingsSource.contains("Teach Fleck the words and phrases that matter to you"))
   #expect(settingsSource.contains("@AppStorage(\"settings.vocabularySortOrder\")"))
-  #expect(settingsSource.contains("Image(systemName: \"arrow.up.arrow.down\")"))
+  let sortControlStart = try #require(settingsSource.range(of: "private var sortControl: some View"))
+  let reloadControlStart = try #require(
+    settingsSource.range(
+      of: "private var reloadControl: some View",
+      range: sortControlStart.upperBound..<settingsSource.endIndex
+    )
+  )
+  let sortControl = settingsSource[sortControlStart.lowerBound..<reloadControlStart.lowerBound]
+  #expect(sortControl.contains("sortPicker.pickerStyle(.inline)"))
+  #expect(sortControl.contains("sortPicker.pickerStyle(.menu)"))
+  #expect(sortControl.contains(".controlSize(.small)"))
+  #expect(sortControl.contains(".accessibilityLabel(\"Sort vocabulary\")"))
   #expect(settingsSource.contains("SettingsVocabularySortOrder"))
   #expect(settingsSource.contains("case aToZ"))
   #expect(settingsSource.contains("case zToA"))
@@ -1293,7 +1304,7 @@ func personalDictionaryVocabularyUsesTheTaskFlowAndLocalSortControls() throws {
   #expect(settingsSource.contains("settings-keyboard-focus-vocabulary-search-trigger"))
   #expect(!settingsSource.contains(".onKeyPress(phases: .down)"))
   #expect(settingsSource.contains("Section(isNew ? \"Add New\" : \"Edit Word\")"))
-  #expect(settingsSource.contains("Use this word in dictation"))
+  #expect(settingsSource.contains("Use in dictation"))
   #expect(!settingsSource.contains("Sync"))
   #expect(!settingsSource.contains("Synced"))
 }
@@ -1339,11 +1350,18 @@ func personalDictionaryVocabularySearchUsesResponsiveInlineFieldAndAccessibleDis
     )
   )
   let searchSurfaceSource = settingsSource[searchSurfaceStart.lowerBound..<searchSurfaceEnd.lowerBound]
-  #expect(!searchSurfaceSource.contains("magnifyingglass"))
+  let iconStart = try #require(searchSurfaceSource.range(of: #"Image(systemName: "magnifyingglass")"#))
+  let fieldStart = try #require(searchSurfaceSource.range(of: #"TextField("Search vocabulary""#))
+  try #require(iconStart.upperBound < fieldStart.lowerBound)
+  #expect(searchSurfaceSource[iconStart.lowerBound..<fieldStart.lowerBound].contains(
+    ".accessibilityHidden(true)"
+  ))
   #expect(searchSurfaceSource.contains("TextField(\"Search vocabulary\""))
   #expect(searchSurfaceSource.contains("settings-vocabulary-local-search-field"))
-  #expect(settingsSource.contains("@Environment(\\.accessibilityReduceMotion) private var reduceMotion"))
-  #expect(settingsSource.contains("AppMotion(reduceMotion: reduceMotion)"))
+  let dictionaryStart = try #require(settingsSource.range(of: "struct PersonalDictionarySettingsSection: View"))
+  let dictionarySetup = settingsSource[dictionaryStart.lowerBound..<searchSurfaceStart.lowerBound]
+  #expect(dictionarySetup.contains("@FleckReduceMotion private var reduceMotion"))
+  #expect(dictionarySetup.contains("AppMotion(reduceMotion: reduceMotion)"))
   #expect(settingsSource.contains("motion.allowsSpatialMotion(for: searchPresentationSource)"))
   #expect(settingsSource.contains("openSearch(source: isCommandF ? .keyboard : .pointer)"))
   #expect(settingsSource.contains("withAnimation(motion.presentationAnimation(for: source))"))
@@ -1382,11 +1400,22 @@ func personalDictionaryVocabularySearchDefersQueryClearUntilFieldTeardown() thro
     encoding: .utf8
   )
 
-  #expect(settingsSource.contains("private func clearSearchQueryAfterTeardown()"))
-  #expect(settingsSource.contains("Task { @MainActor in"))
-  #expect(settingsSource.contains("await Task.yield()"))
-  #expect(settingsSource.contains("clearSearchQueryAfterTeardown()"))
-  #expect(settingsSource.contains("closeSearch(source: .pointer)"))
+  let dismissStart = try #require(settingsSource.range(of: "private func closeSearch(source:"))
+  let teardownStart = try #require(settingsSource.range(of: "private func clearSearchQueryAfterTeardown()"))
+  let reloadStart = try #require(
+    settingsSource.range(of: "private func reloadVocabulary()", range: teardownStart.upperBound..<settingsSource.endIndex)
+  )
+  let dismissSource = settingsSource[dismissStart.lowerBound..<teardownStart.lowerBound]
+  let teardownSource = settingsSource[teardownStart.lowerBound..<reloadStart.lowerBound]
+  #expect(dismissSource.contains("isSearchExpanded = false"))
+  #expect(dismissSource.contains("isSearchTriggerFocused = true"))
+  #expect(dismissSource.contains("clearSearchQueryAfterTeardown()"))
+  #expect(!dismissSource.contains(#"viewModel.query = """#))
+  #expect(teardownSource.contains("Task { @MainActor in"))
+  #expect(teardownSource.contains("await Task.yield()"))
+  #expect(teardownSource.contains("!isSearchExpanded"))
+  #expect(teardownSource.contains(#"viewModel.query = """#))
+  #expect(settingsSource.contains("viewModel.query = \"\"\n          isSearchFocused = true"))
   #expect(settingsSource.contains("closeSearch(source: .keyboard)"))
 }
 
@@ -2034,15 +2063,22 @@ func personalDictionaryUsesSharedHeaderAndResponsiveToolbarAndRetainsSuggestionR
   #expect(!toolbarSource.contains("Text(\"Dictionary\")"))
   #expect(!settingsSource.contains("ForEach(PersonalDictionarySettingsViewModel.Filter.allCases)"))
   #expect(toolbarSource.contains("private var suggestionsHeaderAction: some View"))
-  #expect(toolbarSource.contains("Button(title)"))
-  #expect(toolbarSource.contains(".controlSize(.small)"))
+  #expect(toolbarSource.contains(
+    #"Button(opensReview ? (count > 0 ? "Suggestions \(count)" : "Suggestions") : title)"#
+  ))
+  #expect(toolbarSource.contains(
+    ".modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .smallBordered))"
+  ))
+  #expect(settingsSource.contains(
+    "case .smallBordered:\n          content.fleckUIFont(.footnote, weight: .medium).buttonStyle(.bordered).controlSize(.small)"
+  ))
   #expect(toolbarSource.contains(".accessibilityLabel(title)"))
   #expect(toolbarSource.contains(".accessibilityHint("))
   #expect(toolbarSource.contains("searchActions"))
   #expect(toolbarSource.contains("searchControl"))
   #expect(toolbarSource.contains("sortControl"))
   #expect(toolbarSource.contains("reloadControl"))
-  #expect(toolbarSource.contains("Button(\"Add new\")"))
+  #expect(toolbarSource.contains("Button(\"Add entry\")"))
   #expect(!settingsSource.contains("vocabularyFilter"))
   #expect(settingsSource.contains(".popover(isPresented: optionsPresentation"))
   #expect(settingsSource.contains("Color(nsColor: .controlBackgroundColor)"))

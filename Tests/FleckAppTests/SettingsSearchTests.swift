@@ -122,6 +122,7 @@
             .generalAutomaticLists,
             .generalConfirmTrash,
             .appearanceTheme,
+            .appearanceReduceMotion,
             .appearanceColorTheme,
             .appearanceChromeAppearance,
             .appearanceGlassOpacity,
@@ -219,14 +220,14 @@
         #expect(result.anchor == .section(.vocabulary))
       }
 
-      #expect(SettingsSearchIndex.results(for: "Dictionary").first?.title == "Dictionary")
+      #expect(SettingsSearchIndex.results(for: "Dictionary").first?.title == SettingsSection.vocabulary.title)
     }
 
     @Test func labelsComeFromTheirAuthoritativeTypes() throws {
       for section in SettingsSection.allCases {
         let result = try #require(
           SettingsSearchIndex.catalog.first { $0.target == .section(section) })
-        #expect(result.title == (section == .vocabulary ? "Dictionary" : section.title))
+        #expect(result.title == section.title)
       }
       for action in Shortcut.Action.allCases {
         let result = try #require(

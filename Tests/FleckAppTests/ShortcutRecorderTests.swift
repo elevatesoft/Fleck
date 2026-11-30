@@ -522,11 +522,11 @@
       )
     )
     for description in [
-      "Set the keyboard shortcut for showing or hiding notes.",
-      "Set the keyboard shortcut for creating a new note.",
-      "Set the keyboard shortcut for closing the current note.",
-      "Set the keyboard shortcut for moving to the next note.",
-      "Set the keyboard shortcut for moving to the previous note.",
+      "Shortcut for showing or hiding notes.",
+      "Shortcut for creating a new note.",
+      "Shortcut for closing the current note.",
+      "Shortcut for moving to the next note.",
+      "Shortcut for moving to the previous note.",
     ] {
       #expect(settingsSource.contains(description))
     }

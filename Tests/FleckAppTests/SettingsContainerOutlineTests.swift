@@ -12,9 +12,11 @@ import Testing
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
-  for radius in [22, 12, 14, 10] {
+  for radius in [12, 14] {
     #expect(source.contains(".overlay { SettingsContainerOutline(cornerRadius: \(radius)) }"))
   }
+  #expect(source.contains("SettingsContainerOutline(cornerRadius: usesPaperLayout ? 9 : 10)"))
+  #expect(source.contains("Rectangle().fill(sidebarSeam)"))
   #expect(source.contains("theme.increasedContrast || colorSchemeContrast == .increased"))
   #expect(source.contains("? theme.color(.border) : Color(nsColor: .separatorColor)"))
 }

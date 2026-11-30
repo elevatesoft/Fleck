@@ -20,20 +20,20 @@ import Testing
     encoding: .utf8
   )
   let settingsScene = try #require(
-    appSource.components(separatedBy: "      Settings {").last?
-      .components(separatedBy: "      .defaultSize(width: 840, height: 600)").first
+    appSource.components(separatedBy: "static func settingsSceneContent(").dropFirst().first?
+      .components(separatedBy: "#if CLEAN_DICTATION_ENHANCED_CANDIDATE").first
   )
 
-  #expect(settingsScene.contains(".fleckTheme(appState)"))
+  #expect(settingsScene.contains(".fleckTheme(appState, snapshot: SettingsPaperStyle.snapshot("))
+  #expect(settingsScene.contains("appState.themeSnapshot, preferences: appState.preferences"))
   #expect(!settingsScene.contains(".preferredColorScheme"))
-  #expect(settingsSource.contains("theme.color(.window)"))
-  #expect(settingsSource.contains("theme.color(.sidebar)"))
+  #expect(settingsSource.contains("fallback: .window, theme: theme"))
+  #expect(settingsSource.contains("fallback: .sidebar, theme: theme"))
   #expect(settingsSource.contains("theme.color(.card)"))
   #expect(settingsSource.contains("theme.color(.raised)"))
   #expect(settingsSource.contains("theme.color(.border)"))
   #expect(settingsSource.contains("theme.color(.accent)"))
-  #expect(settingsSource.contains(".background(theme.color(.window))"))
-  #expect(settingsSource.contains("SettingsSidebarSurface(glassOpacity: appState.preferences.panelOpacity)"))
+  #expect(settingsSource.contains("SettingsSidebarSurface("))
 }
 
 @Test func nativeSceneRootsAndCapsuleUseTheCurrentThemeSnapshot() throws {
@@ -60,14 +60,15 @@ import Testing
       .components(separatedBy: "      .commands {").first
   )
   let settingsRoot = try #require(
-    appSource.components(separatedBy: "      Settings {").last?
-      .components(separatedBy: "      .defaultSize(width: 840, height: 600)").first
+    appSource.components(separatedBy: "static func settingsSceneContent(").dropFirst().first?
+      .components(separatedBy: "#if CLEAN_DICTATION_ENHANCED_CANDIDATE").first
   )
 
   #expect(menuBarRoot.contains(".fleckTheme(appState)"))
   #expect(pinnedNotesRoot.contains(".fleckTheme(appState)"))
-  #expect(settingsRoot.contains(".fleckTheme(appState)"))
-  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 3)
+  #expect(settingsRoot.contains(".fleckTheme(appState, snapshot: SettingsPaperStyle.snapshot("))
+  #expect(settingsRoot.contains("appState.themeSnapshot, preferences: appState.preferences"))
+  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 2)
   #expect(!appSource.contains("Window(\"Models\""))
   #expect(!appSource.contains("ModelLibraryLayout.windowIdentifier"))
   #expect(appSource.contains("DictationCapsuleController(theme: appState.themeSnapshot)"))
@@ -80,7 +81,8 @@ import Testing
   #expect(appStateSource.contains("NSApplication.shared.effectiveAppearance"))
   #expect(!appStateSource.contains("effectiveAppearance: NSAppearance"))
   #expect(observerSource.contains("viewDidChangeEffectiveAppearance()"))
-  #expect(observerSource.contains("environment(\\.fleckThemeSnapshot, appState.themeSnapshot)"))
+  #expect(observerSource.contains("let snapshot = snapshot ?? appState.themeSnapshot"))
+  #expect(observerSource.contains("environment(\\.fleckThemeSnapshot, snapshot)"))
 }
 
 @Test func globalColorControlsAreRemovedAndPerNoteTabColorRemains() throws {
@@ -116,16 +118,19 @@ import Testing
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
-  let sidebar = try #require(
-    settingsSource.components(separatedBy: "struct SettingsSidebarSurface<Content: View>").last?
-      .components(separatedBy: "private struct SettingsSidebarSurfaceProbe").first
+  let window = try #require(
+    settingsSource.components(separatedBy: "struct SettingsView: View").dropFirst().first?
+      .components(separatedBy: "private func sidebarFits").first
   )
 
-  #expect(sidebar.contains("@Environment(\\.accessibilityReduceTransparency)"))
-  #expect(sidebar.contains("@Environment(\\.colorSchemeContrast)"))
-  #expect(sidebar.contains("FleckChromeMaterialPolicy.current("))
-  #expect(sidebar.contains("increasedContrast: colorSchemeContrast == .increased"))
-  #expect(sidebar.contains("opacity(glassOpacity)"))
+  #expect(window.contains("@Environment(\\.accessibilityReduceTransparency)"))
+  #expect(window.contains("@Environment(\\.colorSchemeContrast)"))
+  #expect(window.contains("FleckChromeMaterialPolicy.current("))
+  #expect(window.contains("reduceTransparency: reduceTransparency || theme.reduceTransparency"))
+  #expect(window.contains("increasedContrast: theme.increasedContrast || colorSchemeContrast == .increased"))
+  #expect(window.contains("FleckGlassSurface.resolve("))
+  #expect(window.contains("opacity: appState.preferences.panelOpacity"))
+  #expect(window.contains("FleckWindowTheme(usesOpaqueBackground: glassSurface == nil)"))
 }
 
 @Test func settingsFocusAndGlassOpacityControlUseNeutralAccessibleOutlines() throws {
@@ -154,13 +159,14 @@ import Testing
     ".fleckNeutralControlOutline(isFocused: isFocused, cornerRadius: 7)"
   ))
   #expect(!sortOption.contains("theme.color(.focusRing)"))
-  #expect(settingsSource.contains("SettingsGlassOpacitySlider(value: preferenceBinding(\\.panelOpacity))"))
+  #expect(settingsSource.contains("let opacity = preferenceBinding(\\.panelOpacity)"))
+  #expect(settingsSource.contains("SettingsGlassOpacitySlider(value: opacity, usesPaperTrack: true)"))
   #expect(settingsSource.contains(".disabled(appState.preferences.chromeAppearance == .solid)"))
   #expect(themeSource.contains("private struct FleckNeutralControlOutline: ViewModifier"))
   #expect(themeSource.contains("@Environment(\\.fleckThemeSnapshot) private var theme"))
   #expect(themeSource.contains("Color.primary.opacity(isHighContrast ? 1 : 0.72)"))
   #expect(themeSource.contains("lineWidth: isHighContrast ? 2 : 1.5"))
-  #expect(opacitySlider.contains("Slider(value: $value, in: 0.55...1)"))
+  #expect(opacitySlider.contains("Slider(value: stepped, in: 0.55...1, step: 0.01)"))
   #expect(opacitySlider.contains("DragGesture(minimumDistance: 0)"))
   #expect(opacitySlider.contains("guard isEnabled, trackWidth > 0 else { return }"))
   #expect(!opacitySlider.contains(".allowsHitTesting(false)"))
@@ -269,8 +275,8 @@ func settingsColorThemePickerRetainsEightNamedNativeOptions() throws {
   #expect(pickerSource.contains(".labelsHidden()"))
   #expect(pickerSource.contains(".pickerStyle(.menu)"))
   #expect(!pickerSource.contains("selectionDisabled"))
-  #expect(settingsSource.contains("selection: preferenceBinding(\\.colorTheme)"))
-  #expect(settingsSource.contains("appearance: theme.appearance"))
+  #expect(settingsSource.contains("get: { NotesSolidThemeChoice(preferences: appState.preferences) }"))
+  #expect(settingsSource.contains("choice.previewPalette(theme: theme)"))
 }
 
 @Test @MainActor
@@ -1775,7 +1781,7 @@ private struct SettingsGlassOpacityRowFixture: View {
   var body: some View {
     SettingsPreferenceRow(
       "Glass opacity",
-      detail: "Adjust how much of the window shows through when Glass is selected."
+      detail: "Set how much shows through the window when Glass is selected."
     ) {
       SettingsGlassOpacitySlider(value: $state.value)
         .disabled(!isEnabled)

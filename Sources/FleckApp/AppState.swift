@@ -2698,6 +2698,10 @@
       agentActivityIndicator.receive(event)
     }
 
+    func revealWorkspaceInFinder() {
+      NSWorkspace.shared.activateFileViewerSelecting([store.rootURL])
+    }
+
     func refreshAgentConnectorStatus() async {
       agentConnectorStatusGeneration &+= 1
       let generation = agentConnectorStatusGeneration
