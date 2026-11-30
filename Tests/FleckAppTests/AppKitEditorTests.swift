@@ -6276,10 +6276,16 @@ private func captureHostedGlassAndSolidMenuPanels() async throws {
       await settleHostedView(host)
 
       let editor = try #require(hostedDescendant(in: host, as: NativeEditorDocumentView.self))
-      #expect(editor.isOpaque)
-      let canvasCGColor = try #require(editor.layer?.backgroundColor)
-      let canvasColor = try #require(NSColor(cgColor: canvasCGColor))
-      #expect(hostedThemeColorsMatch(canvasColor, state.themeSnapshot.nsColor(.editorOpaque)))
+      if appearance == .glass {
+        #expect(!editor.isOpaque)
+        #expect(editor.layer?.backgroundColor == nil)
+        #expect(!editor.textView.drawsBackground)
+      } else {
+        #expect(editor.isOpaque)
+        let canvasCGColor = try #require(editor.layer?.backgroundColor)
+        let canvasColor = try #require(NSColor(cgColor: canvasCGColor))
+        #expect(hostedThemeColorsMatch(canvasColor, state.themeSnapshot.nsColor(.editorOpaque)))
+      }
 
       let image = try await hostedNativeWindowCapture(window)
       captures.append((appearance, image))
@@ -7520,11 +7526,18 @@ func hostedNativeWindowCapture(_ window: NSWindow) async throws -> NSBitmapImage
   let deadline = clock.now.advanced(by: .seconds(2))
   var shareableWindow: SCWindow?
   repeat {
-    let shareableContent = try await SCShareableContent.excludingDesktopWindows(
-      true,
-      onScreenWindowsOnly: true
-    )
-    shareableWindow = shareableContent.windows.first { $0.windowID == targetWindowID }
+    let shareableContent: SCShareableContent
+    if #available(macOS 14.4, *) {
+      shareableContent = try await SCShareableContent.currentProcess
+    } else {
+      shareableContent = try await SCShareableContent.excludingDesktopWindows(
+        true, onScreenWindowsOnly: true
+      )
+    }
+    shareableWindow = shareableContent.windows.first {
+      $0.windowID == targetWindowID && $0.isOnScreen
+        && $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+    }
     guard shareableWindow == nil, clock.now < deadline else { break }
     try await Task.sleep(for: .milliseconds(25))
   } while clock.now < deadline

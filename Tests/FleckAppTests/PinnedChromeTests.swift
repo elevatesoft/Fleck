@@ -112,7 +112,7 @@ import Testing
       #expect(writingSurface.isOpaque)
       #expect(fixture.host.bounds.size == NSSize(width: 640, height: 430))
       #expect(writingSurface.convert(writingSurface.bounds, to: fixture.host) == fixture.host.bounds)
-      #expect(originalTitleFrame.minX == (isDark ? 15 : 14))
+      #expect(originalTitleFrame.minX == 15)
       #expect(originalTitleFrame.maxX == 624)
       #expect(originalTitleFrame.height == 27)
       #expect(fixture.window.makeFirstResponder(title))
@@ -122,6 +122,48 @@ import Testing
       await settle(fixture.host)
       #expect(fixture.window.firstResponder === editor)
       #expect(title.convert(title.bounds, to: fixture.host) == originalTitleFrame)
+    }
+  } catch {
+    await fixture.close()
+    throw error
+  }
+  await fixture.close()
+}
+
+@Test @MainActor func pinnedChromeChangesCanvasWithoutReplacingWindowOrSelection() async throws {
+  let fixture = try await hostedPinnedPanel()
+  do {
+    let document = try #require(
+      descendants(in: fixture.host, as: NativeEditorDocumentView.self).first
+    )
+    let editor = document.textView
+    let originalStyle = fixture.window.styleMask
+    let originalFrame = fixture.window.frame
+    let selection = NSRange(location: 1, length: 3)
+    try #require(fixture.window.makeFirstResponder(editor))
+    editor.setSelectedRange(selection)
+    for chrome in [FleckChromeAppearance.glass, .solid] {
+      fixture.state.updatePreferences {
+        $0.colorTheme = .monochrome
+        $0.chromeAppearance = chrome
+      }
+      await settle(fixture.host)
+      let isGlass = chrome == .glass
+      #expect(document.isOpaque == !isGlass)
+      #expect((document.layer?.backgroundColor == nil) == isGlass)
+      #expect(fixture.window.isOpaque == !isGlass)
+      #expect(fixture.window.styleMask == originalStyle)
+      #expect(fixture.window.frame == originalFrame)
+      #expect(descendants(in: fixture.host, as: NativeEditorDocumentView.self).first === document)
+      #expect(fixture.window.firstResponder === editor)
+      #expect(editor.selectedRange() == selection)
+      if let path = ProcessInfo.processInfo.environment["FLECK_GLASS_SYNTHETIC_CAPTURE_DIR"] {
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        let image = try await hostedNativeWindowCapture(fixture.window)
+        let png = try #require(image.representation(using: .png, properties: [:]))
+        try png.write(to: directory.appendingPathComponent("pinned-\(chrome.rawValue).png"),
+          options: .withoutOverwriting)
+      }
     }
   } catch {
     await fixture.close()

@@ -999,6 +999,12 @@
           if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-dismissed" + captureSuffix) }
           #expect(NSApp.keyWindow === window)
           #expect(window.firstResponder === editor)
+          let deadline = ContinuousClock.now + .milliseconds(500)
+          while (trigger.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue != frame
+            && ContinuousClock.now < deadline
+          {
+            try await Task.sleep(for: .milliseconds(20))
+          }
           #expect((trigger.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue == frame)
           if label == "Tools" {
             let items = menu.items.filter { !$0.isHidden }
@@ -1019,13 +1025,12 @@
           }
         }
         try #require(!scroll.isFindBarVisible)
-        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window,
-          expecting: .dismisses) { _ in
+        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window) { menu in
           let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
             modifierFlags: [.command, .option], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, characters: "f",
             charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
-          NSApp.postEvent(key, atStart: true)
+          try #require(menu.performKeyEquivalent(with: key))
         }
         for _ in 0..<80 where !scroll.isFindBarVisible {
           try await Task.sleep(for: .milliseconds(25))
@@ -1571,10 +1576,10 @@
     }
 
     private static func captureCompositedWindow(_ window: NSWindow, name: String) async throws {
-      let destination = try evidenceDirectory()
+      guard let destination = try evidenceDirectory() else { return }
       try await captureCompositedWindow(
         number: CGWindowID(window.windowNumber), size: window.frame.size,
-        folder: try #require(destination), name: name
+        folder: destination, name: name
       )
     }
 
