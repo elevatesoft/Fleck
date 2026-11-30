@@ -40,9 +40,12 @@
   }
 
   @MainActor
-  func hostedNotesAccessibilityFrame(labeled label: String, in root: NSObject) -> NSRect? {
+  func hostedNotesAccessibilityFrame(
+    labeled label: String, role: NSAccessibility.Role? = nil, in root: NSObject
+  ) -> NSRect? {
     let children = NSSelectorFromString("accessibilityChildren")
     let frame = NSSelectorFromString("accessibilityFrame")
+    let roleGetter = NSSelectorFromString("accessibilityRole")
     var pending = [root]
     var visited: Set<ObjectIdentifier> = []
     while let element = pending.popLast() {
@@ -54,7 +57,11 @@
         else { return false }
         return (value as? String ?? (value as? NSAttributedString)?.string) == label
       }
-      if hasLabel, element.responds(to: frame),
+      let matchesRole = role.map { expectedRole in
+        element.responds(to: roleGetter)
+          && (element.perform(roleGetter)?.takeUnretainedValue() as? String) == expectedRole.rawValue
+      } ?? true
+      if hasLabel, matchesRole, element.responds(to: frame),
         let bounds = (element.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue,
         !bounds.isEmpty
       {

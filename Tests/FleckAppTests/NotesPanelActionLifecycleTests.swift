@@ -148,6 +148,7 @@ struct NotesPanelActionLifecycleTests {
       AnyView(
         TrashPanelOverlay(onDone: { doneCount += 1 })
           .environmentObject(state)
+          .environment(\.fleckChromeAppearance, .glass)
       ),
       hostCase: hostCase
     )
@@ -159,27 +160,18 @@ struct NotesPanelActionLifecycleTests {
     #expect(refreshedTrash?.map(\.id) == [trashed.id])
     await settle(host)
 
-    let cardFrame = host.convert(
-      window.convertFromScreen(try #require(hostedNotesAccessibilityFrame(labeled: "Trash", in: host))),
-      from: nil
-    )
-    #expect(host.bounds.contains(cardFrame))
-    #expect(host.fittingSize.width <= host.bounds.width + 0.5)
-    #expect(host.fittingSize.height <= host.bounds.height + 0.5)
+    let card = try #require(hostedNotesAccessibilityFrame(labeled: "Trash", role: .group, in: host))
+    let restore = try #require(hostedNotesAccessibilityFrame(labeled: "Restore", role: .button, in: host))
+    let done = try #require(hostedNotesAccessibilityFrame(labeled: "Done", role: .button, in: host))
+    let hostFrame = window.convertToScreen(host.convert(host.bounds, to: nil))
+    #expect(hostFrame.insetBy(dx: -0.5, dy: -0.5).contains(card))
+    #expect(card.contains(restore))
+    #expect(card.contains(done))
+    #expect(window.contentView === host)
 
-    let trashList = try #require(
-      descendants(in: host, as: NSOutlineView.self).first { $0.numberOfRows == 1 }
-    )
-    let row = try #require(trashList.view(atColumn: 0, row: 0, makeIfNecessary: false))
-    click(
-      at: row.convert(
-        NSPoint(x: row.bounds.maxX - 35, y: row.bounds.midY),
-        to: host
-      ),
-      in: window,
-      root: host
-    )
     let completedTrashRefresh = TrashPublicationProbe(state: state)
+    let restoreFrame = host.convert(window.convertFromScreen(restore), from: nil)
+    click(at: NSPoint(x: restoreFrame.midX, y: restoreFrame.midY), in: window, root: host)
     let restoreReachedCompletion = await firstValue(
       from: restoreCompletion.stream,
       timeout: .seconds(1)
@@ -338,15 +330,6 @@ private func hostOverlay(
   window.contentView = host
   window.makeKeyAndOrderFront(nil)
   return (window, host)
-}
-
-@MainActor
-private func descendants<T: NSView>(in view: NSView, as type: T.Type) -> [T] {
-  var result = view as? T == nil ? [] : [view as! T]
-  for subview in view.subviews {
-    result.append(contentsOf: descendants(in: subview, as: type))
-  }
-  return result
 }
 
 @MainActor

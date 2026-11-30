@@ -81,15 +81,35 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
 
     let (popover, rowFrame) = try #require(linkedRow)
-    try clickHostedNotesControl(
-      atWindowPoint: NSPoint(x: rowFrame.midX, y: rowFrame.midY), in: popover
-    )
+    let point = NSPoint(x: rowFrame.midX, y: rowFrame.midY)
+    let content = try #require(popover.contentView)
+    let pointInContent = content.convert(point, from: nil)
+    try #require(content.bounds.contains(pointInContent), "Linked row midpoint is outside the child content")
+    let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+    let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
+    let keyAtPost = popover.isKeyWindow
+    let childNumber = popover.windowNumber
+    var delivered: [String] = []
+    let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+      MainActor.assumeIsolated {
+        if event.windowNumber == childNumber && event.locationInWindow == point {
+          delivered.append(event.type == .leftMouseDown ? "down" : "up")
+        }
+      }
+      return event
+    }
+    defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+    try clickHostedNotesControl(atWindowPoint: point, in: popover)
     let dismissed = try await waitForHostedNotesState(host) {
       !backlinks.isExpanded
         && window.childWindows?.contains(where: { $0.isVisible }) != true
         && state.workspace.selectedNoteID == source.id
     }
-    #expect(dismissed, "Clicking the linked note did not select it and dismiss the child")
+    #expect(
+      dismissed,
+      "Linked row click did not select the note and dismiss the child; child key at post: \(keyAtPost), "
+        + "midpoint hit view: \(hitType), events seen by app dispatch for the child: \(delivered)"
+    )
 
     #expect(!backlinks.isExpanded)
     #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)

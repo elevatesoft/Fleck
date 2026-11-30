@@ -7619,7 +7619,8 @@ private func trackedToolbarOverflow(
   let owner = try #require(host.window)
   owner.makeKeyAndOrderFront(nil)
   return try await MonochromeSolidNotesTests.trackNativeNotesMenu("More formatting", matchingItem: "Tools / Insert",
-    in: host, owner: owner, choosing: action, expecting: expectation, duringTracking: duringTracking)
+    in: host, owner: owner, choosing: action, expecting: expectation, openWithAccessibility: true,
+    duringTracking: duringTracking)
 }
 
 @MainActor

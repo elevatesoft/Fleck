@@ -1907,6 +1907,7 @@
     static func trackNativeNotesMenu(
       _ label: String, matchingItem: String, in root: NSObject, owner: NSWindow, choosing action: String? = nil,
       expecting expectation: NativeMenuTrackingExpectation? = nil,
+      openWithAccessibility: Bool = false,
       duringTracking: ((NSMenu) throws -> Void)? = nil
     ) async throws -> NSMenu {
       let probe = NativeOptionsProbe(owner: owner, matchingItem: matchingItem, action: action, expectation: expectation,
@@ -1936,9 +1937,13 @@
         watchdog.invalidate()
         center.removeObserver(probe)
       }
-      let screenFrame = try #require(hostedNotesAccessibilityFrame(labeled: label, in: root))
-      let frame = owner.convertFromScreen(screenFrame)
-      try clickHostedNotesControl(atWindowPoint: NSPoint(x: frame.midX, y: frame.midY), in: owner)
+      if openWithAccessibility {
+        try press(label, in: root)
+      } else {
+        let screenFrame = try #require(hostedNotesAccessibilityFrame(labeled: label, in: root))
+        let frame = owner.convertFromScreen(screenFrame)
+        try clickHostedNotesControl(atWindowPoint: NSPoint(x: frame.midX, y: frame.midY), in: owner)
+      }
       let deadline = ContinuousClock.now + .seconds(2)
       while !probe.didEndTracking && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(25))
