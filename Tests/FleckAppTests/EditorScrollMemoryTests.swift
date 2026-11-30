@@ -12,6 +12,7 @@ private struct ScrollMemoryNote: Equatable {
 private struct ScrollMemoryHarness: View {
   let note: ScrollMemoryNote
   let commands: EditorCommands
+  var inlineImageStore: InlineNoteImageStore? = nil
 
   var body: some View {
     NativeRichTextEditor(
@@ -23,7 +24,8 @@ private struct ScrollMemoryHarness: View {
       fontSize: 16,
       reduceMotion: true,
       automaticLists: false,
-      commands: commands
+      commands: commands,
+      inlineImageStore: inlineImageStore
     )
     .id(note.id)
   }
@@ -270,4 +272,103 @@ private func scrollEditor(_ scrollView: NSScrollView, to offset: CGFloat) {
   textView.scrollRangeToVisible(textView.selectedRange())
   await settleScrollMemoryHost(host)
   #expect(scrollView.isCaretVisible(in: textView))
+}
+
+@Test @MainActor func typingNearViewportEdgesRevealsOnlyTheNewCaret() async throws {
+  let commands = EditorCommands()
+  let prefix = String(repeating: "Earlier line\n", count: 30)
+  let line = String(repeating: "Wrapping words ", count: 22)
+  let body = prefix + line + "\n" + longScrollMemoryBody()
+  let host = NSHostingView(
+    rootView: ScrollMemoryHarness(
+      note: ScrollMemoryNote(id: UUID(), text: body), commands: commands
+    )
+  )
+  let window = makeScrollMemoryWindow(host: host)
+  defer { window.orderOut(nil) }
+  await settleScrollMemoryHost(host)
+  let scrollView = try #require(hostedEditorScrollView(in: host))
+  let textView = try #require(scrollView.documentView as? NativeEditorDocumentView).textView
+  let clip = scrollView.contentView
+  try #require(window.makeFirstResponder(textView))
+  textView.setSelectedRange(NSRange(location: prefix.utf16.count + line.utf16.count - 3, length: 0))
+
+  func caretRect() throws -> NSRect {
+    try #require(scrollView.caretRect(at: textView.selectedRange().location, in: textView))
+  }
+
+  textView.scrollRangeToVisible(textView.selectedRange())
+  let lineBottom = try caretRect().maxY
+  scrollEditor(scrollView, to: lineBottom - clip.bounds.height - 4)
+  let before = clip.bounds
+  let beforeCaret = try caretRect()
+  #expect(abs(beforeCaret.maxY - before.maxY) <= beforeCaret.height)
+  textView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+  await settleScrollMemoryHost(host)
+  let afterTyping = clip.bounds
+  let typedCaret = try caretRect()
+  #expect(scrollView.isCaretVisible(in: textView))
+  #expect(abs(afterTyping.minY - max(before.minY, typedCaret.maxY - before.height)) <= 1)
+  #expect(afterTyping.minX == before.minX)
+
+  textView.insertNewline(nil)
+  await settleScrollMemoryHost(host)
+  let afterNewline = clip.bounds
+  let newlineCaret = try caretRect()
+  #expect(scrollView.isCaretVisible(in: textView))
+  #expect(abs(afterNewline.minY - max(afterTyping.minY, newlineCaret.maxY - afterTyping.height)) <= 1)
+  #expect(afterNewline.minX == afterTyping.minX)
+
+  scrollEditor(scrollView, to: 40)
+  await settleScrollMemoryHost(host)
+  #expect(abs(clip.bounds.minY - 40) <= 1)
+  #expect(!scrollView.isCaretVisible(in: textView))
+  textView.scrollRangeToVisible(textView.selectedRange())
+  #expect(scrollView.isCaretVisible(in: textView))
+}
+
+@Test @MainActor func pastedImageNearViewportBottomKeepsFollowingCaretReachable() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+    UUID().uuidString, isDirectory: true
+  )
+  let store = InlineNoteImageStore(rootURL: root)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let bitmap = try #require(NSBitmapImageRep(
+    bitmapDataPlanes: nil, pixelsWide: 300, pixelsHigh: 140, bitsPerSample: 8,
+    samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+    bytesPerRow: 0, bitsPerPixel: 0
+  ))
+  let pixelData = try #require(bitmap.bitmapData)
+  pixelData.initialize(repeating: 0x70, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+  let png = try #require(bitmap.representation(using: .png, properties: [:]))
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.setData(png, forType: .png))
+
+  let prefix = String(repeating: "Earlier line\n", count: 35) + "before "
+  let body = prefix + "after"
+  let host = NSHostingView(rootView: ScrollMemoryHarness(
+    note: ScrollMemoryNote(id: UUID(), text: body),
+    commands: EditorCommands(), inlineImageStore: store
+  ))
+  let window = makeScrollMemoryWindow(host: host)
+  defer { window.orderOut(nil) }
+  await settleScrollMemoryHost(host)
+  let scrollView = try #require(hostedEditorScrollView(in: host))
+  let textView = try #require(scrollView.documentView as? NativeEditorDocumentView).textView
+  try #require(window.makeFirstResponder(textView))
+  let clip = scrollView.contentView
+  let documentHeight = try #require(scrollView.documentView?.bounds.height)
+  scrollEditor(scrollView, to: documentHeight - clip.bounds.height)
+  let before = clip.bounds
+
+  textView.setSelectedRange(NSRange(location: prefix.utf16.count, length: 0))
+  try #require(textView.readSelection(from: pasteboard))
+  await settleScrollMemoryHost(host)
+  #expect(textView.string == prefix + "\u{fffc}after")
+  #expect(textView.selectedRange() == NSRange(location: prefix.utf16.count + 1, length: 0))
+  #expect(scrollView.isCaretVisible(in: textView))
+  let caret = try #require(scrollView.caretRect(at: textView.selectedRange().location, in: textView))
+  #expect(abs(clip.bounds.minY - max(before.minY, caret.maxY - before.height)) <= 1)
+  #expect(clip.bounds.minX == before.minX)
 }

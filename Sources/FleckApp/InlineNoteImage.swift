@@ -77,12 +77,13 @@
       return matches[0].reference
     }
 
-    static func matches(in text: String) -> [Match] {
+    static func matches(in text: String, clipboard: Bool = false) -> [Match] {
       let source = text as NSString
       let whole = NSRange(location: 0, length: source.length)
+      let expression = clipboard ? Self.clipboardExpression : Self.expression
       return expression.matches(in: text, range: whole).compactMap { match in
         let urlText = source.substring(with: match.range(at: 2))
-        guard let url = URL(string: urlText), url.isFileURL else { return nil }
+        guard let url = URL(string: urlText), clipboard || url.isFileURL else { return nil }
         let titleRange = match.range(at: 3)
         let titleText = titleRange.location == NSNotFound
           ? nil
@@ -183,6 +184,9 @@
     private static let expression = try! NSRegularExpression(
       pattern: #"!\[([^\]\r\n]*)\]\((file://[^)\s\r\n]+)(?:[ \t]+"([^"\r\n]*)")?\)"#
     )
+    private static let clipboardExpression = try! NSRegularExpression(
+      pattern: #"!\[([^\]\r\n]*)\]\((fleck-image:[A-Fa-f0-9-]{36}\.[A-Za-z0-9]{1,10})(?:[ \t]+"([^"\r\n]*)")?\)"#
+    )
   }
 
   @MainActor
@@ -202,8 +206,29 @@
     func importImage(at sourceURL: URL) throws -> InlineNoteImageImport {
       let source = sourceURL.standardizedFileURL
       let metadata = try imageMetadata(at: source)
+      return try importImage(sourceExtension: source.pathExtension, metadata: metadata) {
+        try fileManager.copyItem(at: source, to: $0)
+      }
+    }
+
+    func importImage(data: Data) throws -> InlineNoteImageImport {
+      guard data.count <= Self.maximumFileSize else { throw InlineNoteImageError.fileTooLarge }
+      let source = CGImageSourceCreateWithData(
+        data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
+      )
+      let metadata = try imageMetadata(from: source)
+      return try importImage(sourceExtension: "", metadata: metadata) {
+        try data.write(to: $0, options: .withoutOverwriting)
+      }
+    }
+
+    private func importImage(
+      sourceExtension: String,
+      metadata: ImageMetadata,
+      stage: (URL) throws -> Void
+    ) throws -> InlineNoteImageImport {
       let fileExtension = preferredExtension(
-        sourceExtension: source.pathExtension,
+        sourceExtension: sourceExtension,
         typeIdentifier: metadata.typeIdentifier
       )
       let destination = rootURL.appendingPathComponent(
@@ -219,7 +244,7 @@
         guard !fileManager.fileExists(atPath: destination.path) else {
           throw InlineNoteImageError.importFailed
         }
-        try fileManager.copyItem(at: source, to: temporary)
+        try stage(temporary)
         _ = try imageMetadata(at: temporary)
         try fileManager.moveItem(at: temporary, to: destination)
       } catch let error as InlineNoteImageError {
@@ -260,6 +285,56 @@
     func projectedAttachment(for reference: NSAttributedString) -> NSAttributedString? {
       guard let parsed = InlineNoteImageReference.parse(reference.string) else { return nil }
       return projectedAttachment(for: reference, reference: parsed)
+    }
+
+    func clipboardReference(for attachment: InlineNoteImageAttachment) -> String? {
+      guard let reference = attachment.reference, let url = reference.url,
+        isManagedImageURL(url)
+      else { return nil }
+      let name = url.lastPathComponent
+      let urlText = "fleck-image:" + name
+      let token = InlineNoteImageReference(
+        altText: reference.altText, urlText: urlText,
+        titleText: reference.titleText, transform: reference.transform
+      ).text
+      return InlineNoteImageReference.matches(in: token, clipboard: true).count == 1
+        ? token : nil
+    }
+
+    func projectClipboardReferences(in source: NSAttributedString) -> NSAttributedString? {
+      let matches = InlineNoteImageReference.matches(in: source.string, clipboard: true)
+      guard !matches.isEmpty else { return nil }
+      let projected = NSMutableAttributedString(attributedString: source)
+      for match in matches.reversed() {
+        let reference = match.reference
+        let fileName = String(reference.urlText.dropFirst("fleck-image:".count))
+        let url = rootURL.appendingPathComponent(fileName)
+        let resolved = InlineNoteImageReference(
+          altText: reference.altText,
+          urlText: url.absoluteString.replacingOccurrences(of: "(", with: "%28")
+            .replacingOccurrences(of: ")", with: "%29"),
+          titleText: reference.titleText,
+          transform: reference.transform
+        )
+        guard let attachment = projectedAttachment(
+          for: source.attributedSubstring(from: match.range), reference: resolved
+        ) else { return nil }
+        projected.replaceCharacters(in: match.range, with: attachment)
+      }
+      return projected
+    }
+
+    func originalClipboardBitmap(for attachment: InlineNoteImageAttachment) -> NSBitmapImageRep? {
+      guard attachment.displayTransform == nil,
+        max(attachment.originalPixelSize.width, attachment.originalPixelSize.height)
+          > InlineNoteImageAttachment.maximumRenderedEdge,
+        let url = attachment.reference?.url,
+        isManagedImageURL(url),
+        let metadata = try? imageMetadata(at: url),
+        let image = thumbnail(at: url, originalSize: metadata.pixelSize, maximumEdge: nil),
+        let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+      else { return nil }
+      return NSBitmapImageRep(cgImage: cgImage)
     }
 
     private func projectedAttachment(
@@ -323,10 +398,14 @@
       guard let fileSize = values.fileSize, fileSize <= Self.maximumFileSize else {
         throw InlineNoteImageError.fileTooLarge
       }
-      guard let source = CGImageSourceCreateWithURL(
+      return try imageMetadata(from: CGImageSourceCreateWithURL(
         url as CFURL,
         [kCGImageSourceShouldCache: false] as CFDictionary
-      ),
+      ))
+    }
+
+    private func imageMetadata(from candidate: CGImageSource?) throws -> ImageMetadata {
+      guard let source = candidate,
         CGImageSourceGetCount(source) > 0,
         let typeIdentifier = CGImageSourceGetType(source) as String?,
         let type = UTType(typeIdentifier),
@@ -350,7 +429,12 @@
       )
     }
 
-    private func thumbnail(at url: URL, originalSize: NSSize) -> NSImage? {
+    private func thumbnail(
+      at url: URL,
+      originalSize: NSSize,
+      maximumEdge: Int? = 2_048
+    ) -> NSImage? {
+      let edge = maximumEdge ?? Int(max(originalSize.width, originalSize.height))
       guard let source = CGImageSourceCreateWithURL(
         url as CFURL,
         [kCGImageSourceShouldCache: false] as CFDictionary
@@ -362,7 +446,7 @@
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2_048,
+            kCGImageSourceThumbnailMaxPixelSize: edge,
           ] as CFDictionary
         )
       else { return nil }

@@ -141,6 +141,17 @@ import Testing
       appearance.performAsCurrentDrawingAppearance {
         fixture.editor.cacheDisplay(in: fixture.editor.bounds, to: bitmap)
       }
+      fixture.editor.setSelectedRange(NSRange(location: 0, length: 0))
+      let unselected = try #require(
+        fixture.editor.bitmapImageRepForCachingDisplay(in: fixture.editor.bounds)
+      )
+      appearance.performAsCurrentDrawingAppearance {
+        fixture.editor.cacheDisplay(in: fixture.editor.bounds, to: unselected)
+      }
+      let scale = CGFloat(bitmap.pixelsWide) / width
+      let x = Int(layout.center.x * scale)
+      let y = Int(layout.center.y * scale)
+      #expect(bitmap.colorAt(x: x, y: y) != unselected.colorAt(x: x, y: y))
       try #require(bitmap.representation(using: .png, properties: [:])).write(
         to: directory.appendingPathComponent("image-editing-\(name)-\(Int(width)).png")
       )
@@ -228,8 +239,18 @@ import Testing
   #expect(bitmap.pixelsHigh == 400)
   #expect(pasteboard.data(forType: .rtf) == nil)
   #expect(pasteboard.string(forType: .string) == nil)
-  let references = (pasteboard.types ?? []).compactMap { pasteboard.string(forType: $0) }
-  #expect(references.contains(image.sourceReference))
+  let referenceType = NSPasteboard.PasteboardType("com.harryjin.fleck.managed-image-reference")
+  let reference = try #require(pasteboard.string(forType: referenceType))
+  #expect(!reference.contains("file://"))
+  let destination = ListAwareTextView(frame: fixture.editor.frame)
+  destination.inlineImageStore = fixture.editor.inlineImageStore
+  #expect(destination.readSelection(from: pasteboard))
+  let pasted = try #require(
+    destination.textStorage?.attribute(.attachment, at: 0, effectiveRange: nil)
+      as? InlineNoteImageAttachment
+  )
+  #expect(pasted.sourceReference == image.sourceReference)
+  #expect(pasted.displayTransform == transform)
 }
 
 @Test func imageResizeCursorsFollowTheRotatedHandleGeometry() {
