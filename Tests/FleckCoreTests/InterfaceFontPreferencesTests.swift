@@ -48,3 +48,16 @@ func interfaceFontRejectsPathsHiddenSystemSentinelsAndControlCharacters(_ family
   let data = try JSONSerialization.data(withJSONObject: ["uiFontFamily": family])
   #expect(try JSONDecoder().decode(AppPreferences.self, from: data).uiFontFamily == nil)
 }
+
+@Test func interfaceFontSizePersistsIndependentlyAndClamps() throws {
+  let previous = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{"fontSize":19}"#.utf8))
+  #expect(previous.uiFontSize == AppPreferences.defaultUIFontSize)
+  var preferences = AppPreferences(fontSize: 19, uiFontSize: 18)
+  let decoded = try JSONDecoder().decode(AppPreferences.self, from: JSONEncoder().encode(preferences))
+  #expect(decoded.uiFontSize == 18)
+  #expect(decoded.fontSize == 19)
+  preferences.uiFontSize = .infinity
+  #expect(preferences.uiFontSize == AppPreferences.defaultUIFontSize)
+  preferences.uiFontSize = 80
+  #expect(preferences.uiFontSize == AppPreferences.uiFontSizeRange.upperBound)
+}

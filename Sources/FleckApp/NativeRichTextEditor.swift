@@ -11,7 +11,9 @@
     static func canvasColor(for textView: NSTextView) -> NSColor {
       var color = NSColor.textBackgroundColor
       textView.effectiveAppearance.performAsCurrentDrawingAppearance {
-        color = (textView.drawsBackground ? textView.backgroundColor : .textBackgroundColor)
+        let background = textView.drawsBackground ? textView.backgroundColor
+          : (textView.superview as? NativeEditorDocumentView)?.canvasColor ?? .textBackgroundColor
+        color = background
           .usingColorSpace(.sRGB) ?? .white
       }
       return color
@@ -1006,11 +1008,16 @@
 
     let titleField: NSTextField
     let textView: ListAwareTextView
-    private var canvasColor: NSColor?
+    fileprivate private(set) var canvasColor: NSColor?
     private var titleTextColor: NSColor
+    var drawsCanvasBackground = true {
+      didSet {
+        if drawsCanvasBackground != oldValue { updateCanvasColor() }
+      }
+    }
 
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { drawsCanvasBackground }
 
     init(
       titleField: NSTextField,
@@ -1077,7 +1084,7 @@
           against: resolvedCanvasColor
         )
       }
-      layer?.backgroundColor = backgroundColor
+      layer?.backgroundColor = drawsCanvasBackground ? backgroundColor : nil
       titleField.textColor = resolvedTitleTextColor
       (titleField.currentEditor() as? NSTextView)?.textColor = resolvedTitleTextColor
       if let titleCell = titleField.cell as? NoteTitleCell {
@@ -1525,6 +1532,7 @@
     let title: String
     let titleFontFamily: String
     let isPinned: Bool
+    let usesTranslucentCanvas: Bool
     let onTitleChange: (String) -> Void
     let onTitleFocusChange: (Bool) -> Void
     let onChange: (String, Data?) -> Void
@@ -1642,6 +1650,7 @@
       title: String = "",
       titleFontFamily: String? = nil,
       isPinned: Bool = false,
+      usesTranslucentCanvas: Bool = false,
       onTitleChange: @escaping (String) -> Void = { _ in },
       onTitleFocusChange: @escaping (Bool) -> Void = { _ in },
       onChange: @escaping (String, Data?) -> Void,
@@ -1670,6 +1679,7 @@
       self.title = title
       self.titleFontFamily = titleFontFamily ?? fontFamily
       self.isPinned = isPinned
+      self.usesTranslucentCanvas = usesTranslucentCanvas
       self.onTitleChange = onTitleChange
       self.onTitleFocusChange = onTitleFocusChange
       self.onChange = onChange
@@ -1712,6 +1722,10 @@
 
     private var usesGrayscaleTextAntialiasing: Bool {
       NotesSolidChrome(theme: theme, appearance: chromeAppearance).isActive
+    }
+
+    private var drawsTextBackground: Bool {
+      !usesGrayscaleTextAntialiasing && !usesTranslucentCanvas
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -1808,6 +1822,7 @@
         titleTextColor: titleTextColor,
         canvasColor: theme.nsColor(.editorOpaque)
       )
+      documentView.drawsCanvasBackground = !usesTranslucentCanvas
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
       scrollView.documentView = documentView
       documentView.autoresizingMask = [.width]
@@ -1862,8 +1877,12 @@
       guard let scrollView = scrollView as? NativeEditorScrollView,
         let documentView = scrollView.documentView as? NativeEditorDocumentView
       else { return }
+      documentView.drawsCanvasBackground = !usesTranslucentCanvas
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
       let textView = documentView.textView
+      if textView.drawsBackground != drawsTextBackground {
+        textView.drawsBackground = drawsTextBackground
+      }
       let coordinator = context.coordinator
       coordinator.parent = self
       coordinator.scrollView = scrollView
@@ -2279,13 +2298,17 @@
     }
 
     private func applyColors(to textView: NSTextView) {
-      Self.applyAppearance(to: textView, palette: theme.palette)
+      Self.applyAppearance(
+        to: textView, palette: theme.palette, drawsBackground: drawsTextBackground
+      )
     }
 
-    static func applyAppearance(to textView: NSTextView, palette: FleckThemePalette) {
+    static func applyAppearance(
+      to textView: NSTextView, palette: FleckThemePalette, drawsBackground: Bool = true
+    ) {
       (textView as? ListAwareTextView)?.clearNoteLinkPresentation()
       let background = NSColor(hex: palette[.editorOpaque])!
-      textView.drawsBackground = true
+      textView.drawsBackground = drawsBackground
       textView.backgroundColor = background
       applyDefaultForegroundColor(NSColor(hex: palette[.textPrimary])!, to: textView)
     }

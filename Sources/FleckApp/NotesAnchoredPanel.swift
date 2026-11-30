@@ -8,7 +8,13 @@
     @Binding var item: Item?
     let chrome: NotesSolidChrome
     let theme: FleckThemeSnapshot
+    var glassSurface: FleckGlassSurface? = nil
+    var followsThemeAppearance = false
     @ViewBuilder let content: (Item) -> Content
+
+    private var panelAppearance: NSAppearance.Name {
+      followsThemeAppearance && theme.appearance == .light ? .aqua : .darkAqua
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -80,6 +86,9 @@
           return
         }
         if let panel, shownItem == item, panel.parent === owner, let host {
+          if panel.appearance?.name != source.panelAppearance {
+            panel.appearance = NSAppearance(named: source.panelAppearance)
+          }
           if contentNeedsUpdate {
             contentNeedsUpdate = false
             host.rootView = surface(source, item: item)
@@ -103,7 +112,7 @@
         panel.animationBehavior = .none
         panel.isExcludedFromWindowsMenu = true
         panel.level = NSWindow.Level(rawValue: owner.level.rawValue + 1)
-        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.appearance = NSAppearance(named: source.panelAppearance)
         panel.onCancel = { [weak self] in self?.dismiss() }
         panel.contentViewController = host
         self.panel = panel
@@ -120,7 +129,7 @@
       private func surface(_ source: NotesAnchoredPanel, item: Item) -> Surface {
         Surface(
           content: source.content(item), chrome: source.chrome, theme: source.theme,
-          uiFont: source.uiFont, font: source.font
+          uiFont: source.uiFont, font: source.font, glassSurface: source.glassSurface
         ) { [weak self] size in
           guard let self, shownItem == item, size.width > 0, size.height > 0, size != contentSize else { return }
           contentSize = size
@@ -222,13 +231,20 @@
       let theme: FleckThemeSnapshot
       let uiFont: FleckUIFont
       let font: Font?
+      let glassSurface: FleckGlassSurface?
       let onSize: (NSSize) -> Void
 
       var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10)
         content
           .fixedSize()
-          .background(chrome.popoverSurface, in: shape)
+          .background {
+            if let glassSurface {
+              glassSurface.fontPopover
+            } else {
+              shape.fill(chrome.popoverSurface)
+            }
+          }
           .clipShape(shape)
           .overlay { shape.strokeBorder(chrome.popoverOutline).allowsHitTesting(false) }
           .environment(\.fleckThemeSnapshot, theme)
@@ -246,6 +262,7 @@
     @ViewBuilder func notesAnchoredPanel<PanelContent: View>(
       isPresented: Binding<Bool>, chrome: NotesSolidChrome, theme: FleckThemeSnapshot,
       nativeEdge: Edge = .top,
+      glassSurface: FleckGlassSurface? = nil, followsThemeAppearance: Bool = false,
       @ViewBuilder content: @escaping () -> PanelContent
     ) -> some View {
       if chrome.isActive {
@@ -255,7 +272,10 @@
           isPresented.wrappedValue = $0 != nil
         }
         background {
-          NotesAnchoredPanel(item: item, chrome: chrome, theme: theme) { _ in content() }
+          NotesAnchoredPanel(
+            item: item, chrome: chrome, theme: theme,
+            glassSurface: glassSurface, followsThemeAppearance: followsThemeAppearance
+          ) { _ in content() }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }

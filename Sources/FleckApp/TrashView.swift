@@ -9,7 +9,7 @@
     }
 
     @EnvironmentObject private var appState: AppState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.locale) private var locale

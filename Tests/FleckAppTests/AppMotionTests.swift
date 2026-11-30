@@ -8,7 +8,15 @@ import Testing
   #expect(motion.pressScale == 1)
   #expect(motion.offset == 0)
   #expect(!motion.allowsSpatialMotion(for: .pointer))
-  #expect(motion.presentationAnimation(for: .pointer) != nil)
+  #expect(motion.presentationAnimation(for: .pointer) == nil)
+  #expect(motion.presentationAnimation(for: .programmatic) == nil)
+}
+
+@Test func appMotionFollowsEitherReductionPreference() {
+  #expect(!AppMotion.isReduced(system: false, app: false))
+  #expect(AppMotion.isReduced(system: true, app: false))
+  #expect(AppMotion.isReduced(system: false, app: true))
+  #expect(AppMotion.isReduced(system: true, app: true))
 }
 
 @Test func standardMotionUsesRestrainedNativeValues() {

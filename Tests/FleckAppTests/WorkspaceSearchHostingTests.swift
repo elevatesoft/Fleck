@@ -2236,7 +2236,7 @@ private func printCompactSearchDismissDiagnostic(
       let value = element.perform(selector)?.takeUnretainedValue()
       return (value as? String) ?? (value as? NSAttributedString)?.string
     }
-    if labels.contains("Dismiss search"),
+    if labels.contains("Close search"),
       element.responds(to: NSSelectorFromString("accessibilityFrame")),
       let frame = element.value(forKey: "accessibilityFrame") as? NSValue
     {

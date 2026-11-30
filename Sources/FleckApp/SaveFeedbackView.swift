@@ -137,6 +137,7 @@
     @ObservedObject var presentation: SaveFeedbackPresentation
     let motion: AppMotion
     var usesDarkSolidNotesChrome = false
+    var paint: NotesSolidPaint?
 
     var body: some View {
       ZStack(alignment: .trailing) {
@@ -174,8 +175,8 @@
 
     // Paper V1K-0 / VDG-0: both labels anchor to the same slot coordinates.
     private func paperStatus(_ title: String, saving: Bool) -> some View {
-      let ink = Color(nsColor: NSColor(hex: "#BAC0C4")!)
-      let glyphInk = Color(nsColor: NSColor(hex: "#AEB3B7")!)
+      let ink = paint == nil ? Color(nsColor: NSColor(hex: "#BAC0C4")!) : theme.color(.caption)
+      let glyphInk = paint == nil ? Color(nsColor: NSColor(hex: "#AEB3B7")!) : theme.color(.caption)
       return HStack(spacing: 6) {
         Group {
           if saving {

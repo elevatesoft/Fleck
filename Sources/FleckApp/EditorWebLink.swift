@@ -400,6 +400,7 @@
       _ title: LocalizedStringKey, value: Binding<String>, accessibilityLabel: LocalizedStringKey, focus target: Focus
     ) -> some View {
       let input = TextField(title, text: value)
+        .fleckEditableTextPointer()
         .focused($focus, equals: target)
         .accessibilityLabel(accessibilityLabel)
       if notesChrome.isActive {

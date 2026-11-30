@@ -73,6 +73,32 @@
       }
     }
 
+    @Test(arguments: [FleckThemeAppearance.light, .dark])
+    func notesGlassStylesKeepNeutralAndDistinguishPaletteTints(
+      _ appearance: FleckThemeAppearance
+    ) throws {
+      var neutralTints: Set<NSColor> = []
+      for family in FleckColorTheme.allCases {
+        let base = snapshot(family, appearance)
+        let theme = NotesSolidPaint.resolve(family: family.rawValue, appearance: appearance)?
+          .apply(to: base) ?? base
+        let surface = try #require(FleckGlassSurface.resolve(
+          theme: theme, appearance: .glass, material: .liquidGlass
+        ))
+        let tints = FleckMonochromeGlassStyle.allCases.map { surface.panelTint(for: $0) }
+        #expect(Set(tints).count == 4)
+        let neutral = surface.panelTint(for: .neutral)
+        neutralTints.insert(neutral)
+        if surface.isMonochrome {
+          #expect(neutral == NSColor(hex: appearance == .light ? "#CBDDE1" : "#191C1F"))
+        } else {
+          #expect(neutral == theme.nsColor(.window).blended(withFraction: 0.16, of: theme.nsColor(.accent)))
+          #expect(surface.panelTint(for: .frosted) == theme.nsColor(.window))
+        }
+      }
+      #expect(neutralTints.count > 1)
+    }
+
     private func snapshot(_ family: FleckColorTheme, _ appearance: FleckThemeAppearance) -> FleckThemeSnapshot {
       .resolve(
         colorTheme: family, mode: appearance == .dark ? .dark : .light,

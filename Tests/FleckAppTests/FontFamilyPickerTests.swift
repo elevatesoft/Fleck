@@ -1,5 +1,6 @@
 import AppKit
 import FleckCore
+import SwiftUI
 import Testing
 @testable import FleckApp
 
@@ -105,6 +106,39 @@ import Testing
   ))
   #expect(titleTarget.apply("Times", note: note, isEditorVisible: true, commands: commands,
     titleMutation: { _ in Issue.record("Reselecting the inherited font set a title override") }))
+}
+
+@Test @MainActor func notesFontPickerRepaintsReadableInkWithoutChangingTheQuery() throws {
+  func chrome(_ mode: AppTheme) -> NotesSolidChrome {
+    NotesSolidChrome(theme: .resolve(
+      colorTheme: .monochrome, mode: mode, systemAppearance: .light,
+      reduceTransparency: false, increasedContrast: false
+    ), appearance: .solid)
+  }
+  func descendants(_ view: NSView) -> [NSView] {
+    view.subviews + view.subviews.flatMap(descendants)
+  }
+  let light = chrome(.light)
+  let picker = FontFamilyPickerController(
+    currentFamily: "Menlo", isMixed: false, targetLabel: "New text",
+    notesChrome: light, onCommit: { _ in }, onCancel: {}
+  )
+  picker.loadViewIfNeeded()
+  picker.searchField.stringValue = "Menlo"
+  picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+  let heading = try #require(descendants(picker.view).compactMap { $0 as? NSTextField }
+    .first { $0.stringValue == "FONT FAMILY" })
+  let table = try #require(descendants(picker.view).compactMap { $0 as? NSTableView }.first)
+  let row = try #require(picker.tableView(table, viewFor: nil, row: 0))
+  let name = try #require(row.subviews.compactMap { $0 as? NSTextField }
+    .first { $0.stringValue == "Menlo" })
+  let fill = NSColor(light.popoverSurface)
+  let ink = try #require(name.textColor)
+  #expect(FleckColorContrast.contrastRatio(ink, against: fill) >= 4.5)
+  let lightHeading = heading.textColor
+  picker.updatePaint(chrome(.dark))
+  #expect(heading.textColor != lightHeading)
+  #expect(picker.searchField.stringValue == "Menlo")
 }
 
 @Test @MainActor func fontPickerHostedVisualSamples() throws {

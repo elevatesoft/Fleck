@@ -65,20 +65,29 @@
   struct NotesBannerSurface: ViewModifier {
     @Environment(\.fleckThemeSnapshot) private var theme
     var isError = false
+    var paint: NotesSolidPaint?
 
     func body(content: Content) -> some View {
       let shape = RoundedRectangle(cornerRadius: 7)
-      let fill = ink(isError ? "#2B2223" : "#242628")
-      let border = isError
-        ? ink("#FF969B").opacity(theme.increasedContrast ? 0.65 : 37.0 / 255)
-        : Color.white.opacity(theme.increasedContrast ? 0.3 : 18.0 / 255)
+      let fill = paint?.bannerSurface ?? ink(isError ? "#2B2223" : "#242628")
+      let border = bannerBorder
       content
         .padding(.horizontal, 10)
         .padding(.vertical, 3)
         .frame(minHeight: 34)
-        .foregroundStyle(ink(isError ? "#FFA9A5" : "#F2F2F0"))
+        .foregroundStyle(paint?.bannerInk ?? ink(isError ? "#FFA9A5" : "#F2F2F0"))
         .background(fill, in: shape)
         .overlay { shape.strokeBorder(border).allowsHitTesting(false) }
+    }
+
+    private var bannerBorder: Color {
+      if isError {
+        return ink("#FF969B").opacity(theme.increasedContrast ? 0.65 : 37.0 / 255)
+      }
+      if theme.increasedContrast {
+        return Color.white.opacity(0.3)
+      }
+      return paint?.bannerOutline ?? Color.white.opacity(18.0 / 255)
     }
 
     private func ink(_ hex: String) -> Color {

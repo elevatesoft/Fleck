@@ -130,18 +130,38 @@
       await runtime.shutdown()
     }
 
-    @Test func notesChromeOnlyAppliesToDarkMonochromeSolid() {
-      for family: FleckColorTheme in [.monochrome, .capy] {
+    @Test func notesChromeOnlyAppliesToSolidSurfaces() {
+      for family in FleckColorTheme.allCases {
         for mode: AppTheme in [.light, .dark] {
           let theme = FleckThemeSnapshot.resolve(
             colorTheme: family, mode: mode, systemAppearance: .dark,
             reduceTransparency: true, increasedContrast: true
           )
-          #expect(NotesSolidChrome(theme: theme, appearance: .solid).isActive
-            == (family == .monochrome && mode == .dark))
+          let solid = NotesSolidChrome(theme: theme, appearance: .solid)
+          #expect(solid.isActive)
+          #expect((solid.paint == nil) == (family == .monochrome && mode == .dark))
           #expect(!NotesSolidChrome(theme: theme, appearance: .glass).isActive)
         }
       }
+    }
+
+    @Test(arguments: FleckNotesSolidTheme.allCases, [AppTheme.light, .dark])
+    func supplementalNotesPalettesKeepSolidControlsAndReadableAccent(
+      _ family: FleckNotesSolidTheme, _ mode: AppTheme
+    ) throws {
+      var theme = FleckThemeSnapshot.resolve(
+        colorTheme: .monochrome, mode: mode, systemAppearance: .dark,
+        reduceTransparency: false, increasedContrast: false
+      )
+      theme.notesSolidTheme = family
+      let solid = NotesSolidChrome(theme: theme, appearance: .solid)
+      #expect(solid.isActive)
+      let palette = try #require(solid.paint).apply(to: theme)
+      #expect(FleckColorContrast.contrastRatio(
+        palette.nsColor(.accentText), against: palette.nsColor(.accent)
+      ) >= 4.5)
+      let glass = NotesSolidChrome(theme: theme, appearance: .glass)
+      #expect(!glass.isActive && glass.paint == nil)
     }
 
     @Test func toolsMenuPrefersItsAnchorAndFitsTheUsableDisplay() {
@@ -371,6 +391,162 @@
         let font = try #require(decoded.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
         #expect(font.familyName == "Georgia")
         #expect(NSFontManager.shared.traits(of: font).contains([.boldFontMask, .italicFontMask]))
+      } catch {
+        await runtime.shutdown()
+        throw error
+      }
+      await runtime.shutdown()
+    }
+
+    private nonisolated static let notesInteractionPalettes: [(FleckNotesSolidTheme?, AppTheme)] = [
+      (nil, .dark), (.everforest, .dark), (.tidal, .light),
+    ]
+
+    @Test(arguments: notesInteractionPalettes, [380, 920])
+    func darkWorkspaceSearchClearKeepsResultsAndFocusInTheSameCard(
+      _ palette: (FleckNotesSolidTheme?, AppTheme), width: Int
+    ) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let (workspace, active) = try Self.graphiteWorkspace()
+      let store = LocalStore(rootURL: root)
+      let (family, mode) = palette
+      let captureSuffix = (family.map { "-\($0.rawValue)-\(mode.rawValue)" } ?? "") + "-\(width)"
+      var preferences = Self.graphitePreferences
+      preferences.theme = mode
+      preferences.notesSolidTheme = family
+      try await store.save(workspace: workspace, preferences: preferences)
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let search = WorkspaceSearchController()
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands, searchController: search)
+      })
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: CGFloat(width), height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: mode == .light ? .aqua : .darkAqua)
+      window.contentView = host
+      window.center()
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      func settle(_ step: String, until ready: () -> Bool) async throws {
+        for _ in 0..<80 {
+          host.layoutSubtreeIfNeeded()
+          if ready() { return }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        try #require(ready(), "Search step: \(step); first responder: \(String(describing: window.firstResponder)); query: \(search.query); results: \(search.results.count)")
+      }
+      do {
+        let evidence = try Self.evidenceDirectory() != nil
+        let pointerBefore = evidence ? CGEvent(source: nil)?.location : nil
+        defer { if let pointerBefore { _ = CGWarpMouseCursorPosition(pointerBefore) } }
+        try await Self.awaitKeyWindow(window)
+        try await settle("mount editor") { commands.textView != nil }
+        let editor = try #require(commands.textView)
+        try #require(window.makeFirstResponder(editor))
+        search.present(for: active.id)
+        let presentation = search.presentationID
+        try await settle("focus query") { (window.firstResponder as? NSTextView)?.isFieldEditor == true }
+        #expect(Self.accessibilityElements(in: host, label: "Clear search").isEmpty)
+        #expect(Self.accessibilityElements(in: host, label: "Close search").count == 1)
+        try Self.postKey("F", code: 3, modifiers: [.shift], in: window)
+        try await settle("initial results") { search.query == "F" && search.resultsAreCurrent && !search.results.isEmpty }
+        let clear = try #require(Self.accessibilityElements(in: host, label: "Clear search").first)
+        let clearFrame = try #require(clear.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+        let close = try #require(Self.accessibilityElements(in: host, label: "Close search").first)
+        let closeFrame = try #require(close.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+        #expect(clearFrame.width >= 38 && clearFrame.height >= 24)
+        #expect(closeFrame.size == CGSize(width: 24, height: 24))
+        #expect(clearFrame.maxX < closeFrame.minX)
+        if evidence {
+          let fieldEditor = try #require(window.firstResponder as? NSTextView)
+          let textFrame = window.convertToScreen(fieldEditor.convert(fieldEditor.visibleRect, to: nil))
+          try #require(textFrame.width > 8 && textFrame.maxX <= clearFrame.minX)
+          try await Self.moveDesktopPointer(to: CGPoint(x: textFrame.minX + 6, y: textFrame.midY), in: window)
+          if #available(macOS 15, *) {
+            #expect(NSCursor.current.hotSpot == NSCursor.iBeam.hotSpot)
+          }
+          try await Self.captureCompositedWindow(window, name: "search-clear-rest" + captureSuffix)
+          for (name, x) in [("left", clearFrame.minX + 2), ("center", clearFrame.midX), ("right", clearFrame.maxX - 2)] {
+            try await Self.moveDesktopPointer(to: CGPoint(x: x, y: clearFrame.midY), in: window)
+            #expect(NSCursor.current.hotSpot == NSCursor.arrow.hotSpot, "Pointer over the \(name) of Clear")
+            try await Self.captureCompositedWindow(window, name: "search-clear-\(name)" + captureSuffix)
+          }
+          try await Self.moveDesktopPointer(to: CGPoint(x: closeFrame.midX, y: closeFrame.midY), in: window)
+          #expect(NSCursor.current.hotSpot == NSCursor.arrow.hotSpot)
+          try Self.click(at: CGPoint(x: clearFrame.maxX - 2, y: clearFrame.midY), in: window)
+        } else {
+          try Self.press("Clear search", in: host)
+        }
+        try await settle("pointer clear") { search.query.isEmpty && search.results.isEmpty }
+        #expect(search.isPresented && search.presentationID == presentation)
+        #expect(search.highlightedNoteID == nil)
+        try await settle("Clear disappears but Close remains") {
+          Self.accessibilityElements(in: host, label: "Clear search").isEmpty
+            && Self.accessibilityElements(in: host, label: "Close search").count == 1
+        }
+        if evidence {
+          try await Self.captureCompositedWindow(window, name: "search-cleared" + captureSuffix)
+        }
+        try Self.postKey("T", code: 17, modifiers: [.shift], in: window)
+        try await settle("retype after pointer clear") { search.query == "T" && search.resultsAreCurrent && !search.results.isEmpty }
+        try Self.postKey("\t", code: 48, in: window)
+        try await settle("Tab out of query") { (window.firstResponder as? NSTextView)?.isFieldEditor != true }
+        try Self.postKey(" ", code: 49, in: window)
+        try await settle("Space on clear; full keyboard access: \(NSApp.isFullKeyboardAccessEnabled)") {
+          search.query.isEmpty && search.results.isEmpty
+        }
+        #expect(search.isPresented && search.presentationID == presentation)
+        try Self.postKey("F", code: 3, modifiers: [.shift], in: window)
+        try await settle("retype after Space") { search.query == "F" && search.resultsAreCurrent && !search.results.isEmpty }
+        try Self.postKey("\t", code: 48, in: window)
+        try await settle("Tab out of query for Return") { (window.firstResponder as? NSTextView)?.isFieldEditor != true }
+        try Self.postKey("\r", code: 36, in: window)
+        try await settle("Return on clear") { search.query.isEmpty && search.results.isEmpty }
+        #expect(search.isPresented && search.presentationID == presentation)
+        try Self.postKey("T", code: 17, modifiers: [.shift], in: window)
+        try await settle("retype after Return") { search.query == "T" && search.resultsAreCurrent && !search.results.isEmpty }
+        try Self.postKey("\u{1b}", code: 53, in: window)
+        try await settle("Escape dismisses and restores editor") {
+          !search.isPresented && window.firstResponder === editor
+            && Self.accessibilityElements(in: host, label: "Close search").isEmpty
+        }
+        try Self.postKey("f", code: 3, modifiers: [.command], in: window)
+        try await settle("reopen empty search card") {
+          (window.firstResponder as? NSTextView)?.isFieldEditor == true
+            && Self.accessibilityElements(in: host, label: "Close search").count == 1
+        }
+        try Self.postKey("\t", code: 48, in: window)
+        try await settle("Tab to Close on empty search") { (window.firstResponder as? NSTextView)?.isFieldEditor != true }
+        try Self.postKey("\r", code: 36, in: window)
+        try await settle("Close with Return restores editor") { !search.isPresented && window.firstResponder === editor }
+        try Self.postKey("f", code: 3, modifiers: [.command], in: window)
+        try await settle("reopen with edit focus") { (window.firstResponder as? NSTextView)?.isFieldEditor == true }
+        try Self.postKey("F", code: 3, modifiers: [.shift], in: window)
+        try await settle("reopen with populated query") { search.query == "F" && !search.results.isEmpty }
+        let activeClose = try #require(Self.accessibilityElements(in: host, label: "Close search").first)
+        let activeCloseFrame = try #require(activeClose.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+        try Self.click(at: CGPoint(x: activeCloseFrame.maxX - 2, y: activeCloseFrame.midY), in: window)
+        try await settle("Close with pointer restores editor") {
+          !search.isPresented && search.query.isEmpty && search.results.isEmpty && window.firstResponder === editor
+        }
+        try Self.postKey("f", code: 3, modifiers: [.command], in: window)
+        try await settle("reopen search card for click outside") { search.isPresented }
+        try Self.click(at: CGPoint(x: window.frame.midX, y: window.frame.minY + 24), in: window)
+        try await settle("click outside dismisses") { !search.isPresented }
+        #expect(state.selectedNote?.id == active.id)
       } catch {
         await runtime.shutdown()
         throw error
@@ -664,167 +840,35 @@
         #expect(titleFont.fontName == "AvenirNext-DemiBold")
         #expect(titleFont.pointSize == 20)
         #expect(window.makeFirstResponder(nil))
-        try await Self.captureCompositedWindow(window, name: "more-matched-editor")
-        let more = try #require(Self.accessibilityElements(in: host, label: "More formatting").first)
-        let anchor = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        let visibleBefore = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
-        try Self.press("More formatting", in: host)
-        let overflow = try await Self.visiblePopover(
-          owning: window, previouslyVisible: visibleBefore, contains: "Tools / Insert"
-        )
-        let overflowContent = try #require(overflow.contentView)
-        try #require(overflow !== window && overflow.parent === window)
-        if let screen = window.screen {
-          let visible = screen.visibleFrame
-          if anchor.minY - visible.minY >= overflow.frame.height + 4 {
-            #expect(abs(anchor.minY - overflow.frame.maxY - 4) <= 1,
-              "More \(overflow.frame) should open four points below \(anchor)")
-          } else if visible.maxY - anchor.maxY >= overflow.frame.height + 4 {
-            #expect(abs(overflow.frame.minY - anchor.maxY - 4) <= 1,
-              "More \(overflow.frame) should open four points above \(anchor)")
-          }
-          #expect(visible.insetBy(dx: -1, dy: -1).contains(overflow.frame))
-          if anchor.maxX - visible.minX >= overflow.frame.width, anchor.maxX <= visible.maxX {
-            #expect(abs(overflow.frame.maxX - anchor.maxX) <= 1,
-              "Unclamped More \(overflow.frame) should align its trailing edge with the live More trigger \(anchor)")
-          }
-        }
-        try await Self.captureCompositedWindow(window, name: "more-formatting-window")
-        let beforeHover = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
         let originalSelection = editor.selectedRange()
         let originalBody = editor.string
-        let paragraph = try #require(Self.accessibilityElements(in: overflowContent, label: "Paragraph").first)
-        let paragraphFrame = try #require(paragraph.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        let clock = ContinuousClock()
-        let firstStarted = clock.now
-        try Self.movePointer(in: overflow, to: paragraphFrame)
-        let paragraphMenu = try await Self.visiblePopover(
-          owning: overflow, previouslyVisible: beforeHover, contains: "Increase Indent"
-        )
-        let firstDuration = clock.now - firstStarted
-        #expect(firstDuration < .milliseconds(145), "First branch hover took \(firstDuration)")
-        try #require(paragraphMenu.parent === overflow)
-        let paragraphContent = try #require(paragraphMenu.contentView)
-        let alignment = try #require(Self.accessibilityElements(in: paragraphContent).first {
-          Self.accessibilityName($0)?.hasPrefix("Alignment") == true
-        })
-        let alignmentFrame = try #require(alignment.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        if let visible = paragraphMenu.screen?.visibleFrame,
-          paragraphFrame.maxY + 7 <= visible.maxY,
-          paragraphFrame.maxY + 7 - paragraphMenu.frame.height >= visible.minY
-        {
-          #expect(abs(alignmentFrame.maxY - paragraphFrame.maxY) <= 1)
-        }
-        try Self.movePointer(in: paragraphMenu, to: alignmentFrame)
-        let alignmentMenu = try await Self.visiblePopover(
-          owning: paragraphMenu, previouslyVisible: beforeHover.union([ObjectIdentifier(paragraphMenu)]),
-          contains: "Justified"
-        )
-        #expect(alignmentMenu.parent === paragraphMenu)
-        #expect(editor.selectedRange() == originalSelection && editor.string == originalBody)
-        try await Self.captureCompositedWindow(window, name: "more-alignment-hover-window")
-        let lineSpacing = try #require(Self.accessibilityElements(in: paragraphContent).first {
-          Self.accessibilityName($0)?.hasPrefix("Line Spacing") == true
-        })
-        let lineFrame = try #require(lineSpacing.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        let alignmentContent = try #require(alignmentMenu.contentView)
-        let justified = try #require(Self.accessibilityElements(in: alignmentContent, label: "Justified").first)
-        let justifiedFrame = try #require(justified.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        let alignmentPoint = CGPoint(x: paragraphMenu.frame.midX, y: alignmentFrame.midY)
-        let opensLeft = alignmentMenu.frame.midX < paragraphMenu.frame.midX
-        let targetX = opensLeft ? alignmentMenu.frame.maxX - 12 : alignmentMenu.frame.minX + 12
-        let progress = (lineFrame.midY - alignmentPoint.y) / (justifiedFrame.midY - alignmentPoint.y)
-        let diagonal = CGPoint(x: alignmentPoint.x + (targetX - alignmentPoint.x) * progress, y: lineFrame.midY)
-        try #require(lineFrame.contains(diagonal) && (0..<1).contains(progress))
-        try Self.movePointer(in: paragraphMenu, to: CGRect(origin: alignmentPoint, size: .zero))
-        try await Task.sleep(for: .milliseconds(25))
-        try Self.movePointer(in: paragraphMenu, to: CGRect(origin: diagonal, size: .zero))
-        try await Task.sleep(for: .milliseconds(210))
-        #expect(alignmentMenu.isVisible)
-        try Self.movePointer(in: alignmentMenu, to: justifiedFrame)
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(alignmentMenu.isVisible)
-
-        try Self.movePointer(in: paragraphMenu, to: CGRect(origin: alignmentPoint, size: .zero))
-        try await Task.sleep(for: .milliseconds(25))
-        let beforeSwitch = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
-        let switchStarted = clock.now
-        let straight = CGPoint(x: alignmentPoint.x + (opensLeft ? -3 : 3), y: lineFrame.midY)
-        try Self.movePointer(in: paragraphMenu, to: CGRect(origin: straight, size: .zero))
-        let spacingMenu = try await Self.visiblePopover(
-          owning: paragraphMenu, previouslyVisible: beforeSwitch, contains: "Double"
-        )
-        let switchDuration = clock.now - switchStarted
-        #expect(switchDuration < .milliseconds(145), "Near-vertical sibling hover took \(switchDuration)")
-        #expect(!alignmentMenu.isVisible && spacingMenu.parent === paragraphMenu)
-
-        let beforeReverse = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
-        let reverseStarted = clock.now
-        try Self.movePointer(in: paragraphMenu, to: CGRect(origin: alignmentPoint, size: .zero))
-        let reopenedAlignment = try await Self.visiblePopover(
-          owning: paragraphMenu, previouslyVisible: beforeReverse, contains: "Justified"
-        )
-        let reverseDuration = clock.now - reverseStarted
-        #expect(reverseDuration < .milliseconds(145), "Rapid reversal took \(reverseDuration)")
-        #expect(!spacingMenu.isVisible)
-        try await Task.sleep(for: .milliseconds(310))
-        #expect(reopenedAlignment.isVisible && !spacingMenu.isVisible)
-        print("MORE_HOVER first \(firstDuration); near-vertical sibling \(switchDuration); rapid reversal \(reverseDuration); diagonal retained Alignment")
-        let menuKeyWindow = try #require(NSApp.keyWindow)
-        try Self.postKey(String(UnicodeScalar(NSLeftArrowFunctionKey)!), code: 123, in: menuKeyWindow)
-        for _ in 0..<80 where reopenedAlignment.isVisible { try await Task.sleep(for: .milliseconds(25)) }
-        #expect(!reopenedAlignment.isVisible && paragraphMenu.isVisible)
-        try Self.postKey("\u{1b}", code: 53, in: menuKeyWindow)
-        for _ in 0..<80 where paragraphMenu.isVisible { try await Task.sleep(for: .milliseconds(25)) }
-        #expect(!paragraphMenu.isVisible && overflow.isVisible)
-        try Self.postKey(String(UnicodeScalar(NSEndFunctionKey)!), code: 119, in: menuKeyWindow)
-        try Self.postKey("\t", code: 48, modifiers: .shift, in: menuKeyWindow)
-        try Self.postKey(" ", code: 49, in: menuKeyWindow)
-        let keyboardParagraph = try await Self.visiblePopover(
-          owning: overflow, previouslyVisible: beforeHover, contains: "Increase Indent"
-        )
-        #expect(keyboardParagraph.parent === overflow && NSApp.keyWindow === menuKeyWindow)
-        let tools = try #require(Self.accessibilityElements(in: overflowContent, label: "Tools / Insert").first)
-        let toolsFrame = try #require(tools.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        let visibleBeforeTools = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
-        try Self.movePointer(in: overflow, to: toolsFrame)
-        let toolsMenu = try await Self.visiblePopover(
-          owning: overflow, previouslyVisible: visibleBeforeTools, contains: "Web Link…"
-        )
-        try #require(toolsMenu !== overflow && toolsMenu.parent === overflow)
-        #expect(!keyboardParagraph.isVisible && !alignmentMenu.isVisible)
-        try Self.press("Tools / Insert", in: overflowContent)
-        #expect(toolsMenu.isVisible)
-        try await Self.captureCompositedWindow(window, name: "more-tools-pointer-window")
-        #expect(toolsMenu.frame.size == CGSize(width: 236, height: 199))
-        let toolsContent = try #require(toolsMenu.contentView)
-        let toolActions = ["Web Link…", "Link to Note…", "Find in Note", "Replace in Note", "Find Next", "Find Previous"]
-        let exposedTools = Self.accessibilityElements(in: toolsContent).compactMap { element -> String? in
-          guard element.responds(to: NSSelectorFromString("accessibilityPerformPress")),
-            let label = Self.accessibilityName(element), toolActions.contains(label)
-          else { return nil }
-          return label
-        }
-        #expect(exposedTools == toolActions)
-        try await Self.captureCompositedWindow(window, name: "native-tools-tracking")
-        try await Self.captureCompositedWindow(toolsMenu, name: "native-tools-surface")
-        let keyWindow = try #require(NSApp.keyWindow)
-        try Self.postKey("\u{1b}", code: 53, in: keyWindow)
-        for _ in 0..<80 where toolsMenu.isVisible { try await Task.sleep(for: .milliseconds(25)) }
-        #expect(!toolsMenu.isVisible)
-        #expect(NSApp.keyWindow === keyWindow)
-        func overflowIsOpen() -> Bool {
-          overflow === window
-            ? !Self.accessibilityElements(in: overflowContent, label: "Tools / Insert").isEmpty
-            : overflow.isVisible
-        }
-        if overflowIsOpen() {
-          try Self.press("More formatting", in: host)
-          for _ in 0..<80 where overflowIsOpen() {
-            try await Task.sleep(for: .milliseconds(25))
+        try await Self.captureCompositedWindow(window, name: "more-matched-editor")
+        let more = try await Self.trackNativeNotesMenu("More formatting", matchingItem: "Paragraph",
+          in: host, owner: window, choosing: nil) { menu in
+          let paragraph = try #require(menu.items.first { $0.title == "Paragraph" }?.submenu)
+          paragraph.update()
+          let paragraphActions = paragraph.items.filter { !$0.isHidden && !$0.isSeparatorItem }
+          let paragraphTitles = paragraphActions.map(\.title)
+          #expect(paragraphTitles.contains("Increase Indent"))
+          #expect(paragraphTitles.contains("Decrease Indent"))
+          let alignment = try #require(paragraphActions.first { $0.title.hasPrefix("Alignment") }?.submenu)
+          alignment.update()
+          #expect(alignment.items.filter { !$0.isHidden }.map(\.title) == ["Left", "Center", "Right", "Justified"])
+          for title in ["Line Spacing", "Space Before", "Space After"] {
+            #expect(paragraphActions.first { $0.title.hasPrefix(title) }?.submenu != nil)
           }
-          #expect(!overflowIsOpen())
+          let tools = try #require(menu.items.first { $0.title == "Tools / Insert" }?.submenu)
+          tools.update()
+          let items = tools.items.filter { !$0.isHidden && !$0.isSeparatorItem }
+          #expect(items.map(\.title) == [
+            "Web Link…", "Link to Note…",
+            "Find in Note", "Replace in Note", "Find Next", "Find Previous",
+          ])
+          #expect(Array(items.suffix(4)).map(\.keyEquivalent) == ["f", "f", "g", "g"])
         }
+        #expect(more.items.contains { $0.title == "Tools / Insert" })
+        #expect(NSApp.keyWindow === window)
+        #expect(editor.selectedRange() == originalSelection && editor.string == originalBody)
         try await Self.verifyNotesOptions(in: host, owner: window)
         func verifyBacklinks(containing label: String, capture name: String) async throws -> [String] {
           let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
@@ -880,65 +924,133 @@
       await runtime.shutdown()
     }
 
-    @Test func darkToolsShortcutReturnsTypingToOwningWindow() async throws {
-      let theme = FleckThemeSnapshot.resolve(colorTheme: .monochrome, mode: .dark,
-        systemAppearance: .dark, reduceTransparency: false, increasedContrast: false)
-      var query = ""
-      let view = NotesToolsShortcutFixture(
-        chrome: NotesSolidChrome(theme: theme, appearance: .solid),
-        query: Binding(get: { query }, set: { query = $0 })
+    @Test(arguments: notesInteractionPalettes)
+    func darkToolsShortcutReturnsTypingToOwningWindow(_ palette: (FleckNotesSolidTheme?, AppTheme)) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let (workspace, _) = try Self.graphiteWorkspace()
+      let store = LocalStore(rootURL: root)
+      let (family, mode) = palette
+      let captureSuffix = family.map { "-\($0.rawValue)-\(mode.rawValue)" } ?? ""
+      var preferences = Self.graphitePreferences
+      preferences.theme = mode
+      preferences.notesSolidTheme = family
+      try await store.save(workspace: workspace, preferences: preferences)
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
       )
-      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 140),
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 436),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
       let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
       let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
       NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
       window.isReleasedWhenClosed = false
-      let controller = NSHostingController(rootView: view)
-      window.contentViewController = controller
+      window.appearance = NSAppearance(named: mode == .light ? .aqua : .darkAqua)
+      window.contentView = host
       window.center()
       defer {
-        window.contentViewController = nil
+        window.contentView = nil
         window.close()
         NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
       }
-      try await Self.awaitKeyWindow(window)
-      let host = controller.view
-      for _ in 0..<10 {
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(25))
-      }
-      let before = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
-      try Self.press("Tools", in: host)
-      let direct = try await Self.visiblePopover(owning: window, previouslyVisible: before, contains: "Fixture command")
-      #expect(direct.parent === window)
-      try Self.postKey("f", code: 3, modifiers: [.command, .option], in: window)
-      for _ in 0..<80 where direct.isVisible { try await Task.sleep(for: .milliseconds(25)) }
-      #expect(!direct.isVisible && NSApp.keyWindow === window)
-      for _ in 0..<80 where (window.firstResponder as? NSTextView)?.isFieldEditor != true {
-        try await Task.sleep(for: .milliseconds(25))
-      }
-      try #require((window.firstResponder as? NSTextView)?.isFieldEditor == true)
-      try Self.postKey("q", code: 12, in: window)
-      for _ in 0..<80 where query.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
-      #expect(query == "q")
-    }
-
-    private struct NotesToolsShortcutFixture: View {
-      let chrome: NotesSolidChrome
-      @Binding var query: String
-      @FocusState private var hasFocus: Bool
-
-      var body: some View {
-        VStack {
-          NotesToolsMenu(title: "Tools", chrome: chrome, actions: [NotesCascadeItem("Fixture command") {}]) {
-            Text("Tools")
-          }
-          Button("Find fixture") { hasFocus = true }.keyboardShortcut("f", modifiers: [.command, .option])
-          TextField("Query fixture", text: $query).focused($hasFocus)
+      do {
+        try await Self.awaitKeyWindow(window)
+        for _ in 0..<20 {
+          host.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: .milliseconds(10))
         }
-        .padding()
+        let editor = try #require(commands.textView)
+        let scroll = try #require(editor.enclosingScrollView)
+        try #require(window.makeFirstResponder(editor))
+        let actions = [
+          "Web Link…", "Link to Note…", "-",
+          "Find in Note", "Replace in Note", "Find Next", "Find Previous",
+        ]
+        let captures = try Self.evidenceDirectory() != nil
+        let pointerBefore = captures ? CGEvent(source: nil)?.location : nil
+        defer { if let pointerBefore { _ = CGWarpMouseCursorPosition(pointerBefore) } }
+        try #require(Self.accessibilityElements(in: host, label: "More formatting").isEmpty)
+        for (label, matchingItem) in [("Text", "Clear Text Formatting"), ("Paragraph", "Increase Indent"), ("Tools", "Find in Note")] {
+          let trigger = try #require(Self.accessibilityElements(in: host, label: label).first)
+          let frame = try #require(trigger.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+          #expect(abs(frame.height - 28) <= 0.5)
+          let away = CGRect(x: window.frame.midX, y: window.frame.midY, width: 0, height: 0)
+          func hover(at target: CGRect) async throws {
+            if captures {
+              try await Self.moveDesktopPointer(to: CGPoint(x: target.midX, y: target.midY), in: window)
+            }
+          }
+          try await hover(at: away)
+          if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-rest" + captureSuffix) }
+          try await hover(at: frame)
+          if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-hover" + captureSuffix) }
+          let menu = try await Self.trackNativeNotesMenu(
+            label, matchingItem: matchingItem, in: host, owner: window, choosing: nil
+          ) { _ in
+            try Self.captureIfRequested(host, name: "wide-\(label)-open" + captureSuffix)
+          }
+          try await hover(at: away)
+          if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-dismissed" + captureSuffix) }
+          #expect(NSApp.keyWindow === window)
+          #expect(window.firstResponder === editor)
+          #expect((trigger.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue == frame)
+          if label == "Tools" {
+            let items = menu.items.filter { !$0.isHidden }
+            #expect(items.map { $0.isSeparatorItem ? "-" : $0.title } == actions)
+            let allActionsEnabled = items.filter { !$0.isSeparatorItem }.allSatisfy { $0.isEnabled }
+            #expect(allActionsEnabled)
+            let shortcuts: [(String, String, NSEvent.ModifierFlags)] = [
+              ("Find in Note", "f", [.command, .option]),
+              ("Replace in Note", "f", [.command, .option, .shift]),
+              ("Find Next", "g", .command),
+              ("Find Previous", "g", [.command, .shift]),
+            ]
+            for (title, key, modifiers) in shortcuts {
+              let item = try #require(items.first { $0.title == title })
+              #expect(item.keyEquivalent.lowercased() == key)
+              #expect(item.keyEquivalentModifierMask == modifiers, "Shortcut for \(title)")
+            }
+          }
+        }
+        try #require(!scroll.isFindBarVisible)
+        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window,
+          expecting: .dismisses) { _ in
+          let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [.command, .option], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "f",
+            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+          NSApp.postEvent(key, atStart: true)
+        }
+        for _ in 0..<80 where !scroll.isFindBarVisible {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        try #require(scroll.isFindBarVisible && NSApp.keyWindow === window)
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        try #require(fieldEditor.isFieldEditor)
+        try Self.postKey("q", code: 12, in: window)
+        for _ in 0..<80 where !fieldEditor.string.hasSuffix("q") {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(fieldEditor.string.hasSuffix("q"))
+        scroll.isFindBarVisible = false
+        try #require(window.makeFirstResponder(editor))
+        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window,
+          choosing: "Find in Note")
+        for _ in 0..<80 where !scroll.isFindBarVisible {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(scroll.isFindBarVisible)
+      } catch {
+        await runtime.shutdown()
+        throw error
       }
+      await runtime.shutdown()
     }
 
     @Test func darkPinnedCommandWClosesOnlyItsWindowWithoutTrashingTheNote() async throws {
@@ -1606,6 +1718,36 @@
       NSApp.postEvent(event, atStart: true)
     }
 
+    private static func moveDesktopPointer(to screenPoint: CGPoint, in window: NSWindow) async throws {
+      let display = try #require(window.screen)
+      let displayID = try #require(display.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+      let bounds = CGDisplayBounds(displayID.uint32Value)
+      try #require(window.isKeyWindow && window.frame.contains(screenPoint) && display.frame.contains(screenPoint))
+      try #require(CGDisplayMoveCursorToPoint(displayID.uint32Value, CGPoint(
+        x: (screenPoint.x - display.frame.minX) * bounds.width / display.frame.width,
+        y: (display.frame.maxY - screenPoint.y) * bounds.height / display.frame.height
+      )) == .success)
+      window.acceptsMouseMovedEvents = true
+      let event = try #require(NSEvent.mouseEvent(with: .mouseMoved,
+        location: window.convertPoint(fromScreen: screenPoint), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+      NSApp.postEvent(event, atStart: false)
+      try await Task.sleep(for: .milliseconds(120))
+      #expect(hypot(NSEvent.mouseLocation.x - screenPoint.x, NSEvent.mouseLocation.y - screenPoint.y) <= 2)
+    }
+
+    private static func click(at screenPoint: CGPoint, in window: NSWindow) throws {
+      try #require(window.isKeyWindow && window.frame.contains(screenPoint))
+      for kind: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+        let event = try #require(NSEvent.mouseEvent(with: kind,
+          location: window.convertPoint(fromScreen: screenPoint), modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
+        NSApp.postEvent(event, atStart: false)
+      }
+    }
+
     private static func postKey(
       _ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow
     ) throws {
@@ -1663,33 +1805,75 @@
       }
     }
 
+    enum NativeMenuTrackingExpectation {
+      case dismisses
+      case staysOpen
+    }
+
     @MainActor private final class NativeOptionsProbe: NSObject {
       let owner: NSWindow
+      let matchingItem: String
       let action: String?
+      let duringTracking: ((NSMenu) throws -> Void)?
+      let expectation: NativeMenuTrackingExpectation?
       var menu: NSMenu?
       var didEndTracking = false
+      var didDriveMenu = false
+      var cancelledForCleanup = false
+      var observedMenuStillTracking = false
+      var captureError: (any Error)?
 
-      init(owner: NSWindow, action: String?) {
+      init(owner: NSWindow, matchingItem: String, action: String?, expectation: NativeMenuTrackingExpectation?,
+        duringTracking: ((NSMenu) throws -> Void)?
+      ) {
         self.owner = owner
+        self.matchingItem = matchingItem
         self.action = action
+        self.expectation = expectation
+        self.duringTracking = duringTracking
+      }
+
+      func cancelForCleanup() {
+        guard !didEndTracking, let menu else { return }
+        cancelledForCleanup = true
+        menu.cancelTracking()
       }
 
       @objc func beginTracking(_ notification: Notification) {
         guard owner.isKeyWindow,
           let menu = notification.object as? NSMenu,
-          menu.items.contains(where: { $0.title == "Import Text or Markdown…" })
+          menu.items.contains(where: { $0.title == matchingItem })
         else { return }
         self.menu = menu
         let drive = Timer(timeInterval: 0.05, repeats: false) { [weak self] _ in
           MainActor.assumeIsolated {
             guard let self, let menu = self.menu, !self.didEndTracking else { return }
-            defer { menu.cancelTracking() }
+            self.didDriveMenu = true
+            do { try self.duringTracking?(menu) } catch { self.captureError = error }
             if let action = self.action,
-              let index = menu.items.firstIndex(where: { $0.title == action && $0.isEnabled })
+              let index = menu.items.firstIndex(where: {
+                $0.isEnabled && ($0.title == action || $0.title.hasPrefix(action + " — "))
+              })
             {
               menu.performActionForItem(at: index)
             } else if let action = self.action {
-              Issue.record("Native Options does not expose enabled action \(action)")
+              Issue.record("Native menu does not expose enabled action \(action)")
+            }
+            switch self.expectation {
+            case .dismisses:
+              break
+            case .staysOpen:
+              let inspect = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                  guard let self, !self.didEndTracking else { return }
+                  self.observedMenuStillTracking = true
+                  self.cancelForCleanup()
+                }
+              }
+              RunLoop.main.add(inspect, forMode: .eventTracking)
+              RunLoop.main.add(inspect, forMode: .common)
+            case nil:
+              self.cancelForCleanup()
             }
           }
         }
@@ -1707,7 +1891,17 @@
     private static func trackNativeNotesOptions(
       in root: NSObject, owner: NSWindow, choosing action: String? = nil
     ) async throws -> NSMenu {
-      let probe = NativeOptionsProbe(owner: owner, action: action)
+      try await trackNativeNotesMenu("Options", matchingItem: "Import Text or Markdown…",
+        in: root, owner: owner, choosing: action)
+    }
+
+    static func trackNativeNotesMenu(
+      _ label: String, matchingItem: String, in root: NSObject, owner: NSWindow, choosing action: String? = nil,
+      expecting expectation: NativeMenuTrackingExpectation? = nil,
+      duringTracking: ((NSMenu) throws -> Void)? = nil
+    ) async throws -> NSMenu {
+      let probe = NativeOptionsProbe(owner: owner, matchingItem: matchingItem, action: action, expectation: expectation,
+        duringTracking: duringTracking)
       let center = NotificationCenter.default
       center.addObserver(probe, selector: #selector(NativeOptionsProbe.beginTracking(_:)),
         name: NSMenu.didBeginTrackingNotification, object: nil)
@@ -1716,7 +1910,7 @@
       let watchdog = Timer(timeInterval: 1, repeats: false) { _ in
         MainActor.assumeIsolated {
           guard !probe.didEndTracking, owner.isKeyWindow else { return }
-          if let menu = probe.menu { menu.cancelTracking() }
+          if probe.menu != nil { probe.cancelForCleanup() }
           else if let escape = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
@@ -1733,12 +1927,22 @@
         watchdog.invalidate()
         center.removeObserver(probe)
       }
-      try press("Options", in: root)
+      try press(label, in: root)
       let deadline = ContinuousClock.now + .seconds(2)
       while !probe.didEndTracking && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(25))
       }
-      try #require(probe.didEndTracking, "The native Notes Options menu did not finish tracking")
+      try #require(probe.didEndTracking, "The native Notes \(label) menu did not finish tracking")
+      try #require(probe.didDriveMenu, "The native Notes \(label) menu closed before the test drove it")
+      switch expectation {
+      case .dismisses:
+        #expect(!probe.cancelledForCleanup, "The native Notes \(label) menu did not dismiss on its own")
+      case .staysOpen:
+        #expect(probe.observedMenuStillTracking, "The native Notes \(label) menu dismissed early")
+      case nil:
+        break
+      }
+      if let error = probe.captureError { throw error }
       return try #require(probe.menu)
     }
 

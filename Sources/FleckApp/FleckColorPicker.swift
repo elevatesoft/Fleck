@@ -378,6 +378,7 @@
           )
         )
         .textFieldStyle(.plain)
+        .fleckEditableTextPointer()
         .focusEffectDisabled()
         .focused($isHexFocused)
         .fleckNeutralControlOutline(

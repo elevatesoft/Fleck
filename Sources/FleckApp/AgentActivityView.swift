@@ -708,7 +708,15 @@
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       .frame(width: 350)
-      .background(chrome.dialogSurface)
+      .background(chrome.paint?.inboxSurface ?? chrome.dialogSurface)
+      .overlay {
+        if let paint = chrome.paint {
+          RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(paint.inboxOutline)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("notes-activity-inbox")
       .task {

@@ -55,11 +55,9 @@ func WorkspaceSearchSourceAuditUsesTheProductionPanelAndNativeOverlay() throws {
     ).count - 1 == 2
   )
   #expect(searchView.components(separatedBy: "underlineMatches: isSelected").count - 1 == 2)
-  #expect(searchView.contains("accent: isSelected ? theme.color(.selectionText) : accent"))
-  #expect(searchView.contains("""
-    accent: compact ? theme.color(.caption)
-                                  : isSelected ? theme.color(.selectionText) : accent
-    """))
+  #expect(searchView.contains("accent: isSelected ? theme.color(.selectionText) : matchInk"))
+  #expect(searchView.contains("accent: compact || paint != nil ? theme.color(.caption)"))
+  #expect(searchView.contains(": isSelected ? theme.color(.selectionText) : accent"))
   #expect(searchView.contains(
     #".accessibilityLabel(snippet.isEmpty ? result.displayTitle : "\(result.displayTitle), \(snippet)")"#
   ))
@@ -119,13 +117,13 @@ func WorkspaceSearchSourceAuditKeepsTheFieldOutlineLimitedToDarkSolidHighContras
   #expect(queryField.contains(".fleckNeutralControlOutline("))
   #expect(queryField.contains("isFocused: compact && solid.increasedContrast && isQueryFocused"))
   #expect(searchView.contains("let compact = solid.isActive"))
-  #expect(searchView.contains(".modifier(NotesQueryPanelChrome(solid: solid, cornerRadius: 10))"))
+  #expect(searchView.contains("solid: solid, cornerRadius: 10, idleOutline: paint?.searchOutline"))
   let surface = try #require(searchView.components(separatedBy: "struct NotesQueryPanelChrome: ViewModifier")
     .last?.components(separatedBy: "static func snippet(").first)
   #expect(surface.contains("@Environment(\\.fleckThemeSnapshot) private var theme"))
-  #expect(surface.contains(".background(solid.isActive ? Self.surface : theme.color(.card), in: shape)"))
+  #expect(surface.contains(".background(solid.isActive && solid.paint == nil ? Self.surface : theme.color(.card), in: shape)"))
   #expect(surface.contains("RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)"))
-  #expect(surface.contains("shape.strokeBorder(solid.increasedContrast ? solid.outline : Self.outline)"))
+  #expect(surface.contains("shape.strokeBorder(solid.increasedContrast ? solid.outline : solid.paint?.outline ?? Self.outline)"))
   #expect(surface.contains("shape.strokeBorder(.quaternary)"))
   #expect(surface.contains(".allowsHitTesting(false)"))
 }

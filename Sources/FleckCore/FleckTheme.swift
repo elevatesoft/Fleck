@@ -65,6 +65,14 @@ public struct FleckThemePalette: Equatable, Sendable {
     colors[color]!
   }
 
+  package func replacing(_ overrides: [FleckThemeColor: String]) -> Self {
+    Self(
+      family: family,
+      appearance: appearance,
+      colors: colors.merging(overrides) { _, replacement in replacement }
+    )
+  }
+
   public static func resolve(
     family: FleckColorTheme,
     appearance: FleckThemeAppearance

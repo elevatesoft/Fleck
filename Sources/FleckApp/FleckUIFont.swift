@@ -1,14 +1,39 @@
 #if os(macOS)
   import AppKit
   import Combine
+  import CoreText
+  import FleckCore
   import SwiftUI
 
   struct FleckUIFont: Equatable, Sendable {
     static let system = FleckUIFont(fontName: nil)
     let fontName: String?
+    var basePointSize = AppPreferences.defaultUIFontSize
+
+    func pointSize(_ defaultSize: CGFloat) -> CGFloat {
+      defaultSize * (basePointSize / AppPreferences.defaultUIFontSize)
+    }
+
+    func lineHeight(_ text: String, size: CGFloat) -> CGFloat {
+      textMetrics(text, size: size).height
+    }
+
+    func textMetrics(_ text: String, size: CGFloat) -> CGSize {
+      let scaledSize = pointSize(size)
+      let font = fontName.flatMap { NSFont(name: $0, size: scaledSize) }
+        ?? NSFont.systemFont(ofSize: scaledSize)
+      let sample = NSAttributedString(string: text, attributes: [.font: font])
+      let line = CTLineCreateWithAttributedString(sample)
+      var ascent: CGFloat = 0
+      var descent: CGFloat = 0
+      var leading: CGFloat = 0
+      let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+      return CGSize(width: ceil(width),
+        height: ceil(max(font.ascender - font.descender + font.leading, ascent + descent + leading)))
+    }
 
     func font(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> Font {
-      guard let fontName else {
+      if fontName == nil && basePointSize == AppPreferences.defaultUIFontSize {
         let font = Font.system(style)
         return weight.map { font.weight($0) } ?? font
       }
@@ -24,13 +49,15 @@
       case .footnote, .caption2: size = 10
       @unknown default: size = 13
       }
-      let font = Font.custom(fontName, size: size, relativeTo: style)
-      return font.weight(weight ?? (style == .headline ? .semibold : .regular))
+      let resolvedWeight = weight ?? (style == .headline ? .semibold : .regular)
+      guard let fontName else { return .system(size: pointSize(size), weight: resolvedWeight) }
+      return Font.custom(fontName, size: pointSize(size), relativeTo: style).weight(resolvedWeight)
     }
 
     func font(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design? = nil) -> Font {
-      guard let fontName else { return .system(size: size, weight: weight, design: design) }
-      return .custom(fontName, fixedSize: size).weight(weight)
+      let scaledSize = pointSize(size)
+      guard let fontName else { return .system(size: scaledSize, weight: weight, design: design) }
+      return .custom(fontName, fixedSize: scaledSize).weight(weight)
     }
   }
 
@@ -67,6 +94,11 @@
       }
       return resolved
     }
+
+    func invalidate() {
+      hasResolvedSelection = false
+      objectWillChange.send()
+    }
   }
 
   private struct FleckUIFontEnvironmentKey: EnvironmentKey {
@@ -84,14 +116,19 @@
   private struct FleckUIFontRoot: ViewModifier {
     @StateObject private var catalog = FleckUIFontCatalog()
     let family: String?
+    let size: Double
 
     func body(content: Content) -> some View {
-      let typography = catalog.typography(for: family)
-      content
+      var typography = catalog.typography(for: family)
+      typography.basePointSize = size
+      return content
         .environment(\.fleckUIFont, typography)
         .transformEnvironment(\.font) { font in
-          guard typography.fontName != nil else { return }
+          guard typography != .system else { return }
           font = typography.font(.body)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSFont.fontSetChangedNotification)) { _ in
+          catalog.invalidate()
         }
     }
   }
@@ -107,8 +144,8 @@
   }
 
   extension View {
-    func fleckUIFontFamily(_ family: String?) -> some View {
-      modifier(FleckUIFontRoot(family: family))
+    func fleckUIFontFamily(_ family: String?, size: Double = AppPreferences.defaultUIFontSize) -> some View {
+      modifier(FleckUIFontRoot(family: family, size: size))
     }
 
     func fleckUIFont(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> some View {

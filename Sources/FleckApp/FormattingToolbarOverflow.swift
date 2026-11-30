@@ -64,7 +64,7 @@
     let itemCount: Int
     let spacing: CGFloat
     let minimumTrailingSpacing: CGFloat
-    let pinsOverflowToTrailing: Bool
+    let maximumOverflowGap: CGFloat?
     let onVisibleCountChange: (Int) -> Void
     @ViewBuilder let item: (Int, Bool) -> Item
     @ViewBuilder let overflow: (Range<Int>, Bool) -> Overflow
@@ -75,7 +75,7 @@
       itemCount: Int,
       spacing: CGFloat,
       minimumTrailingSpacing: CGFloat,
-      pinsOverflowToTrailing: Bool = false,
+      maximumOverflowGap: CGFloat? = nil,
       onVisibleCountChange: @escaping (Int) -> Void = { _ in },
       @ViewBuilder item: @escaping (Int, Bool) -> Item,
       @ViewBuilder overflow: @escaping (Range<Int>, Bool) -> Overflow,
@@ -84,7 +84,7 @@
       self.itemCount = itemCount
       self.spacing = spacing
       self.minimumTrailingSpacing = minimumTrailingSpacing
-      self.pinsOverflowToTrailing = pinsOverflowToTrailing
+      self.maximumOverflowGap = maximumOverflowGap
       self.onVisibleCountChange = onVisibleCountChange
       self.item = item
       self.overflow = overflow
@@ -93,20 +93,26 @@
 
     var body: some View {
       GeometryReader { geometry in
-        let count = visibleCount(at: geometry.size.width)
+        let width = geometry.size.width
+        let count = visibleCount(at: width)
+        let hasOverflow = count < itemCount
+        let overflowGapLimit = hasOverflow ? maximumOverflowGap : nil
         HStack(spacing: 0) {
           HStack(spacing: spacing) {
             ForEach(0..<count, id: \.self) { item($0, false) }
-            if count < itemCount && !pinsOverflowToTrailing { overflow(count..<itemCount, false) }
+            if hasOverflow && overflowGapLimit == nil { overflow(count..<itemCount, false) }
           }
           .fixedSize(horizontal: true, vertical: false)
-          Spacer(minLength: minimumTrailingSpacing)
-          if count < itemCount && pinsOverflowToTrailing {
+          if let overflowGapLimit {
+            Spacer(minLength: 0).frame(width: min(overflowGapLimit, overflowGap(at: width, count: count)))
             overflow(count..<itemCount, false)
               .fixedSize(horizontal: true, vertical: false)
               .padding(.trailing, spacing)
+          } else {
+            Spacer(minLength: minimumTrailingSpacing)
           }
           trailing(false).fixedSize(horizontal: true, vertical: false)
+          if overflowGapLimit != nil { Spacer(minLength: 0) }
         }
         .frame(maxHeight: .infinity)
         .onChange(of: count, initial: true) { _, count in onVisibleCountChange(count) }
@@ -144,6 +150,12 @@
         itemWidths: itemWidths, overflowWidth: overflowWidth, spacing: spacing,
         available: width - trailingWidth - minimumTrailingSpacing
       )
+    }
+
+    private func overflowGap(at width: CGFloat, count: Int) -> CGFloat {
+      let directWidth = (0..<count).reduce(CGFloat.zero) { $0 + (widths[$1] ?? 0) + spacing }
+      let available = width - directWidth - (widths[itemCount] ?? 0) - (widths[itemCount + 1] ?? 0)
+      return max(minimumTrailingSpacing, available)
     }
   }
 #endif

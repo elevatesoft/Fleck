@@ -60,6 +60,8 @@
     let isMixed: Bool
     let targetLabel: String
     var notesChrome: NotesSolidChrome?
+    var settingsTheme: FleckThemeSnapshot?
+    var usesTranslucentSurface = false
     var onSearchChanged: (Bool) -> Void = { _ in }
     let onCommit: (String) -> Void
     let onCancel: () -> Void
@@ -67,7 +69,8 @@
     func makeNSViewController(context: Context) -> FontFamilyPickerController {
       FontFamilyPickerController(
         currentFamily: currentFamily, isMixed: isMixed, targetLabel: targetLabel,
-        notesChrome: notesChrome, onSearchChanged: onSearchChanged,
+        notesChrome: notesChrome, settingsTheme: settingsTheme,
+        usesTranslucentSurface: usesTranslucentSurface, onSearchChanged: onSearchChanged,
         onCommit: onCommit, onCancel: onCancel
       )
     }
@@ -76,6 +79,7 @@
       controller.onCommit = onCommit
       controller.onCancel = onCancel
       controller.onSearchChanged = onSearchChanged
+      controller.updatePaint(notesChrome)
     }
   }
 
@@ -85,40 +89,41 @@
     private let table = FontFamilyTableView()
     private let emptyLabel = NSTextField(labelWithString: "No matching fonts")
     private let clearButton = NSButton(title: "Clear search", target: nil, action: nil)
+    private let heading = NSTextField(labelWithString: "FONT FAMILY")
+    private lazy var context = NSTextField(labelWithString: isMixed ? "Mixed fonts" : targetLabel)
     private static let notesSuggestions = [
       EditorTypography.systemFamily, "Avenir Next", "Georgia", "Helvetica Neue", "Times",
       "Times New Roman",
     ]
-    private lazy var installedFamilies: [String] = {
-      let families = NSFontManager.shared.availableFontFamilies
-      guard notesChrome?.isActive == true else { return families }
-      return families + Self.notesSuggestions.filter { family in
-        NSFont(name: family, size: 12)?.familyName == family
-      }
-    }()
+    private var installedFamilies: [String] = []
     private var rows: [String] = []
     private var revealsSelectionAfterLayout = false
     private let currentFamily: String?
     private let isMixed: Bool
     private let targetLabel: String
-    private let notesChrome: NotesSolidChrome?
+    private var notesChrome: NotesSolidChrome?
+    private let settingsTheme: FleckThemeSnapshot?
+    private let usesTranslucentSurface: Bool
     var onSearchChanged: (Bool) -> Void
     var onCommit: (String) -> Void
     var onCancel: () -> Void
 
     init(
       currentFamily: String?, isMixed: Bool, targetLabel: String,
-      notesChrome: NotesSolidChrome? = nil, onSearchChanged: @escaping (Bool) -> Void = { _ in },
+      notesChrome: NotesSolidChrome? = nil, settingsTheme: FleckThemeSnapshot? = nil,
+      usesTranslucentSurface: Bool = false, onSearchChanged: @escaping (Bool) -> Void = { _ in },
       onCommit: @escaping (String) -> Void, onCancel: @escaping () -> Void
     ) {
       self.currentFamily = currentFamily
       self.isMixed = isMixed
       self.targetLabel = targetLabel
       self.notesChrome = notesChrome
-      if let notesChrome, notesChrome.isActive {
-        searchField = CompactFontSearchField(increasedContrast: notesChrome.increasedContrast)
+      self.settingsTheme = settingsTheme
+      self.usesTranslucentSurface = usesTranslucentSurface
+      if let notesChrome, notesChrome.isActive || notesChrome.paint != nil {
+        searchField = CompactFontSearchField(chrome: notesChrome)
       } else {
-        searchField = NSSearchField()
+        searchField = FleckNativeSearchField()
       }
       self.onSearchChanged = onSearchChanged
       self.onCommit = onCommit
@@ -147,16 +152,61 @@
       return isMixed || isSearching ? 244 : 266
     }
 
+    func updatePaint(_ chrome: NotesSolidChrome?) {
+      guard let chrome, chrome.isActive,
+        chrome.paint != notesChrome?.paint || chrome.increasedContrast != notesChrome?.increasedContrast
+      else { return }
+      notesChrome = chrome
+      guard isViewLoaded else { return }
+      if !usesTranslucentSurface { view.layer?.backgroundColor = NSColor(chrome.popoverSurface).cgColor }
+      view.layer?.borderColor = NSColor(chrome.popoverOutline).cgColor
+      (searchField as? CompactFontSearchField)?.applyPaint(chrome)
+      updateCompactInk()
+      let visible = table.rows(in: table.visibleRect)
+      guard visible.length > 0 else { return }
+      let rows = IndexSet(integersIn: visible.location..<NSMaxRange(visible))
+      table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+      for row in rows {
+        let rowView = table.rowView(atRow: row, makeIfNecessary: false) as? FontFamilyRowView
+        rowView?.selectedFill = chrome.paint.map { NSColor($0.fontSelection) } ?? NSColor(hex: "#3C3E42")
+        rowView?.needsDisplay = true
+      }
+    }
+
+    private var compactPrimaryInk: NSColor? {
+      settingsTheme?.nsColor(.textPrimary) ?? notesChrome?.paint.map { NSColor($0.primaryInk) }
+    }
+
+    private var compactSecondaryInk: NSColor? {
+      settingsTheme?.nsColor(.textSecondary) ?? notesChrome?.paint.map { NSColor($0.secondaryInk) }
+    }
+
+    private func updateCompactInk() {
+      heading.textColor = compactSecondaryInk ?? NSColor(hex: "#AEB3B7")
+      context.textColor = heading.textColor
+      emptyLabel.textColor = compactPrimaryInk ?? NSColor(hex: "#ECECEA")
+      clearButton.attributedTitle = NSAttributedString(
+        string: clearButton.title, attributes: [
+          .font: NSFont.systemFont(ofSize: 12),
+          .foregroundColor: compactPrimaryInk ?? NSColor(hex: "#EBEBE9")!,
+        ]
+      )
+      clearButton.layer?.borderColor = settingsTheme?.nsColor(.border).cgColor
+        ?? notesChrome?.paint.map { NSColor($0.fontSearchBorder).cgColor }
+        ?? NSColor(hex: notesChrome?.increasedContrast == true ? "#888D92" : "#525459")?.cgColor
+      (table.enclosingScrollView?.verticalScroller as? CompactFontFamilyScroller)?
+        .knobInk = compactPrimaryInk ?? .white
+    }
+
     override func loadView() {
       let isCompact = notesChrome?.isActive == true
       let height = Self.presentationHeight(isCompact: isCompact, isMixed: isMixed, isSearching: false)
       preferredContentSize = NSSize(width: 280, height: height)
       view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: height))
-      if isCompact {
+      if let chrome = notesChrome, !usesTranslucentSurface, isCompact || chrome.paint != nil {
         view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor(hex: "#282A2D")?.cgColor
-        view.layer?.borderColor = NSColor(hex: notesChrome?.increasedContrast == true
-          ? "#888D92" : "#484A4D")?.cgColor
+        view.layer?.backgroundColor = NSColor(chrome.popoverSurface).cgColor
+        view.layer?.borderColor = NSColor(chrome.popoverOutline).cgColor
         view.layer?.borderWidth = 1
         view.layer?.cornerRadius = 10
       }
@@ -187,7 +237,12 @@
       scroll.focusRingType = .none
       scroll.documentView = table
       scroll.hasVerticalScroller = true
-      scroll.verticalScroller = isCompact ? CompactFontFamilyScroller() : FontFamilyScroller()
+      if isCompact {
+        let scroller = CompactFontFamilyScroller()
+        scroll.verticalScroller = scroller
+      } else {
+        scroll.verticalScroller = FontFamilyScroller()
+      }
       scroll.scrollerStyle = .overlay
       scroll.drawsBackground = false
       clearButton.target = self
@@ -212,12 +267,8 @@
         view.addSubview(child)
       }
       if isCompact {
-        let heading = NSTextField(labelWithString: "FONT FAMILY")
         heading.font = .systemFont(ofSize: 10, weight: .semibold)
-        heading.textColor = NSColor(hex: "#AEB3B7")
-        let context = NSTextField(labelWithString: isMixed ? "Mixed fonts" : targetLabel)
         context.font = .systemFont(ofSize: 11)
-        context.textColor = NSColor(hex: "#AEB3B7")
         for label in [heading, context] {
           label.translatesAutoresizingMaskIntoConstraints = false
           view.addSubview(label)
@@ -235,20 +286,12 @@
         table.intercellSpacing = .zero
         empty.spacing = 10
         emptyLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        emptyLabel.textColor = NSColor(hex: "#ECECEA")
         clearButton.isBordered = false
         clearButton.focusRingType = .exterior
-        clearButton.attributedTitle = NSAttributedString(
-          string: clearButton.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12),
-            .foregroundColor: NSColor(hex: "#EBEBE9")!,
-          ]
-        )
         clearButton.wantsLayer = true
-        clearButton.layer?.borderColor = NSColor(hex: notesChrome?.increasedContrast == true
-          ? "#888D92" : "#525459")?.cgColor
         clearButton.layer?.borderWidth = 1
         clearButton.layer?.cornerRadius = 5
+        updateCompactInk()
       }
       NSLayoutConstraint.activate([
         searchField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: isCompact ? 14 : 12),
@@ -259,7 +302,11 @@
         list.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: isCompact ? 7 : 8),
         list.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
       ])
-      reloadRows()
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(installedFontSetChanged),
+        name: NSFont.fontSetChangedNotification, object: nil
+      )
+      refreshInstalledFamilies()
     }
 
     override func viewDidLayout() {
@@ -326,6 +373,18 @@
       }
     }
 
+    @objc nonisolated private func installedFontSetChanged() {
+      Task { @MainActor [weak self] in self?.refreshInstalledFamilies() }
+    }
+
+    private func refreshInstalledFamilies() {
+      installedFamilies = NSFontManager.shared.availableFontFamilies
+      if notesChrome?.isActive == true {
+        installedFamilies += Self.notesSuggestions.filter { NSFont(name: $0, size: 12)?.familyName == $0 }
+      }
+      reloadRows()
+    }
+
     @objc private func clearSearch() {
       searchField.stringValue = ""
       updateSearch()
@@ -357,11 +416,12 @@
       let check = NSTextField(labelWithString: selected ? "✓" : "")
       if let notesChrome, isCompact {
         name.font = .systemFont(ofSize: 12, weight: notesChrome.increasedContrast ? .regular : .light)
-        name.textColor = NSColor(hex: "#EBEBEC")
-        sample.textColor = NSColor(hex: "#EFEFEF")
+        name.textColor = compactPrimaryInk ?? NSColor(hex: "#EBEBEC")
+        sample.textColor = compactPrimaryInk ?? NSColor(hex: "#EFEFEF")
         sample.isHidden = isMixed || !searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         check.font = .systemFont(ofSize: 12, weight: .regular)
-        check.textColor = NSColor(hex: notesChrome.increasedContrast ? "#EFEFF0" : "#C5C7CA")
+        check.textColor = compactSecondaryInk
+          ?? NSColor(hex: notesChrome.increasedContrast ? "#EFEFF0" : "#C5C7CA")
       }
       let cell = NSView()
       for child in [check, name, sample] {
@@ -387,7 +447,12 @@
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
       let rowView = FontFamilyRowView()
-      if notesChrome?.isActive == true { rowView.selectedFill = NSColor(hex: "#3C3E42") }
+      rowView.usesCompactInsets = notesChrome?.isActive == true
+      if let paint = notesChrome?.paint {
+        rowView.selectedFill = NSColor(paint.fontSelection)
+      } else if notesChrome?.isActive == true {
+        rowView.selectedFill = NSColor(hex: "#3C3E42")
+      }
       return rowView
     }
 
@@ -419,21 +484,22 @@
     override func cancelOperation(_ sender: Any?) { onCancel() }
   }
 
-  private final class CompactFontSearchField: NSSearchField {
+  private final class CompactFontSearchField: FleckNativeSearchField {
     override class var cellClass: AnyClass? {
       get { CompactFontSearchCell.self }
       set {}
     }
 
-    private let idleOutline: CGColor
-    private let focusOutline: CGColor
+    private var idleOutline: CGColor
+    private var focusOutline: CGColor
 
-    init(increasedContrast: Bool) {
+    init(chrome: NotesSolidChrome) {
+      let increasedContrast = chrome.increasedContrast
       idleOutline = NSColor(hex: increasedContrast ? "#888D92" : "#66686E")!.cgColor
       focusOutline = NSColor(hex: increasedContrast ? "#D4D7DA" : "#8D919A")!.cgColor
       super.init(frame: .zero)
-      font = .systemFont(ofSize: 12)
-      if let cancel = (cell as? NSSearchFieldCell)?.cancelButtonCell,
+      if chrome.isActive { font = .systemFont(ofSize: 12) }
+      if chrome.paint == nil, let cancel = (cell as? NSSearchFieldCell)?.cancelButtonCell,
         let glyph = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Clear search")?
           .withSymbolConfiguration(.init(pointSize: 8, weight: .regular).applying(.init(
             paletteColors: [NSColor(hex: increasedContrast ? "#EFEFF0" : "#AFB3B7")!]
@@ -448,9 +514,30 @@
       layer?.borderColor = idleOutline
       layer?.borderWidth = 1
       layer?.cornerRadius = 5
+      applyPaint(chrome)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func applyPaint(_ chrome: NotesSolidChrome) {
+      let fill: NSColor
+      if let paint = chrome.paint {
+        fill = NSColor(paint.fontSearchSurface)
+        idleOutline = NSColor(chrome.popoverOutline).cgColor
+        focusOutline = FleckColorContrast.accessibleForeground(
+          NSColor(paint.fontSearchBorder), against: fill,
+          minimumContrast: chrome.increasedContrast ? 4.5 : 3
+        ).cgColor
+      } else {
+        fill = NSColor(hex: "#1D1F21")!
+        idleOutline = NSColor(hex: chrome.increasedContrast ? "#888D92" : "#66686E")!.cgColor
+        focusOutline = NSColor(hex: chrome.increasedContrast ? "#D4D7DA" : "#8D919A")!.cgColor
+      }
+      (cell as? CompactFontSearchCell)?.usesWhiteCaret = chrome.paint == nil
+      layer?.backgroundColor = fill.cgColor
+      let isFocused = currentEditor() != nil && window?.firstResponder === currentEditor()
+      layer?.borderColor = isFocused ? focusOutline : idleOutline
+    }
 
     override func becomeFirstResponder() -> Bool {
       guard super.becomeFirstResponder() else { return false }
@@ -467,12 +554,13 @@
   }
 
   private final class CompactFontSearchCell: NSSearchFieldCell {
+    var usesWhiteCaret = true
     private weak var activeEditor: NSTextView?
     private var originalCaretColor: NSColor?
 
     override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
       let text = super.setUpFieldEditorAttributes(textObj)
-      if let editor = text as? NSTextView {
+      if usesWhiteCaret, let editor = text as? NSTextView {
         if activeEditor !== editor {
           activeEditor = editor
           originalCaretColor = editor.insertionPointColor
@@ -509,6 +597,7 @@
 
   private final class FontFamilyRowView: NSTableRowView {
     var selectedFill: NSColor?
+    var usesCompactInsets = false
     private var isHovered = false
     private var hoverTrackingArea: NSTrackingArea?
 
@@ -579,7 +668,7 @@
       (isSelected ? selectedFill ?? NSColor.labelColor.withAlphaComponent(0.16)
         : NSColor.labelColor.withAlphaComponent(0.10)).setFill()
       NSBezierPath(
-        roundedRect: bounds.insetBy(dx: 4, dy: selectedFill == nil ? 2 : 0),
+        roundedRect: bounds.insetBy(dx: 4, dy: usesCompactInsets ? 0 : 2),
         xRadius: 5,
         yRadius: 5
       ).fill()
@@ -601,6 +690,8 @@
   }
 
   private final class CompactFontFamilyScroller: FontFamilyScroller {
+    var knobInk: NSColor = .white
+
     override func rect(for partCode: NSScroller.Part) -> NSRect {
       let rect = super.rect(for: partCode)
       guard partCode == .knob, !rect.isEmpty else { return rect }
@@ -615,7 +706,7 @@
       let rect = rect(for: .knob).insetBy(dx: 0.5, dy: 0.5)
       guard !rect.isEmpty else { return }
       let radius = min(rect.width, rect.height) / 2
-      NSColor.white.withAlphaComponent(0.48).setFill()
+      knobInk.withAlphaComponent(0.48).setFill()
       NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
     }
   }

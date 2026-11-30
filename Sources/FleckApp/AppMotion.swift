@@ -7,7 +7,28 @@
     case programmatic
   }
 
+  private struct FleckMotionPreference: EnvironmentKey {
+    static let defaultValue = false
+  }
+
+  extension EnvironmentValues {
+    var fleckMotionPreference: Bool {
+      get { self[FleckMotionPreference.self] }
+      set { self[FleckMotionPreference.self] = newValue }
+    }
+  }
+
+  @propertyWrapper
+  struct FleckReduceMotion: DynamicProperty {
+    @Environment(\.accessibilityReduceMotion) private var system
+    @Environment(\.fleckMotionPreference) private var app
+
+    var wrappedValue: Bool { AppMotion.isReduced(system: system, app: app) }
+  }
+
   struct AppMotion {
+    static func isReduced(system: Bool, app: Bool) -> Bool { system || app }
+
     static let pressDuration = 0.10
     static let stateDuration = 0.12
     static let selectionDuration = 0.16
@@ -20,40 +41,40 @@
 
     let reduceMotion: Bool
 
-    var press: Animation {
-      .easeOut(duration: Self.pressDuration)
+    var press: Animation? {
+      reduceMotion ? nil : .easeOut(duration: Self.pressDuration)
     }
 
-    var state: Animation {
-      .easeOut(duration: Self.stateDuration)
+    var state: Animation? {
+      reduceMotion ? nil : .easeOut(duration: Self.stateDuration)
     }
 
-    var selection: Animation {
-      .easeInOut(duration: Self.selectionDuration)
+    var selection: Animation? {
+      reduceMotion ? nil : .easeInOut(duration: Self.selectionDuration)
     }
 
-    var reveal: Animation {
-      .easeOut(duration: Self.revealDuration)
+    var reveal: Animation? {
+      reduceMotion ? nil : .easeOut(duration: Self.revealDuration)
     }
 
-    var surface: Animation {
-      .easeOut(duration: Self.surfaceDuration)
+    var surface: Animation? {
+      reduceMotion ? nil : .easeOut(duration: Self.surfaceDuration)
     }
 
-    var rare: Animation {
-      .easeOut(duration: Self.rareDuration)
+    var rare: Animation? {
+      reduceMotion ? nil : .easeOut(duration: Self.rareDuration)
     }
 
-    var quick: Animation {
-      .easeOut(duration: Self.quickDuration)
+    var quick: Animation? {
+      reduceMotion ? nil : .easeOut(duration: Self.quickDuration)
     }
 
-    var standard: Animation {
-      .easeOut(duration: Self.standardDuration)
+    var standard: Animation? {
+      reduceMotion ? nil : .easeOut(duration: Self.standardDuration)
     }
 
     var spatial: Animation? {
-      reduceMotion ? nil : standard
+      standard
     }
 
     var pressScale: CGFloat {
@@ -75,7 +96,7 @@
       case .programmatic:
         return state
       case .pointer:
-        return reduceMotion ? state : surface
+        return surface
       }
     }
   }
