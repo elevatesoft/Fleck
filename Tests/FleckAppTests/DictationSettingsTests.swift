@@ -193,7 +193,7 @@ func candidateStartupUsesActivatedConfigurationAndRefreshesItsInstaller() throws
 func DictationSettingsSidebarFitsMinimumWindowAtAccessibilitySizes() async throws {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
   let size = NSSize(width: 760, height: 520)
-  for typeSize in [DynamicTypeSize.large, .accessibility3] {
+  for typeSize in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
     let host = NSHostingView(rootView: SettingsView(runtime: fixture.runtime)
       .environmentObject(fixture.appState)
       .environment(\.dynamicTypeSize, typeSize))
@@ -210,7 +210,10 @@ func DictationSettingsSidebarFitsMinimumWindowAtAccessibilitySizes() async throw
     let surface = try #require(settingsSidebarSurface(of: host))
     let frame = surface.convert(surface.bounds, to: nil)
     let isRail = abs(frame.width - 56) <= 1
-    if typeSize.isAccessibilitySize { #expect(isRail) }
+    let compactRow = SettingsSectionSidebar.rowHeight(font: .system, size: typeSize, compact: true)
+    let compactHeading = SettingsSectionSidebar.headingHeight(font: .system, size: typeSize, compact: true)
+    let searchHeight = max(32, FleckUIFont.system.lineHeight("Search settings", size: 13) + 10)
+    #expect(isRail == (frame.height < searchHeight + 66 + compactRow * 8 + compactHeading * 3))
     #expect(abs(frame.maxY - titlebar.minY) <= 1)
     #expect(host.convert(host.bounds, to: nil).insetBy(dx: -1, dy: -1).contains(frame))
 

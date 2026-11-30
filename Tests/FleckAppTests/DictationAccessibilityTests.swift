@@ -3330,7 +3330,9 @@ private actor AccessibilitySleepGate {
   )
   let headerSource = settingsSource[headerStart.lowerBound..<searchTriggerStart.lowerBound]
   #expect(headerSource.contains("if let title = viewModel.suggestionsHeaderActionTitle"))
-  #expect(headerSource.contains("Button(title)"))
+  #expect(headerSource.contains("Button(opensReview ?"))
+  #expect(headerSource.contains("showsSuggestionsReview = true"))
+  #expect(headerSource.contains("viewModel.filter = viewModel.filter == .suggestions ? .all : .suggestions"))
   #expect(headerSource.contains(".accessibilityLabel(title)"))
   #expect(headerSource.contains("Opens the review queue for pending suggestions"))
   #expect(headerSource.contains("Returns to all dictionary entries"))
