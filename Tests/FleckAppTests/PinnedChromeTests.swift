@@ -131,7 +131,7 @@ import Testing
 }
 
 @Test @MainActor func pinnedChromeChangesCanvasWithoutReplacingWindowOrSelection() async throws {
-  let fixture = try await hostedPinnedPanel()
+  let fixture = try await hostedPinnedPanel(fixedTheme: .initial)
   do {
     let document = try #require(
       descendants(in: fixture.host, as: NativeEditorDocumentView.self).first
@@ -214,7 +214,7 @@ private struct PinnedChromeFixture {
 }
 
 @MainActor
-private func hostedPinnedPanel() async throws -> PinnedChromeFixture {
+private func hostedPinnedPanel(fixedTheme: FleckThemeSnapshot? = nil) async throws -> PinnedChromeFixture {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent(UUID().uuidString, isDirectory: true)
   let note = Note(title: "Pinned chrome", body: "First body line\nSecond body line", folderID: nil)
@@ -227,12 +227,20 @@ private func hostedPinnedPanel() async throws -> PinnedChromeFixture {
   state.updatePreferences { $0.showFormattingBar = true }
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
   let rootView = AnyView(FleckThemeTestRoot(state: state) {
-    NotesPanel(
+    let panel = NotesPanel(
       dictationRuntime: runtime,
       isPinned: true,
       sizing: .container
     )
     .frame(width: 640, height: 430)
+    if let fixedTheme {
+      panel
+        .environment(\.fleckThemeSnapshot, fixedTheme)
+        .environment(\._accessibilityReduceTransparency, false)
+        .environment(\._colorSchemeContrast, .standard)
+    } else {
+      panel
+    }
   })
   let host = NSHostingView(rootView: rootView)
   let window = NSWindow(

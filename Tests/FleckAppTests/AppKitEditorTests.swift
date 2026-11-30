@@ -6246,15 +6246,22 @@ private func captureHostedGlassAndSolidMenuPanels() async throws {
   defer { backdrop.orderOut(nil) }
 
   var captures: [(FleckChromeAppearance, NSBitmapImageRep)] = []
+  let captureTheme = FleckThemeSnapshot.resolve(
+    colorTheme: .capy, mode: .dark, systemAppearance: .dark,
+    reduceTransparency: false, increasedContrast: false
+  )
   for appearance in [FleckChromeAppearance.glass, .solid] {
     state.updatePreferences { $0.chromeAppearance = appearance }
     let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
     let panel = NotesPanel(dictationRuntime: runtime, sizing: .container)
     let host = NSHostingView(
       rootView: AnyView(
-        FleckThemeTestRoot(state: state) { panel }
-          .environment(\._accessibilityReduceTransparency, false)
-          .environment(\._colorSchemeContrast, .standard)
+        FleckThemeTestRoot(state: state) {
+          panel
+            .environment(\.fleckThemeSnapshot, captureTheme)
+            .environment(\._accessibilityReduceTransparency, false)
+            .environment(\._colorSchemeContrast, .standard)
+        }
       )
     )
     let window = NSWindow(
@@ -6284,7 +6291,8 @@ private func captureHostedGlassAndSolidMenuPanels() async throws {
         #expect(editor.isOpaque)
         let canvasCGColor = try #require(editor.layer?.backgroundColor)
         let canvasColor = try #require(NSColor(cgColor: canvasCGColor))
-        #expect(hostedThemeColorsMatch(canvasColor, state.themeSnapshot.nsColor(.editorOpaque)))
+        let expectedColor = try #require(NSColor(hex: "#09090A"))
+        #expect(hostedThemeColorsMatch(canvasColor, expectedColor))
       }
 
       let image = try await hostedNativeWindowCapture(window)
