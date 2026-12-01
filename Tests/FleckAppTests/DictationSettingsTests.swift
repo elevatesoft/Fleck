@@ -154,7 +154,7 @@ import Testing
     #".accessibilityLabel("\(entry.title) installation progress")"#
   ))
   #expect(sources[2].1.contains(
-    "Repair the experimental enhanced dictation model in Dictation Settings"
+    "Repair the experimental enhanced local model candidate in Dictation Settings"
   ))
 }
 
@@ -951,6 +951,8 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
     "Manage personal vocabulary and dictation corrections.")
   #expect(SettingsSection.vocabulary.description !=
     "Teach Fleck the words and spellings that matter to you.")
+  #expect(SettingsSection.vocabulary.darkSolidDescription ==
+    "Save spellings and corrections Fleck uses when you dictate.")
 }
 
 @Test func SettingsPresentationUsesNativeSwitchesAndConsumerPreferenceRows() throws {

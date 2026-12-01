@@ -421,6 +421,14 @@ hosted_backlinks_ci() {
   esac
 }
 
+readonly vocabulary_diagnostic_selector='^FleckAppTests[.].*(PromptsAre|RoutesTheShared|OneTeaching|ModelSourcesUse|SharedSettingsHeader|ToolbarUsesPadded|StarStaysVisible|EightNamed|FocusAndGlass).*$'
+vocabulary_diagnostic=0
+if [[ "$identifier_regex" = "$vocabulary_diagnostic_selector" &&
+  "${FLECK_TEST_SELECTOR:-}" = "$identifier_regex" &&
+  "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]] && hosted_backlinks_ci; then
+  vocabulary_diagnostic=1
+fi
+
 launch_host() {
   local mode="$1"
   shift
@@ -466,10 +474,19 @@ launch_host() {
   open_arguments+=(-a "$host_app")
   local environment_name
   for environment_name in "${host_environment_names[@]}"; do
+    if (( vocabulary_diagnostic )) && [[ "$environment_name" = TMPDIR ]]; then
+      continue
+    fi
     if [[ ${!environment_name+x} ]]; then
       open_arguments+=(--env "$environment_name=${!environment_name}")
     fi
   done
+  if (( vocabulary_diagnostic )); then
+    local fixture_home="$stage_root/settings-home"
+    local fixture_temp="$stage_root/settings-temp"
+    /bin/mkdir -m 700 "$fixture_home" "$fixture_temp"
+    open_arguments+=(--env "CFFIXED_USER_HOME=$fixture_home" --env "TMPDIR=$fixture_temp")
+  fi
   local backlinks_project="$package_root/Tests/BacklinksPointerQualification/FleckPointerControl.xcodeproj"
   if [[ "$mode" = backlinks || ( "$mode" = run &&
     "$identifier_regex" = "$backlinks_selector" &&
@@ -746,6 +763,12 @@ if (( candidate_graph_selected )); then
     fi
   done
 fi
+host_sources=("$host_source")
+if (( vocabulary_diagnostic )); then
+  /usr/bin/xcrun --sdk macosx clang -Werror -c "$package_root/Tests/Support/VocabularyDiagnosticSandbox.c" \
+    -o "$state_dir/vocabulary-diagnostic-sandbox.o"
+  host_sources+=(-D FLECK_VOCABULARY_DIAGNOSTIC "$state_dir/vocabulary-diagnostic-sandbox.o")
+fi
 set +e
 "$swiftc_path" -parse-as-library -sdk "$sdk_path" -F "$framework_path" \
   -framework AppKit -framework Testing \
@@ -753,7 +776,7 @@ set +e
   -Xlinker "$sdk_version" \
   -Xlinker -rpath -Xlinker "$framework_path" \
   -Xlinker -rpath -Xlinker "$platform_path/Developer/usr/lib" \
-  "$host_source" -o "$expected_host_binary"
+  "${host_sources[@]}" -o "$expected_host_binary"
 host_build_status=$?
 set -e
 (( host_build_status == 0 )) || exit "$host_build_status"
@@ -864,6 +887,10 @@ run_test_selection() {
   fi
 
   matched_count="$(/usr/bin/wc -l < "$matches" | /usr/bin/tr -d ' ')"
+  if (( vocabulary_diagnostic )) && [[ "$matched_count" != 9 ]]; then
+    printf 'error: the Settings diagnostic must select exactly nine tests\n' >&2
+    return 1
+  fi
   if [[ "$phase" = backlinks && "$matched_count" != 1 ]]; then
     printf '%s\n' 'error: isolated Backlinks run must match exactly one test' >&2
     exit 3

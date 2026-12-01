@@ -144,9 +144,9 @@ import Testing
     contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"),
     encoding: .utf8
   )
-  let sortOption = try #require(
-    settingsSource.components(separatedBy: "private func sortOption(").last?
-      .components(separatedBy: "private var sortControl").first
+  let sortControl = try #require(
+    settingsSource.components(separatedBy: "private var sortControl: some View {").dropFirst().first?
+      .components(separatedBy: "private var reloadControl").first
   )
   let opacitySlider = try #require(
     settingsSource.components(separatedBy: "struct SettingsGlassOpacitySlider: View").last?
@@ -154,11 +154,12 @@ import Testing
   )
   let opacitySliderControl = opacitySlider.components(separatedBy: ".overlay {").first ?? ""
 
-  #expect(sortOption.contains(".focusEffectDisabled()"))
-  #expect(sortOption.contains(
-    ".fleckNeutralControlOutline(isFocused: isFocused, cornerRadius: 7)"
+  #expect(sortControl.contains(".focusEffectDisabled()"))
+  #expect(sortControl.contains(".focused($isSortFocused)"))
+  #expect(sortControl.contains(
+    ".fleckNeutralControlOutline(isFocused: isSortFocused, cornerRadius: 7)"
   ))
-  #expect(!sortOption.contains("theme.color(.focusRing)"))
+  #expect(!sortControl.contains("theme.color(.focusRing)"))
   #expect(settingsSource.contains("let opacity = preferenceBinding(\\.panelOpacity)"))
   #expect(settingsSource.contains("SettingsGlassOpacitySlider(value: opacity, usesPaperTrack: true)"))
   #expect(settingsSource.contains(".disabled(appState.preferences.chromeAppearance == .solid)"))
@@ -276,7 +277,13 @@ func settingsColorThemePickerRetainsEightNamedNativeOptions() throws {
   #expect(pickerSource.contains(".pickerStyle(.menu)"))
   #expect(!pickerSource.contains("selectionDisabled"))
   #expect(settingsSource.contains("get: { NotesSolidThemeChoice(preferences: appState.preferences) }"))
-  #expect(settingsSource.contains("choice.previewPalette(theme: theme)"))
+  let appearance = try #require(
+    settingsSource.components(separatedBy: "private var appearance: some View {").dropFirst().first?
+      .components(separatedBy: "private var appearanceMenuControls").first
+  )
+  #expect(appearance.components(separatedBy: "SettingsPaperPaletteGrid(").count - 1 == 1)
+  #expect(!appearance.contains("SettingsColorThemePicker("))
+  #expect(settingsSource.contains("family.previewPalette(theme: theme)"))
 }
 
 @Test @MainActor

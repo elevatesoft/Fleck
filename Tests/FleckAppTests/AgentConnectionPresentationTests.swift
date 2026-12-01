@@ -56,7 +56,7 @@ struct AgentConnectionPresentationTests {
       window.contentView = nil
     }
     let expectedLabels = [
-      "Copy Codex setup prompt", "Copy Claude Code setup prompt",
+      "Open in Cursor", "Open in VS Code", "Show Claude Code setup", "Show Codex CLI setup",
       "Copy Kimi setup prompt", "Copy other agent setup prompt",
     ]
     let clock = ContinuousClock()
