@@ -4,9 +4,14 @@
   enum SettingsPaperGlyph: View {
     case search, general, appearance, shortcuts, dictation, models, vocabulary, agents, about
     case sidebar, back, forward, folder
+    case editorWindow, terminalWindow
 
     var body: some View {
-      let size: CGFloat = self == .folder || self == .back || self == .forward ? 16 : 18
+      let size: CGFloat = switch self {
+      case .folder, .back, .forward: 16
+      case .editorWindow, .terminalWindow: 24
+      default: 18
+      }
       outline
         .strokedPath(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         .applying(CGAffineTransform(scaleX: size / 24, y: size / 24))
@@ -189,6 +194,17 @@
       case .sidebar:
         rect(3, 3, 18, 18)
         line(9, 3, 9, 21)
+      case .editorWindow:
+        rect(2, 4, 20, 16)
+        line(10, 4, 10, 8)
+        line(2, 8, 22, 8)
+        line(6, 4, 6, 8)
+      case .terminalWindow:
+        move(7, 11)
+        line(9, 9)
+        line(7, 7)
+        line(11, 13, 15, 13)
+        rect(3, 3, 18, 18)
       case .back:
         move(15, 18)
         line(9, 12)

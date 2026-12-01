@@ -5,6 +5,20 @@ import Testing
 
 @Suite("CursorSetupFlow")
 struct AgentClientSetupFlowTests {
+  @Test
+  func cursorNoticeExpiryStartsOnErrorAndDoesNotCarryAcrossRetry() {
+    let attempt = UUID()
+    let preparing = CursorSetupNotice(attempt: attempt, status: .preparing)
+    #expect(preparing.expiryDelay == nil)
+    for status: CursorSetupStatus in [.failure, .manualFallback, .profileUnavailable, .profileScopeChanged] {
+      let failure = CursorSetupNotice(attempt: attempt, status: status)
+      #expect(failure != preparing)
+      #expect(failure.expiryDelay == .seconds(8))
+      #expect(failure != CursorSetupNotice(attempt: UUID(), status: status))
+    }
+    #expect(CursorSetupNotice(attempt: attempt, status: .profileSelectionRequired).expiryDelay == nil)
+  }
+
   @Test @MainActor
   func createsOnlyWhenNoCursorProfileExistsAndReportsRequestSent() async throws {
     let harness = CursorSetupFlowHarness()
@@ -247,6 +261,7 @@ struct AgentClientSetupFlowTests {
     await flow.setUp(validateProfile: { _, _ in true })
 
     #expect(flow.status == .manualFallback)
+    #expect(flow.sentRequest == nil)
     #expect(flow.status.message?.contains("manual setup below") == true)
     #expect(harness.activeProfiles == [harness.createdProfile])
     #expect(harness.openedURLs.count == 1)
@@ -271,6 +286,32 @@ struct AgentClientSetupFlowTests {
     #expect(try profileID(in: harness.openedURLs[0]) == existingProfile.id)
     #expect(try profileID(in: harness.openedURLs[1]) == existingProfile.id)
     #expect(harness.activeProfiles[0].lastConnectedAt == nil)
+  }
+
+  @Test @MainActor
+  func cursorHandoffRemainsPendingUntilTheSameProfileHasNewerContact() async throws {
+    let harness = CursorSetupFlowHarness()
+    let flow = harness.makeFlow()
+    await flow.setUp(validateProfile: { _, isNew in isNew })
+
+    let initial = try #require(flow.sentRequest)
+    let id = harness.createdProfile.id
+    #expect(initial.isNewProfile)
+    #expect(initial.awaitsContact(from: harness.createdProfile))
+    #expect(!initial.awaitsContact(from: cursorProfile()))
+
+    let firstContact = initial.dispatchedAt
+    let contacted = cursorProfile(id: id, lastConnectedAt: firstContact)
+    #expect(!initial.awaitsContact(from: contacted))
+    harness.activeProfiles = [contacted]
+    await flow.setUp(profileID: id, validateProfile: { _, isNew in !isNew })
+
+    let retry = try #require(flow.sentRequest)
+    #expect(!retry.isNewProfile)
+    #expect(retry.awaitsContact(from: contacted))
+    #expect(!retry.awaitsContact(from: cursorProfile(id: id, revokedAt: firstContact)))
+    #expect(!retry.awaitsContact(from: cursorProfile(id: id, lastConnectedAt: retry.dispatchedAt.addingTimeInterval(1))))
+    #expect(harness.activeProfiles == [contacted])
   }
 
   @Test @MainActor
@@ -350,7 +391,7 @@ struct AgentClientSetupFlowTests {
     #expect(settings.contains("appState.setUpCursor("))
     #expect(settings.components(separatedBy: "appState.setUpCursor(").count == 2)
     #expect(!settings.contains(".onAppear { await appState.setUpCursor"))
-    #expect(settings.contains("new profiles start with no access"))
+    #expect(settings.contains("New profiles start with no note access"))
     #expect(cancelMethod.contains("cursorSetupTask?.cancel()"))
     #expect(!cancelMethod.contains("cursorSetupTask = nil"))
     #expect(settings.contains("cursorSetupTask = nil"))
@@ -433,6 +474,107 @@ private final class CursorSetupFlowHarness {
       }
     )
   }
+}
+
+@Test @MainActor func vsCodeHandoffRequiresReviewedProfileAndAnAcceptedOpenRequest() async throws {
+  let profile = cursorProfile(name: "Visual Studio Code")
+  let otherClient = cursorProfile()
+  var profiles = [otherClient]
+  var opens: [URL] = []
+  var appAcceptsOpen = false
+  let helper = URL(fileURLWithPath: "/tmp/Fleck ± & Test/fleck")
+  let flow = AgentInstallSetupFlow(
+    client: .visualStudioCode,
+    prepareConnector: { helper },
+    loadActiveProfiles: { profiles },
+    createProfile: {
+      profiles.append(profile)
+      return profile
+    },
+    openURL: { url in
+      opens.append(url)
+      return appAcceptsOpen
+    }
+  )
+
+  await flow.setUp { actual, isNew in actual == profile && isNew }
+  #expect(flow.status == .manualFallback)
+  let url = try #require(opens.first)
+  let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+  let query = try #require(components.query)
+  let object = try #require(JSONSerialization.jsonObject(with: Data(query.utf8)) as? [String: Any])
+  #expect(components.scheme == "vscode")
+  #expect(components.path == "mcp/install")
+  #expect(components.host == nil)
+  #expect(Set(object.keys) == ["name", "type", "command", "args"])
+  #expect(object["name"] as? String == "fleck-\(profile.id.uuidString.lowercased())")
+  #expect(object["type"] as? String == "stdio")
+  #expect(object["command"] as? String == helper.path)
+  #expect(object["args"] as? [String] == ["mcp", "--profile", profile.id.uuidString])
+  let setup = AgentClientSetup(installedHelperURL: helper, profileID: profile.id)
+  let manual = try #require(setup.visualStudioCodeManualConfiguration)
+  let document = try #require(
+    JSONSerialization.jsonObject(with: Data(manual.utf8)) as? [String: [String: [String: Any]]]
+  )
+  let server = try #require(document["mcpServers"]?[setup.connectionServerName])
+  #expect(Set(server.keys) == ["type", "command", "args", "tools"])
+  #expect(server["type"] as? String == "stdio")
+  #expect(server["command"] as? String == helper.path)
+  #expect(server["args"] as? [String] == ["mcp", "--profile", profile.id.uuidString])
+  #expect(server["tools"] as? [String] == ["*"])
+
+  appAcceptsOpen = true
+  await flow.setUp { _, _ in true }
+  #expect(flow.status == .profileSelectionRequired)
+  await flow.setUp(profileID: otherClient.id) { _, _ in true }
+  #expect(flow.status == .profileUnavailable)
+  await flow.setUp(profileID: profile.id) { _, _ in false }
+  #expect(flow.status == .profileScopeChanged)
+  #expect(opens.count == 1)
+  await flow.setUp(profileID: profile.id) { actual, isNew in actual == profile && !isNew }
+  #expect(flow.status == .requestSent)
+  #expect(opens == [url, url])
+}
+
+@Test @MainActor func cancelledVSCodeHandoffDoesNotOpenTheClient() async {
+  var opened = false
+  let profile = cursorProfile(name: "Visual Studio Code")
+  let flow = AgentInstallSetupFlow(
+    client: .visualStudioCode,
+    prepareConnector: { URL(fileURLWithPath: "/tmp/fleck") },
+    loadActiveProfiles: { [profile] },
+    createProfile: { profile },
+    openURL: { _ in opened = true; return true }
+  )
+  let setup = Task {
+    withUnsafeCurrentTask { $0?.cancel() }
+    await flow.setUp(profileID: profile.id) { _, _ in true }
+  }
+  await setup.value
+  #expect(flow.status == .cancelled)
+  #expect(!opened)
+}
+
+@Test func vsCodeSetupRejectsNonlocalAndVariableHelperPaths() {
+  for url in [
+    URL(string: "https://example.invalid/fleck")!,
+    URL(fileURLWithPath: "/tmp/${variable}/fleck"),
+  ] {
+    let setup = AgentClientSetup(installedHelperURL: url, profileID: UUID())
+    #expect(setup.visualStudioCodeInstallURL == nil)
+    #expect(setup.visualStudioCodeManualConfiguration == nil)
+  }
+}
+
+@Test func vsCodeManualSetupRejectsBareEnvironmentVariablesWithoutChangingTheInstallURL() throws {
+  let helper = URL(fileURLWithPath: "/tmp/$FLECK_TEST/fleck")
+  let setup = AgentClientSetup(installedHelperURL: helper, profileID: UUID())
+
+  #expect(setup.visualStudioCodeManualConfiguration == nil)
+  let url = try #require(setup.visualStudioCodeInstallURL)
+  let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.query)
+  let install = try #require(JSONSerialization.jsonObject(with: Data(query.utf8)) as? [String: Any])
+  #expect(install["command"] as? String == helper.path)
 }
 
 private func cursorProfile(

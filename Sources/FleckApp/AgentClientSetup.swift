@@ -27,7 +27,24 @@
     var addButtonTitle: String { "Add \(displayName)" }
   }
 
+  enum AgentInstallClient: String {
+    case cursor = "Cursor"
+    case visualStudioCode = "Visual Studio Code"
+
+    var shortName: String {
+      self == .cursor ? "Cursor" : "VS Code"
+    }
+
+    var bundleIdentifier: String {
+      switch self {
+      case .cursor: "com.todesktop.230313mzl4w4u92"
+      case .visualStudioCode: "com.microsoft.VSCode"
+      }
+    }
+  }
+
   struct AgentClientSetup {
+    static let claudeCodeCommandPrefix = "claude mcp add --scope local"
     let installedHelperURL: URL
     let profileID: UUID
 
@@ -36,7 +53,7 @@
     }
 
     var claudeCodeCommand: String {
-      "claude mcp add --scope user fleck -- \(ShellArgument.encode(installedHelperURL.path)) \(arguments.joined(separator: " "))"
+      "\(Self.claudeCodeCommandPrefix) fleck -- \(ShellArgument.encode(installedHelperURL.path)) \(arguments.joined(separator: " "))"
     }
 
     var kimiConfiguration: String {
@@ -117,15 +134,12 @@
     var cursorInstallURL: URL? {
       guard let data = cursorConfigurationData else { return nil }
       let base64Configuration = data.base64EncodedString()
-      let queryValueCharacters = CharacterSet(
-        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-      )
       guard
         let encodedName = cursorConfigurationName.addingPercentEncoding(
-          withAllowedCharacters: queryValueCharacters
+          withAllowedCharacters: Self.queryValueCharacters
         ),
         let encodedConfiguration = base64Configuration.addingPercentEncoding(
-          withAllowedCharacters: queryValueCharacters
+          withAllowedCharacters: Self.queryValueCharacters
         )
       else { return nil }
 
@@ -134,6 +148,43 @@
           "cursor://anysphere.cursor-deeplink/mcp/install?name=\(encodedName)&config=\(encodedConfiguration)"
       )
     }
+
+    var visualStudioCodeInstallURL: URL? {
+      guard let helperPath = localAbsoluteHelperPath, !helperPath.contains("${"),
+        let data = try? JSONSerialization.data(
+          withJSONObject: [
+            "name": connectionServerName,
+            "type": "stdio",
+            "command": helperPath,
+            "args": arguments,
+          ],
+          options: [.sortedKeys, .withoutEscapingSlashes]
+        ),
+        let configuration = String(decoding: data, as: UTF8.self).addingPercentEncoding(
+          withAllowedCharacters: Self.queryValueCharacters
+        )
+      else { return nil }
+      return URL(string: "vscode:mcp/install?\(configuration)")
+    }
+
+    var visualStudioCodeManualConfiguration: String? {
+      guard let helperPath = localAbsoluteHelperPath, !helperPath.contains("$") else { return nil }
+      let server: [String: Any] = [
+        "type": "stdio",
+        "command": helperPath,
+        "args": arguments,
+        "tools": ["*"],
+      ]
+      guard let data = try? JSONSerialization.data(
+        withJSONObject: ["mcpServers": [connectionServerName: server]],
+        options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+      ) else { return nil }
+      return String(decoding: data, as: UTF8.self)
+    }
+
+    private static let queryValueCharacters = CharacterSet(
+      charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
 
     private var cursorConfigurationData: Data? {
       guard let helperPath = localAbsoluteHelperPath else { return nil }
@@ -168,11 +219,11 @@
           """
       case .claudeCode:
         return """
-          Configure Claude Code from a shell on this Mac:
+          Configure Claude Code from a shell in the intended project directory on this Mac:
 
-          claude mcp add --scope user \(connectionServerName) -- \(shellCommand)
+          \(Self.claudeCodeCommandPrefix) \(connectionServerName) -- \(shellCommand)
 
-          If the installed Claude Code has no such command, add the entry above to its user-scope MCP configuration and restart Claude Code.
+          This is private to the current project. If Claude Code does not support local scope, stop and tell the user; do not configure it across projects or write a shared configuration.
           """
       case .kimi:
         return """
@@ -228,7 +279,17 @@
     }
   }
 
-  enum CursorSetupStatus: Equatable {
+  typealias CursorSetupStatus = AgentInstallSetupStatus
+  typealias CursorSetupFlow = AgentInstallSetupFlow
+
+  struct CursorSetupNotice: Equatable {
+    let attempt: UUID
+    let status: CursorSetupStatus
+
+    var expiryDelay: Duration? { status.isError ? .seconds(8) : nil }
+  }
+
+  enum AgentInstallSetupStatus: Equatable {
     case idle
     case preparing
     case profileReady
@@ -255,27 +316,32 @@
     }
 
     var message: String? {
+      message(for: .cursor)
+    }
+
+    func message(for client: AgentInstallClient) -> String? {
+      let name = client.shortName
       switch self {
       case .idle:
-        nil
+        return nil
       case .preparing:
-        "Preparing the local connector and Cursor profile…"
+        return "Preparing the local connector and \(name) profile…"
       case .profileReady:
-        "The Cursor profile is ready. Cursor will show an installation confirmation."
+        return "The \(name) profile is ready. \(name) will ask you to review the installation."
       case .requestSent:
-        "Cursor's install prompt was requested. Confirm it in Cursor; Fleck cannot verify acceptance or connection. If you dismissed it, choose this profile's “Open in Cursor…” action to try again."
+        return "\(name)'s install prompt was requested. Confirm it in \(name); Fleck cannot verify acceptance or connection. Use the profile’s “Open in \(name)…” action to try again."
       case .manualFallback:
-        "Cursor could not open its install prompt. Use the manual setup below."
+        return "\(name) could not open its install prompt. Use the manual setup below."
       case .cancelled:
-        "Cursor setup was cancelled. Any profile already created is still available."
+        return "\(name) setup was cancelled. Any profile already created is still available."
       case .failure:
-        "Cursor setup could not be completed. No Cursor install request was sent; retry when the local setup is ready."
+        return "\(name) setup could not be completed. No \(name) install request was sent; retry when the local setup is ready."
       case .profileSelectionRequired:
-        "A Cursor profile already exists. Review its current scope below, then choose “Open in Cursor…” on that profile; no profile was selected automatically."
+        return "A \(name) profile already exists. Review its current scope below, then choose “Open in \(name)…” on that profile; no profile was selected automatically."
       case .profileUnavailable:
-        "The selected profile is not an active Cursor profile. Review active profiles below or use the manual setup."
+        return "The selected profile is not an active \(name) profile. Review active profiles below or use the manual setup."
       case .profileScopeChanged:
-        "The profile or its access changed before Cursor was opened. Review its current scope and try again."
+        return "The profile or its access changed before \(name) was opened. Review its current scope and try again."
       }
     }
   }
@@ -284,26 +350,41 @@
     case unavailable
   }
 
+  struct AgentInstallRequest: Equatable {
+    let profileID: UUID
+    let isNewProfile: Bool
+    let dispatchedAt: Date
+
+    func awaitsContact(from profile: AgentIntegrationProfile) -> Bool {
+      guard profile.id == profileID, !profile.isRevoked else { return false }
+      return profile.lastConnectedAt.map { $0 < dispatchedAt } ?? true
+    }
+  }
+
   @MainActor
-  final class CursorSetupFlow {
+  final class AgentInstallSetupFlow {
     typealias ProfileValidator = @MainActor (AgentIntegrationProfile, Bool) -> Bool
 
+    private let client: AgentInstallClient
     private let prepareConnector: @MainActor () async throws -> URL
     private let loadActiveProfiles: @MainActor () async throws -> [AgentIntegrationProfile]
     private let createProfile: @MainActor () async throws -> AgentIntegrationProfile
-    private let openURL: @MainActor (URL) -> Bool
-    private let statusChanged: @MainActor (CursorSetupStatus) -> Void
+    private let openURL: @MainActor (URL) async -> Bool
+    private let statusChanged: @MainActor (AgentInstallSetupStatus) -> Void
 
-    private(set) var status = CursorSetupStatus.idle
+    private(set) var status = AgentInstallSetupStatus.idle
+    private(set) var sentRequest: AgentInstallRequest?
     private(set) var isInFlight = false
 
     init(
+      client: AgentInstallClient = .cursor,
       prepareConnector: @escaping @MainActor () async throws -> URL,
       loadActiveProfiles: @escaping @MainActor () async throws -> [AgentIntegrationProfile],
       createProfile: @escaping @MainActor () async throws -> AgentIntegrationProfile,
-      openURL: @escaping @MainActor (URL) -> Bool,
-      statusChanged: @escaping @MainActor (CursorSetupStatus) -> Void = { _ in }
+      openURL: @escaping @MainActor (URL) async -> Bool,
+      statusChanged: @escaping @MainActor (AgentInstallSetupStatus) -> Void = { _ in }
     ) {
+      self.client = client
       self.prepareConnector = prepareConnector
       self.loadActiveProfiles = loadActiveProfiles
       self.createProfile = createProfile
@@ -318,6 +399,7 @@
       guard !isInFlight else { return }
       isInFlight = true
       defer { isInFlight = false }
+      sentRequest = nil
       setStatus(.preparing)
       guard !Task.isCancelled else {
         setStatus(.cancelled)
@@ -335,7 +417,7 @@
         if let profileID {
           guard
             let profile = profiles.first(where: {
-              $0.id == profileID && $0.displayName == "Cursor" && !$0.isRevoked
+              $0.id == profileID && $0.displayName == client.rawValue && !$0.isRevoked
             })
           else {
             setStatus(.profileUnavailable)
@@ -343,7 +425,7 @@
           }
           selectedProfile = profile
         } else {
-          guard !profiles.contains(where: { $0.displayName == "Cursor" && !$0.isRevoked }) else {
+          guard !profiles.contains(where: { $0.displayName == client.rawValue && !$0.isRevoked }) else {
             setStatus(.profileSelectionRequired)
             return
           }
@@ -376,17 +458,14 @@
             setStatus(.cancelled)
             return
           }
-          guard profile.displayName == "Cursor", !profile.isRevoked else {
+          guard profile.displayName == client.rawValue, !profile.isRevoked else {
             setStatus(.failure)
             return
           }
         }
 
-        guard
-          let installURL = AgentClientSetup(
-            installedHelperURL: helperURL,
-            profileID: profile.id
-          ).cursorInstallURL
+        let setup = AgentClientSetup(installedHelperURL: helperURL, profileID: profile.id)
+        guard let installURL = client == .cursor ? setup.cursorInstallURL : setup.visualStudioCodeInstallURL
         else {
           setStatus(.failure)
           return
@@ -405,13 +484,21 @@
           setStatus(.cancelled)
           return
         }
-        setStatus(openURL(installURL) ? .requestSent : .manualFallback)
+        let dispatchedAt = Date()
+        let sent = await openURL(installURL)
+        if sent {
+          sentRequest = AgentInstallRequest(
+            profileID: profile.id, isNewProfile: isNewProfile,
+            dispatchedAt: dispatchedAt
+          )
+        }
+        setStatus(sent ? .requestSent : .manualFallback)
       } catch {
         setStatus(Task.isCancelled ? .cancelled : .failure)
       }
     }
 
-    private func setStatus(_ status: CursorSetupStatus) {
+    private func setStatus(_ status: AgentInstallSetupStatus) {
       self.status = status
       statusChanged(status)
     }

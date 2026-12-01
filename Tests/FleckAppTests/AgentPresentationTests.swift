@@ -154,7 +154,7 @@ struct AgentPresentationTests {
 
     #expect(settings.contains("SettingsPreferenceRow("))
     #expect(settings.contains(
-      "SettingsPreferenceRow(\n          AgentConnectorPresentation.sectionTitle"
+      "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
     ))
     #expect(settings.contains("SettingsPreferenceRow(integration.displayName"))
     #expect(settings.contains("SettingsPreferenceRow(profile.displayName"))
@@ -197,7 +197,7 @@ struct AgentPresentationTests {
     )
 
     #expect(settings.contains(
-      "switch AgentConnectorPresentation.action(\n                  installed:"
+      "switch AgentConnectorPresentation.action(installed: appState.isAgentConnectorInstalled)"
     ))
     #expect(settings.contains("case .install:"))
     #expect(settings.contains("await appState.installAgentBridge()"))

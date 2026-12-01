@@ -983,7 +983,7 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(!settingsSource.contains("JSON workspace manifest"))
   #expect(agentSource.contains("SettingsPreferenceRow("))
   #expect(agentSource.contains(
-    "SettingsPreferenceRow(\n          AgentConnectorPresentation.sectionTitle"
+    "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
   ))
   #expect(agentSource.contains("SettingsPreferenceRow(integration.displayName"))
   #expect(agentSource.contains("SettingsPreferenceRow(profile.displayName"))
@@ -3091,7 +3091,7 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   )
   #expect(
     settings.range(
-      of: #"if selectedSection != \.vocabulary\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: selectedSection == \.dictation\s*\?\s*AnyView\(dictationReadinessButton\)\s*:\s*nil\s*\)\s*\}"#,
+      of: #"if selectedSection != \.vocabulary && !\(usesPaperPane && selectedSection == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: selectedSection == \.dictation\s*\?\s*AnyView\(dictationReadinessButton\)\s*:\s*nil\s*\)\s*\}"#,
       options: .regularExpression
     ) != nil
   )
@@ -7291,6 +7291,7 @@ private final class RuntimeFixture {
     installer: (any AdmittedModelInstalling)? = nil,
     speechModelViewModel: AdmittedModelSettingsViewModel? = nil,
     cleanupModelViewModel: AdmittedModelSettingsViewModel? = nil,
+    makeAppState: ((LocalStore) -> AppState)? = nil,
     routingNotes: [Note] = [],
     ambiguousRouting: Bool = false,
     resolvedDestinationID: UUID? = nil,
@@ -7337,7 +7338,7 @@ private final class RuntimeFixture {
       trashedNotes: []
     )
     initialLoadBlocker?.beginBlocking()
-    appState = AppState(store: store, saveOperation: { _, _, _ in })
+    appState = makeAppState?(store) ?? AppState(store: store, saveOperation: { _, _, _ in })
     if waitForInitialLoadBeforeRuntime {
       for _ in 0..<100 {
         if appState.selectedNote?.id == persistedSelectedNoteID { break }
@@ -8522,6 +8523,168 @@ private func clickRuntimeRetryThroughNativeHitTest(_ runtime: DictationRuntime, 
   let record = try #require(fixture.history.records.first)
   #expect(record.destination?.title == "Inbox")
   #expect(record.insertionOutcome == .saved)
+}
+
+@Test @MainActor
+func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let readable = Note(title: "Synthetic reading note")
+  let editable = Note(title: "Synthetic editing note")
+  var opens: [AgentInstallClient] = []
+  let fixture = try await RuntimeFixture(
+    finalText: nil,
+    makeAppState: { store in
+      AppState(
+        store: store,
+        agentProfileStore: AgentProfileStore(
+          profilesURL: store.rootURL.appendingPathComponent("test-profiles.json"),
+          secretStore: EventIPCSecretStore()
+        ),
+        provisionAgentProfile: { _, _ in },
+        disconnectAgentProfile: { _ in },
+        prepareAgentInstallConnector: { URL(fileURLWithPath: "/tmp/Synthetic Fleck/fleck") },
+        openAgentInstallPrompt: { client, _ in
+          opens.append(client)
+          return client == .visualStudioCode
+        }
+      )
+    },
+    routingNotes: [readable, editable]
+  )
+  let state = fixture.appState
+  await state.waitUntilInitialLoad()
+  state.updatePreferences {
+    $0.theme = .dark
+    $0.colorTheme = .monochrome
+    $0.chromeAppearance = .solid
+    $0.reduceMotionInFleck = true
+  }
+  let host = NSHostingView(rootView: FleckApp.settingsSceneContent(
+    runtime: fixture.runtime, appState: state
+  ).environment(\.dynamicTypeSize, .large))
+  let size = NSSize(width: 900, height: 760)
+  let window = NSWindow(
+    contentRect: NSRect(origin: .zero, size: size),
+    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+    backing: .buffered,
+    defer: false
+  )
+  window.toolbar = NSToolbar(identifier: "settings-agents-native-fixture")
+  window.toolbarStyle = .unifiedCompact
+  window.contentView = host
+  window.setContentSize(size)
+  window.orderFrontRegardless()
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  await settleSettingsHost(host)
+  fixture.runtime.requestSettings(.agents)
+  await settleSettingsHost(host)
+  window.makeFirstResponder(nil)
+  await settleSettingsHost(host)
+
+  func elements(_ value: String, attribute: String = "accessibilityIdentifier") -> [NSObject] {
+    settingsAccessibilityElements(in: host, identifier: value, attribute: attribute)
+  }
+  func press(_ value: String, attribute: String = "accessibilityIdentifier") async throws {
+    let element = try #require(elements(value, attribute: attribute).first, "Missing \(value)")
+    try #require(performSettingsAccessibilityPress(element), "Could not press \(value)")
+    await settleSettingsHost(host)
+  }
+  func capture(_ name: String) throws {
+    guard let dir = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] else {
+      return
+    }
+    try settingsCapture(host.superview ?? host, named: "settings-agents-\(name).png", in: dir)
+  }
+  func scopeIsVisible(_ scope: String) -> Bool {
+    let matchingLabels = elements(scope, attribute: "accessibilityLabel")
+    return elements("settings-agents-note-scope").contains { element in
+      settingsAccessibilityValue(element) == scope || matchingLabels.contains { $0 === element }
+    }
+  }
+
+  try #require(state.isAgentWorkspaceAvailable)
+  try capture("default")
+  try #require(settingsView(
+    withAccessibilityIdentifier: SettingsSearchTarget.agentsVisualStudioCode.accessibilityIdentifier,
+    in: host
+  ) != nil)
+  try #require(!elements("settings-agents-open-vscode").isEmpty)
+  #expect(opens.isEmpty)
+  for (client, name) in [("Claude Code", "claude"), ("Codex CLI", "codex")] {
+    try await press("Show \(client) setup", attribute: "accessibilityLabel")
+    try #require(!elements("Hide \(client) setup", attribute: "accessibilityLabel").isEmpty)
+    try capture(name)
+  }
+  try await press("Hide Codex CLI setup", attribute: "accessibilityLabel")
+  try await press("settings-agents-open-vscode")
+  try #require(await waitForSettingsAppKitState { state.visualStudioCodeSetupStatus == .requestSent })
+  await settleSettingsHost(host)
+  try #require(!elements("settings-agents-vscode-request-sent").isEmpty)
+  let visualStudioCode = try #require(state.agentProfiles.first)
+  let initialScope = try #require(state.capabilityProfile(visualStudioCode.id))
+  #expect(initialScope.grants.isEmpty && initialScope.allowedCapabilities.isEmpty)
+  #expect(visualStudioCode.lastConnectedAt == nil && opens == [.visualStudioCode])
+  try capture("vscode-request")
+
+  try await press("settings-agents-open-cursor")
+  try #require(await waitForSettingsAppKitState { state.cursorSetupStatus == .manualFallback })
+  await settleSettingsHost(host)
+  let cursor = try #require(state.agentProfiles.first { $0.displayName == "Cursor" })
+  #expect(state.capabilityProfile(cursor.id)?.grants.isEmpty == true)
+  #expect(opens == [.visualStudioCode, .cursor])
+  try capture("cursor-fallback")
+
+  let granted = AgentProfileCapabilities(
+    profileID: visualStudioCode.id,
+    grantRevision: initialScope.grantRevision + 1,
+    allowedCapabilities: [.readNotes, .writeNotes],
+    grants: [
+      .init(scope: .note(noteID: readable.id), authority: .read),
+      .init(scope: .note(noteID: editable.id), authority: .write),
+    ]
+  )
+  await state.updateAgentCapabilities(granted, expectedGrantRevision: initialScope.grantRevision)
+  try #require(state.capabilityProfile(visualStudioCode.id) == granted)
+  await settleSettingsHost(host)
+  try #require(scopeIsVisible("Read + write · 2 notes"))
+  await state.setAgentNotePrivate(noteID: editable.id, isPrivate: true)
+  await settleSettingsHost(host)
+  try #require(scopeIsVisible("Read only · 1 note"))
+  let afterPrivacy = try #require(state.capabilityProfile(visualStudioCode.id))
+  #expect(afterPrivacy.grants == granted.grants)
+  #expect(afterPrivacy.allowedCapabilities == granted.allowedCapabilities)
+  #expect(afterPrivacy.grantRevision > granted.grantRevision)
+  try capture("profile-scope")
+
+  await state.setUpVisualStudioCode(profileID: visualStudioCode.id, expectedCapabilities: granted)
+  #expect(state.visualStudioCodeSetupStatus == .profileScopeChanged)
+  #expect(opens == [.visualStudioCode, .cursor])
+  await state.setUpVisualStudioCode(profileID: visualStudioCode.id, expectedCapabilities: afterPrivacy)
+  #expect(state.visualStudioCodeSetupStatus == .requestSent)
+  #expect(opens == [.visualStudioCode, .cursor, .visualStudioCode])
+  #expect(state.capabilityProfile(visualStudioCode.id) == afterPrivacy)
+
+  await settleSettingsHost(host)
+  try await press("settings-agents-edit-capabilities")
+  try #require(await waitForSettingsAppKitState { window.attachedSheet != nil })
+  let sheet = try #require(window.attachedSheet)
+  let cancel = try #require(settingsAccessibilityElements(
+    in: sheet, identifier: "Cancel", attribute: "accessibilityLabel"
+  ).first)
+  try #require(performSettingsAccessibilityPress(cancel))
+  try #require(await waitForSettingsAppKitState { window.attachedSheet == nil })
+  #expect(state.capabilityProfile(visualStudioCode.id) == afterPrivacy)
+
+  host.rootView = FleckApp.settingsSceneContent(runtime: fixture.runtime, appState: state)
+    .environment(\.dynamicTypeSize, .accessibility1)
+  window.setContentSize(NSSize(width: 840, height: 600))
+  await settleSettingsHost(host)
+  try #require(!elements("settings-agents-edit-capabilities").isEmpty)
+  try capture("accessibility")
 }
 
 @Test @MainActor func DictationRuntimeDeletedChoiceShowsActionableFailureWithOnlyValidChoices()

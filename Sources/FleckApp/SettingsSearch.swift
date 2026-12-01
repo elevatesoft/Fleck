@@ -46,6 +46,8 @@
     case vocabularyImportDictionary
 
     case agentsConnector
+    case agentsCursor
+    case agentsVisualStudioCode
     case agentIntegration(AgentIntegrationKind)
     case agentsConnectedProfiles
     case agentsSetup
@@ -99,6 +101,8 @@
       case .vocabularyExportCSV: "vocabulary-export-csv"
       case .vocabularyImportDictionary: "vocabulary-import-dictionary"
       case .agentsConnector: "agents-connector"
+      case .agentsCursor: "agents-cursor"
+      case .agentsVisualStudioCode: "agents-visual-studio-code"
       case .agentIntegration(let integration): "agents-integration-\(integration.rawValue)"
       case .agentsConnectedProfiles: "agents-connected-profiles"
       case .agentsSetup: "agents-setup"
@@ -395,12 +399,14 @@
         to: .agents,
         aliases: [AgentConnectorPresentation.sectionTitle, "install refresh status"]
       )
+      add(.agentsCursor, "Cursor", to: .agents, aliases: ["open in cursor"])
+      add(.agentsVisualStudioCode, "Visual Studio Code", to: .agents, aliases: ["vs code", "vscode"])
       for integration in AgentIntegrationKind.allCases {
         add(
           .agentIntegration(integration),
           integration.displayName,
           to: .agents,
-          aliases: [integration.description]
+          aliases: integration == .codex ? [integration.description, "Codex CLI"] : [integration.description]
         )
       }
       add(
@@ -409,7 +415,7 @@
         to: .agents,
         aliases: ["capabilities revoke snippets route"]
       )
-      add(.agentsSetup, "Set up a local integration", to: .agents)
+      add(.agentsSetup, "Manual setup", to: .agents, aliases: ["set up a local integration"])
       add(.agentsActivity, "Activity", to: .agents)
       add(.agentsUpdateBanners, "Show agent update banners", to: .agents)
       add(.agentsOpenActivity, "Open Agent Activity", to: .agents)

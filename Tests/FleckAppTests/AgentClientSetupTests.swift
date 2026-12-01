@@ -7,6 +7,16 @@ import Testing
 struct AgentClientSetupTests {
   private let profileID = UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF")!
 
+  @Test func terminalSetupUsesTheSelectedProfileAndLocalClaudeScope() throws {
+    let helper = URL(fileURLWithPath: "/tmp/Fleck's local connector/fleck")
+    let setup = AgentClientSetup(installedHelperURL: helper, profileID: profileID)
+    let values = try #require(AgentPaperSetupValues(setup: setup))
+    let suffix = "fleck-01234567-89ab-cdef-0123-456789abcdef -- '/tmp/Fleck'\\''s local connector/fleck' mcp --profile \(profileID.uuidString)"
+
+    #expect(values.terminalCommand(for: .claudeCode) == "claude mcp add --scope local \(suffix)")
+    #expect(values.terminalCommand(for: .codex) == "codex mcp add \(suffix)")
+  }
+
   @Test func newClientSetupUsesFleckNamesAndPath() {
     let setup = AgentClientSetup(
       installedHelperURL: URL(fileURLWithPath: "/absolute/path/to/fleck"),
@@ -19,7 +29,7 @@ struct AgentClientSetupTests {
     )
     #expect(
       setup.claudeCodeCommand
-        == "claude mcp add --scope user fleck -- /absolute/path/to/fleck mcp --profile \(profileID.uuidString)"
+        == "claude mcp add --scope local fleck -- /absolute/path/to/fleck mcp --profile \(profileID.uuidString)"
     )
     #expect(
       setup.kimiConfiguration
@@ -58,7 +68,7 @@ struct AgentClientSetupTests {
     )
     #expect(
       setup.claudeCodeCommand
-        == "claude mcp add --scope user fleck -- '/Users/Test User/Fleck'\\''s \"Bridge\"/fleck' mcp --profile \(profileID.uuidString)"
+        == "claude mcp add --scope local fleck -- '/Users/Test User/Fleck'\\''s \"Bridge\"/fleck' mcp --profile \(profileID.uuidString)"
     )
     #expect(
       setup.kimiConfiguration.contains(#""command": "/Users/Test User/Fleck's \"Bridge\"/fleck""#))

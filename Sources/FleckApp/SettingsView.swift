@@ -2592,7 +2592,7 @@
                 default: 18
                 }
                 VStack(alignment: .leading, spacing: sectionSpacing) {
-                  if selectedSection != .vocabulary {
+                  if selectedSection != .vocabulary && !(usesPaperPane && selectedSection == .agents) {
                     SettingsPageHeader(
                       section: selectedSection,
                       searchRequest: searchRequest,
