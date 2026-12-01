@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+<p align="center"><a href="https://tryfleck.app">tryfleck.app</a></p>
+
 <p align="center">A native, local-first macOS notes workspace for quick capture, focused editing, on-device dictation, and explicitly granted local agent access.</p>
 
 <p align="center">
