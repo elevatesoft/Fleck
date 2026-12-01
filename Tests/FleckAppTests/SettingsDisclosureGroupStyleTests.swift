@@ -105,8 +105,8 @@ struct SettingsDisclosureGroupStyleTests {
         "\n    private func revealSearchTarget()", agentModifier
       ),
       (
-        about, "        DisclosureGroup(\"Full build metadata\", isExpanded: $isMetadataExpanded)",
-        "        HStack(spacing: 10)", modifier
+        about, "    private var metadata: some View {",
+        "\n    private var metadataDisclosure: some View {", modifier
       ),
     ] {
       let startRange = try #require(text.range(of: start))
