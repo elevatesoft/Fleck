@@ -64,6 +64,19 @@ class ManualReleaseTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "no updater configuration"):
                 MANUAL["manual_plist"]({**self.plist, key: "fixture"}, self.identity)
 
+    def test_sparkle_stage_plist_keeps_policy_without_configuring_an_updater(self):
+        base = MANUAL["STABLE"]["POLICY"] | self.plist
+        info = MANUAL["sparkle_stage_plist"](base)
+        self.assertEqual(info, base | {"FleckAppleDictationOnly": True})
+        for key, value in (
+            ("SUFeedURL", "https://example.invalid"), ("SUPublicEDKey", ""),
+            ("FleckBuildFlavor", "developer"), ("FleckDevelopmentAccess", False),
+            ("SURequireSignedFeed", False), ("SUSignedFeedFailureExpirationInterval", False),
+            ("NSAppTransportSecurity", {}),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                MANUAL["sparkle_stage_plist"](base | {key: value})
+
     def test_link_map_requires_audited_library_set(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -75,9 +88,9 @@ class ManualReleaseTests(unittest.TestCase):
                 str(toolchain / "usr/lib/swift/macosx/libswiftCompatibility56.a") + "(CompatibilityOverride.o)",
             ]
 
-            def write_map(objects):
+            def write_map(objects, destination=link_map):
                 rows = "".join(f"[{i:3d}] {item}\n" for i, item in enumerate(objects))
-                link_map.write_text("# Arch: arm64\n# Object files:\n" + rows + "# Sections:\n")
+                destination.write_text("# Arch: arm64\n# Object files:\n" + rows + "# Sections:\n")
 
             write_map(entries)
             MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
@@ -97,6 +110,21 @@ class ManualReleaseTests(unittest.TestCase):
                     write_map(entries + [unknown])
                     with self.assertRaisesRegex(ValueError, "unclassified link input"):
                         MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+
+            sparkle = root / "Sparkle.framework/Versions/B/Sparkle"
+            helper_map = root / "second.map"
+            write_map(entries, helper_map)
+            args = ([link_map, helper_map], build, sdk, toolchain, ("MCP",))
+            with self.assertRaisesRegex(ValueError, "exactly one pinned Sparkle"):
+                write_map(entries)
+                MANUAL["check_link_maps"](*args, sparkle_link=(link_map, sparkle))
+            write_map(entries + [sparkle])
+            MANUAL["check_link_maps"](*args, sparkle_link=(link_map, sparkle))
+            with self.assertRaisesRegex(ValueError, "unclassified link input"):
+                MANUAL["check_link_maps"](*args)
+            write_map(entries + [sparkle], helper_map)
+            with self.assertRaisesRegex(ValueError, "unclassified link input"):
+                MANUAL["check_link_maps"](*args, sparkle_link=(link_map, sparkle))
 
     def test_dynamic_library_and_rpaths_must_be_system_only(self):
         def library(path):
@@ -126,6 +154,13 @@ class ManualReleaseTests(unittest.TestCase):
                 MANUAL["check_dynamic_links"](base + library("/usr/lib/libCustom.dylib"), "", sdk)
             with self.assertRaisesRegex(ValueError, "non-system runtime search path"):
                 MANUAL["check_dynamic_links"](swift, rpath("/usr/lib/swift") + rpath("@loader_path"), sdk)
+            sparkle = library(MANUAL["STABLE"]["SPARKLE_INSTALL_NAME"])
+            MANUAL["check_dynamic_links"](base + sparkle, "", sdk, sparkle=True)
+            for listing in (base, base + sparkle * 2, base + library(MANUAL["SPARKLE_LINK"])):
+                with self.subTest(listing=listing), self.assertRaisesRegex(ValueError, "link Sparkle directly"):
+                    MANUAL["check_dynamic_links"](listing, "", sdk, sparkle=True)
+            with self.assertRaisesRegex(ValueError, "non-system dynamic library"):
+                MANUAL["check_dynamic_links"](base + sparkle, "", sdk)
 
 
 if __name__ == "__main__":

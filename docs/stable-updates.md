@@ -46,6 +46,22 @@ Apple Speech-only arm64 stage. It must not contain a development stamp, model
 weights, or private provenance. Keep the established Fleck app identity and
 versioned filename.
 
+From the approved 1.13.0 release checkout, use the stage-only mode:
+
+```sh
+python3 Scripts/fleck-manual-release.py --stage-sparkle \
+  --source-commit "$RELEASE_COMMIT" --ci-run "$CI_RUN_ID" --output "$RELEASE_OUTPUT"
+```
+
+Supply an existing output directory outside the repository. The builder
+checks the live canonical `main` and all required jobs for that exact commit
+before allocating a new identity. It builds the Apple Speech-only Release
+graph with the pinned Sparkle framework and licenses, checks the main and
+helper linkage, and stages the app without a feed or public key. Read the
+build number, UUID, and UTC date from `sparkle-stage-receipt.json` in the
+versioned directory and use them for both `stamp` and `package`. The stage-only
+command does not seal the app, create a ZIP, or authorize distribution.
+
 Both signing profiles use the same canonical feed, owner-approved Ed25519
 public key, stable identity, and explicit consent policy. Neither profile
 signs the feed or archive. Do not stamp a Sparkle feed or key into a
@@ -86,7 +102,8 @@ as above, including `--public-key`, but omit `--team-id`. Missing or
 invalid Developer ID input never selects this profile. The unsigned stage
 must already contain the Apple Speech-only Release app, the arm64 helper,
 and pinned Sparkle 2.10.0 with its app-relative linkage and framework
-symlinks. Leave Sparkle enabled; the manual packager does not build this stage.
+symlinks. Use the stage-only command above, not the builder's default
+manual-download mode.
 
 After stamping, sign the Sparkle services, Autoupdate and Updater first,
 preserving their reviewed entitlements, then the framework, the helper
@@ -111,9 +128,9 @@ The stamp bundles the offline summary before signing. Packaging checks that
 resource against the source after extraction and includes the same text as
 `appcastSummary` in the receipt.
 
-The production stage builder, allocator reservation, reviewed entitlements,
-and separately held Sparkle signing key are release prerequisites. The
-Developer ID route also requires the approved signing identity and notarization.
+The allocator reservation, reviewed entitlements, and separately held Sparkle
+signing key are release prerequisites. The Developer ID route also requires
+the approved signing identity and notarization.
 This gate does not provide them, upload assets, edit the appcast, or authorize
 release.
 
