@@ -5,8 +5,6 @@
   </picture>
 </h1>
 
-<p align="center"><a href="https://tryfleck.app">tryfleck.app</a></p>
-
 <p align="center">A native, local-first macOS notes workspace for quick capture, focused editing, on-device dictation, and explicitly granted local agent access.</p>
 
 <p align="center">
@@ -17,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="https://tryfleck.app">Website</a> ·
   <a href="#download-and-launch-fleck">Download &amp; launch</a> ·
   <a href="https://github.com/elevatesoft/Fleck/releases/latest">Latest stable release</a> ·
   <a href="#first-launch">First launch</a> ·
