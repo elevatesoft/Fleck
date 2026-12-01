@@ -8,12 +8,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = (ROOT / "Scripts/run-swift-tests-with-appkit-host.sh").read_text()
 VALIDATION = RUNNER[
-    RUNNER.index('readonly preflight_regex='):RUNNER.index('prebuilt_mode=0')
+    RUNNER.index('readonly backlinks_selector='):RUNNER.index('prebuilt_mode=0')
 ]
 EXECUTION = RUNNER[RUNNER.index('readonly list_output='):]
 TARGET = "FleckAppTests.doubleClickSelectsTheWordUnderThePointer(usePlainTextView:)"
 SELECTOR = r"^FleckAppTests\.doubleClick.*$"
+BACKLINKS = "FleckAppTests.NotesPanelBacklinksTests/NotesPanelBacklinksPopoverReclaimsEditorSpace()"
+BACKLINKS_FILTER = r"^(FleckAppTests\.NotesPanelBacklinksTests/NotesPanelBacklinksPopoverReclaimsEditorSpace\(\)/)"
 MOCK_HOST = r'''
+hosted_backlinks_ci() { [[ "$FIXTURE_HOSTED_BACKLINKS" = 1 ]]; }
 launch_host() {
   local phase="$1"
   shift
@@ -30,13 +33,22 @@ launch_host() {
     printf '%s\n' '✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.'
     return 0
   fi
+  if [[ "$phase" = "${FIXTURE_EXTRA_PHASE:-}" ]]; then
+    printf '%s\n' '✔ Test run with 3 tests in 0 suites passed after 0.001 seconds.'
+    return 0
+  fi
+  if [[ "$phase" = run && "$*" = *'--skip '* ]]; then
+    printf '%s\n' '✔ Test run with 2 tests in 0 suites passed after 0.001 seconds.'
+    return 0
+  fi
   printf '%s\n' '✔ Test run with 1 test in 0 suites passed after 0.001 seconds.'
 }
 '''
 
 
 class AppKitPreflightTests(unittest.TestCase):
-    def run_fixture(self, preflight=None, fail_phase="", empty_phase="", request="^.+$"):
+    def run_fixture(self, preflight=None, fail_phase="", empty_phase="", request="^.+$",
+                    hosted=False, backlinks=(), extra_phase=""):
         # Execute the runner's actual validation and post-build phase code. Only
         # LaunchServices is replaced, so these controls also run without macOS.
         with tempfile.TemporaryDirectory(prefix="fleck-preflight-") as directory:
@@ -45,9 +57,11 @@ class AppKitPreflightTests(unittest.TestCase):
             env.update(
                 state_dir=directory,
                 identifier_regex=request,
-                FIXTURE_IDENTIFIERS=f"{TARGET}\nFleckCoreTests.unrelated()",
+                FIXTURE_IDENTIFIERS="\n".join((TARGET, "FleckCoreTests.unrelated()", *backlinks)),
                 FIXTURE_FAIL_PHASE=fail_phase,
                 FIXTURE_EMPTY_PHASE=empty_phase,
+                FIXTURE_EXTRA_PHASE=extra_phase,
+                FIXTURE_HOSTED_BACKLINKS=str(int(hosted)),
             )
             if preflight is not None:
                 env["FLECK_TEST_APPKIT_PREFLIGHT_SELECTOR"] = preflight
@@ -117,6 +131,51 @@ class AppKitPreflightTests(unittest.TestCase):
         result, calls = self.run_fixture(SELECTOR, fail_phase="run")
         self.assertEqual(result.returncode, 37)
         self.assertEqual([phase for phase, _ in calls], ["list", "preflight", "run"])
+
+    def test_hosted_partition_runs_backlinks_first_and_preserves_the_full_graph(self):
+        result, calls = self.run_fixture(SELECTOR, hosted=True, backlinks=(BACKLINKS,))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([phase for phase, _ in calls], ["list", "backlinks", "preflight", "run"])
+        self.assertEqual(calls[1][1], f"--filter {BACKLINKS_FILTER} --no-parallel")
+        self.assertEqual(calls[3][1], f"--filter ^.+$ --no-parallel --skip {BACKLINKS_FILTER}")
+        self.assertEqual(result.stdout.count(f"matched test: {BACKLINKS}\n"), 1)
+        self.assertIn("matched test count: 2", result.stdout)
+        self.assertIn("matched test: FleckCoreTests.unrelated()", result.stdout)
+
+    def test_hosted_partition_keeps_the_focused_request(self):
+        result, calls = self.run_fixture(
+            hosted=True, backlinks=(BACKLINKS,), request=r"^FleckCoreTests\.unrelated\(\)$",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([phase for phase, _ in calls], ["list", "run"])
+        self.assertNotIn("--skip", calls[-1][1])
+
+    def test_hosted_partition_requires_one_discovered_backlinks_test(self):
+        for identifiers in ((), (BACKLINKS, BACKLINKS)):
+            with self.subTest(identifiers=identifiers):
+                result, calls = self.run_fixture(hosted=True, backlinks=identifiers)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual([phase for phase, _ in calls], ["list"])
+
+    def test_hosted_partition_stops_if_backlinks_fails_or_has_wrong_test_count(self):
+        for options, status in (({"fail_phase": "backlinks"}, 37),
+                                ({"empty_phase": "backlinks"}, 1),
+                                ({"extra_phase": "backlinks"}, 1)):
+            with self.subTest(options=options):
+                result, calls = self.run_fixture(hosted=True, backlinks=(BACKLINKS,), **options)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual([phase for phase, _ in calls], ["list", "backlinks"])
+
+    def test_hosted_partition_propagates_the_remainder_failure(self):
+        result, calls = self.run_fixture(hosted=True, backlinks=(BACKLINKS,), fail_phase="run")
+        self.assertEqual(result.returncode, 37)
+        self.assertEqual([phase for phase, _ in calls], ["list", "backlinks", "run"])
+
+    def test_hosted_partition_rejects_the_wrong_remainder_test_count(self):
+        result, calls = self.run_fixture(hosted=True, backlinks=(BACKLINKS,), extra_phase="run")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual([phase for phase, _ in calls], ["list", "backlinks", "run"])
+        self.assertIn("run test partition must pass exactly 2 tests", result.stderr)
 
 
 if __name__ == "__main__":

@@ -3213,6 +3213,20 @@ for job_id, original in full_ci_job_names.items():
     if normalized_workflow.count(dynamic_name) != 1:
         raise SystemExit(f"CI diagnostic-only name fixture changed for {job_id}")
     normalized_workflow = normalized_workflow.replace(dynamic_name, original, 1)
+start, end, diagnostic = job_block(normalized_workflow, "ordinary-test-diagnostic")
+pointer_arm = re.findall(
+    r'^          if \[\[ "\$FLECK_TEST_SELECTOR" == '
+    r"'\^FleckPointerControlUITests\[\.\]testNativeButtonAcceptsCoordinateClick\[\(\]\[\)\]\$' "
+    r"\]\]; then\n(?:^ {12}[^\n]*\n)+^          fi\n",
+    diagnostic, re.M,
+)
+if len(pointer_arm) != 1 or hashlib.sha256(pointer_arm[0].encode()).hexdigest() != (
+    "d3ff255d1741d8170108170208378bc4fbfdbbe279b539b8abd5558e908c088b"
+):
+    raise SystemExit("supplemental XCTest pointer control fixture changed")
+normalized_workflow = (
+    normalized_workflow[:start] + diagnostic.replace(pointer_arm[0], "", 1) + normalized_workflow[end:]
+)
 if hashlib.sha256(normalized_workflow.encode()).hexdigest() != (
     "233bed77d0ba5836d08b9d0b1eb24e8e2ad6cbae258040d06bf24045fc9028a1"
 ):
@@ -3256,7 +3270,7 @@ if strict_declaration != expected_declaration:
 
 capture_helper_body = test_function(current_tests, "captureHostedGlassAndSolidMenuPanels")
 if hashlib.sha256(capture_helper_body.encode()).hexdigest() != (
-    "d60b00e7db651347ddaabff61d058fe0ef75b8033e65bdbc43a115fd5a00fbbc"
+    "b60d6b86dcfc52be2839956bddacb79ab2edeac10820307b412785e60de1c211"
 ):
     raise SystemExit("strict native capture helper body changed from its approved fixture")
 

@@ -29,10 +29,12 @@
     ) throws
     func publishAgentFeedback(_ feedback: AgentChangeFeedback)
     func publishAgentRequestEvent(_ event: AgentRequestEvent)
+    func publishAuthenticatedAgentContact(_ profile: AgentIntegrationProfile)
   }
 
   extension AgentWorkspaceStateAccess {
     func refreshAgentEventMonitoring() async {}
+    func publishAuthenticatedAgentContact(_ profile: AgentIntegrationProfile) {}
 
     func flushPendingPersistenceForAgentWrite() async throws {
       try await flushPendingPersistenceForAgent()
@@ -233,17 +235,7 @@
           }
 
           do {
-            let profile: AgentIntegrationProfile
-            do {
-              profile = try await profileStore.authorize(
-                profileID: profileID,
-                credential: credential
-              )
-            } catch let error as AgentWorkspaceError {
-              throw error
-            } catch {
-              throw AgentWorkspaceError(code: .permissionRevoked)
-            }
+            let profile = try await authorizeProfile(profileID: profileID, credential: credential)
             try requireAvailable()
             let actor = AgentActivityActor.integration(
               profileID: profile.id,
@@ -1108,14 +1100,22 @@
     }
 
     private func reauthorize(profileID: UUID, credential: Data) async throws {
+      _ = try await authorizeProfile(profileID: profileID, credential: credential)
+    }
+
+    private func authorizeProfile(
+      profileID: UUID, credential: Data
+    ) async throws -> AgentIntegrationProfile {
       do {
         let profile = try await profileStore.authorize(
           profileID: profileID,
           credential: credential
         )
-        guard profile.id == profileID else {
+        guard profile.id == profileID, !profile.isRevoked else {
           throw AgentWorkspaceError(code: .permissionRevoked)
         }
+        state.publishAuthenticatedAgentContact(profile)
+        return profile
       } catch let error as AgentWorkspaceError {
         throw error
       } catch {

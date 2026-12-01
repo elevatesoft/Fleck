@@ -15,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="https://tryfleck.app">Website</a> ·
   <a href="#download-and-launch-fleck">Download &amp; launch</a> ·
   <a href="https://github.com/elevatesoft/Fleck/releases/latest">Latest stable release</a> ·
   <a href="#first-launch">First launch</a> ·

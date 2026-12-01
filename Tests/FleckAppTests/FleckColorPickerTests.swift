@@ -149,13 +149,15 @@ import Testing
     .joined(separator: " ")
 
   #expect(!formattingBar.contains(".background(.bar)"))
-  #expect(normalizedFormattingBar.contains(
-    "frame(maxWidth: .infinity) .modifier(FormattingBarSurface(isPinned: isPinned)) "
-      + ".padding(solidChrome.isActive "
-      + "? solidChrome.windowEdgePadding(horizontal: 11, after: windowReserve) "
-      + ": EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)) "
-      + ".padding(.top, solidChrome.isActive ? 6 : 8)"
-  ))
+  let insetSurface = [
+    "frame(maxWidth: .infinity) .modifier(FormattingBarSurface(isPinned: isPinned))",
+    ".background { if let glassSurface, glassSurface.isDark { glassSurface.formattingBar } }",
+    ".padding(solidChrome.isActive",
+    "? solidChrome.windowEdgePadding(horizontal: 11, after: windowReserve)",
+    ": EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))",
+    ".padding(.top, solidChrome.isActive ? 6 : 8)",
+  ].joined(separator: " ")
+  #expect(normalizedFormattingBar.contains(insetSurface))
   #expect(surface.contains("@Environment(\\.fleckThemeSnapshot) private var theme"))
   #expect(surface.contains("FleckChromeMaterialPolicy.current("))
   #expect(surface.contains("if #available(macOS 26, *)"))

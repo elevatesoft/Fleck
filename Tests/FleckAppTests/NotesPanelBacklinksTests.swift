@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import FleckCore
 import SwiftUI
 import Testing
@@ -7,9 +8,16 @@ import Testing
 
 @Test @MainActor
 func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
+  let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+  NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+  defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("notes-panel-backlinks-popover-" + UUID().uuidString, isDirectory: true)
-  defer { try? FileManager.default.removeItem(at: root) }
+  var driver: Process?
+  defer {
+    if driver?.isRunning != true { try? FileManager.default.removeItem(at: root) }
+  }
 
   let target = Note(id: UUID(), title: "Target", body: "Target body")
   let source = Note(
@@ -26,10 +34,12 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
 
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
   let backlinks = BacklinkController()
+  let editorCommands = EditorCommands()
   let host = NSHostingView(
     rootView: NotesPanel(
       dictationRuntime: runtime,
       sizing: .container,
+      editorCommands: editorCommands,
       backlinkController: backlinks
     )
     .environmentObject(state)
@@ -40,40 +50,180 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     backing: .buffered,
     defer: false
   )
-  window.contentView = host
-  window.makeKeyAndOrderFront(nil)
-  await settleBacklinksHost(host)
+  let project = ProcessInfo.processInfo.environment["FLECK_BACKLINKS_XCUI_PROJECT"]
+  let exchange = root.appendingPathComponent("xcui", isDirectory: true)
+  let driverLog = exchange.appendingPathComponent("driver.log")
+  let pointerTimeout: Duration = project == nil ? .seconds(2) : .seconds(15)
 
-  let editor = try #require(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self))
-  let editorScrollView = try #require(hostedBacklinksEditorScrollView(in: host))
-  let toolbarControls = hostedBacklinksToolbarControls(in: host)
-  let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
-  #expect(abs(editorFrame.maxY - (host.bounds.maxY - 10)) < 0.5)
+  @MainActor func exerciseFixture() async throws {
+    if let project {
+      let control = NSButton(frame: NSRect(x: 24, y: 24, width: 180, height: 36))
+      control.title = "Pointer input control"
+      control.setAccessibilityIdentifier("backlinks-native-control")
+      control.setButtonType(.toggle)
+      control.state = .off
+      let content = NSView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+      content.addSubview(control)
+      window.contentView = content
+      window.center()
+      window.makeKeyAndOrderFront(nil)
+      let ready = try await waitForHostedNotesState(content) { window.isKeyWindow && NSApp.isActive }
+      try #require(ready, "The ordinary native button never acquired its owning key window")
+      let process = try startHostedBacklinksDriver(project: project, exchange: exchange, log: driverLog)
+      driver = process
+      let switched = try await waitForHostedNotesState(content, timeout: .seconds(240)) {
+        control.state == .on || !process.isRunning
+      }
+      try #require(switched && control.state == .on, "XCTest did not activate the ordinary native button")
+      print("Backlinks XCTest positive control: ordinary native button toggled on")
+    }
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    await settleBacklinksHost(host)
 
-  let originalEditor = editor
-  let originalString = editor.string
-  let backlinksControl = try #require(toolbarControls.first)
-  clickHostedBacklinksControl(backlinksControl, in: window)
-  await settleBacklinksHost(host)
+    let editor = try #require(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self))
+    let editorScrollView = try #require(hostedBacklinksEditorScrollView(in: host))
+    let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
+    #expect(abs(editorFrame.maxY - (host.bounds.maxY - 8)) < 0.5)
 
-  #expect(backlinks.isExpanded)
-  #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === originalEditor)
-  #expect(editor.string == originalString)
-  #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
-  #expect(window.childWindows?.contains(where: { $0.isVisible }) == true)
+    let originalString = editor.string
+    let buttonFrame = window.convertFromScreen(
+      try #require(hostedNotesAccessibilityFrame(labeled: "Backlinks", in: host))
+    )
+    if let driver {
+      try #require(driver.isRunning)
+      try Data().write(to: exchange.appendingPathComponent("toolbar-ready"), options: .atomic)
+    } else {
+      try clickHostedNotesControl(
+        atWindowPoint: NSPoint(x: buttonFrame.midX, y: buttonFrame.midY), in: window
+      )
+    }
 
-  let popover = try #require(hostedBacklinksVisiblePopover(in: window))
-  let sourceRow = try #require(hostedBacklinksPopoverRows(in: popover).first)
-  clickHostedBacklinksControl(sourceRow, in: popover)
-  await settleBacklinksHost(host)
+    let entry = try #require(backlinks.incoming(to: target.id).first)
+    let rowLabel = BacklinksView.accessibilityLabel(for: entry, folderName: nil)
+    var linkedRow: (window: NSWindow, frame: NSRect)?
+    let expanded = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
+      guard backlinks.isExpanded else { return false }
+      for child in window.childWindows ?? [] where child.isVisible {
+        guard let content = child.contentView,
+          let frame = hostedNotesAccessibilityFrame(labeled: rowLabel, in: content) else { continue }
+        linkedRow = (child, child.convertFromScreen(frame))
+        return true
+      }
+      return false
+    }
+    try #require(expanded, "Backlinks did not expand and mount the linked row in its child window")
+    #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === editor)
+    #expect(editor.string == originalString)
+    #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
 
-  #expect(!backlinks.isExpanded)
-  #expect(window.childWindows?.contains(where: { $0.isVisible }) == false)
-  #expect(state.workspace.selectedNoteID == source.id)
+    let (popover, rowFrame) = try #require(linkedRow)
+    let point = NSPoint(x: rowFrame.midX, y: rowFrame.midY)
+    let content = try #require(popover.contentView)
+    let pointInContent = content.convert(point, from: nil)
+    try #require(content.bounds.contains(pointInContent), "Linked row midpoint is outside the child content")
+    let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+    let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
+    try #require(popover.isKeyWindow && popover.parent === window)
+    if let driver {
+      try #require(driver.isRunning)
+      try Data(rowLabel.utf8).write(to: exchange.appendingPathComponent("row-ready"), options: .atomic)
+    } else {
+      try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
+    }
+    let dismissed = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
+      !backlinks.isExpanded
+        && window.childWindows?.contains(where: { $0.isVisible }) != true
+        && state.workspace.selectedNoteID == source.id
+        && editorCommands.isShowingNoteBody(source.body)
+    }
+    #expect(
+      dismissed,
+      """
+      Linked row click did not select the note and dismiss the child.
+      Owning child: \(popover.windowNumber), window point: \(point), midpoint hit view: \(hitType)
+      """
+    )
 
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
+    #expect(!backlinks.isExpanded)
+    #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)
+    #expect(state.workspace.selectedNoteID == source.id)
+    #expect(editorCommands.isShowingNoteBody(source.body))
+    if let driver {
+      let finished = try await waitForHostedNotesState(host, timeout: pointerTimeout) { !driver.isRunning }
+      try #require(finished, "The XCTest companion did not finish")
+      try #require(driver.terminationStatus == 0, "The XCTest companion failed")
+    }
+  }
+
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
+    let result: Result<Void, Error>
+    do {
+      try await exerciseFixture()
+      result = .success(())
+    } catch {
+      result = .failure(error)
+    }
+    if let driver {
+      if driver.isRunning { driver.interrupt() }
+      if !(await waitForHostedBacklinksDriverExit(driver)) {
+        driver.terminate()
+        let stopped = await waitForHostedBacklinksDriverExit(driver)
+        #expect(stopped, "The XCTest companion did not stop; its exchange directory was preserved")
+      }
+      if !driver.isRunning, let data = try? Data(contentsOf: driverLog) {
+        print(String(decoding: data.suffix(16_000), as: UTF8.self))
+      }
+    }
+    try result.get()
+  }
+}
+
+@MainActor
+private func waitForHostedBacklinksDriverExit(_ driver: Process) async -> Bool {
+  let clock = ContinuousClock()
+  let deadline = clock.now.advanced(by: .seconds(5))
+  while driver.isRunning && clock.now < deadline {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { continuation.resume() }
+    }
+  }
+  return !driver.isRunning
+}
+
+@MainActor
+private func startHostedBacklinksDriver(project: String, exchange: URL, log: URL) throws -> Process {
+  let application = NSRunningApplication.current
+  let executable = try #require(Bundle.main.executableURL?.resolvingSymlinksInPath())
+  let session = try #require(CGSessionCopyCurrentDictionary() as? [String: Any])
+  try #require(session[kCGSessionOnConsoleKey as String] as? Bool == true)
+  try #require(session[kCGSessionLoginDoneKey as String] as? Bool == true)
+  try #require(application.bundleIdentifier == "com.harryjin.fleck.tests.appkit-host")
+  try #require(application.executableURL?.resolvingSymlinksInPath() == executable)
+  try #require(NSApp.activationPolicy() == .regular)
+  try FileManager.default.createDirectory(at: exchange, withIntermediateDirectories: true)
+  try #require(FileManager.default.createFile(atPath: log.path, contents: nil))
+  let output = try FileHandle(forWritingTo: log)
+  defer { try? output.close() }
+  let driver = Process()
+  driver.executableURL = URL(fileURLWithPath: "/usr/bin/xcodebuild")
+  driver.arguments = [
+    "test", "-project", project, "-scheme", "FleckPointerControl",
+    "-destination", "platform=macOS", "-parallel-testing-enabled", "NO",
+    "-derivedDataPath", exchange.appendingPathComponent("DerivedData").path,
+    "-only-testing:FleckPointerControlUITests/PointerControlUITests/testHostedNotesBacklinks",
+  ]
+  var environment = ProcessInfo.processInfo.environment.filter {
+    ["HOME", "TMPDIR", "PATH", "DEVELOPER_DIR"].contains($0.key)
+  }
+  environment["TEST_RUNNER_FLECK_BACKLINKS_HOST_APP"] = Bundle.main.bundleURL.path
+  environment["TEST_RUNNER_FLECK_BACKLINKS_HOST_PID"] = String(application.processIdentifier)
+  environment["TEST_RUNNER_FLECK_BACKLINKS_XCUI_EXCHANGE"] = exchange.path
+  driver.environment = environment
+  driver.standardOutput = output
+  driver.standardError = output
+  try driver.run()
+  return driver
 }
 
 @Test @MainActor
@@ -118,7 +268,7 @@ func NotesPanelDoubleBracketPickerInsertsAndDerivesBacklink() async throws {
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -451,7 +601,7 @@ func NotesPanelLinkPickerRejectsStaleSourceRevisionWithoutEditing() async throws
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -646,7 +796,7 @@ func NotesPanelCrossNoteNavigationDoesNotReuseDismantledEditorUndo() async throw
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -837,63 +987,6 @@ private func hostedBacklinksEditorScrollView(in view: NSView) -> NSScrollView? {
 }
 
 @MainActor
-private func hostedBacklinksToolbarControls(in view: NSView) -> [NSView] {
-  hostedBacklinksDescendants(in: view, as: NSView.self)
-    .filter { control in
-      guard String(describing: type(of: control)) == "KeyViewProxy" else { return false }
-      let frame = control.convert(control.bounds, to: view)
-      return frame.minY < 40 && frame.minX > view.bounds.midX
-    }
-    .sorted { lhs, rhs in
-      lhs.convert(lhs.bounds, to: view).minX < rhs.convert(rhs.bounds, to: view).minX
-  }
-}
-
-@MainActor
-private func hostedBacklinksVisiblePopover(in window: NSWindow) -> NSWindow? {
-  window.childWindows?.first { child in
-    child.isVisible && !hostedBacklinksPopoverRows(in: child).isEmpty
-  }
-}
-
-@MainActor
-private func hostedBacklinksPopoverRows(in window: NSWindow) -> [NSView] {
-  guard let contentView = window.contentView else { return [] }
-  return hostedBacklinksDescendants(in: contentView, as: NSView.self)
-    .filter { String(describing: type(of: $0)) == "KeyViewProxy" }
-    .sorted { lhs, rhs in
-      let lhsFrame = lhs.convert(lhs.bounds, to: contentView)
-      let rhsFrame = rhs.convert(rhs.bounds, to: contentView)
-      if lhsFrame.minY == rhsFrame.minY {
-        return lhsFrame.minX < rhsFrame.minX
-      }
-      return lhsFrame.minY < rhsFrame.minY
-    }
-}
-
-@MainActor
-private func clickHostedBacklinksControl(_ control: NSView, in window: NSWindow) {
-  let point = control.convert(
-    NSPoint(x: control.bounds.midX, y: control.bounds.midY),
-    to: nil
-  )
-  for eventType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-    guard let event = NSEvent.mouseEvent(
-      with: eventType,
-      location: point,
-      modifierFlags: [],
-      timestamp: ProcessInfo.processInfo.systemUptime,
-      windowNumber: window.windowNumber,
-      context: nil,
-      eventNumber: 0,
-      clickCount: 1,
-      pressure: eventType == .leftMouseDown ? 1 : 0
-    ) else { continue }
-    window.sendEvent(event)
-  }
-}
-
-@MainActor
 private func settleBacklinksHost(_ view: NSView) async {
   for _ in 0..<40 {
     view.layoutSubtreeIfNeeded()
@@ -929,23 +1022,4 @@ private func requireBacklinksPickerReady(
       && picker.highlightedNoteID == targetNoteID,
     "Timed out waiting for the current note-link picker result: presented=\(picker.isPresented), query=\(String(reflecting: picker.query)), resultsAreCurrent=\(picker.resultsAreCurrent), resultIDs=\(picker.results.map(\.noteID)), highlightedNoteID=\(String(describing: picker.highlightedNoteID)), targetNoteID=\(targetNoteID)"
   )
-}
-
-@MainActor
-private func withBacklinksFixtureLifecycle(
-  window: NSWindow,
-  runtime: DictationRuntime,
-  body: @MainActor () async throws -> Void
-) async throws {
-  let result: Result<Void, Error>
-  do {
-    try await body()
-    result = .success(())
-  } catch {
-    result = .failure(error)
-  }
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
-  try result.get()
 }

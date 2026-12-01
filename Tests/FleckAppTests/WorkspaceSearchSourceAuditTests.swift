@@ -114,8 +114,13 @@ func WorkspaceSearchSourceAuditKeepsTheFieldOutlineLimitedToDarkSolidHighContras
   #expect(queryField.contains(".focused($isQueryFocused)"))
   #expect(queryField.contains(".accessibilityLabel(\"Search notes\")"))
   #expect(queryField.contains(".accessibilityHint(\"Search note titles and bodies\")"))
-  #expect(queryField.contains(".fleckNeutralControlOutline("))
-  #expect(queryField.contains("isFocused: compact && solid.increasedContrast && isQueryFocused"))
+  #expect(!queryField.contains(".fleckNeutralControlOutline("))
+  let queryRowChrome = try #require(
+    searchView.components(separatedBy: ".padding(.horizontal, 6)\n            .frame(minHeight: 26)")
+      .dropFirst().first?.components(separatedBy: "Button(action: onDismiss)").first
+  )
+  #expect(queryRowChrome.contains(".fleckNeutralControlOutline("))
+  #expect(queryRowChrome.contains("isFocused: compact && solid.increasedContrast && isQueryFocused"))
   #expect(searchView.contains("let compact = solid.isActive"))
   #expect(searchView.contains("solid: solid, cornerRadius: 10, idleOutline: paint?.searchOutline"))
   let surface = try #require(searchView.components(separatedBy: "struct NotesQueryPanelChrome: ViewModifier")
