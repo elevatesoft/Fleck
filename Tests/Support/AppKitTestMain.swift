@@ -21,14 +21,18 @@ private func isolateVocabularyDiagnostic(configurationPath: String) throws {
     .resolvingSymlinksInPath()
   let home = state.appendingPathComponent("settings-home", isDirectory: true)
   let temp = state.appendingPathComponent("settings-temp", isDirectory: true)
-  guard let account = getpwuid(getuid()),
-    URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path == home.path,
-    files.temporaryDirectory.resolvingSymlinksInPath().path == temp.path,
-    files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-      .resolvingSymlinksInPath().path == home.appendingPathComponent("Library/Application Support").path
+  let accountHome = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) }
+  let homeMatches = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path == home.path
+  let tempMatches = files.temporaryDirectory.resolvingSymlinksInPath().path == temp.path
+  let supportMatches = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+    .resolvingSymlinksInPath().path == home.appendingPathComponent("Library/Application Support").path
+  print(
+    "Vocabulary path checks: account=\(accountHome != nil) home=\(homeMatches) "
+      + "temp=\(tempMatches) appSupport=\(supportMatches)"
+  )
+  guard let normal = accountHome, homeMatches, tempMatches, supportMatches
   else { throw HostError("Vocabulary diagnostic did not resolve to disposable paths") }
 
-  let normal = String(cString: account.pointee.pw_dir)
   let canary = temp.appendingPathComponent("denied-canary")
   guard normal.hasPrefix("/Users/"),
     [normal, canary.path].allSatisfy({ !$0.contains("\"") && !$0.contains("\\") && !$0.contains("\n") })
@@ -37,7 +41,8 @@ private func isolateVocabularyDiagnostic(configurationPath: String) throws {
   let bases = [support, "/System/Volumes/Data" + support]
   let roots = bases.map { "(subpath \"\($0)\")" }.joined(separator: "\n")
   let bytes = Data([42])
-  try bytes.write(to: canary, options: .withoutOverwriting)
+  guard (try? bytes.write(to: canary, options: .withoutOverwriting)) != nil
+  else { throw HostError("Could not create the disposable Vocabulary deny canary") }
   let profile = "(version 1)\n(allow default)\n"
     + "(deny file-read* file-write* \(roots) (literal \"\(canary.path)\"))"
   var reason: UnsafeMutablePointer<CChar>?
@@ -64,8 +69,8 @@ private func isolateVocabularyDiagnostic(configurationPath: String) throws {
     else { throw HostError("Vocabulary sandbox deny canary was not enforced") }
   }
   let allowed = temp.appendingPathComponent("allowed-canary")
-  try bytes.write(to: allowed, options: .withoutOverwriting)
-  guard try Data(contentsOf: allowed) == bytes
+  guard (try? bytes.write(to: allowed, options: .withoutOverwriting)) != nil,
+    (try? Data(contentsOf: allowed)) == bytes
   else { throw HostError("The disposable Vocabulary fixture is not writable") }
   print("Vocabulary diagnostic verified disposable home and store, dictionary/recovery and APFS-alias denials, and synthetic read/write canaries.")
 }
@@ -473,6 +478,9 @@ struct AppKitTestMain {
     #if FLECK_VOCABULARY_DIAGNOSTIC
     do { try isolateVocabularyDiagnostic(configurationPath: parsedArguments.configurationPath) }
     catch { failAfterConfiguration("\(error)", configuration: configuration) }
+    if parsedArguments.bundlePath == "--vocabulary-isolation-only" {
+      configuration.finish(status: 0)
+    }
     #endif
 
     let sharedApplication = AppKitTestProbeApplication.shared
