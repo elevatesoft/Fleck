@@ -467,7 +467,14 @@ launch_host() {
     "$backlinks_coverage" = 1 &&
     "${FLECK_NATIVE_CAPTURE_QA:-}" = 0 &&
     "$open_path" = /usr/bin/open && "$codesign_path" = /usr/bin/codesign &&
-    ! ${FLECK_TEST_APPKIT_HOST_APP_PATH+x} ]]; then
+    ! ${FLECK_TEST_APPKIT_HOST_APP_PATH+x} ]] && {
+    [[ "${GITHUB_EVENT_NAME:-}" = push || "${GITHUB_EVENT_NAME:-}" = merge_group ||
+      "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]] || {
+      [[ "${GITHUB_EVENT_NAME:-}" = pull_request ]] &&
+        python3 -c 'import json, sys; repo_id = json.load(open(sys.argv[1]))["pull_request"]["head"]["repo"]["id"]; sys.exit(type(repo_id) is not int or repo_id != int(sys.argv[2]))' \
+          "${GITHUB_EVENT_PATH:-}" "$GITHUB_REPOSITORY_ID" 2>/dev/null
+    }
+  }; then
     if [[ ! -f "$backlinks_project/project.pbxproj" ]]; then
       printf '%s\n' 'error: missing the XCTest companion for hosted Backlinks coverage' >&2
       return 1
