@@ -44,6 +44,13 @@ NORMAL_JOB_NAMES = {
 
 NATIVE_PROVIDER_RUNS_ON = "macos-26"
 BLACKSMITH_RUNS_ON = "blacksmith-6vcpu-macos-26"
+BLACKSMITH_BACKLINKS_DIAGNOSTIC_RUNS_ON = (
+    "${{ github.repository_id == '1310071245' && "
+    "github.ref == 'refs/heads/capy/fleck-1.13-notes-blacksmith-diagnostic' && "
+    "inputs.ordinary_test_diagnostic_selector == "
+    "'^FleckAppTests[.]([^/]+[/])?NotesPanelBacklinksPopoverReclaimsEditorSpace[(][^)]*[)]$' && "
+    f"'{BLACKSMITH_RUNS_ON}' || '{NATIVE_PROVIDER_RUNS_ON}' }}}}"
+)
 EXPECTED_RUNS_ON = {
     "detect-changes": "ubuntu-24.04",
     "macos-build": BLACKSMITH_RUNS_ON,
@@ -54,7 +61,7 @@ EXPECTED_RUNS_ON = {
     "own-window-capture-probe": "macos-26",
     "folder-navigator-diagnostic": "macos-26",
     "folder-navigator-diagnostic-enhanced": "macos-26",
-    "ordinary-test-diagnostic": NATIVE_PROVIDER_RUNS_ON,
+    "ordinary-test-diagnostic": BLACKSMITH_BACKLINKS_DIAGNOSTIC_RUNS_ON,
     QUALIFICATION_JOB: "macos-26",
 }
 
@@ -199,9 +206,10 @@ class NamespaceQualificationWorkflowTest(unittest.TestCase):
                 self.assertTrue(runners)
                 allowed = {"ubuntu-24.04", "macos-26"}
                 if workflow == WORKFLOW:
-                    allowed.add(BLACKSMITH_RUNS_ON)
+                    allowed.update({BLACKSMITH_RUNS_ON, BLACKSMITH_BACKLINKS_DIAGNOSTIC_RUNS_ON})
                     self.assertEqual(runners.count(BLACKSMITH_RUNS_ON), 3)
-                    self.assertEqual(contents.count("blacksmith-"), 3)
+                    self.assertEqual(runners.count(BLACKSMITH_BACKLINKS_DIAGNOSTIC_RUNS_ON), 1)
+                    self.assertEqual(contents.count(BLACKSMITH_RUNS_ON), 4)
                 else:
                     self.assertNotIn("blacksmith-", contents)
                 self.assertLessEqual(set(runners), allowed)

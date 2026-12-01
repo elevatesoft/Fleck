@@ -779,10 +779,7 @@ class CIDocsPathTests(unittest.TestCase):
             "!inputs.namespace_qualification_only }}",
             diagnostic,
         )
-        self.assertIn(
-            "runs-on: macos-26",
-            diagnostic,
-        )
+        self.assertRegex(diagnostic, r"runs-on: \$\{\{ [^\n]+ \|\| 'macos-26' \}\}")
         self.assertIn("timeout-minutes: 45", diagnostic)
         self.assertIn('FLECK_NATIVE_CAPTURE_QA: "0"', diagnostic)
         self.assertIn(

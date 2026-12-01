@@ -42,19 +42,22 @@ final class PointerControlUITests: XCTestCase {
       return file
     }
 
-    func click(_ element: XCUIElement) {
+    func click(_ element: XCUIElement, phase: String) {
       XCTAssertTrue(element.waitForExistence(timeout: 5))
-      XCTAssertTrue(element.isHittable)
+      let hittable = element.isHittable
+      print("Backlinks XCTest hit \(phase): frame=\(element.frame) hittable=\(hittable)")
+      XCTAssertTrue(hittable)
       XCTAssertEqual(app.state, .runningForeground)
       element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     }
 
-    click(app.descendants(matching: .any).matching(identifier: "backlinks-native-control").firstMatch)
+    click(app.descendants(matching: .any).matching(identifier: "backlinks-native-control").firstMatch,
+          phase: "native-control")
     _ = waitForFixture("toolbar-ready")
-    click(app.buttons["backlinks-toolbar-button"])
+    click(app.buttons["backlinks-toolbar-button"], phase: "toolbar")
     let rowLabel = try String(contentsOf: waitForFixture("row-ready"), encoding: .utf8)
     let row = app.buttons.matching(NSPredicate(format: "label == %@", rowLabel)).firstMatch
-    click(row)
+    click(row, phase: "linked-row")
     let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
     XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
   }

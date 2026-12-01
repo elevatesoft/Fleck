@@ -69,6 +69,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       window.makeKeyAndOrderFront(nil)
       let ready = try await waitForHostedNotesState(content) { window.isKeyWindow && NSApp.isActive }
       try #require(ready, "The ordinary native button never acquired its owning key window")
+      logHostedBacklinksHit("native-control", frame: control.convert(control.bounds, to: nil), in: window)
       let process = try startHostedBacklinksDriver(project: project, exchange: exchange, log: driverLog)
       driver = process
       let switched = try await waitForHostedNotesState(content, timeout: .seconds(240)) {
@@ -92,6 +93,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     )
     if let driver {
       try #require(driver.isRunning)
+      logHostedBacklinksHit("toolbar", frame: buttonFrame, in: window)
       try Data().write(to: exchange.appendingPathComponent("toolbar-ready"), options: .atomic)
     } else {
       try clickHostedNotesControl(
@@ -127,6 +129,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     try #require(popover.isKeyWindow && popover.parent === window)
     if let driver {
       try #require(driver.isRunning)
+      logHostedBacklinksHit("linked-row", frame: rowFrame, in: popover)
       try Data(rowLabel.utf8).write(to: exchange.appendingPathComponent("row-ready"), options: .atomic)
     } else {
       try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
@@ -177,6 +180,27 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     }
     try result.get()
   }
+}
+
+@MainActor
+private func logHostedBacklinksHit(_ phase: String, frame: NSRect, in window: NSWindow) {
+  let screenFrame = window.convertToScreen(frame)
+  let screenPoint = NSPoint(x: screenFrame.midX, y: screenFrame.midY)
+  let windowPoint = NSPoint(x: frame.midX, y: frame.midY)
+  let visibleBounds = window.screen?.visibleFrame ?? .zero
+  let topmostOwnWindow =
+    NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber
+  let hitView = window.contentView.flatMap { content in
+    content.hitTest(content.superview?.convert(windowPoint, from: nil) ?? windowPoint)
+  }.map { String(describing: type(of: $0)) } ?? "none"
+  print(
+    "Backlinks AppKit hit \(phase): ownWindow=\(window.windowNumber) parent=\(window.parent?.windowNumber ?? 0) "
+      + "key=\(window.isKeyWindow) main=\(window.isMainWindow) active=\(NSApp.isActive) "
+      + "visible=\(window.isVisible) occlusionVisible=\(window.occlusionState.contains(.visible)) "
+      + "windowFrame=\(window.frame) screenVisibleBounds=\(visibleBounds) targetFrame=\(screenFrame) "
+      + "centerOnVisibleScreen=\(visibleBounds.contains(screenPoint)) "
+      + "topmostIsOwningWindow=\(topmostOwnWindow) localHit=\(hitView)"
+  )
 }
 
 @MainActor
