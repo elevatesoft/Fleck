@@ -455,17 +455,23 @@ launch_host() {
   done
   local backlinks_project="$package_root/Tests/BacklinksPointerQualification/FleckPointerControl.xcodeproj"
   local backlinks_selector='^FleckAppTests[.]([^/]+[/])?NotesPanelBacklinksPopoverReclaimsEditorSpace[(][^)]*[)]$'
-  if [[ "$mode" = run && "${GITHUB_ACTIONS:-}" = true &&
-    "${RUNNER_ENVIRONMENT:-}" = github-hosted &&
-    "${GITHUB_REPOSITORY_ID:-}" = 1310071245 &&
-    "${GITHUB_REF_NAME:-}" = capy/fleck-1.13-notes &&
-    "${GITHUB_EVENT_NAME:-}" = workflow_dispatch &&
+  local backlinks_coverage=0
+  if [[ "$identifier_regex" = '^.+$' || (
     "$identifier_regex" = "$backlinks_selector" &&
-    "${FLECK_TEST_SELECTOR:-}" = "$backlinks_selector" &&
+    "${GITHUB_EVENT_NAME:-}" = workflow_dispatch &&
+    "${FLECK_TEST_SELECTOR:-}" = "$backlinks_selector" ) ]]; then
+    backlinks_coverage=1
+  fi
+  if [[ "$mode" = run && "${GITHUB_ACTIONS:-}" = true &&
+    "${GITHUB_REPOSITORY_ID:-}" = 1310071245 &&
+    "$backlinks_coverage" = 1 &&
     "${FLECK_NATIVE_CAPTURE_QA:-}" = 0 &&
     "$open_path" = /usr/bin/open && "$codesign_path" = /usr/bin/codesign &&
     ! ${FLECK_TEST_APPKIT_HOST_APP_PATH+x} ]]; then
-    [[ -f "$backlinks_project/project.pbxproj" ]] || return 1
+    if [[ ! -f "$backlinks_project/project.pbxproj" ]]; then
+      printf '%s\n' 'error: missing the XCTest companion for hosted Backlinks coverage' >&2
+      return 1
+    fi
     open_arguments+=(--env "FLECK_BACKLINKS_XCUI_PROJECT=$backlinks_project")
   fi
   open_arguments+=(--args "$bundle_binary" "$@" --host-config "$configuration_path")
