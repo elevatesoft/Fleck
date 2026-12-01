@@ -78,7 +78,7 @@ struct AgentConnectionPromptTests {
     #expect(!codexPrompt.contains("claude mcp add"))
     #expect(
       claudePrompt.contains(
-        "claude mcp add --scope user \(serverName) -- \(helperPath) \(arguments)"
+        "claude mcp add --scope local \(serverName) -- \(helperPath) \(arguments)"
       )
     )
     #expect(!claudePrompt.contains("codex mcp add"))

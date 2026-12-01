@@ -37,6 +37,7 @@ readonly target_selected test_target
 readonly package_root="$1"
 readonly scratch_path="$2"
 readonly identifier_regex="$3"
+readonly backlinks_selector='^FleckAppTests[.]([^/]+[/])?NotesPanelBacklinksPopoverReclaimsEditorSpace[(][^)]*[)]$'
 readonly preflight_regex="${FLECK_TEST_APPKIT_PREFLIGHT_SELECTOR:-}"
 if [[ ${FLECK_TEST_APPKIT_PREFLIGHT_SELECTOR+x} ]]; then
   if [[ "$identifier_regex" != '^.+$' || ${#preflight_regex} -le 2 ||
@@ -404,6 +405,32 @@ trap 'handle_signal 129' HUP
 trap 'handle_signal 130' INT
 trap 'handle_signal 143' TERM
 
+hosted_backlinks_ci() {
+  (( ! target_selected )) || return 1
+  [[ "${GITHUB_ACTIONS:-}" = true && "${GITHUB_REPOSITORY_ID:-}" = 1310071245 &&
+    "${FLECK_NATIVE_CAPTURE_QA:-}" = 0 &&
+    "$open_path" = /usr/bin/open && "$codesign_path" = /usr/bin/codesign &&
+    ! ${FLECK_TEST_APPKIT_HOST_APP_PATH+x} ]] || return 1
+  case "${GITHUB_EVENT_NAME:-}" in
+    push|merge_group|workflow_dispatch) return 0 ;;
+    pull_request)
+      python3 -c 'import json, sys; repo_id = json.load(open(sys.argv[1]))["pull_request"]["head"]["repo"]["id"]; sys.exit(type(repo_id) is not int or repo_id != int(sys.argv[2]))' \
+        "${GITHUB_EVENT_PATH:-}" "$GITHUB_REPOSITORY_ID" 2>/dev/null
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+readonly vocabulary_diagnostic_selector='^FleckAppTests[.].*(PromptsAre|RoutesTheShared|OneTeaching|ModelSourcesUse|SharedSettingsHeader|ToolbarUsesPadded|StarStaysVisible|EightNamed|FocusAndGlass).*$'
+readonly vocabulary_isolation_selector='^FleckAppTests[.]vocabularyIsolationHostPreflight[(][)]$'
+vocabulary_diagnostic=0
+if [[ ( "$identifier_regex" = "$vocabulary_diagnostic_selector" ||
+    "$identifier_regex" = "$vocabulary_isolation_selector" ) &&
+  "${FLECK_TEST_SELECTOR:-}" = "$identifier_regex" &&
+  "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]] && hosted_backlinks_ci; then
+  vocabulary_diagnostic=1
+fi
+
 launch_host() {
   local mode="$1"
   shift
@@ -443,17 +470,41 @@ launch_host() {
   active_host_nonce="$stage_nonce"
 
   local open_arguments=(-n -W)
-  if [[ "$mode" = list ]]; then
+  if [[ "$mode" = list || "$mode" = vocabulary-isolation ]]; then
     open_arguments+=(-g)
   fi
   open_arguments+=(-a "$host_app")
   local environment_name
   for environment_name in "${host_environment_names[@]}"; do
+    if (( vocabulary_diagnostic )) && [[ "$environment_name" = TMPDIR ]]; then
+      continue
+    fi
     if [[ ${!environment_name+x} ]]; then
       open_arguments+=(--env "$environment_name=${!environment_name}")
     fi
   done
-  open_arguments+=(--args "$bundle_binary" "$@" --host-config "$configuration_path")
+  if (( vocabulary_diagnostic )); then
+    local fixture_home="$stage_root/settings-home"
+    local fixture_temp="$stage_root/settings-temp"
+    /bin/mkdir -m 700 "$fixture_home" "$fixture_temp"
+    open_arguments+=(--env "CFFIXED_USER_HOME=$fixture_home" --env "TMPDIR=$fixture_temp")
+  fi
+  local backlinks_project="$package_root/Tests/BacklinksPointerQualification/FleckPointerControl.xcodeproj"
+  if [[ "$mode" = backlinks || ( "$mode" = run &&
+    "$identifier_regex" = "$backlinks_selector" &&
+    "${GITHUB_EVENT_NAME:-}" = workflow_dispatch &&
+    "${FLECK_TEST_SELECTOR:-}" = "$backlinks_selector" ) ]] && hosted_backlinks_ci; then
+    if [[ ! -f "$backlinks_project/project.pbxproj" ]]; then
+      printf '%s\n' 'error: missing the XCTest companion for hosted Backlinks coverage' >&2
+      return 1
+    fi
+    open_arguments+=(--env "FLECK_BACKLINKS_XCUI_PROJECT=$backlinks_project")
+  fi
+  if [[ "$mode" = vocabulary-isolation ]]; then
+    open_arguments+=(--args --vocabulary-isolation-only --host-config "$configuration_path")
+  else
+    open_arguments+=(--args "$bundle_binary" "$@" --host-config "$configuration_path")
+  fi
 
   "$open_path" "${open_arguments[@]}" 8>&- > "$open_log_path" 2>&1 &
   active_open_pid=$!
@@ -473,7 +524,9 @@ launch_host() {
   active_watchdog_pid=''
 
   if [[ -s "$open_log_path" ]]; then
-    /bin/cat "$open_log_path" >&2 || return 1
+    if [[ "$mode" != vocabulary-isolation ]]; then
+      /bin/cat "$open_log_path" >&2 || return 1
+    fi
   fi
   if [[ -f "$host_log_path" && ! -L "$host_log_path" ]]; then
     if [[ "$mode" = list ]] && (( open_status != 0 )); then
@@ -532,6 +585,116 @@ launch_host() {
   active_host_phase_path=''
   active_host_nonce=''
 }
+
+build_signed_host() {
+  /bin/mkdir -p "$expected_host_contents/MacOS"
+  cat > "$expected_host_contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Fleck Swift Test Host</string>
+  <key>CFBundleExecutable</key>
+  <string>AppKitTestHost</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.harryjin.fleck.tests.appkit-host</string>
+  <key>CFBundleName</key>
+  <string>Fleck Swift Test Host</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSBackgroundOnly</key>
+  <false/>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <false/>
+  <key>NSPrincipalClass</key>
+  <string>AppKitTestProbeApplication</string>
+</dict>
+</plist>
+PLIST
+  if (( candidate_graph_selected )); then
+    /bin/mkdir -p "$expected_host_resource_bundle"
+    for resource_name in "${candidate_resource_names[@]}"; do
+      /bin/cp "$candidate_resource_bundle/$resource_name" \
+        "$expected_host_resource_bundle/$resource_name"
+      if ! /usr/bin/cmp -s "$candidate_resource_bundle/$resource_name" \
+        "$expected_host_resource_bundle/$resource_name"; then
+        printf 'error: copied candidate SwiftPM App resource does not match its build output: %s\n' \
+          "$resource_name" >&2
+        exit 1
+      fi
+    done
+  fi
+  host_sources=("$host_source")
+  if (( vocabulary_diagnostic )); then
+    /usr/bin/xcrun --sdk macosx clang -Werror -c "$package_root/Tests/Support/VocabularyDiagnosticSandbox.c" \
+      -o "$state_dir/vocabulary-diagnostic-sandbox.o"
+    host_sources+=(-D FLECK_VOCABULARY_DIAGNOSTIC "$state_dir/vocabulary-diagnostic-sandbox.o")
+  fi
+  set +e
+  "$swiftc_path" -parse-as-library -sdk "$sdk_path" -F "$framework_path" \
+    -framework AppKit -framework Testing \
+    -Xlinker -platform_version -Xlinker macos -Xlinker "$deployment_target" \
+    -Xlinker "$sdk_version" \
+    -Xlinker -rpath -Xlinker "$framework_path" \
+    -Xlinker -rpath -Xlinker "$platform_path/Developer/usr/lib" \
+    "${host_sources[@]}" -o "$expected_host_binary"
+  host_build_status=$?
+  set -e
+  (( host_build_status == 0 )) || exit "$host_build_status"
+  [[ -x "$expected_host_binary" && ! -L "$expected_host_binary" ]] || {
+    printf '%s\n' 'error: Swift compiler did not produce the AppKit Swift test host' >&2
+    exit 1
+  }
+  local -a verify_options=(--verify --deep --strict --verbose=2)
+  if (( vocabulary_diagnostic )); then
+    verify_options=(--verify --deep --strict)
+  fi
+  if (
+    if (( vocabulary_diagnostic )); then
+      exec > "$state_dir/host-sign.log" 2>&1
+    fi
+    "$codesign_path" --force --deep --sign - "$expected_host_app"
+  ); then
+    :
+  else
+    sign_status=$?
+    printf '%s\n' 'error: failed to ad-hoc sign the temporary AppKit test host' >&2
+    exit "$sign_status"
+  fi
+  if (
+    if (( vocabulary_diagnostic )); then
+      exec > "$state_dir/host-verify.log" 2>&1
+    fi
+    "$codesign_path" "${verify_options[@]}" "$expected_host_app"
+  ); then
+    if (( vocabulary_diagnostic )); then
+      printf '%s\n' 'Vocabulary diagnostic host passed strict signature verification.'
+    fi
+  else
+    verify_status=$?
+    printf '%s\n' 'error: temporary AppKit test host failed strict signature verification' >&2
+    exit "$verify_status"
+  fi
+}
+
+if (( vocabulary_diagnostic )); then
+  if (( candidate_graph_selected )) || [[ ${FLECK_TEST_APPKIT_HOST_APP_PATH+x} ]]; then
+    printf '%s\n' 'error: Vocabulary diagnostic requires the freshly signed ordinary host' >&2
+    exit 2
+  fi
+  build_signed_host
+  launch_host vocabulary-isolation
+  if [[ "$identifier_regex" = "$vocabulary_isolation_selector" ]]; then
+    exit 0
+  fi
+fi
 
 if (( target_selected )); then
   build_arguments=(build --target "$test_target" --disable-automatic-resolution)
@@ -674,78 +837,8 @@ if [[ ! -f "$bundle_binary" || -L "$bundle_binary" || ! -x "$bundle_binary" ]]; 
   exit 1
 fi
 
-/bin/mkdir -p "$expected_host_contents/MacOS"
-cat > "$expected_host_contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDisplayName</key>
-  <string>Fleck Swift Test Host</string>
-  <key>CFBundleExecutable</key>
-  <string>AppKitTestHost</string>
-  <key>CFBundleIdentifier</key>
-  <string>com.harryjin.fleck.tests.appkit-host</string>
-  <key>CFBundleName</key>
-  <string>Fleck Swift Test Host</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>1.0</string>
-  <key>CFBundleVersion</key>
-  <string>1</string>
-  <key>LSBackgroundOnly</key>
-  <false/>
-  <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
-  <key>LSUIElement</key>
-  <false/>
-  <key>NSPrincipalClass</key>
-  <string>AppKitTestProbeApplication</string>
-</dict>
-</plist>
-PLIST
-if (( candidate_graph_selected )); then
-  /bin/mkdir -p "$expected_host_resource_bundle"
-  for resource_name in "${candidate_resource_names[@]}"; do
-    /bin/cp "$candidate_resource_bundle/$resource_name" \
-      "$expected_host_resource_bundle/$resource_name"
-    if ! /usr/bin/cmp -s "$candidate_resource_bundle/$resource_name" \
-      "$expected_host_resource_bundle/$resource_name"; then
-      printf 'error: copied candidate SwiftPM App resource does not match its build output: %s\n' \
-        "$resource_name" >&2
-      exit 1
-    fi
-  done
-fi
-set +e
-"$swiftc_path" -parse-as-library -sdk "$sdk_path" -F "$framework_path" \
-  -framework AppKit -framework Testing \
-  -Xlinker -platform_version -Xlinker macos -Xlinker "$deployment_target" \
-  -Xlinker "$sdk_version" \
-  -Xlinker -rpath -Xlinker "$framework_path" \
-  -Xlinker -rpath -Xlinker "$platform_path/Developer/usr/lib" \
-  "$host_source" -o "$expected_host_binary"
-host_build_status=$?
-set -e
-(( host_build_status == 0 )) || exit "$host_build_status"
-[[ -x "$expected_host_binary" && ! -L "$expected_host_binary" ]] || {
-  printf '%s\n' 'error: Swift compiler did not produce the AppKit Swift test host' >&2
-  exit 1
-}
-if "$codesign_path" --force --deep --sign - "$expected_host_app"; then
-  :
-else
-  sign_status=$?
-  printf '%s\n' 'error: failed to ad-hoc sign the temporary AppKit test host' >&2
-  exit "$sign_status"
-fi
-if "$codesign_path" --verify --deep --strict --verbose=2 "$expected_host_app"; then
-  :
-else
-  verify_status=$?
-  printf '%s\n' 'error: temporary AppKit test host failed strict signature verification' >&2
-  exit "$verify_status"
+if (( ! vocabulary_diagnostic )); then
+  build_signed_host
 fi
 
 if [[ ${FLECK_TEST_APPKIT_HOST_APP_PATH+x} ]]; then
@@ -802,6 +895,8 @@ readonly list_output="$state_dir/test-list"
 readonly canonical_output="$state_dir/canonical-test-list"
 readonly matches="$state_dir/matches"
 readonly test_output="$state_dir/test-output"
+readonly completed_backlinks_id="$state_dir/completed-backlinks-id"
+completed_backlinks_filter=''
 if launch_host list --list-tests > "$list_output"; then
   list_status=0
 else
@@ -810,6 +905,10 @@ fi
 if (( list_status != 0 )); then
   /bin/cat "$list_output" >&2 || true
   exit "$list_status"
+fi
+if [[ "${vocabulary_diagnostic:-0}" = 1 ]]; then
+  /usr/bin/grep '^Vocabulary path checks:' "$list_output"
+  /usr/bin/grep '^Vocabulary diagnostic verified disposable home and store' "$list_output"
 fi
 
 LC_ALL=C /usr/bin/grep -E \
@@ -834,6 +933,23 @@ run_test_selection() {
   fi
 
   matched_count="$(/usr/bin/wc -l < "$matches" | /usr/bin/tr -d ' ')"
+  if [[ "${vocabulary_diagnostic:-0}" = 1 && "$matched_count" != 9 ]]; then
+    printf 'error: the Settings diagnostic must select exactly nine tests\n' >&2
+    return 1
+  fi
+  if [[ "$phase" = backlinks && "$matched_count" != 1 ]]; then
+    printf '%s\n' 'error: isolated Backlinks run must match exactly one test' >&2
+    exit 3
+  fi
+  if [[ "$phase" = run && -n "$completed_backlinks_filter" ]]; then
+    if ! /usr/bin/grep -Fvx -f "$completed_backlinks_id" "$matches" > "$state_dir/remainder" ||
+      [[ "$(/usr/bin/wc -l < "$state_dir/remainder")" -ne $((matched_count - 1)) ]]; then
+      printf '%s\n' 'error: test partition must remove exactly the completed Backlinks test' >&2
+      exit 3
+    fi
+    /bin/mv "$state_dir/remainder" "$matches"
+    matched_count=$((matched_count - 1))
+  fi
   printf 'matched test count: %s\n' "$matched_count"
   while IFS= read -r identifier; do
     printf 'matched test: %s\n' "$identifier"
@@ -865,7 +981,11 @@ run_test_selection() {
   ' "$matches")"
   fi
 
-  if launch_host "$phase" --filter "$run_filter" --no-parallel > "$test_output" 2>&1; then
+  local host_arguments=(--filter "$run_filter" --no-parallel)
+  if [[ "$phase" = run && -n "$completed_backlinks_filter" ]]; then
+    host_arguments+=(--skip "$completed_backlinks_filter")
+  fi
+  if launch_host "$phase" "${host_arguments[@]}" > "$test_output" 2>&1; then
     test_status=0
   else
     test_status=$?
@@ -888,10 +1008,22 @@ run_test_selection() {
       'error: Swift test exited successfully without a final non-empty passing test summary' >&2
     exit 1
   fi
+  if [[ "$phase" = backlinks || ( "$phase" = run && -n "$completed_backlinks_filter" ) ]] &&
+    [[ "$final_output_line" != "✔ Test run with $matched_count test in "* &&
+      "$final_output_line" != "✔ Test run with $matched_count tests in "* ]]; then
+    printf 'error: %s test partition must pass exactly %s tests\n' "$phase" "$matched_count" >&2
+    exit 1
+  fi
+  if [[ "$phase" = backlinks ]]; then
+    /bin/cp "$matches" "$completed_backlinks_id"
+    completed_backlinks_filter="$run_filter"
+  fi
 }
 
-# Both phases use the same compiled bundle, host, and canonical test list. A
-# passing preflight is followed by the original full request without exclusions.
+if [[ "$identifier_regex" = '^.+$' ]] && hosted_backlinks_ci; then
+  printf '%s\n' 'Running the native Backlinks regression in a fresh AppKit host.'
+  run_test_selection "$backlinks_selector" backlinks
+fi
 if [[ -n "$preflight_regex" ]]; then
   printf '%s\n' 'Running focused native preflight before the full test graph.'
   run_test_selection "$preflight_regex" preflight

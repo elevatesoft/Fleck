@@ -155,6 +155,8 @@
             .vocabularyExportCSV,
             .vocabularyImportDictionary,
             .agentsConnector,
+            .agentsCursor,
+            .agentsVisualStudioCode,
           ]
           + AgentIntegrationKind.allCases.map(SettingsSearchTarget.agentIntegration)
           + [
@@ -240,6 +242,13 @@
         )
         #expect(result.title == integration.displayName)
       }
+    }
+
+    @Test func searchesFindTheLocalAISetupControls() {
+      #expect(SettingsSearchIndex.results(for: "VS Code").first?.anchor == .agentsVisualStudioCode)
+      #expect(SettingsSearchIndex.results(for: "Cursor").first?.anchor == .agentsCursor)
+      #expect(SettingsSearchIndex.results(for: "Manual setup").first?.anchor == .agentsSetup)
+      #expect(SettingsSearchIndex.results(for: "Codex CLI").first?.anchor == .agentIntegration(.codex))
     }
 
     @Test func highlightMovementIsBoundedAndDoesNotCommitAResult() throws {

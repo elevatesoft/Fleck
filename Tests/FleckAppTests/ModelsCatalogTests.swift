@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import FleckCore
   import Foundation
   import ObjectiveC.runtime
   import SwiftUI
@@ -1193,8 +1194,10 @@ private func modelLibraryDescriptor(
     #expect(modelDetail.components(separatedBy: "Button(action: closeDetails)").count - 1 == 1)
   }
 
-  @Test @MainActor
-  func defaultSharedSettingsHeaderRendersSectionTitleAndDescription() async throws {
+  @Test(arguments: [FleckChromeAppearance.glass, .solid]) @MainActor
+  func defaultSharedSettingsHeaderRendersSectionTitleAndDescription(
+    chromeAppearance: FleckChromeAppearance
+  ) async throws {
     let previousAccessibility = enableModelBrowserAccessibility()
     defer { restoreModelBrowserAccessibility(previousAccessibility) }
     let section = SettingsSection.models
@@ -1209,6 +1212,7 @@ private func modelLibraryDescriptor(
       section: section, searchAnchorEnabled: false, searchRequest: nil
     )
       .environment(\.fleckThemeSnapshot, theme)
+      .environment(\.fleckChromeAppearance, chromeAppearance)
       .accessibilityElement(children: .combine)
       .accessibilityIdentifier("models-default-header")
     let host = NSHostingView(rootView: header)
@@ -1227,7 +1231,9 @@ private func modelLibraryDescriptor(
     )
     let renderedCopy = try #require(modelAccessibilityLabel(headerElement))
     #expect(renderedCopy.contains(section.title))
-    #expect(renderedCopy.contains(section.description))
+    #expect(renderedCopy.contains(
+      chromeAppearance == .solid ? section.darkSolidDescription : section.description
+    ))
     if ProcessInfo.processInfo.environment["FLECK_EDITOR_EVIDENCE_DIR"] != nil {
       try writeModelFixture("models-default-header", in: host)
     }

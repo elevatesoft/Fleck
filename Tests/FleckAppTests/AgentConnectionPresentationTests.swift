@@ -10,7 +10,7 @@ import Testing
 struct AgentConnectionPresentationTests {
   @Test(arguments: [false, true]) @MainActor
   func setupPromptsAreAvailableBeforeConnectorInstallation(increasedContrast: Bool) async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = settingsFixtureTemporaryDirectory().appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let state = AppState(
       store: LocalStore(rootURL: root),
@@ -56,7 +56,7 @@ struct AgentConnectionPresentationTests {
       window.contentView = nil
     }
     let expectedLabels = [
-      "Copy Codex setup prompt", "Copy Claude Code setup prompt",
+      "Open in Cursor", "Open in VS Code", "Show Claude Code setup", "Show Codex CLI setup",
       "Copy Kimi setup prompt", "Copy other agent setup prompt",
     ]
     let clock = ContinuousClock()

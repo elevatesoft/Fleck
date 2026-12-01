@@ -6,6 +6,54 @@ import Testing
 
 @testable import FleckApp
 
+@Test @MainActor func authenticatedContactUpdatesVisibleProfileWithoutGrantingAccess() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+    "AgentContact-\(UUID().uuidString)", isDirectory: true
+  )
+  defer { try? FileManager.default.removeItem(at: root) }
+  let contactedAt = Date(timeIntervalSince1970: 1_700_000_000)
+  let profileStore = AgentProfileStore(
+    profilesURL: root.appendingPathComponent("profiles.json"),
+    secretStore: EventIPCSecretStore(),
+    now: { contactedAt }
+  )
+  let provisioned = try await profileStore.create(name: "Cursor")
+  let capabilityStore = AgentCapabilityStore(
+    capabilitiesURL: root.appendingPathComponent("capabilities.json"),
+    previousCapabilitiesURL: root.appendingPathComponent("capabilities.previous.json")
+  )
+  _ = try await capabilityStore.loadOrMigrate(
+    activeProfileIDs: [], workspace: Workspace()
+  )
+  _ = try await capabilityStore.registerEmptyProfile(provisioned.profile.id)
+  let state = AppState(
+    store: LocalStore(rootURL: root), agentProfileStore: profileStore,
+    agentCapabilityStore: capabilityStore
+  )
+  await state.waitUntilInitialLoad()
+  let scope = try #require(state.capabilityProfile(provisioned.profile.id))
+  #expect(state.agentProfiles == [provisioned.profile])
+  #expect(scope.grants.isEmpty && scope.allowedCapabilities.isEmpty)
+  let service = AgentCommandService(
+    state: state, profileStore: profileStore, activityStore: state.agentActivityStore,
+    capabilityAuthority: state.agentCapabilityAuthority
+  )
+
+  await #expect(throws: AgentCredentialSecurity.permissionRevokedError) {
+    try await service.execute(
+      profileID: provisioned.profile.id, credential: Data(), command: .getCapabilities
+    )
+  }
+  #expect(state.agentProfiles == [provisioned.profile])
+  _ = try await service.execute(
+    profileID: provisioned.profile.id, credential: provisioned.credential, command: .getCapabilities
+  )
+  #expect(state.agentProfiles.first?.lastConnectedAt == contactedAt)
+  let storedProfiles = try await profileStore.activeProfiles()
+  #expect(storedProfiles == state.agentProfiles)
+  #expect(state.capabilityProfile(provisioned.profile.id) == scope)
+}
+
 @Test @MainActor func agentEventCommandsStayDeniedUntilMonitoringIsConnected() async throws {
   let fixture = AgentServiceFixture()
   let commands: [AgentWorkspaceCommand] = [
