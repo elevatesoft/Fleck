@@ -15,6 +15,11 @@ private func vocabularyPathDenied(
   _ pid: pid_t, _ operation: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>
 ) -> Int32
 
+@_silgen_name("fleck_diagnostic_canary_descriptor_path")
+private func vocabularyCanaryDescriptorPath(
+  _ path: UnsafePointer<CChar>, _ buffer: UnsafeMutablePointer<CChar>
+) -> Int32
+
 private func isolateVocabularyDiagnostic(configurationPath: String) throws {
   let files = FileManager.default
   let state = URL(fileURLWithPath: configurationPath).deletingLastPathComponent()
@@ -49,11 +54,22 @@ private func isolateVocabularyDiagnostic(configurationPath: String) throws {
     [normal, canary.path].allSatisfy({ !$0.contains("\"") && !$0.contains("\\") && !$0.contains("\n") })
   else { throw HostError("Unsafe sandbox paths in Vocabulary diagnostic") }
   let support = normal + "/Library/Application Support"
-  let bases = [support, "/System/Volumes/Data" + support]
+  let dataVolume = "/System/Volumes/Data"
+  let bases = [support, dataVolume + support]
   let roots = bases.map { "(subpath \"\($0)\")" }.joined(separator: "\n")
   let bytes = Data([42])
   guard (try? bytes.write(to: canary, options: .withoutOverwriting)) != nil
   else { throw HostError("Could not create the disposable Vocabulary deny canary") }
+  let alternateCanaryPath = canary.path.hasPrefix(dataVolume + "/")
+    ? String(canary.path.dropFirst(dataVolume.count)) : dataVolume + canary.path
+  var descriptorBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+  let descriptorPath = canary.path.withCString { path in
+    descriptorBuffer.withUnsafeMutableBufferPointer { buffer -> String? in
+      guard let start = buffer.baseAddress, vocabularyCanaryDescriptorPath(path, start) == 0
+      else { return nil }
+      return String(cString: start)
+    }
+  }
   let profile = "(version 1)\n(allow default)\n"
     + "(deny file-read* file-write* \(roots) (literal \"\(canary.path)\"))"
   var reason: UnsafeMutablePointer<CChar>?
@@ -72,13 +88,32 @@ private func isolateVocabularyDiagnostic(configurationPath: String) throws {
       }
     }
   }
-  for flags in [O_RDONLY, O_WRONLY] {
-    let fd = Darwin.open(canary.path, flags)
-    let openError = errno
-    if fd >= 0 { close(fd) }
-    guard fd == -1, openError == EPERM || openError == EACCES
-    else { throw HostError("Vocabulary sandbox deny canary was not enforced") }
+  let opens = [O_RDONLY, O_WRONLY].map { flags in
+    canary.path.withCString { path in
+      let fd = Darwin.open(path, flags)
+      let openError = errno
+      if fd >= 0 { close(fd) }
+      return (opened: fd >= 0, denied: fd == -1 && (openError == EPERM || openError == EACCES),
+        error: fd == -1 ? openError : 0)
+    }
   }
+  let queriedDenials = [canary.path, alternateCanaryPath].map { path in
+    path.withCString { value in
+      ["file-read-data", "file-write-data"].map { operation in
+        operation.withCString { vocabularyPathDenied(getpid(), $0, value) == 1 }
+      }
+    }
+  }
+  print(
+    "Vocabulary deny canary checks: descriptorKnown=\(descriptorPath != nil) "
+      + "descriptorLiteral=\(descriptorPath == canary.path) descriptorAlias=\(descriptorPath == alternateCanaryPath) "
+      + "literalRead=\(queriedDenials[0][0]) literalWrite=\(queriedDenials[0][1]) "
+      + "aliasRead=\(queriedDenials[1][0]) aliasWrite=\(queriedDenials[1][1]) "
+      + "readOpened=\(opens[0].opened) readDenied=\(opens[0].denied) readErrno=\(opens[0].error) "
+      + "writeOpened=\(opens[1].opened) writeDenied=\(opens[1].denied) writeErrno=\(opens[1].error)"
+  )
+  guard opens.allSatisfy({ $0.denied })
+  else { throw HostError("Vocabulary sandbox deny canary was not enforced") }
   let allowed = temp.appendingPathComponent("allowed-canary")
   guard (try? bytes.write(to: allowed, options: .withoutOverwriting)) != nil,
     (try? Data(contentsOf: allowed)) == bytes
