@@ -14,7 +14,10 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
   defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("notes-panel-backlinks-popover-" + UUID().uuidString, isDirectory: true)
-  defer { try? FileManager.default.removeItem(at: root) }
+  var driver: Process?
+  defer {
+    if driver?.isRunning != true { try? FileManager.default.removeItem(at: root) }
+  }
 
   let target = Note(id: UUID(), title: "Target", body: "Target body")
   let source = Note(
@@ -47,18 +50,12 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     backing: .buffered,
     defer: false
   )
-  try await withHostedNotesFixture(window: window, runtime: runtime) {
-    let project = ProcessInfo.processInfo.environment["FLECK_BACKLINKS_XCUI_PROJECT"]
-    let exchange = root.appendingPathComponent("xcui", isDirectory: true)
-    let driverLog = exchange.appendingPathComponent("driver.log")
-    let pointerTimeout: Duration = project == nil ? .seconds(2) : .seconds(15)
-    var driver: Process?
-    defer {
-      if driver?.isRunning == true { driver?.interrupt() }
-      if let data = try? Data(contentsOf: driverLog) {
-        print(String(decoding: data.suffix(16_000), as: UTF8.self))
-      }
-    }
+  let project = ProcessInfo.processInfo.environment["FLECK_BACKLINKS_XCUI_PROJECT"]
+  let exchange = root.appendingPathComponent("xcui", isDirectory: true)
+  let driverLog = exchange.appendingPathComponent("driver.log")
+  let pointerTimeout: Duration = project == nil ? .seconds(2) : .seconds(15)
+
+  @MainActor func exerciseFixture() async throws {
     if let project {
       let control = NSButton(frame: NSRect(x: 24, y: 24, width: 180, height: 36))
       control.title = "Pointer input control"
@@ -158,6 +155,40 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       try #require(driver.terminationStatus == 0, "The XCTest companion failed")
     }
   }
+
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
+    let result: Result<Void, Error>
+    do {
+      try await exerciseFixture()
+      result = .success(())
+    } catch {
+      result = .failure(error)
+    }
+    if let driver {
+      if driver.isRunning { driver.interrupt() }
+      if !(await waitForHostedBacklinksDriverExit(driver)) {
+        driver.terminate()
+        let stopped = await waitForHostedBacklinksDriverExit(driver)
+        #expect(stopped, "The XCTest companion did not stop; its exchange directory was preserved")
+      }
+      if !driver.isRunning, let data = try? Data(contentsOf: driverLog) {
+        print(String(decoding: data.suffix(16_000), as: UTF8.self))
+      }
+    }
+    try result.get()
+  }
+}
+
+@MainActor
+private func waitForHostedBacklinksDriverExit(_ driver: Process) async -> Bool {
+  let clock = ContinuousClock()
+  let deadline = clock.now.advanced(by: .seconds(5))
+  while driver.isRunning && clock.now < deadline {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { continuation.resume() }
+    }
+  }
+  return !driver.isRunning
 }
 
 @MainActor

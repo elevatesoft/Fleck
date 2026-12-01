@@ -454,7 +454,18 @@ launch_host() {
     fi
   done
   local backlinks_project="$package_root/Tests/BacklinksPointerQualification/FleckPointerControl.xcodeproj"
-  if [[ "$mode" = run && "${GITHUB_ACTIONS:-}" = true && -f "$backlinks_project/project.pbxproj" ]]; then
+  local backlinks_selector='^FleckAppTests[.]([^/]+[/])?NotesPanelBacklinksPopoverReclaimsEditorSpace[(][^)]*[)]$'
+  if [[ "$mode" = run && "${GITHUB_ACTIONS:-}" = true &&
+    "${RUNNER_ENVIRONMENT:-}" = github-hosted &&
+    "${GITHUB_REPOSITORY_ID:-}" = 1310071245 &&
+    "${GITHUB_REF_NAME:-}" = capy/fleck-1.13-notes &&
+    "${GITHUB_EVENT_NAME:-}" = workflow_dispatch &&
+    "$identifier_regex" = "$backlinks_selector" &&
+    "${FLECK_TEST_SELECTOR:-}" = "$backlinks_selector" &&
+    "${FLECK_NATIVE_CAPTURE_QA:-}" = 0 &&
+    "$open_path" = /usr/bin/open && "$codesign_path" = /usr/bin/codesign &&
+    ! ${FLECK_TEST_APPKIT_HOST_APP_PATH+x} ]]; then
+    [[ -f "$backlinks_project/project.pbxproj" ]] || return 1
     open_arguments+=(--env "FLECK_BACKLINKS_XCUI_PROJECT=$backlinks_project")
   fi
   open_arguments+=(--args "$bundle_binary" "$@" --host-config "$configuration_path")
