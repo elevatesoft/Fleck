@@ -887,7 +887,7 @@ run_test_selection() {
   fi
 
   matched_count="$(/usr/bin/wc -l < "$matches" | /usr/bin/tr -d ' ')"
-  if (( vocabulary_diagnostic )) && [[ "$matched_count" != 9 ]]; then
+  if [[ "${vocabulary_diagnostic:-0}" = 1 && "$matched_count" != 9 ]]; then
     printf 'error: the Settings diagnostic must select exactly nine tests\n' >&2
     return 1
   fi
