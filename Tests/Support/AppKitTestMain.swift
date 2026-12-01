@@ -231,7 +231,8 @@ final class AppKitTestProbeApplication: NSApplication {
       $0.type == event.type && $0.eventNumber == event.eventNumber
     }) else { return }
     print("FLECK_BACKLINKS_POINTER stage=\(stage()) type=\(event.type.rawValue) "
-      + "number=\(event.eventNumber) window=\(event.windowNumber) point=\(event.locationInWindow)")
+      + "number=\(event.eventNumber) window=\(event.windowNumber) point=\(event.locationInWindow) "
+      + "frame=\(String(describing: event.window?.frame))")
   }
 
   @objc private func armModelsClick(_ notification: Notification) {

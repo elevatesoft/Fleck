@@ -160,19 +160,35 @@ struct NotesPanelActionLifecycleTests {
     try #require(refreshedTrash?.map(\.id) == [trashed.id])
     await settle(host)
 
+    var listEvidence = "no mounted outline"
     var restoreFrame: NSRect?
-    let mountedRestore = try await waitForHostedNotesState(host) {
-      restoreFrame = hostedNotesAccessibilityFrame(
-        labeled: "Restore", role: .button, in: host, includingListRows: true
-      )
-      return restoreFrame != nil
-    }
-    if !mountedRestore {
-      print("FLECK_GLASS_TRASH_AX case=\(hostCase) windowKey=\(window.isKeyWindow)\n"
-        + hostedGlassTrashAccessibilityDescription(in: host))
+    _ = try await waitForHostedNotesState(host) {
+      var views: [NSView] = [host]
+      while let view = views.popLast() {
+        guard let list = view as? NSOutlineView else {
+          views.append(contentsOf: view.subviews)
+          continue
+        }
+        let visibleRows = list.rows(in: list.visibleRect)
+        listEvidence = "outline rows=\(list.numberOfRows) visible=\(visibleRows) viewport=\(list.visibleRect)"
+        for row in 0..<list.numberOfRows where NSLocationInRange(row, visibleRows) {
+          for column in 0..<list.numberOfColumns {
+            guard let cell = list.view(atColumn: column, row: row, makeIfNecessary: false) else { continue }
+            listEvidence += " mountedCell(row=\(row), column=\(column))"
+            guard hostedNotesAccessibilityFrame(labeled: trashed.displayTitle, role: .staticText, in: cell) != nil
+            else { continue }
+            listEvidence += " noteMatched"
+            if let frame = hostedNotesAccessibilityFrame(labeled: "Restore", role: .button, in: cell) {
+              restoreFrame = frame
+              return true
+            }
+          }
+        }
+      }
+      return false
     }
     let card = try #require(hostedNotesAccessibilityFrame(labeled: "Trash", role: .group, in: host))
-    let restore = try #require(restoreFrame, "The mounted Glass Trash row did not expose a Restore button")
+    let restore = try #require(restoreFrame, "No Restore button in the visible Trash cell for the saved note: \(listEvidence)")
     let done = try #require(hostedNotesAccessibilityFrame(labeled: "Done", role: .button, in: host))
     let hostFrame = window.convertToScreen(host.convert(host.bounds, to: nil))
     #expect(abs(hostFrame.width - hostCase.size.width) <= 0.5)

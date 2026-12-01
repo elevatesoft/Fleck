@@ -105,11 +105,11 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       if let monitor { NSEvent.removeMonitor(monitor) }
       if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [] as NSArray) }
     }
-    try clickHostedNotesControl(atWindowPoint: point, in: popover) { down, up in
+    try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchMouseDownSynchronously: true) { down, up in
       posted = [down.eventNumber, up.eventNumber]
       if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [down, up] as NSArray) }
-      print("FLECK_BACKLINKS_POINTER stage=posting numbers=\(posted.sorted()) "
-        + "window=\(popover.windowNumber) point=\(point) hostProbe=\(hostProbeAvailable)")
+      print("FLECK_BACKLINKS_POINTER stage=dispatching numbers=\(posted.sorted()) "
+        + "window=\(popover.windowNumber) frame=\(popover.frame) point=\(point) hostProbe=\(hostProbeAvailable)")
     }
     let dismissed = try await waitForHostedNotesState(host) {
       !backlinks.isExpanded
