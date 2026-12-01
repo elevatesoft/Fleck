@@ -25,10 +25,12 @@ including the full development edition, stay private.
    executable, encoded bundle version, build number, UUID, architecture and
    deployment target. Verify no development access, held features, or model
    weights are present. Sign nested code and the app with the intended
-   Developer ID and reviewed hardened-runtime entitlements. Require accepted
-   notarization and staple the app before creating the final archive.
-   Preserve framework symlinks; verify fresh extraction, strict signatures,
-   the staple, and Gatekeeper on the extracted app. Record the source
+   Developer ID and reviewed hardened-runtime entitlements unless the owner
+   expressly approves the app-signing exception below for that release.
+   With Developer ID, require accepted notarization and staple the app before
+   creating the final archive. Preserve framework symlinks and verify strict
+   signatures after fresh extraction. On the Developer ID route, also verify
+   the staple and Gatekeeper on the extracted app. Record the source
    commit/tree, exact artifact, executable and final ZIP SHA-256, signer, and
    notarization result. A local or CI candidate isn't a release artifact.
 4. With explicit publication approval, create an annotated `v<version>` tag
@@ -83,38 +85,26 @@ allocates a new build number and UUID, not a new public release.
   backup; don't assume an older app can read the upgraded store. Publish
   manual steps and limitations only after verifying them.
 
-## Fleck 1.13.0: manual release exception
+## Fleck 1.13.0: app-signing exception
 
-For 1.13.0 only, the maintainer approved a manual GitHub release with an ad-hoc
-code signature and no Apple notarization. Build the approved public
-Apple Speech-only edition in Release mode from the exact green `main`
-commit. Do not reuse a private, development, or `ci-unverified` artifact.
-Verify the version, source, allocator identity, Apple silicon executable and
-helper, strict ad-hoc signatures, fresh ZIP extraction, and SHA-256. Verify
-fresh installation and migration with the quarantined download on a clean
-test Mac. Record what Gatekeeper actually did; do not claim notarization or
-instruct users to disable Gatekeeper globally.
+For 1.13.0, the owner approved ad-hoc app signing without Apple notarization
+and retained user-confirmed, Ed25519-signed updates. Use the explicit ad-hoc
+profile in [Stable updates](stable-updates.md), not the manual packager that
+omits Sparkle. Build the approved public Apple Speech-only edition in Release
+mode from exact green `main`. Don't reuse a private, development, or
+`ci-unverified` artifact. This exception doesn't approve publication or
+change the default Developer ID requirements for later releases.
 
-Keep in-app download and install disabled for this release. The ad-hoc
-signature and ZIP checksum are separate from Sparkle's Ed25519 verification;
-neither is a substitute for the trusted updater distribution and feed gates
-above. The package must omit the production feed and public key. The Developer
-ID and notarization requirements for the Sparkle path and later releases are
-unchanged. Disclose the exception in the published release notes.
-
-From a clean checkout of the approved final commit, the manual packager checks
-the exact GitHub CI run and public `main`, then builds and verifies the app and
-ZIP without publishing anything:
-
-```sh
-python3 Scripts/fleck-manual-release.py \
-  --source-commit "$RELEASE_COMMIT" --ci-run "$CI_RUN_ID" --output "$RELEASE_OUTPUT"
-```
-
-`RELEASE_OUTPUT` is an existing directory outside the checkout. Keep
-`release-receipt.json` with the local evidence. Publish only the approved
-versioned ZIP, its checksum, and release notes once the fresh-install and
-migration gates pass.
+Before publication, verify the quarantined bootstrap and preview migration
+on a clean supported Mac. Record what Gatekeeper and the microphone and
+Speech permissions actually do. Verify that the signed updater refuses an
+invalid feed and a corrupt or incorrectly signed ZIP, doesn't download on
+decline, and replaces and relaunches Fleck at the same installed path after
+consent, with user data intact. A local ZIP, strict ad-hoc signature, and
+SHA-256 don't replace these checks or Sparkle's feed and enclosure signatures.
+Stop if any gate fails rather than switching the release to manual downloads.
+Disclose the lack of Developer ID and notarization at the bottom of both the
+GitHub and website release notes. Don't instruct users to disable Gatekeeper.
 
 ## First public Developer Preview: 1.1.2-beta.2 (historical)
 

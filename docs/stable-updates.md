@@ -46,9 +46,12 @@ Apple Speech-only arm64 stage. It must not contain a development stamp, model
 weights, or private provenance. Keep the established Fleck app identity and
 versioned filename.
 
-Without Developer ID and notarization, this updater packaging path remains
-unavailable. Do not stamp a Sparkle feed or key into a manual-download build
-as a workaround.
+Both signing profiles use the same canonical feed, owner-approved Ed25519
+public key, stable identity, and explicit consent policy. Neither profile
+signs the feed or archive. Do not stamp a Sparkle feed or key into a
+manual-download build as a workaround.
+
+### Default: Developer ID
 
 Sparkle 2.10 supports a same-team Developer ID fallback for archive-key
 rotation. Before enabling in-app updates on a future Developer ID release,
@@ -74,14 +77,45 @@ signatures, hardened runtime, model exclusion, staple and Gatekeeper on the
 staged and freshly extracted app before leaving an immutable ZIP and printing
 its exact asset URL, length, and SHA-256. Separately verify a quarantined
 download on a clean Mac; a local staging assessment is not that test.
+
+### Explicit exception: ad-hoc app code signing
+
+Use `--signing-profile ad-hoc` for both `stamp` and `package` only with
+release-specific owner approval. Use the same stamp and package arguments
+as above, including `--public-key`, but omit `--team-id`. Missing or
+invalid Developer ID input never selects this profile. The unsigned stage
+must already contain the Apple Speech-only Release app, the arm64 helper,
+and pinned Sparkle 2.10.0 with its app-relative linkage and framework
+symlinks. Leave Sparkle enabled; the manual packager does not build this stage.
+
+After stamping, sign the Sparkle services, Autoupdate and Updater first,
+preserving their reviewed entitlements, then the framework, the helper
+(`com.harryjin.fleck.agent`) and the app (`com.harryjin.fleck`) with
+`codesign --sign -`. Use the same app identity on every release. Don't
+use `--deep` to sign. Package with the same stamp inputs and a fresh
+versioned `--output` directory. The packager verifies strict ad-hoc signatures
+on every architecture of the required code, the release-size gate, and the
+extracted file bytes and link targets. Keep the JSON receipt alongside
+the ZIP; `appCodeSigning: "ad-hoc"` and `appNotarized: false` describe the
+app, not the ZIP's Ed25519 signature.
+
+An ad-hoc app has no Team ID for Sparkle's same-team Developer ID archive
+fallback. Keep the approved updater key consistent and independently verify
+the feed and final ZIP signatures before promotion. This profile does not
+obtain Apple notarization or prove Gatekeeper acceptance, permissions
+continuity, or replacement and relaunch on a supported Mac.
+
+### Both profiles
+
 The stamp bundles the offline summary before signing. Packaging checks that
 resource against the source after extraction and includes the same text as
 `appcastSummary` in the receipt.
 
-The production stage builder, allocator reservation, Developer ID identity and
-entitlements, notarization authorization, and separately held Sparkle signing
-key are release prerequisites. This gate does not provide them, upload assets,
-edit the appcast, or authorize release.
+The production stage builder, allocator reservation, reviewed entitlements,
+and separately held Sparkle signing key are release prerequisites. The
+Developer ID route also requires the approved signing identity and notarization.
+This gate does not provide them, upload assets, edit the appcast, or authorize
+release.
 
 ## Canonical feed and promotion
 
