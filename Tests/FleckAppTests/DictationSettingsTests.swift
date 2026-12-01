@@ -3098,7 +3098,13 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   )
   #expect(
     settings.range(
-      of: #"if selectedSection != \.vocabulary && !\(usesPaperPane && selectedSection == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: selectedSection == \.dictation\s*\?\s*AnyView\(dictationReadinessButton\)\s*:\s*nil\s*\)\s*\}"#,
+      of: #"if selectedSection != \.vocabulary && !\(usesPaperPane && selectedSection == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: settingsHeaderAccessory\s*\)\s*\}"#,
+      options: .regularExpression
+    ) != nil
+  )
+  #expect(
+    settings.range(
+      of: #"private var settingsHeaderAccessory: AnyView\? \{\s*#if FLECK_APPLE_DICTATION_ONLY\s*nil\s*#else\s*selectedSection == \.dictation \? AnyView\(dictationReadinessButton\) : nil\s*#endif\s*\}"#,
       options: .regularExpression
     ) != nil
   )
