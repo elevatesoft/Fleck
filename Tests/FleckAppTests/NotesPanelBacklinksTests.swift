@@ -31,10 +31,12 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
 
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
   let backlinks = BacklinkController()
+  let editorCommands = EditorCommands()
   let host = NSHostingView(
     rootView: NotesPanel(
       dictationRuntime: runtime,
       sizing: .container,
+      editorCommands: editorCommands,
       backlinkController: backlinks
     )
     .environmentObject(state)
@@ -46,10 +48,21 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     defer: false
   )
   try await withHostedNotesFixture(window: window, runtime: runtime) {
-    let foregroundProbe = ProcessInfo.processInfo.environment["FLECK_CI_BACKLINKS_FOREGROUND_PROBE"] == "1"
-    if foregroundProbe {
+    let project = ProcessInfo.processInfo.environment["FLECK_BACKLINKS_XCUI_PROJECT"]
+    let exchange = root.appendingPathComponent("xcui", isDirectory: true)
+    let driverLog = exchange.appendingPathComponent("driver.log")
+    let pointerTimeout: Duration = project == nil ? .seconds(2) : .seconds(15)
+    var driver: Process?
+    defer {
+      if driver?.isRunning == true { driver?.interrupt() }
+      if let data = try? Data(contentsOf: driverLog) {
+        print(String(decoding: data.suffix(16_000), as: UTF8.self))
+      }
+    }
+    if let project {
       let control = NSButton(frame: NSRect(x: 24, y: 24, width: 180, height: 36))
       control.title = "Pointer input control"
+      control.setAccessibilityIdentifier("backlinks-native-control")
       control.setButtonType(.toggle)
       control.state = .off
       let content = NSView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
@@ -57,13 +70,15 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       window.contentView = content
       window.center()
       window.makeKeyAndOrderFront(nil)
-      let ready = try await waitForHostedNotesState(content) { window.isKeyWindow }
+      let ready = try await waitForHostedNotesState(content) { window.isKeyWindow && NSApp.isActive }
       try #require(ready, "The ordinary native button never acquired its owning key window")
-      let point = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
-      try postForegroundBacklinksPointer(at: point, in: window, parent: nil)
-      let switched = try await waitForHostedNotesState(content) { control.state == .on }
-      try #require(switched, "The PID-scoped pointer did not activate the ordinary native button")
-      print("WindowServer pointer positive control: ordinary native button toggled on")
+      let process = try startHostedBacklinksDriver(project: project, exchange: exchange, log: driverLog)
+      driver = process
+      let switched = try await waitForHostedNotesState(content, timeout: .seconds(240)) {
+        control.state == .on || !process.isRunning
+      }
+      try #require(switched && control.state == .on, "XCTest did not activate the ordinary native button")
+      print("Backlinks XCTest positive control: ordinary native button toggled on")
     }
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
@@ -78,14 +93,19 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let buttonFrame = window.convertFromScreen(
       try #require(hostedNotesAccessibilityFrame(labeled: "Backlinks", in: host))
     )
-    try clickHostedNotesControl(
-      atWindowPoint: NSPoint(x: buttonFrame.midX, y: buttonFrame.midY), in: window
-    )
+    if let driver {
+      try #require(driver.isRunning)
+      try Data().write(to: exchange.appendingPathComponent("toolbar-ready"), options: .atomic)
+    } else {
+      try clickHostedNotesControl(
+        atWindowPoint: NSPoint(x: buttonFrame.midX, y: buttonFrame.midY), in: window
+      )
+    }
 
     let entry = try #require(backlinks.incoming(to: target.id).first)
     let rowLabel = BacklinksView.accessibilityLabel(for: entry, folderName: nil)
     var linkedRow: (window: NSWindow, frame: NSRect)?
-    let expanded = try await waitForHostedNotesState(host) {
+    let expanded = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
       guard backlinks.isExpanded else { return false }
       for child in window.childWindows ?? [] where child.isVisible {
         guard let content = child.contentView,
@@ -108,15 +128,17 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
     let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
     try #require(popover.isKeyWindow && popover.parent === window)
-    if foregroundProbe {
-      try postForegroundBacklinksPointer(at: point, in: popover, parent: window)
+    if let driver {
+      try #require(driver.isRunning)
+      try Data(rowLabel.utf8).write(to: exchange.appendingPathComponent("row-ready"), options: .atomic)
     } else {
       try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
     }
-    let dismissed = try await waitForHostedNotesState(host) {
+    let dismissed = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
       !backlinks.isExpanded
         && window.childWindows?.contains(where: { $0.isVisible }) != true
         && state.workspace.selectedNoteID == source.id
+        && editorCommands.isShowingNoteBody(source.body)
     }
     #expect(
       dismissed,
@@ -129,11 +151,17 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     #expect(!backlinks.isExpanded)
     #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)
     #expect(state.workspace.selectedNoteID == source.id)
+    #expect(editorCommands.isShowingNoteBody(source.body))
+    if let driver {
+      let finished = try await waitForHostedNotesState(host, timeout: pointerTimeout) { !driver.isRunning }
+      try #require(finished, "The XCTest companion did not finish")
+      try #require(driver.terminationStatus == 0, "The XCTest companion failed")
+    }
   }
 }
 
 @MainActor
-private func postForegroundBacklinksPointer(at point: NSPoint, in window: NSWindow, parent: NSWindow?) throws {
+private func startHostedBacklinksDriver(project: String, exchange: URL, log: URL) throws -> Process {
   let application = NSRunningApplication.current
   let executable = try #require(Bundle.main.executableURL?.resolvingSymlinksInPath())
   let session = try #require(CGSessionCopyCurrentDictionary() as? [String: Any])
@@ -142,32 +170,29 @@ private func postForegroundBacklinksPointer(at point: NSPoint, in window: NSWind
   try #require(application.bundleIdentifier == "com.harryjin.fleck.tests.appkit-host")
   try #require(application.executableURL?.resolvingSymlinksInPath() == executable)
   try #require(NSApp.activationPolicy() == .regular)
-  try #require(CGPreflightPostEventAccess(), "The signed host lacks permission to post pointer events")
-  let mainScreen = try #require(NSScreen.screens.first)
-  try #require(window.screen === mainScreen && window.isVisible && window.windowNumber > 0)
-  let screenPoint = window.convertPoint(toScreen: point)
-  try #require(window.frame.contains(screenPoint) && mainScreen.frame.contains(screenPoint))
-  let display = CGDisplayBounds(CGMainDisplayID())
-  let location = CGPoint(
-    x: display.minX + screenPoint.x - mainScreen.frame.minX,
-    y: display.minY + mainScreen.frame.maxY - screenPoint.y
-  )
-  try #require(display.contains(location))
-  let source = try #require(CGEventSource(stateID: .privateState))
-  let events = try [CGEventType.leftMouseDown, .leftMouseUp].map { type in
-    let event = try #require(CGEvent(
-      mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: .left
-    ))
-    event.setIntegerValueField(.mouseEventClickState, value: 1)
-    return event
+  try FileManager.default.createDirectory(at: exchange, withIntermediateDirectories: true)
+  try #require(FileManager.default.createFile(atPath: log.path, contents: nil))
+  let output = try FileHandle(forWritingTo: log)
+  defer { try? output.close() }
+  let driver = Process()
+  driver.executableURL = URL(fileURLWithPath: "/usr/bin/xcodebuild")
+  driver.arguments = [
+    "test", "-project", project, "-scheme", "FleckPointerControl",
+    "-destination", "platform=macOS", "-parallel-testing-enabled", "NO",
+    "-derivedDataPath", exchange.appendingPathComponent("DerivedData").path,
+    "-only-testing:FleckPointerControlUITests/PointerControlUITests/testHostedNotesBacklinks",
+  ]
+  var environment = ProcessInfo.processInfo.environment.filter {
+    ["HOME", "TMPDIR", "PATH", "DEVELOPER_DIR"].contains($0.key)
   }
-  for event in events {
-    try #require(NSApp.isActive && NSApp.keyWindow === window && window.parent === parent)
-    try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier)
-    try #require(application.processIdentifier == getpid())
-    event.postToPid(application.processIdentifier)
-  }
-  print("Posted one PID-scoped pointer pair to owned window \(window.windowNumber) at \(point)")
+  environment["TEST_RUNNER_FLECK_BACKLINKS_HOST_APP"] = Bundle.main.bundleURL.path
+  environment["TEST_RUNNER_FLECK_BACKLINKS_HOST_PID"] = String(application.processIdentifier)
+  environment["TEST_RUNNER_FLECK_BACKLINKS_XCUI_EXCHANGE"] = exchange.path
+  driver.environment = environment
+  driver.standardOutput = output
+  driver.standardError = output
+  try driver.run()
+  return driver
 }
 
 @Test @MainActor
