@@ -652,10 +652,6 @@ PLIST
     printf '%s\n' 'error: Swift compiler did not produce the AppKit Swift test host' >&2
     exit 1
   }
-  local -a verify_options=(--verify --deep --strict --verbose=2)
-  if (( vocabulary_diagnostic )); then
-    verify_options=(--verify --deep --strict)
-  fi
   if (
     if (( vocabulary_diagnostic )); then
       exec > "$state_dir/host-sign.log" 2>&1
@@ -668,19 +664,23 @@ PLIST
     printf '%s\n' 'error: failed to ad-hoc sign the temporary AppKit test host' >&2
     exit "$sign_status"
   fi
-  if (
-    if (( vocabulary_diagnostic )); then
-      exec > "$state_dir/host-verify.log" 2>&1
-    fi
-    "$codesign_path" "${verify_options[@]}" "$expected_host_app"
-  ); then
-    if (( vocabulary_diagnostic )); then
+  if (( vocabulary_diagnostic )); then
+    if "$codesign_path" --verify --deep --strict "$expected_host_app" \
+      > "$state_dir/host-verify.log" 2>&1; then
       printf '%s\n' 'Vocabulary diagnostic host passed strict signature verification.'
+    else
+      verify_status=$?
+      printf '%s\n' 'error: temporary AppKit test host failed strict signature verification' >&2
+      exit "$verify_status"
     fi
   else
-    verify_status=$?
-    printf '%s\n' 'error: temporary AppKit test host failed strict signature verification' >&2
-    exit "$verify_status"
+    if "$codesign_path" --verify --deep --strict --verbose=2 "$expected_host_app"; then
+      :
+    else
+      verify_status=$?
+      printf '%s\n' 'error: temporary AppKit test host failed strict signature verification' >&2
+      exit "$verify_status"
+    fi
   fi
 }
 
