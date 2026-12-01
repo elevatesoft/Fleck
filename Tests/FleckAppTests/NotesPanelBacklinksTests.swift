@@ -90,25 +90,14 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let keyAtPost = popover.isKeyWindow
     let probeSetter = NSSelectorFromString("setHostedNotesPointerProbeEvents:")
     let hostProbeAvailable = NSApp.responds(to: probeSetter)
-    var posted: Set<Int> = []
-    var delivered: [String] = []
-    let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
-      MainActor.assumeIsolated {
-        if posted.contains(event.eventNumber) {
-          delivered.append("\(event.type.rawValue):\(event.eventNumber) "
-            + "window=\(event.windowNumber) point=\(event.locationInWindow)")
-        }
-      }
-      return event
-    }
+    var eventNumbers: [Int] = []
     defer {
-      if let monitor { NSEvent.removeMonitor(monitor) }
       if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [] as NSArray) }
     }
-    try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchMouseDownSynchronously: true) { down, up in
-      posted = [down.eventNumber, up.eventNumber]
+    try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchSynchronously: true) { down, up in
+      eventNumbers = [down.eventNumber, up.eventNumber]
       if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [down, up] as NSArray) }
-      print("FLECK_BACKLINKS_POINTER stage=dispatching numbers=\(posted.sorted()) "
+      print("FLECK_BACKLINKS_POINTER stage=dispatching numbers=\(eventNumbers) "
         + "window=\(popover.windowNumber) frame=\(popover.frame) point=\(point) hostProbe=\(hostProbeAvailable)")
     }
     let dismissed = try await waitForHostedNotesState(host) {
@@ -121,8 +110,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       """
       Linked row click did not select the note and dismiss the child.
       Child key at post: \(keyAtPost), midpoint hit view: \(hitType),
-      local monitor installed: \(monitor != nil), posted event numbers: \(posted.sorted()),
-      events seen by local monitor: \(delivered)
+      sent event numbers: \(eventNumbers), application dispatch probe: \(hostProbeAvailable)
       """
     )
 
