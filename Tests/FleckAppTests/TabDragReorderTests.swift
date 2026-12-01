@@ -1906,7 +1906,7 @@ func hostedUnselectedTabBuildsVisibleDragItemBeforeNativeWillBegin() async throw
     #expect(visiblePixels(in: previewImage) > 0)
     if captureCase.selected {
       let capsuleRect = source.labelCapsuleRect
-      #expect(capsuleRect.minY == (captureCase.dark ? 5 : 4.5))
+      #expect(capsuleRect.minY == 5)
       #expect(capsuleRect.height == 28)
       #expect(capsuleRect.midY == source.bounds.midY)
       #expect(nativeTabDragMaximumPixelComponentDelta(

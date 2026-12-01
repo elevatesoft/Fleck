@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import FleckCore
 import SwiftUI
 import Testing
@@ -7,6 +8,10 @@ import Testing
 
 @Test @MainActor
 func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
+  let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+  NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+  defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("notes-panel-backlinks-popover-" + UUID().uuidString, isDirectory: true)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -40,40 +45,129 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     backing: .buffered,
     defer: false
   )
-  window.contentView = host
-  window.makeKeyAndOrderFront(nil)
-  await settleBacklinksHost(host)
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
+    let foregroundProbe = ProcessInfo.processInfo.environment["FLECK_CI_BACKLINKS_FOREGROUND_PROBE"] == "1"
+    if foregroundProbe {
+      let control = NSButton(frame: NSRect(x: 24, y: 24, width: 180, height: 36))
+      control.title = "Pointer input control"
+      control.setButtonType(.toggle)
+      control.state = .off
+      let content = NSView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+      content.addSubview(control)
+      window.contentView = content
+      window.center()
+      window.makeKeyAndOrderFront(nil)
+      let ready = try await waitForHostedNotesState(content) { window.isKeyWindow }
+      try #require(ready, "The ordinary native button never acquired its owning key window")
+      let point = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
+      try postForegroundBacklinksPointer(at: point, in: window, parent: nil)
+      let switched = try await waitForHostedNotesState(content) { control.state == .on }
+      try #require(switched, "The PID-scoped pointer did not activate the ordinary native button")
+      print("WindowServer pointer positive control: ordinary native button toggled on")
+    }
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    await settleBacklinksHost(host)
 
-  let editor = try #require(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self))
-  let editorScrollView = try #require(hostedBacklinksEditorScrollView(in: host))
-  let toolbarControls = hostedBacklinksToolbarControls(in: host)
-  let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
-  #expect(abs(editorFrame.maxY - (host.bounds.maxY - 10)) < 0.5)
+    let editor = try #require(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self))
+    let editorScrollView = try #require(hostedBacklinksEditorScrollView(in: host))
+    let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
+    #expect(abs(editorFrame.maxY - (host.bounds.maxY - 8)) < 0.5)
 
-  let originalEditor = editor
-  let originalString = editor.string
-  let backlinksControl = try #require(toolbarControls.first)
-  clickHostedBacklinksControl(backlinksControl, in: window)
-  await settleBacklinksHost(host)
+    let originalString = editor.string
+    let buttonFrame = window.convertFromScreen(
+      try #require(hostedNotesAccessibilityFrame(labeled: "Backlinks", in: host))
+    )
+    try clickHostedNotesControl(
+      atWindowPoint: NSPoint(x: buttonFrame.midX, y: buttonFrame.midY), in: window
+    )
 
-  #expect(backlinks.isExpanded)
-  #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === originalEditor)
-  #expect(editor.string == originalString)
-  #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
-  #expect(window.childWindows?.contains(where: { $0.isVisible }) == true)
+    let entry = try #require(backlinks.incoming(to: target.id).first)
+    let rowLabel = BacklinksView.accessibilityLabel(for: entry, folderName: nil)
+    var linkedRow: (window: NSWindow, frame: NSRect)?
+    let expanded = try await waitForHostedNotesState(host) {
+      guard backlinks.isExpanded else { return false }
+      for child in window.childWindows ?? [] where child.isVisible {
+        guard let content = child.contentView,
+          let frame = hostedNotesAccessibilityFrame(labeled: rowLabel, in: content) else { continue }
+        linkedRow = (child, child.convertFromScreen(frame))
+        return true
+      }
+      return false
+    }
+    try #require(expanded, "Backlinks did not expand and mount the linked row in its child window")
+    #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === editor)
+    #expect(editor.string == originalString)
+    #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
 
-  let popover = try #require(hostedBacklinksVisiblePopover(in: window))
-  let sourceRow = try #require(hostedBacklinksPopoverRows(in: popover).first)
-  clickHostedBacklinksControl(sourceRow, in: popover)
-  await settleBacklinksHost(host)
+    let (popover, rowFrame) = try #require(linkedRow)
+    let point = NSPoint(x: rowFrame.midX, y: rowFrame.midY)
+    let content = try #require(popover.contentView)
+    let pointInContent = content.convert(point, from: nil)
+    try #require(content.bounds.contains(pointInContent), "Linked row midpoint is outside the child content")
+    let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+    let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
+    try #require(popover.isKeyWindow && popover.parent === window)
+    if foregroundProbe {
+      try postForegroundBacklinksPointer(at: point, in: popover, parent: window)
+    } else {
+      try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
+    }
+    let dismissed = try await waitForHostedNotesState(host) {
+      !backlinks.isExpanded
+        && window.childWindows?.contains(where: { $0.isVisible }) != true
+        && state.workspace.selectedNoteID == source.id
+    }
+    #expect(
+      dismissed,
+      """
+      Linked row click did not select the note and dismiss the child.
+      Owning child: \(popover.windowNumber), window point: \(point), midpoint hit view: \(hitType)
+      """
+    )
 
-  #expect(!backlinks.isExpanded)
-  #expect(window.childWindows?.contains(where: { $0.isVisible }) == false)
-  #expect(state.workspace.selectedNoteID == source.id)
+    #expect(!backlinks.isExpanded)
+    #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)
+    #expect(state.workspace.selectedNoteID == source.id)
+  }
+}
 
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
+@MainActor
+private func postForegroundBacklinksPointer(at point: NSPoint, in window: NSWindow, parent: NSWindow?) throws {
+  let application = NSRunningApplication.current
+  let executable = try #require(Bundle.main.executableURL?.resolvingSymlinksInPath())
+  let session = try #require(CGSessionCopyCurrentDictionary() as? [String: Any])
+  try #require(session[kCGSessionOnConsoleKey as String] as? Bool == true)
+  try #require(session[kCGSessionLoginDoneKey as String] as? Bool == true)
+  try #require(application.bundleIdentifier == "com.harryjin.fleck.tests.appkit-host")
+  try #require(application.executableURL?.resolvingSymlinksInPath() == executable)
+  try #require(NSApp.activationPolicy() == .regular)
+  try #require(CGPreflightPostEventAccess(), "The signed host lacks permission to post pointer events")
+  let mainScreen = try #require(NSScreen.screens.first)
+  try #require(window.screen === mainScreen && window.isVisible && window.windowNumber > 0)
+  let screenPoint = window.convertPoint(toScreen: point)
+  try #require(window.frame.contains(screenPoint) && mainScreen.frame.contains(screenPoint))
+  let display = CGDisplayBounds(CGMainDisplayID())
+  let location = CGPoint(
+    x: display.minX + screenPoint.x - mainScreen.frame.minX,
+    y: display.minY + mainScreen.frame.maxY - screenPoint.y
+  )
+  try #require(display.contains(location))
+  let source = try #require(CGEventSource(stateID: .privateState))
+  let events = try [CGEventType.leftMouseDown, .leftMouseUp].map { type in
+    let event = try #require(CGEvent(
+      mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: .left
+    ))
+    event.setIntegerValueField(.mouseEventClickState, value: 1)
+    return event
+  }
+  for event in events {
+    try #require(NSApp.isActive && NSApp.keyWindow === window && window.parent === parent)
+    try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier)
+    try #require(application.processIdentifier == getpid())
+    event.postToPid(application.processIdentifier)
+  }
+  print("Posted one PID-scoped pointer pair to owned window \(window.windowNumber) at \(point)")
 }
 
 @Test @MainActor
@@ -118,7 +212,7 @@ func NotesPanelDoubleBracketPickerInsertsAndDerivesBacklink() async throws {
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -451,7 +545,7 @@ func NotesPanelLinkPickerRejectsStaleSourceRevisionWithoutEditing() async throws
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -646,7 +740,7 @@ func NotesPanelCrossNoteNavigationDoesNotReuseDismantledEditorUndo() async throw
     backing: .buffered,
     defer: false
   )
-  try await withBacklinksFixtureLifecycle(window: window, runtime: runtime) {
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -837,63 +931,6 @@ private func hostedBacklinksEditorScrollView(in view: NSView) -> NSScrollView? {
 }
 
 @MainActor
-private func hostedBacklinksToolbarControls(in view: NSView) -> [NSView] {
-  hostedBacklinksDescendants(in: view, as: NSView.self)
-    .filter { control in
-      guard String(describing: type(of: control)) == "KeyViewProxy" else { return false }
-      let frame = control.convert(control.bounds, to: view)
-      return frame.minY < 40 && frame.minX > view.bounds.midX
-    }
-    .sorted { lhs, rhs in
-      lhs.convert(lhs.bounds, to: view).minX < rhs.convert(rhs.bounds, to: view).minX
-  }
-}
-
-@MainActor
-private func hostedBacklinksVisiblePopover(in window: NSWindow) -> NSWindow? {
-  window.childWindows?.first { child in
-    child.isVisible && !hostedBacklinksPopoverRows(in: child).isEmpty
-  }
-}
-
-@MainActor
-private func hostedBacklinksPopoverRows(in window: NSWindow) -> [NSView] {
-  guard let contentView = window.contentView else { return [] }
-  return hostedBacklinksDescendants(in: contentView, as: NSView.self)
-    .filter { String(describing: type(of: $0)) == "KeyViewProxy" }
-    .sorted { lhs, rhs in
-      let lhsFrame = lhs.convert(lhs.bounds, to: contentView)
-      let rhsFrame = rhs.convert(rhs.bounds, to: contentView)
-      if lhsFrame.minY == rhsFrame.minY {
-        return lhsFrame.minX < rhsFrame.minX
-      }
-      return lhsFrame.minY < rhsFrame.minY
-    }
-}
-
-@MainActor
-private func clickHostedBacklinksControl(_ control: NSView, in window: NSWindow) {
-  let point = control.convert(
-    NSPoint(x: control.bounds.midX, y: control.bounds.midY),
-    to: nil
-  )
-  for eventType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-    guard let event = NSEvent.mouseEvent(
-      with: eventType,
-      location: point,
-      modifierFlags: [],
-      timestamp: ProcessInfo.processInfo.systemUptime,
-      windowNumber: window.windowNumber,
-      context: nil,
-      eventNumber: 0,
-      clickCount: 1,
-      pressure: eventType == .leftMouseDown ? 1 : 0
-    ) else { continue }
-    window.sendEvent(event)
-  }
-}
-
-@MainActor
 private func settleBacklinksHost(_ view: NSView) async {
   for _ in 0..<40 {
     view.layoutSubtreeIfNeeded()
@@ -929,23 +966,4 @@ private func requireBacklinksPickerReady(
       && picker.highlightedNoteID == targetNoteID,
     "Timed out waiting for the current note-link picker result: presented=\(picker.isPresented), query=\(String(reflecting: picker.query)), resultsAreCurrent=\(picker.resultsAreCurrent), resultIDs=\(picker.results.map(\.noteID)), highlightedNoteID=\(String(describing: picker.highlightedNoteID)), targetNoteID=\(targetNoteID)"
   )
-}
-
-@MainActor
-private func withBacklinksFixtureLifecycle(
-  window: NSWindow,
-  runtime: DictationRuntime,
-  body: @MainActor () async throws -> Void
-) async throws {
-  let result: Result<Void, Error>
-  do {
-    try await body()
-    result = .success(())
-  } catch {
-    result = .failure(error)
-  }
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
-  try result.get()
 }

@@ -696,6 +696,73 @@ private struct SettingsSidebarThemeTestHost: View {
 
 
 @Test @MainActor
+func SettingsColorThemeCatalogIsTheOnlySelector() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  let state = fixture.appState
+  await state.waitUntilInitialLoad()
+  state.updatePreferences {
+    $0.colorTheme = .capy
+    $0.theme = .light
+    $0.chromeAppearance = .solid
+  }
+
+  let host = NSHostingView(rootView: SettingsColorThemeCatalogFixture(
+    state: state, runtime: fixture.runtime
+  ))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
+    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
+  )
+  window.contentView = host
+  window.orderFrontRegardless()
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  await settleSettingsHost(host)
+  fixture.runtime.requestSettings(.appearance)
+  await settleSettingsHost(host)
+
+  func select(_ choice: NotesSolidThemeChoice) async throws {
+    let tile = try #require(
+      settingsAccessibilityElements(in: host, identifier: "settings-palette-\(choice.identifier)").first
+    )
+    #expect(settingsAccessibilityRole(tile) == NSAccessibility.Role.button.rawValue)
+    try #require(performSettingsAccessibilityPress(tile))
+    await settleSettingsHost(host)
+    #expect(NotesSolidThemeChoice(preferences: state.preferences) == choice)
+  }
+
+  for appearance in [AppTheme.light, .dark] {
+    for chrome in [FleckChromeAppearance.solid, .glass] {
+      state.updatePreferences {
+        $0.theme = appearance
+        $0.chromeAppearance = chrome
+      }
+      await settleSettingsHost(host)
+      let themeControls = settingsAccessibilityElements(
+        in: host, identifier: "Color theme", attribute: "accessibilityLabel"
+      )
+      #expect(!themeControls.isEmpty)
+      #expect(!themeControls.contains { settingsAccessibilityRole($0) == NSAccessibility.Role.popUpButton.rawValue })
+      try await select(.standard(.monochrome))
+      try await select(.standard(.capy))
+    }
+  }
+}
+
+private struct SettingsColorThemeCatalogFixture: View {
+  @ObservedObject var state: AppState
+  let runtime: DictationRuntime
+
+  var body: some View {
+    FleckApp.settingsSceneContent(runtime: runtime, appState: state)
+  }
+}
+
+@Test @MainActor
 func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async throws {
   let previousAccessibility = enableSettingsAccessibility()
   defer { restoreSettingsAccessibility(previousAccessibility) }

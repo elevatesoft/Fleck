@@ -3752,6 +3752,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   )
   state.updatePreferences {
     $0.panelWidth = width
+    $0.chromeAppearance = .solid
     $0.uiFontFamily = "Menlo"
   }
   let commands = EditorCommands()
@@ -3780,20 +3781,23 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
     #expect((fieldWindow === window) == (width == 800))
     #expect(ownedWindowTree(window).contains { $0 === fieldWindow })
     let alignmentRect = field.alignmentRect(forFrame: field.frame)
-    #expect(abs(alignmentRect.width - 48) < 0.5)
+    #expect(abs(alignmentRect.width - 38) < 0.5)
     #expect(field.alignment == .center)
-    #expect(field.font?.familyName == "Menlo")
+    #expect(field.font?.familyName == NSFont.systemFont(ofSize: 12).familyName)
+    #expect(field.font?.pointSize == 12)
     return field
   }
 
   @MainActor
   func finishEditing(_ field: NSTextField) async throws {
     if width == 380 {
-      let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-      window.makeKeyAndOrderFront(nil)
-      try sendHostedAccessibilityPress(more, to: window)
+      let fieldHost = try #require(field.window?.contentView)
+      let done = try #require(fontPickerAccessibilityElement(fieldHost, label: "Done"))
+      _ = done.perform(NSSelectorFromString("accessibilityPerformPress"))
       await settleHostedView(host)
-      #expect(visibleHostedTextFields(label: "Font size", as: NSTextField.self, owner: window).isEmpty)
+      try #require(visibleHostedTextFields(
+        label: "Font size", as: NSTextField.self, owner: window
+      ).isEmpty)
     } else {
       #expect(window.makeFirstResponder(editor))
       await settleHostedView(host)
@@ -3848,7 +3852,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   await settleHostedView(host)
   #expect(commands.isFontSizeMixed)
   if width == 800 {
-    #expect(unchangedEditor.string == "28")
+    #expect(unchangedEditor.string.isEmpty)
     try await finishEditing(field)
   }
   field = try await presentedField()
@@ -3900,6 +3904,12 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   let submitWindow = try #require(field.window)
   try sendHostedKeyDown("\r", keyCode: 36, to: submitWindow)
   await settleHostedView(host)
+  if width == 380 {
+    try #require(visibleHostedTextFields(
+      label: "Font size", as: NSTextField.self, owner: window
+    ).isEmpty)
+    field = try await presentedField()
+  }
   #expect(field.stringValue == "20" && commands.currentFontSize == 20)
   #expect(editor.selectedRange() == NSRange(location: 0, length: 10))
   #expect((storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 20)
@@ -4197,15 +4207,17 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
     source.components(separatedBy: "private struct FolderNavigator").last
   )
   let bodyStart = try #require(navigator.range(of: "var body: some View"))
-  let rootDefinition = try #require(navigator.range(of: "private var rootRow"))
-  let body = String(navigator[bodyStart.upperBound..<rootDefinition.lowerBound])
+  let navigationDefinition = try #require(navigator.range(of: "private var folderNavigationLayer"))
+  let body = String(navigator[bodyStart.upperBound..<navigationDefinition.lowerBound])
+  let navigationEnd = try #require(navigator.range(of: "private func overflowControls"))
+  let navigation = String(navigator[navigationDefinition.lowerBound..<navigationEnd.lowerBound])
   let folderScroll = try #require(
-    body.components(separatedBy: "ScrollView(.horizontal, showsIndicators: false)").last?
-      .components(separatedBy: "beginNewFolder()").first
+    navigation.components(separatedBy: "ScrollView(.horizontal, showsIndicators: false)")
+      .dropFirst().first?.components(separatedBy: ".accessibilityLabel(\"Folders\")").first
   )
   let trashBlock = try #require(
-    body.components(separatedBy: "Divider()").last?
-      .components(separatedBy: ".accessibilityValue(").first
+    navigator.components(separatedBy: "private var trashRow: some View")
+      .dropFirst().first?.components(separatedBy: ".accessibilityIdentifier(\"folder-trash\")").first
   )
   let rootRow = try #require(
     navigator.components(separatedBy: "private var rootRow").last?
@@ -4228,10 +4240,10 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   #expect(trashBlock.contains("onOpenTrash()"))
   #expect(trashBlock.contains("name: \"Trash\""))
   #expect(trashBlock.contains(".fixedSize(horizontal: true, vertical: false)"))
-  #expect(
-    body.components(separatedBy: ".fixedSize(horizontal: true, vertical: false)").count
-      - 1 == 1
-  )
+  #expect(body.contains("folderNavigationLayer\n          .frame(maxWidth: .infinity)"))
+  #expect(body.contains("trashRow\n"))
+  #expect(!body.contains(".fixedSize(horizontal: true, vertical: false)"))
+  #expect(folderScroll.contains("}\n            .frame(maxWidth: .infinity)"))
   #expect(rootRow.contains(".fixedSize(horizontal: true, vertical: false)"))
   #expect(!rootRow.contains(".fixedSize(horizontal: isUnfiledCompact, vertical: false)"))
   #expect(!folderRow.contains(".fixedSize(horizontal: true, vertical: false)"))
@@ -7607,7 +7619,8 @@ private func trackedToolbarOverflow(
   let owner = try #require(host.window)
   owner.makeKeyAndOrderFront(nil)
   return try await MonochromeSolidNotesTests.trackNativeNotesMenu("More formatting", matchingItem: "Tools / Insert",
-    in: host, owner: owner, choosing: action, expecting: expectation, duringTracking: duringTracking)
+    in: host, owner: owner, choosing: action, expecting: expectation, openWithAccessibility: true,
+    duringTracking: duringTracking)
 }
 
 @MainActor

@@ -1987,27 +1987,6 @@
     }
   }
 
-  private struct SettingsNotesSolidThemeMenu: View {
-    @Binding var selection: NotesSolidThemeChoice
-    let theme: FleckThemeSnapshot
-
-    var body: some View {
-      Picker("Color theme", selection: $selection) {
-        ForEach(NotesSolidThemeChoice.all, id: \.self) { choice in
-          Label {
-            Text(choice.title)
-          } icon: {
-            Image(nsImage: SettingsColorThemePicker.previewImage(palette: choice.previewPalette(theme: theme)))
-              .renderingMode(.original)
-          }
-          .tag(choice)
-        }
-      }
-      .labelsHidden()
-      .pickerStyle(.menu)
-    }
-  }
-
   struct SettingsPaperPaletteGrid: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.fleckUIFont) private var uiFont
@@ -2032,25 +2011,18 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 3) {
-            Text("Color theme")
-              .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize),
-                weight: .semibold))
-              .foregroundStyle(SettingsPaperStyle.color(Self.headingColor, fallback: .textPrimary, theme: theme))
-              .frame(minHeight: captionHeight, alignment: .leading)
-              .accessibilityLabel("Color theme")
-            Text("\(selection.title) is selected.")
-              .font(uiFont.font(size: captionSize))
-              .foregroundStyle(SettingsPaperStyle.color(SettingsPaperStyle.secondary(theme),
-                fallback: .textSecondary, theme: theme))
-              .frame(minHeight: captionHeight, alignment: .leading)
-          }
-          Spacer(minLength: 0)
-          if theme.appearance == .light {
-            SettingsNotesSolidThemeMenu(selection: $selection, theme: theme)
-              .controlSize(.small)
-          }
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Color theme")
+            .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize),
+              weight: .semibold))
+            .foregroundStyle(SettingsPaperStyle.color(Self.headingColor, fallback: .textPrimary, theme: theme))
+            .frame(minHeight: captionHeight, alignment: .leading)
+            .accessibilityLabel("Color theme")
+          Text("\(selection.title) is selected.")
+            .font(uiFont.font(size: captionSize))
+            .foregroundStyle(SettingsPaperStyle.color(SettingsPaperStyle.secondary(theme),
+              fallback: .textSecondary, theme: theme))
+            .frame(minHeight: captionHeight, alignment: .leading)
         }
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 180 : 126),

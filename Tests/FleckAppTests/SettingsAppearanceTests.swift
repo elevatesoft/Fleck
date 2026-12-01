@@ -82,7 +82,7 @@ import Testing
   #expect(!appStateSource.contains("effectiveAppearance: NSAppearance"))
   #expect(observerSource.contains("viewDidChangeEffectiveAppearance()"))
   #expect(observerSource.contains("let snapshot = snapshot ?? appState.themeSnapshot"))
-  #expect(observerSource.contains("environment(\\.fleckThemeSnapshot, snapshot)"))
+  #expect(observerSource.contains("return environment(\\.fleckThemeSnapshot, snapshot)"))
 }
 
 @Test func globalColorControlsAreRemovedAndPerNoteTabColorRemains() throws {
