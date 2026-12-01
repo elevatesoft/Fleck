@@ -154,7 +154,7 @@ struct AgentPresentationTests {
 
     #expect(settings.contains("SettingsPreferenceRow("))
     #expect(settings.contains(
-      "SettingsPreferenceRow(\n          AgentConnectorPresentation.sectionTitle"
+      "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
     ))
     #expect(settings.contains("SettingsPreferenceRow(integration.displayName"))
     #expect(settings.contains("SettingsPreferenceRow(profile.displayName"))
@@ -197,7 +197,7 @@ struct AgentPresentationTests {
     )
 
     #expect(settings.contains(
-      "switch AgentConnectorPresentation.action(\n                  installed:"
+      "switch AgentConnectorPresentation.action(installed: appState.isAgentConnectorInstalled)"
     ))
     #expect(settings.contains("case .install:"))
     #expect(settings.contains("await appState.installAgentBridge()"))
@@ -342,17 +342,20 @@ struct AgentPresentationTests {
     )
     let failure = try #require(
       notes.components(separatedBy: "if let failure = dictationRuntime.captureFailure {").last?
-        .components(separatedBy: "if let banner = appState.agentBannerPresentation {").first
+        .components(separatedBy: "agentUpdateBanner").first
     )
     let routine = try #require(
-      notes.components(separatedBy: "if let banner = appState.agentBannerPresentation {").last?
-        .components(separatedBy: "            scopedEditor").first
+      notes.components(separatedBy: "private var agentUpdateBanner: some View {").last?
+        .components(separatedBy: "private func migrationFailure(").first
     )
-    for surface in [banner, failure] {
-      #expect(surface.contains(".foregroundStyle(theme.color(.textPrimary))"))
-      #expect(surface.contains(".background(theme.color(.raised))"))
-      #expect(!surface.contains(".quaternary"))
-    }
+    #expect(banner.contains(".foregroundStyle(theme.color(.textPrimary))"))
+    #expect(banner.contains(".background(solidChrome.paint?.bannerSurface ?? theme.color(.raised))"))
+    #expect(banner.contains(".modifier(NotesBannerSurface(paint: solidChrome.paint))"))
+    #expect(failure.contains(".foregroundStyle(theme.color(.textPrimary))"))
+    #expect(failure.contains(".background(theme.color(.raised))"))
+    #expect(failure.contains("darkSolidCaptureFailure(failure, occurrence: occurrence)"))
+    #expect(!banner.contains(".quaternary"))
+    #expect(!failure.contains(".quaternary"))
     #expect(banner.contains("Button(\"Do not show again\", action: onDoNotShowAgain)"))
     #expect(banner.contains(".accessibilityIdentifier(\"agent-banner-do-not-show-again\")"))
     #expect(banner.contains(".accessibilityHint("))
@@ -1036,11 +1039,15 @@ struct AgentPresentationTests {
       }
       let initialFrame = window.frame
 
-      let indicator = try #require(
-        agentActivityAccessibilityElement(host, identifier: "agent-activity-indicator")
-      )
-      try clickAgentActivityElement(indicator, in: window)
-      await settleAgentActivityHost(host)
+      func openActivity() async throws {
+        _ = try await MonochromeSolidNotesTests.trackNativeNotesMenu(
+          "Options", matchingItem: "Import Text or Markdown…", in: host, owner: window,
+          choosing: "Agent Activity"
+        )
+        await settleAgentActivityHost(host)
+      }
+
+      try await openActivity()
 
       #expect(window.sheets.isEmpty)
       #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") != nil)
@@ -1059,11 +1066,7 @@ struct AgentPresentationTests {
       #expect(state.workspace == initialWorkspace)
       #expect(state.agentActivity.count == initialActivityCount)
 
-      let reopenedIndicator = try #require(
-        agentActivityAccessibilityElement(host, identifier: "agent-activity-indicator")
-      )
-      try clickAgentActivityElement(reopenedIndicator, in: window)
-      await settleAgentActivityHost(host)
+      try await openActivity()
       #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") != nil)
 
       sendEscape(to: window)

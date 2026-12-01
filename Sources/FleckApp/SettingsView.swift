@@ -263,7 +263,7 @@
       case .models:
         "Browse and manage optional local recognition and cleanup models."
       case .vocabulary:
-        "Save spellings and corrections Fleck uses when you dictate."
+        "Manage personal vocabulary and dictation corrections."
       case .agents:
         "Control which local agents can work with your Fleck workspace."
       case .about:
@@ -2005,27 +2005,6 @@
     }
   }
 
-  private struct SettingsNotesSolidThemeMenu: View {
-    @Binding var selection: NotesSolidThemeChoice
-    let theme: FleckThemeSnapshot
-
-    var body: some View {
-      Picker("Color theme", selection: $selection) {
-        ForEach(NotesSolidThemeChoice.all, id: \.self) { choice in
-          Label {
-            Text(choice.title)
-          } icon: {
-            Image(nsImage: SettingsColorThemePicker.previewImage(palette: choice.previewPalette(theme: theme)))
-              .renderingMode(.original)
-          }
-          .tag(choice)
-        }
-      }
-      .labelsHidden()
-      .pickerStyle(.menu)
-    }
-  }
-
   struct SettingsPaperPaletteGrid: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.fleckUIFont) private var uiFont
@@ -2050,25 +2029,18 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 3) {
-            Text("Color theme")
-              .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize),
-                weight: .semibold))
-              .foregroundStyle(SettingsPaperStyle.color(Self.headingColor, fallback: .textPrimary, theme: theme))
-              .frame(minHeight: captionHeight, alignment: .leading)
-              .accessibilityLabel("Color theme")
-            Text("\(selection.title) is selected.")
-              .font(uiFont.font(size: captionSize))
-              .foregroundStyle(SettingsPaperStyle.color(SettingsPaperStyle.secondary(theme),
-                fallback: .textSecondary, theme: theme))
-              .frame(minHeight: captionHeight, alignment: .leading)
-          }
-          Spacer(minLength: 0)
-          if theme.appearance == .light {
-            SettingsNotesSolidThemeMenu(selection: $selection, theme: theme)
-              .controlSize(.small)
-          }
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Color theme")
+            .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize),
+              weight: .semibold))
+            .foregroundStyle(SettingsPaperStyle.color(Self.headingColor, fallback: .textPrimary, theme: theme))
+            .frame(minHeight: captionHeight, alignment: .leading)
+            .accessibilityLabel("Color theme")
+          Text("\(selection.title) is selected.")
+            .font(uiFont.font(size: captionSize))
+            .foregroundStyle(SettingsPaperStyle.color(SettingsPaperStyle.secondary(theme),
+              fallback: .textSecondary, theme: theme))
+            .frame(minHeight: captionHeight, alignment: .leading)
         }
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 180 : 126),
@@ -2683,7 +2655,7 @@
                 default: 18
                 }
                 VStack(alignment: .leading, spacing: sectionSpacing) {
-                  if selectedSection != .vocabulary {
+                  if selectedSection != .vocabulary && !(usesPaperPane && selectedSection == .agents) {
                     SettingsPageHeader(
                       section: selectedSection,
                       searchRequest: searchRequest,
@@ -4462,6 +4434,7 @@
     @State private var returnsFocusAfterOptionsDismissal = false
     @AppStorage("settings.vocabularySortOrder")
     private var sortOrder = SettingsVocabularySortOrder.aToZ
+    @FocusState private var isSortFocused: Bool
     @State private var isReloading = false
 
     private let maximumTransferBytes = 64 * 1024 + 256
@@ -4803,7 +4776,7 @@
             .contentShape(Rectangle())
         }
       }
-      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .quiet))
+      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .quiet, minimumTarget: 40))
       .contentShape(Rectangle())
       .focusEffectDisabled()
       .keyboardShortcut("f", modifiers: .command)
@@ -5013,18 +4986,26 @@
             sortPicker.pickerStyle(.inline)
           } label: {
             Text(label).font(uiFont.font(size: size))
+              .frame(minHeight: 40)
+              .contentShape(Rectangle())
           }
           .menuStyle(.borderlessButton)
-          .frame(width: max(85, uiFont.textMetrics(label, size: size).width + 36))
-          .frame(minHeight: 27)
-          .background(DictionaryPaper.button(theme), in: shape)
-          .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
+          .frame(width: max(85, uiFont.textMetrics(label, size: size).width + 36), height: 40)
+          .background {
+            shape.fill(DictionaryPaper.button(theme))
+              .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)) }
+              .frame(height: 27)
+              .allowsHitTesting(false)
+          }
         } else {
           sortPicker.pickerStyle(.menu)
         }
       }
       .menuOrder(.fixed)
       .controlSize(.small)
+      .focusEffectDisabled()
+      .focused($isSortFocused)
+      .fleckNeutralControlOutline(isFocused: isSortFocused, cornerRadius: 7)
       .help("Usage reflects saved data, not live dictation.")
       .accessibilityLabel("Sort vocabulary")
       .accessibilityValue(sortOrderForCurrentFilter.rawValue)
@@ -5049,7 +5030,7 @@
             .contentShape(Rectangle())
         }
       }
-      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .quiet))
+      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .quiet, minimumTarget: 40))
       .contentShape(Rectangle())
       .disabled(isReloading)
       .help("Reload vocabulary")
@@ -5810,12 +5791,14 @@
     var primary = false
     var horizontalInset: CGFloat = 11
     var menuRow = false
+    var minimumTarget: CGFloat? = nil
 
     @ViewBuilder
     func body(content: Content) -> some View {
       if darkSolid {
         content.buttonStyle(PaperStyle(
-          primary: primary, horizontalInset: horizontalInset, menuRow: menuRow
+          primary: primary, horizontalInset: horizontalInset, menuRow: menuRow,
+          minimumTarget: minimumTarget
         ))
       } else {
         switch fallback {
@@ -5837,11 +5820,12 @@
       let primary: Bool
       let horizontalInset: CGFloat
       let menuRow: Bool
+      let minimumTarget: CGFloat?
 
       func makeBody(configuration: Configuration) -> some View {
         StyledButton(
           configuration: configuration, primary: primary, horizontalInset: horizontalInset,
-          menuRow: menuRow
+          menuRow: menuRow, minimumTarget: minimumTarget
         )
       }
     }
@@ -5853,6 +5837,7 @@
       let primary: Bool
       let horizontalInset: CGFloat
       let menuRow: Bool
+      let minimumTarget: CGFloat?
 
       var body: some View {
         configuration.label
@@ -5860,6 +5845,7 @@
             primary: primary, horizontalInset: horizontalInset, menuRow: menuRow,
             highlighted: isEnabled && isHovered, pressed: isEnabled && configuration.isPressed
           ))
+          .frame(minWidth: minimumTarget, minHeight: minimumTarget)
           .contentShape(Rectangle())
           .opacity(isEnabled ? 1 : 0.55)
           .onHover { isHovered = $0 }

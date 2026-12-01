@@ -684,6 +684,22 @@ jobs:
             printf '%s\n' 'error: focused diagnostics cannot select the full test graph' >&2
             exit 2
           fi
+          if [[ "$FLECK_TEST_SELECTOR" == '^FleckPointerControlUITests[.]testNativeButtonAcceptsCoordinateClick[(][)]$' ]]; then
+            scratch="$(mktemp -d "${RUNNER_TEMP}/fleck-pointer-control.XXXXXX")"
+            xcodebuild test \
+              -project Tests/BacklinksPointerQualification/FleckPointerControl.xcodeproj \
+              -scheme FleckPointerControl \
+              -destination 'platform=macOS' \
+              -derivedDataPath "$scratch/DerivedData" \
+              -resultBundlePath "$scratch/PointerControl.xcresult" \
+              -parallel-testing-enabled NO \
+              -only-testing:FleckPointerControlUITests/PointerControlUITests/testNativeButtonAcceptsCoordinateClick
+            xcrun xcresulttool get test-results summary --path "$scratch/PointerControl.xcresult" \
+              > "$scratch/summary.json"
+            python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if s["passedTests"] == 1 and s["totalTestCount"] == 1 else "Expected exactly one passing XCTest button control")' "$scratch/summary.json"
+            printf '%s\n' 'XCTest pointer control: one test passed.'
+            exit 0
+          fi
           unset FLECK_ENHANCED_CANDIDATE FLECK_GLASS_SYNTHETIC_CAPTURE_DIR
           Scripts/run-nonempty-swift-tests.sh "$FLECK_TEST_SELECTOR"
 
