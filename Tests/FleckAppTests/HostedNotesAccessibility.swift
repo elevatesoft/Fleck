@@ -41,36 +41,71 @@
 
   @MainActor
   func hostedNotesAccessibilityFrame(
-    labeled label: String, role: NSAccessibility.Role? = nil, in root: NSObject
+    labeled label: String, role: NSAccessibility.Role? = nil, in root: NSObject,
+    includingListRows: Bool = false
   ) -> NSRect? {
-    let children = NSSelectorFromString("accessibilityChildren")
     let frame = NSSelectorFromString("accessibilityFrame")
-    let roleGetter = NSSelectorFromString("accessibilityRole")
-    var pending = [root]
-    var visited: Set<ObjectIdentifier> = []
-    while let element = pending.popLast() {
-      guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
-      let hasLabel = ["accessibilityLabel", "accessibilityTitle"].contains { property in
-        let getter = NSSelectorFromString(property)
-        guard element.responds(to: getter),
-          let value = element.perform(getter)?.takeUnretainedValue()
-        else { return false }
-        return (value as? String ?? (value as? NSAttributedString)?.string) == label
-      }
-      let matchesRole = role.map { expectedRole in
-        element.responds(to: roleGetter)
-          && (element.perform(roleGetter)?.takeUnretainedValue() as? String) == expectedRole.rawValue
-      } ?? true
-      if hasLabel, matchesRole, element.responds(to: frame),
+    return visitHostedNotesAccessibility(in: root, includingListRows: includingListRows) { element in
+      guard hostedNotesAccessibilityText("accessibilityLabel", of: element) == label
+          || hostedNotesAccessibilityText("accessibilityTitle", of: element) == label,
+        role == nil || hostedNotesAccessibilityText("accessibilityRole", of: element) == role?.rawValue,
+        element.responds(to: frame),
         let bounds = (element.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue,
         !bounds.isEmpty
-      {
-        return bounds
-      }
-      if element.responds(to: children),
-        let nodes = element.perform(children)?.takeUnretainedValue() as? [NSObject]
-      {
-        pending.append(contentsOf: nodes.reversed())
+      else { return nil }
+      return bounds
+    }
+  }
+
+  @MainActor
+  func hostedGlassTrashAccessibilityDescription(in root: NSObject) -> String {
+    var nodes: [String] = []
+    let actions = NSSelectorFromString("accessibilityActionNames")
+    let customActions = NSSelectorFromString("accessibilityCustomActions")
+    let press = NSSelectorFromString("accessibilityPerformPress")
+    let _: Void? = visitHostedNotesAccessibility(in: root, includingListRows: true) { element in
+      let role = hostedNotesAccessibilityText("accessibilityRole", of: element) ?? "-"
+      let label = hostedNotesAccessibilityText("accessibilityLabel", of: element) ?? "-"
+      let title = hostedNotesAccessibilityText("accessibilityTitle", of: element) ?? "-"
+      let names = element.responds(to: actions)
+        ? element.perform(actions)?.takeUnretainedValue() as? [String] ?? [] : []
+      let custom = element.responds(to: customActions)
+        ? element.perform(customActions)?.takeUnretainedValue() as? [NSAccessibilityCustomAction] ?? [] : []
+      nodes.append("\(role) label=\(label) title=\(title) actions=\(names) "
+        + "custom=\(custom.map(\.name)) press=\(element.responds(to: press))")
+      return nodes.count >= 40 ? () : nil
+    }
+    return nodes.joined(separator: "\n")
+  }
+
+  @MainActor
+  private func hostedNotesAccessibilityText(_ property: String, of element: NSObject) -> String? {
+    let getter = NSSelectorFromString(property)
+    guard element.responds(to: getter),
+      let value = element.perform(getter)?.takeUnretainedValue()
+    else { return nil }
+    return value as? String ?? (value as? NSAttributedString)?.string
+  }
+
+  @MainActor
+  private func visitHostedNotesAccessibility<T>(
+    in root: NSObject, includingListRows: Bool, visit: (NSObject) -> T?
+  ) -> T? {
+    let childProperties = (includingListRows
+      ? ["accessibilityChildren", "accessibilityRows", "accessibilityVisibleRows", "accessibilityVisibleChildren"]
+      : ["accessibilityChildren"]).map(NSSelectorFromString)
+    var pending = [root]
+    var visited: [ObjectIdentifier: NSObject] = [:]
+    while let element = pending.popLast() {
+      let identifier = ObjectIdentifier(element)
+      guard visited[identifier] == nil else { continue }
+      visited[identifier] = element
+      if let result = visit(element) { return result }
+      if includingListRows, visited.count >= 512 { return nil }
+      for children in childProperties.reversed() where element.responds(to: children) {
+        if let nodes = element.perform(children)?.takeUnretainedValue() as? [NSObject] {
+          pending.append(contentsOf: nodes.reversed())
+        }
       }
     }
     return nil

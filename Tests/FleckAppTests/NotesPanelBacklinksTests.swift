@@ -88,18 +88,29 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
     let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
     let keyAtPost = popover.isKeyWindow
-    let childNumber = popover.windowNumber
+    let probeSetter = NSSelectorFromString("setHostedNotesPointerProbeEvents:")
+    let hostProbeAvailable = NSApp.responds(to: probeSetter)
+    var posted: Set<Int> = []
     var delivered: [String] = []
     let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
       MainActor.assumeIsolated {
-        if event.windowNumber == childNumber && event.locationInWindow == point {
-          delivered.append(event.type == .leftMouseDown ? "down" : "up")
+        if posted.contains(event.eventNumber) {
+          delivered.append("\(event.type.rawValue):\(event.eventNumber) "
+            + "window=\(event.windowNumber) point=\(event.locationInWindow)")
         }
       }
       return event
     }
-    defer { if let monitor { NSEvent.removeMonitor(monitor) } }
-    try clickHostedNotesControl(atWindowPoint: point, in: popover)
+    defer {
+      if let monitor { NSEvent.removeMonitor(monitor) }
+      if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [] as NSArray) }
+    }
+    try clickHostedNotesControl(atWindowPoint: point, in: popover) { down, up in
+      posted = [down.eventNumber, up.eventNumber]
+      if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [down, up] as NSArray) }
+      print("FLECK_BACKLINKS_POINTER stage=posting numbers=\(posted.sorted()) "
+        + "window=\(popover.windowNumber) point=\(point) hostProbe=\(hostProbeAvailable)")
+    }
     let dismissed = try await waitForHostedNotesState(host) {
       !backlinks.isExpanded
         && window.childWindows?.contains(where: { $0.isVisible }) != true
@@ -110,7 +121,8 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       """
       Linked row click did not select the note and dismiss the child.
       Child key at post: \(keyAtPost), midpoint hit view: \(hitType),
-      local monitor installed: \(monitor != nil), child events seen before dispatch: \(delivered)
+      local monitor installed: \(monitor != nil), posted event numbers: \(posted.sorted()),
+      events seen by local monitor: \(delivered)
       """
     )
 

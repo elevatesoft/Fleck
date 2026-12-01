@@ -2276,7 +2276,10 @@ private enum HostedNotesPointerEventSequence {
 }
 
 @MainActor
-func clickHostedNotesControl(atWindowPoint windowPoint: NSPoint, in window: NSWindow) throws {
+func clickHostedNotesControl(
+  atWindowPoint windowPoint: NSPoint, in window: NSWindow,
+  beforePosting: (NSEvent, NSEvent) -> Void = { _, _ in }
+) throws {
   let timestamp = ProcessInfo.processInfo.systemUptime
   let mouseDownEventNumber = HostedNotesPointerEventSequence.nextEventNumber
   HostedNotesPointerEventSequence.nextEventNumber += 1
@@ -2306,6 +2309,7 @@ func clickHostedNotesControl(atWindowPoint windowPoint: NSPoint, in window: NSWi
       clickCount: 1,
       pressure: 0
     ))
+  beforePosting(mouseDown, mouseUp)
   NSApp.postEvent(mouseUp, atStart: true)
   NSApp.postEvent(mouseDown, atStart: true)
 }

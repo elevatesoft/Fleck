@@ -157,11 +157,22 @@ struct NotesPanelActionLifecycleTests {
       window.orderOut(nil)
     }
     let refreshedTrash = await initialTrashRefresh.next(timeout: .seconds(1))
-    #expect(refreshedTrash?.map(\.id) == [trashed.id])
+    try #require(refreshedTrash?.map(\.id) == [trashed.id])
     await settle(host)
 
+    var restoreFrame: NSRect?
+    let mountedRestore = try await waitForHostedNotesState(host) {
+      restoreFrame = hostedNotesAccessibilityFrame(
+        labeled: "Restore", role: .button, in: host, includingListRows: true
+      )
+      return restoreFrame != nil
+    }
+    if !mountedRestore {
+      print("FLECK_GLASS_TRASH_AX case=\(hostCase) windowKey=\(window.isKeyWindow)\n"
+        + hostedGlassTrashAccessibilityDescription(in: host))
+    }
     let card = try #require(hostedNotesAccessibilityFrame(labeled: "Trash", role: .group, in: host))
-    let restore = try #require(hostedNotesAccessibilityFrame(labeled: "Restore", role: .button, in: host))
+    let restore = try #require(restoreFrame, "The mounted Glass Trash row did not expose a Restore button")
     let done = try #require(hostedNotesAccessibilityFrame(labeled: "Done", role: .button, in: host))
     let hostFrame = window.convertToScreen(host.convert(host.bounds, to: nil))
     #expect(abs(hostFrame.width - hostCase.size.width) <= 0.5)
@@ -172,8 +183,8 @@ struct NotesPanelActionLifecycleTests {
     #expect(window.contentView === host)
 
     let completedTrashRefresh = TrashPublicationProbe(state: state)
-    let restoreFrame = host.convert(window.convertFromScreen(restore), from: nil)
-    click(at: NSPoint(x: restoreFrame.midX, y: restoreFrame.midY), in: window, root: host)
+    let restoreInHost = host.convert(window.convertFromScreen(restore), from: nil)
+    click(at: NSPoint(x: restoreInHost.midX, y: restoreInHost.midY), in: window, root: host)
     let restoreReachedCompletion = await firstValue(
       from: restoreCompletion.stream,
       timeout: .seconds(1)

@@ -135,6 +135,8 @@ private struct ModelsClickProbeState {
 @MainActor
 @objc(AppKitTestProbeApplication)
 final class AppKitTestProbeApplication: NSApplication {
+  @objc var hostedNotesPointerProbeEvents: [NSEvent] = []
+
   private var hasInstalledModelsClickObservers = false
   private var armedModelsClick: ArmedModelsClick?
   private var modelsClickState = ModelsClickProbeState()
@@ -175,6 +177,9 @@ final class AppKitTestProbeApplication: NSApplication {
       inMode: mode,
       dequeue: dequeue
     )
+    if let event, dequeue {
+      traceHostedNotesPointer(event, stage: "dequeued mode=\(mode.rawValue)")
+    }
     if let event,
       let armedModelsClick,
       armedModelsClick.up.matches(event, in: armedModelsClick.window)
@@ -213,6 +218,20 @@ final class AppKitTestProbeApplication: NSApplication {
       )
     }
     return event
+  }
+
+  override func sendEvent(_ event: NSEvent) {
+    traceHostedNotesPointer(event, stage: "sendEvent entry")
+    super.sendEvent(event)
+    traceHostedNotesPointer(event, stage: "sendEvent returned")
+  }
+
+  private func traceHostedNotesPointer(_ event: NSEvent, stage: @autoclosure () -> String) {
+    guard hostedNotesPointerProbeEvents.contains(where: {
+      $0.type == event.type && $0.eventNumber == event.eventNumber
+    }) else { return }
+    print("FLECK_BACKLINKS_POINTER stage=\(stage()) type=\(event.type.rawValue) "
+      + "number=\(event.eventNumber) window=\(event.windowNumber) point=\(event.locationInWindow)")
   }
 
   @objc private func armModelsClick(_ notification: Notification) {
