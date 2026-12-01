@@ -906,6 +906,10 @@ if (( list_status != 0 )); then
   /bin/cat "$list_output" >&2 || true
   exit "$list_status"
 fi
+if [[ "${vocabulary_diagnostic:-0}" = 1 ]]; then
+  /usr/bin/grep '^Vocabulary path checks:' "$list_output"
+  /usr/bin/grep '^Vocabulary diagnostic verified disposable home and store' "$list_output"
+fi
 
 LC_ALL=C /usr/bin/grep -E \
   '^[[:alnum:]_][[:alnum:]_-]*\.[[:alnum:]_][[:alnum:]_.-]*(/[[:alnum:]_][[:alnum:]_.-]*)*\((([[:alpha:]_][[:alnum:]_]*):)*\)$' \

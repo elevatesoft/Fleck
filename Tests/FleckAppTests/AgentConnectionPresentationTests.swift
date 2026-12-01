@@ -10,7 +10,7 @@ import Testing
 struct AgentConnectionPresentationTests {
   @Test(arguments: [false, true]) @MainActor
   func setupPromptsAreAvailableBeforeConnectorInstallation(increasedContrast: Bool) async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = settingsFixtureTemporaryDirectory().appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let state = AppState(
       store: LocalStore(rootURL: root),

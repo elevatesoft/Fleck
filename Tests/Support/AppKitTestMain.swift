@@ -21,16 +21,27 @@ private func isolateVocabularyDiagnostic(configurationPath: String) throws {
     .resolvingSymlinksInPath()
   let home = state.appendingPathComponent("settings-home", isDirectory: true)
   let temp = state.appendingPathComponent("settings-temp", isDirectory: true)
+  let runnerTemp = state.deletingLastPathComponent().deletingLastPathComponent()
+    .resolvingSymlinksInPath()
+  let systemTemp = files.temporaryDirectory.resolvingSymlinksInPath()
+  let darwinTempRoot = URL(fileURLWithPath: "/var/folders", isDirectory: true)
+    .resolvingSymlinksInPath()
   let accountHome = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) }
   let homeMatches = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path == home.path
-  let tempMatches = files.temporaryDirectory.resolvingSymlinksInPath().path == temp.path
+  let systemTempMatches = runnerTemp.path.hasPrefix(darwinTempRoot.path + "/")
+    && (systemTemp.path == runnerTemp.path || systemTemp.path == temp.path)
+  let tempAttributes = try? files.attributesOfItem(atPath: temp.path)
+  let fixtureTempMatches = temp.resolvingSymlinksInPath().path == temp.path
+    && tempAttributes?[.type] as? FileAttributeType == .typeDirectory
+    && tempAttributes?[.ownerAccountID] as? UInt32 == getuid()
+    && tempAttributes?[.posixPermissions] as? Int == 0o700
   let supportMatches = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
     .resolvingSymlinksInPath().path == home.appendingPathComponent("Library/Application Support").path
   print(
     "Vocabulary path checks: account=\(accountHome != nil) home=\(homeMatches) "
-      + "temp=\(tempMatches) appSupport=\(supportMatches)"
+      + "runnerTemp=\(systemTempMatches) fixtureTemp=\(fixtureTempMatches) appSupport=\(supportMatches)"
   )
-  guard let normal = accountHome, homeMatches, tempMatches, supportMatches
+  guard let normal = accountHome, homeMatches, systemTempMatches, fixtureTempMatches, supportMatches
   else { throw HostError("Vocabulary diagnostic did not resolve to disposable paths") }
 
   let canary = temp.appendingPathComponent("denied-canary")
@@ -72,6 +83,8 @@ private func isolateVocabularyDiagnostic(configurationPath: String) throws {
   guard (try? bytes.write(to: allowed, options: .withoutOverwriting)) != nil,
     (try? Data(contentsOf: allowed)) == bytes
   else { throw HostError("The disposable Vocabulary fixture is not writable") }
+  guard setenv("FLECK_TEST_SETTINGS_FIXTURE_TEMP", temp.path, 1) == 0
+  else { throw HostError("Could not set the verified Settings fixture temp") }
   print("Vocabulary diagnostic verified disposable home and store, dictionary/recovery and APFS-alias denials, and synthetic read/write canaries.")
 }
 #endif

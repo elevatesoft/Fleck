@@ -2414,7 +2414,7 @@ private func settingsUUID(_ number: UInt8) -> UUID {
 }
 
 private func temporarySettingsDictionaryRoot() -> URL {
-  FileManager.default.temporaryDirectory
+  settingsFixtureTemporaryDirectory()
     .appendingPathComponent("FleckSettingsTests-\(UUID().uuidString)", isDirectory: true)
 }
 
