@@ -87,19 +87,8 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     try #require(content.bounds.contains(pointInContent), "Linked row midpoint is outside the child content")
     let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
     let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
-    let keyAtPost = popover.isKeyWindow
-    let probeSetter = NSSelectorFromString("setHostedNotesPointerProbeEvents:")
-    let hostProbeAvailable = NSApp.responds(to: probeSetter)
-    var eventNumbers: [Int] = []
-    defer {
-      if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [] as NSArray) }
-    }
-    try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchSynchronously: true) { down, up in
-      eventNumbers = [down.eventNumber, up.eventNumber]
-      if hostProbeAvailable { _ = NSApp.perform(probeSetter, with: [down, up] as NSArray) }
-      print("FLECK_BACKLINKS_POINTER stage=dispatching numbers=\(eventNumbers) "
-        + "window=\(popover.windowNumber) frame=\(popover.frame) point=\(point) hostProbe=\(hostProbeAvailable)")
-    }
+    try #require(popover.isKeyWindow && popover.parent === window)
+    try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
     let dismissed = try await waitForHostedNotesState(host) {
       !backlinks.isExpanded
         && window.childWindows?.contains(where: { $0.isVisible }) != true
@@ -109,8 +98,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       dismissed,
       """
       Linked row click did not select the note and dismiss the child.
-      Child key at post: \(keyAtPost), midpoint hit view: \(hitType),
-      sent event numbers: \(eventNumbers), application dispatch probe: \(hostProbeAvailable)
+      Owning child: \(popover.windowNumber), window point: \(point), midpoint hit view: \(hitType)
       """
     )
 

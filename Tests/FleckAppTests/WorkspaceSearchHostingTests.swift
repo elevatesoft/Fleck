@@ -2278,8 +2278,7 @@ private enum HostedNotesPointerEventSequence {
 @MainActor
 func clickHostedNotesControl(
   atWindowPoint windowPoint: NSPoint, in window: NSWindow,
-  dispatchSynchronously: Bool = false,
-  beforeDispatch: (NSEvent, NSEvent) -> Void = { _, _ in }
+  dispatchToWindow: Bool = false
 ) throws {
   let timestamp = ProcessInfo.processInfo.systemUptime
   let mouseDownEventNumber = HostedNotesPointerEventSequence.nextEventNumber
@@ -2310,15 +2309,12 @@ func clickHostedNotesControl(
       clickCount: 1,
       pressure: 0
     ))
-  if dispatchSynchronously {
+  if dispatchToWindow {
     try #require(mouseDown.window === window && mouseUp.window === window)
     try #require(mouseDown.locationInWindow == windowPoint && mouseUp.locationInWindow == windowPoint)
-  }
-  beforeDispatch(mouseDown, mouseUp)
-  if dispatchSynchronously {
-    NSApp.sendEvent(mouseDown)
+    window.sendEvent(mouseDown)
     try #require(mouseUp.window === window && mouseUp.locationInWindow == windowPoint)
-    NSApp.sendEvent(mouseUp)
+    window.sendEvent(mouseUp)
   } else {
     NSApp.postEvent(mouseUp, atStart: true)
     NSApp.postEvent(mouseDown, atStart: true)
