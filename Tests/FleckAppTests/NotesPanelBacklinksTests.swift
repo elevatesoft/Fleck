@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import FleckCore
 import SwiftUI
 import Testing
@@ -45,6 +46,25 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     defer: false
   )
   try await withHostedNotesFixture(window: window, runtime: runtime) {
+    let foregroundProbe = ProcessInfo.processInfo.environment["FLECK_CI_BACKLINKS_FOREGROUND_PROBE"] == "1"
+    if foregroundProbe {
+      let control = NSButton(frame: NSRect(x: 24, y: 24, width: 180, height: 36))
+      control.title = "Pointer input control"
+      control.setButtonType(.toggle)
+      control.state = .off
+      let content = NSView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
+      content.addSubview(control)
+      window.contentView = content
+      window.center()
+      window.makeKeyAndOrderFront(nil)
+      let ready = try await waitForHostedNotesState(content) { window.isKeyWindow }
+      try #require(ready, "The ordinary native button never acquired its owning key window")
+      let point = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
+      try postForegroundBacklinksPointer(at: point, in: window, parent: nil)
+      let switched = try await waitForHostedNotesState(content) { control.state == .on }
+      try #require(switched, "The PID-scoped pointer did not activate the ordinary native button")
+      print("WindowServer pointer positive control: ordinary native button toggled on")
+    }
     window.contentView = host
     window.makeKeyAndOrderFront(nil)
     await settleBacklinksHost(host)
@@ -88,7 +108,11 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
     let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
     try #require(popover.isKeyWindow && popover.parent === window)
-    try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
+    if foregroundProbe {
+      try postForegroundBacklinksPointer(at: point, in: popover, parent: window)
+    } else {
+      try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
+    }
     let dismissed = try await waitForHostedNotesState(host) {
       !backlinks.isExpanded
         && window.childWindows?.contains(where: { $0.isVisible }) != true
@@ -106,6 +130,44 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)
     #expect(state.workspace.selectedNoteID == source.id)
   }
+}
+
+@MainActor
+private func postForegroundBacklinksPointer(at point: NSPoint, in window: NSWindow, parent: NSWindow?) throws {
+  let application = NSRunningApplication.current
+  let executable = try #require(Bundle.main.executableURL?.resolvingSymlinksInPath())
+  let session = try #require(CGSessionCopyCurrentDictionary() as? [String: Any])
+  try #require(session[kCGSessionOnConsoleKey as String] as? Bool == true)
+  try #require(session[kCGSessionLoginDoneKey as String] as? Bool == true)
+  try #require(application.bundleIdentifier == "com.harryjin.fleck.tests.appkit-host")
+  try #require(application.executableURL?.resolvingSymlinksInPath() == executable)
+  try #require(NSApp.activationPolicy() == .regular)
+  try #require(CGPreflightPostEventAccess(), "The signed host lacks permission to post pointer events")
+  let mainScreen = try #require(NSScreen.screens.first)
+  try #require(window.screen === mainScreen && window.isVisible && window.windowNumber > 0)
+  let screenPoint = window.convertPoint(toScreen: point)
+  try #require(window.frame.contains(screenPoint) && mainScreen.frame.contains(screenPoint))
+  let display = CGDisplayBounds(CGMainDisplayID())
+  let location = CGPoint(
+    x: display.minX + screenPoint.x - mainScreen.frame.minX,
+    y: display.minY + mainScreen.frame.maxY - screenPoint.y
+  )
+  try #require(display.contains(location))
+  let source = try #require(CGEventSource(stateID: .privateState))
+  let events = try [CGEventType.leftMouseDown, .leftMouseUp].map { type in
+    let event = try #require(CGEvent(
+      mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: .left
+    ))
+    event.setIntegerValueField(.mouseEventClickState, value: 1)
+    return event
+  }
+  for event in events {
+    try #require(NSApp.isActive && NSApp.keyWindow === window && window.parent === parent)
+    try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier)
+    try #require(application.processIdentifier == getpid())
+    event.postToPid(application.processIdentifier)
+  }
+  print("Posted one PID-scoped pointer pair to owned window \(window.windowNumber) at \(point)")
 }
 
 @Test @MainActor
