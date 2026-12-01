@@ -624,14 +624,21 @@ jobs:
 
   ordinary-test-diagnostic:
     name: Supplemental focused ordinary test diagnostic
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.ordinary_test_diagnostic_selector != '' && !inputs.namespace_qualification_only }}
-    runs-on: macos-26
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.ordinary_test_diagnostic_selector != '' && !inputs.namespace_qualification_only &&
+          (github.ref != 'refs/heads/capy/fleck-1.13-settings-blacksmith-canary' ||
+           (github.repository_id == '1310071245' &&
+            !inputs.own_window_capture_probe && !inputs.folder_navigator_probe && !inputs.folder_navigator_recording &&
+            (inputs.ordinary_test_diagnostic_selector == '^FleckAppTests[.]vocabularyIsolationHostPreflight[(][)]$' ||
+             inputs.ordinary_test_diagnostic_selector == '^FleckAppTests[.].*(PromptsAre|RoutesTheShared|OneTeaching|ModelSourcesUse|SharedSettingsHeader|ToolbarUsesPadded|StarStaysVisible|EightNamed|FocusAndGlass).*$'))) }}
+    runs-on: ${{ github.ref == 'refs/heads/capy/fleck-1.13-settings-blacksmith-canary' && 'blacksmith-6vcpu-macos-26' || 'macos-26' }}
     timeout-minutes: 45
     permissions:
       contents: read
     env:
       FLECK_NATIVE_CAPTURE_QA: "0"
       FLECK_TEST_SELECTOR: ${{ inputs.ordinary_test_diagnostic_selector }}
+      FLECK_DIAGNOSTIC_SOURCE_SHA: ${{ github.ref == 'refs/heads/capy/fleck-1.13-settings-blacksmith-canary' && '27923c4481bdc91e3d343729abf0f3ec8d0831d6' || github.sha }}
     steps:
       - name: Keep the runner display awake for AppKit tests
         run: |
@@ -642,12 +649,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ github.sha }}
+          ref: ${{ env.FLECK_DIAGNOSTIC_SOURCE_SHA }}
       - name: Verify dispatched source pin
         run: |
           set -euo pipefail
           source_commit="$(git rev-parse --verify 'HEAD^{commit}')"
-          test "$source_commit" = "$GITHUB_SHA"
+          test "$source_commit" = "$FLECK_DIAGNOSTIC_SOURCE_SHA"
           test -z "$(git status --porcelain)"
           printf 'Source commit: %s\n' "$source_commit"
           printf 'Source tree: %s\n' "$(git rev-parse --verify 'HEAD^{tree}')"
@@ -657,6 +664,13 @@ jobs:
           uname -m
           xcodebuild -version
           swift --version
+          if [[ "$GITHUB_REF" == refs/heads/capy/fleck-1.13-settings-blacksmith-canary ]]; then
+            set -euo pipefail
+            test "$(uname -s)" = Darwin
+            test "$(uname -m)" = arm64
+            [[ "$(sw_vers -productVersion)" == 26.* ]]
+            xcodebuild -version | grep -E '^Xcode 26[.]'
+          fi
       - name: Run focused ordinary test diagnostic
         run: |
           set -euo pipefail
