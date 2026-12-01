@@ -184,7 +184,8 @@ fi
 for field in \
   'if launch_host list --list-tests' \
   '/usr/bin/grep -E -- "$selection_regex" "$canonical_output" > "$matches"' \
-  'if launch_host "$phase" --filter "$run_filter" --no-parallel' \
+  'local host_arguments=(--filter "$run_filter" --no-parallel)' \
+  'if launch_host "$phase" "${host_arguments[@]}"' \
   'run_test_selection "$identifier_regex" run' \
   'if "$codesign_path" --verify --deep --strict --verbose=2 "$expected_host_app"' \
   'if ! verify_configured_host_resources "$configured_host_contents"'; do

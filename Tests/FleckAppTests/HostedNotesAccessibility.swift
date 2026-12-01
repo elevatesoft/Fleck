@@ -25,10 +25,11 @@
   @MainActor
   func waitForHostedNotesState(
     _ view: NSView,
+    timeout: Duration = .seconds(2),
     until condition: @MainActor () -> Bool
   ) async throws -> Bool {
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: .seconds(2))
+    let deadline = clock.now.advanced(by: timeout)
     while true {
       try Task.checkCancellation()
       view.layoutSubtreeIfNeeded()
