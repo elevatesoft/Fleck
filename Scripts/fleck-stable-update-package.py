@@ -219,10 +219,12 @@ def ad_hoc_bundle_manifest(app):
         else:
             require(stat.S_ISREG(mode) and relative not in SPARKLE_LINKS,
                     f"unexpected app bundle entry: {relative}")
+            is_code = relative in binaries
+            require(mode & 0o111 == (0o111 if is_code else 0),
+                    f"unexpected execute permissions: {relative}")
             with path.open("rb") as handle:
                 magic = handle.read(4)
-                require((relative in binaries) == (magic in MACH_O_MAGICS)
-                        and (relative in binaries or not mode & 0o111),
+                require(is_code == (magic in MACH_O_MAGICS),
                         f"unexpected executable content or missing Mach-O: {relative}")
                 digest = hashlib.sha256(magic)
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):

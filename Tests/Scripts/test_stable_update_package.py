@@ -362,6 +362,13 @@ class StableUpdatePackagingTests(unittest.TestCase):
                     create_package()
                 archive.unlink()
 
+                autoupdate.chmod(0o644)
+                run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+                with self.assertRaisesRegex(ValueError, "unexpected execute permissions"):
+                    create_package()
+                self.assertFalse(archive.exists())
+                autoupdate.chmod(0o755)
+
                 foreign_link = resource.with_name("unexpected-link")
                 foreign_link.symlink_to("Synthetic.txt")
                 with self.assertRaisesRegex(ValueError, "unexpected app bundle symlink"):
