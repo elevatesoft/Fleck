@@ -1,8 +1,11 @@
 import copy
 from pathlib import Path
+import plistlib
 import runpy
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "Scripts/fleck-manual-release.py"
@@ -111,7 +114,7 @@ class ManualReleaseTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "unclassified link input"):
                         MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
 
-            sparkle = root / "Sparkle.framework/Versions/B/Sparkle"
+            sparkle = build / "Sparkle.framework/Versions/B/Sparkle"
             helper_map = root / "second.map"
             write_map(entries, helper_map)
             args = ([link_map, helper_map], build, sdk, toolchain, ("MCP",))
@@ -120,11 +123,38 @@ class ManualReleaseTests(unittest.TestCase):
                 MANUAL["check_link_maps"](*args, sparkle_link=(link_map, sparkle))
             write_map(entries + [sparkle])
             MANUAL["check_link_maps"](*args, sparkle_link=(link_map, sparkle))
-            with self.assertRaisesRegex(ValueError, "unclassified link input"):
+            with self.assertRaisesRegex(ValueError, "unaudited module"):
                 MANUAL["check_link_maps"](*args)
             write_map(entries + [sparkle], helper_map)
-            with self.assertRaisesRegex(ValueError, "unclassified link input"):
+            with self.assertRaisesRegex(ValueError, "unaudited module"):
                 MANUAL["check_link_maps"](*args, sparkle_link=(link_map, sparkle))
+
+    def test_link_input_must_be_swiftpm_copy_of_pinned_artifact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            scratch = Path(temp).resolve()
+            build = scratch / "arm64-apple-macosx/release"
+            artifact = scratch / "artifacts/sparkle/Sparkle"
+            framework = artifact / "Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+            binary = Path("Versions/B/Sparkle")
+            info = Path("Versions/B/Resources/Info.plist")
+            (framework / info).parent.mkdir(parents=True)
+            (framework / binary).write_bytes(b"locked binary")
+            (framework / info).write_bytes(plistlib.dumps({"CFBundleShortVersionString": "2.10.0"}))
+            shutil.copyfile(MANUAL["ROOT"] / "docs/licenses/Sparkle-2.10.0-LICENSE.txt", artifact / "LICENSE")
+            linked = build / "Sparkle.framework"
+            shutil.copytree(framework, linked)
+            with patch.dict(MANUAL["sparkle_build_inputs"].__globals__, {
+                "run": lambda *args: "pinned" if args[-2:] == ("rev-parse", "HEAD") else "",
+            }):
+                result = MANUAL["sparkle_build_inputs"](scratch, build, {"sparkle": "pinned"})
+                self.assertEqual(result[:2], (framework, linked / binary))
+                (linked / binary).write_bytes(b"other binary")
+                with self.assertRaisesRegex(ValueError, "linked Sparkle framework does not match"):
+                    MANUAL["sparkle_build_inputs"](scratch, build, {"sparkle": "pinned"})
+                (linked / binary).write_bytes((framework / binary).read_bytes())
+                (linked / info).write_bytes(b"other plist")
+                with self.assertRaisesRegex(ValueError, "linked Sparkle framework does not match"):
+                    MANUAL["sparkle_build_inputs"](scratch, build, {"sparkle": "pinned"})
 
     def test_dynamic_library_and_rpaths_must_be_system_only(self):
         def library(path):
@@ -161,6 +191,28 @@ class ManualReleaseTests(unittest.TestCase):
                     MANUAL["check_dynamic_links"](listing, "", sdk, sparkle=True)
             with self.assertRaisesRegex(ValueError, "non-system dynamic library"):
                 MANUAL["check_dynamic_links"](base + sparkle, "", sdk)
+
+    def test_stage_rewrites_sparkle_and_only_strips_the_active_toolchain_runpath(self):
+        app = Path("/stage/Fleck.app")
+        toolchain = Path("/toolchain")
+        toolchain_rpath = "/toolchain/usr/lib/swift-6.2/macosx"
+        other_paths = ("/usr/lib/swift", "/other/usr/lib/swift-6.2/macosx")
+        changes = []
+
+        def run(*args):
+            if args[:3] == ("xcrun", "otool", "-l"):
+                return "\n".join(f"cmd LC_RPATH\ncmdsize 32\npath {path} (offset 12)"
+                                 for path in (*other_paths, toolchain_rpath))
+            changes.append(args[2:])
+
+        with patch.dict(MANUAL["set_stage_linkage"].__globals__, {"run": run}):
+            MANUAL["set_stage_linkage"](app, toolchain)
+        self.assertEqual(changes, [
+            ("-change", MANUAL["SPARKLE_LINK"], MANUAL["STABLE"]["SPARKLE_INSTALL_NAME"],
+             app / "Contents/MacOS/Fleck"),
+            ("-delete_rpath", toolchain_rpath, app / "Contents/MacOS/Fleck"),
+            ("-delete_rpath", toolchain_rpath, app / "Contents/SharedSupport/fleck-agent"),
+        ])
 
 
 if __name__ == "__main__":

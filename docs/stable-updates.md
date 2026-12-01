@@ -61,6 +61,9 @@ helper linkage, and stages the app without a feed or public key. Read the
 build number, UUID, and UTC date from `sparkle-stage-receipt.json` in the
 versioned directory and use them for both `stamp` and `package`. The stage-only
 command does not seal the app, create a ZIP, or authorize distribution.
+Use a toolchain that still supports SwiftPM's native build backend. The
+builder uses its linker-map layout to audit linked objects and refuses an
+unrecognized layout.
 
 Both signing profiles use the same canonical feed, owner-approved Ed25519
 public key, stable identity, and explicit consent policy. Neither profile

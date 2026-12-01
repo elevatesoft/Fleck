@@ -153,11 +153,16 @@ def verify_bundle(app, info, files, sdk):
     run(SCRIPTS / "check-release-size.sh", app)
 
 
-def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
+def runtime_search_paths(load_commands):
     rpaths = re.findall(r"^\s*cmd LC_RPATH\s*\n\s*cmdsize \d+\s*\n\s*path (.+) \(offset \d+\)$",
                         load_commands, re.MULTILINE)
     require(len(rpaths) == len(re.findall(r"^\s*cmd LC_RPATH\s*$", load_commands, re.MULTILINE)),
             "unrecognized LC_RPATH entry")
+    return rpaths
+
+
+def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
+    rpaths = runtime_search_paths(load_commands)
     require(all(path == "/usr/lib/swift" for path in rpaths), "non-system runtime search path")
     lines = listing.splitlines()
     require(len(lines) > 1 and lines[0].endswith(":"), "missing dynamic library listing")
@@ -222,21 +227,39 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
     require(sparkle_link is None or sparkle_count == 1, "expected exactly one pinned Sparkle link input")
 
 
-def sparkle_build_inputs(scratch, pins):
+def sparkle_build_inputs(scratch, bin_dir, pins):
     checkout = scratch / "checkouts/Sparkle"
     require(run("git", "-C", checkout, "rev-parse", "HEAD") == pins.get("sparkle")
             and not run("git", "-C", checkout, "status", "--porcelain"),
             "Sparkle checkout is not at the locked revision")
     artifact = scratch / "artifacts/sparkle/Sparkle"
     framework = artifact / "Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
-    binary = (framework / "Versions/B/Sparkle").resolve(strict=True)
+    binary_path = "Versions/B/Sparkle"
+    info_path = "Versions/B/Resources/Info.plist"
+    binary = (framework / binary_path).resolve(strict=True)
     require(binary.is_relative_to(scratch.resolve(strict=True)), "Sparkle artifact escaped its build directory")
-    info = plistlib.loads((framework / "Versions/B/Resources/Info.plist").read_bytes())
+    info_bytes = (framework / info_path).read_bytes()
+    info = plistlib.loads(info_bytes)
     require(info.get("CFBundleShortVersionString") == "2.10.0", "unexpected Sparkle framework version")
     license_file = ROOT / "docs/licenses/Sparkle-2.10.0-LICENSE.txt"
     require(digest(artifact / "LICENSE") == digest(license_file) == SPARKLE_LICENSE_SHA256,
             "Sparkle artifact license does not match the preserved upstream license")
-    return framework, binary, license_file
+    linked_framework = bin_dir / "Sparkle.framework"
+    linked_binary = (linked_framework / binary_path).resolve(strict=True)
+    require(linked_binary.is_relative_to(bin_dir) and digest(linked_binary) == digest(binary)
+            and (linked_framework / info_path).read_bytes() == info_bytes,
+            "SwiftPM's linked Sparkle framework does not match the pinned artifact")
+    return framework, linked_binary, license_file
+
+
+def set_stage_linkage(app, toolchain):
+    executable = app / "Contents/MacOS/Fleck"
+    run("xcrun", "install_name_tool", "-change", SPARKLE_LINK, STABLE["SPARKLE_INSTALL_NAME"], executable)
+    prefix = re.escape(str(toolchain / "usr/lib"))
+    for binary in (executable, app / "Contents/SharedSupport/fleck-agent"):
+        for path in runtime_search_paths(run("xcrun", "otool", "-l", binary)):
+            if re.fullmatch(prefix + r"/swift(?:-[0-9]+(?:\.[0-9]+)*)?/macosx", path):
+                run("xcrun", "install_name_tool", "-delete_rpath", path, binary)
 
 
 def archive(app, archive_path, info, files, sdk):
@@ -274,18 +297,22 @@ def build(args, output, scratch):
     toolchain = Path(run("xcrun", "--find", "swiftc")).resolve(strict=True).parents[2]
     products = "Fleck", "fleck-agent"
     maps = [scratch / (product + ".map") for product in products]
+    backend = ("--build-system", "native") if args.stage_sparkle else ()
     args_base = ("swift", "build", "-c", "release", "--arch", "arm64",
-                 "--scratch-path", scratch, "--disable-automatic-resolution", "--disable-local-rpath")
+                 "--scratch-path", scratch, *backend,
+                 "--disable-automatic-resolution", "--disable-local-rpath")
     for product, link_map in zip(products, maps):
         header_pad = ("-Xlinker", "-headerpad_max_install_names") if args.stage_sparkle and product == "Fleck" else ()
         subprocess.run((*args_base, "--product", product, "-Xlinker", "-map", "-Xlinker", link_map,
                         "-Xlinker", "-platform_version", "-Xlinker", "macos",
                         "-Xlinker", "14.0", "-Xlinker", sdk, *header_pad), cwd=ROOT, env=env, check=True)
-    bin_dir = Path(run(*args_base, "--show-bin-path", env=env)).resolve(strict=True)
+    bin_dir = Path(subprocess.check_output(
+        (*args_base, "--show-bin-path"), cwd=ROOT, env=env, text=True
+    ).strip()).resolve(strict=True)
     require(bin_dir.is_relative_to(scratch.resolve(strict=True)), "release build escaped its scratch directory")
     pins = {pin["identity"]: pin["state"]["revision"]
             for pin in json.loads((ROOT / "Package.resolved").read_text())["pins"]}
-    sparkle_inputs = sparkle_build_inputs(scratch, pins) if args.stage_sparkle else None
+    sparkle_inputs = sparkle_build_inputs(scratch, bin_dir, pins) if args.stage_sparkle else None
     check_link_maps(maps, bin_dir, sdk_path, toolchain, (module for module, _ in LIBRARIES.values()),
                     sparkle_link=(maps[0], sparkle_inputs[1]) if sparkle_inputs else None)
 
@@ -332,8 +359,7 @@ def build(args, output, scratch):
         frameworks.mkdir()
         run("/usr/bin/ditto", framework, frameworks / framework.name)
         shutil.copy2(license_file, resources / "Licenses" / license_file.name)
-        run("xcrun", "install_name_tool", "-change", SPARKLE_LINK, STABLE["SPARKLE_INSTALL_NAME"],
-            contents / "MacOS/Fleck")
+        set_stage_linkage(app, toolchain)
         (contents / "Info.plist").write_bytes(plistlib.dumps(sparkle_stage_plist(base_info)))
         verify_executables(app, sdk_path, sparkle=True)
         STABLE["ad_hoc_bundle_manifest"](app)
