@@ -1796,6 +1796,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
         == sortValueBeforeMenu
     )
     let responderAtSortMenu = try #require(sortMenuProbe.responderAtBegin)
+    #expect(responderAtSortMenu !== window)
     #expect(window.firstResponder === responderAtSortMenu)
     let searchFieldAfterSortMenu = try #require(personalDictionaryLocalSearchTextField(in: host))
     #expect(window.makeFirstResponder(searchFieldAfterSortMenu))
