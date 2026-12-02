@@ -4881,14 +4881,6 @@
       .controlSize(.small)
       .focusEffectDisabled()
       .focused($isSortFocused)
-      .onChange(of: isSortFocused) { _, focused in
-        guard focused, darkSolid, isSearchExpanded else { return }
-        let isTabNavigation = NSApp.currentEvent.map {
-          $0.type == .keyDown && $0.keyCode == UInt16(kVK_Tab)
-        } ?? false
-        guard !isTabNavigation else { return }
-        isSearchFocused = true
-      }
       .fleckNeutralControlOutline(isFocused: isSortFocused, cornerRadius: 7)
       .help("Usage reflects saved data, not live dictation.")
       .accessibilityLabel("Sort vocabulary")

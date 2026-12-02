@@ -1760,7 +1760,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       sortElement, attribute: "accessibilityValue"
     )
     #expect(sortValueBeforeMenu != nil)
-    let sortMenuProbe = PersonalDictionaryNativeMenuEscapeProbe()
+    let sortMenuProbe = PersonalDictionaryNativeMenuEscapeProbe(window: window)
     defer { sortMenuProbe.invalidate() }
     try clickPersonalDictionaryControlAtPaddedEdge(
       "settings-search-target-vocabulary-sort",
@@ -1774,9 +1774,9 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     print(
       "Vocabulary \(layout.name) Sort menu: began=\(sortMenuProbe.began) ended=\(sortMenuProbe.ended) "
         + "escapePosted=\(sortMenuProbe.escapePosted) forcedCancel=\(sortMenuProbe.forcedCancel) "
-        + "items=\(sortMenuProbe.itemCount) responderAtBegin=\(sortMenuProbe.responderAtBegin) "
-        + "responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil") "
-        + "sortAnchorKeyboardFocus=\(personalDictionarySettingsAccessibilityElement(withAccessibilityIdentifier: "settings-keyboard-focus-vocabulary-sort", in: host) != nil)"
+        + "items=\(sortMenuProbe.itemCount) "
+        + "responderAtBegin=\(sortMenuProbe.responderAtBegin.map { String(describing: type(of: $0)) } ?? "nil") "
+        + "responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")"
     )
     #expect(sortMenuProbe.began == 1)
     #expect(sortMenuProbe.ended == 1)
@@ -1795,9 +1795,11 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       personalDictionaryAccessibilityString(sortElementAfterMenu, attribute: "accessibilityValue")
         == sortValueBeforeMenu
     )
+    let responderAtSortMenu = try #require(sortMenuProbe.responderAtBegin)
+    #expect(window.firstResponder === responderAtSortMenu)
     let searchFieldAfterSortMenu = try #require(personalDictionaryLocalSearchTextField(in: host))
-    let editorAfterSortMenu = try #require(searchFieldAfterSortMenu.currentEditor() as? NSTextView)
-    #expect(window.firstResponder === editorAfterSortMenu)
+    #expect(window.makeFirstResponder(searchFieldAfterSortMenu))
+    #expect(searchFieldAfterSortMenu.currentEditor() is NSTextView)
 
     window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
     await settlePersonalDictionarySettingsHost(host)
@@ -3256,12 +3258,14 @@ private final class PersonalDictionaryNativeMenuEscapeProbe {
   private(set) var itemCount = 0
   private(set) var escapePosted = false
   private(set) var forcedCancel = false
-  private(set) var responderAtBegin = "nil"
+  private(set) weak var responderAtBegin: NSResponder?
+  private weak var window: NSWindow?
   private var trackedMenu: NSMenu?
   private var fallback: Timer?
   private var observers: [NSObjectProtocol] = []
 
-  init() {
+  init(window: NSWindow) {
+    self.window = window
     let center = NotificationCenter.default
     observers.append(center.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
@@ -3289,8 +3293,7 @@ private final class PersonalDictionaryNativeMenuEscapeProbe {
     guard began == 1 else { return }
     trackedMenu = menu
     itemCount = menu?.items.count ?? 0
-    responderAtBegin = NSApp.windows.compactMap(\.firstResponder).map { String(describing: type(of: $0)) }
-      .joined(separator: ",")
+    responderAtBegin = window?.firstResponder
     if let escape = NSEvent.keyEvent(
       with: .keyDown,
       location: .zero,
