@@ -3263,7 +3263,8 @@ private final class PersonalDictionaryNativeMenuEscapeProbe {
     observers.append(center.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
     ) { [weak self] notification in
-      MainActor.assumeIsolated { self?.menuDidBeginTracking(notification.object as? NSMenu) }
+      nonisolated(unsafe) let menu = notification.object as? NSMenu
+      MainActor.assumeIsolated { self?.menuDidBeginTracking(menu) }
     })
     observers.append(center.addObserver(
       forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil
