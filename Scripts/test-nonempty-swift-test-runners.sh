@@ -2704,15 +2704,9 @@ native_jobs = (
     "macos-build", "macos-validation", "macos-enhanced", "ordinary-test-diagnostic",
 )
 native_routing = "runs-on: macos-26"
-blacksmith_runner = "blacksmith-6vcpu-macos-26"
-blacksmith_jobs = ("macos-build", "macos-validation", "macos-enhanced")
-if (current_workflow.count("blacksmith-") != len(blacksmith_jobs)
-        or current_workflow.count(f"    runs-on: {blacksmith_runner}\n") != len(blacksmith_jobs)):
-    raise SystemExit("CI must contain only its two approved Blacksmith runner labels")
-for sibling in workflow_path.parent.iterdir():
-    if sibling != workflow_path and sibling.suffix in {".yml", ".yaml"}:
-        if "blacksmith-" in sibling.read_text():
-            raise SystemExit("Blacksmith runner labels are not allowed in sibling workflows")
+for workflow in workflow_path.parent.iterdir():
+    if workflow.suffix in {".yml", ".yaml"} and "blacksmith-" in workflow.read_text():
+        raise SystemExit(f"Blacksmith runner labels are not allowed in {workflow.name}")
 full_ci_job_names = {
     "detect-changes": "Detect documentation-only changes",
     "macos-build": "macOS ordinary graph and package",
@@ -2854,14 +2848,14 @@ for job_id, block, required_values in (
         (
             diagnostic_only_name("macOS ordinary graph and package"),
             "needs: detect-changes",
-            full_graph_condition, f"runs-on: {blacksmith_runner}", "timeout-minutes: 90",
+            full_graph_condition, native_routing, "timeout-minutes: 90",
             "python3 -B -m unittest discover -s Tests/Scripts -p test_ci_docs_path.py",
         ),
     ),
     (
         "macos-validation", validation,
         (
-            "needs: detect-changes", full_graph_condition, f"runs-on: {blacksmith_runner}",
+            "needs: detect-changes", full_graph_condition, native_routing,
             "timeout-minutes: 90",
             'FLECK_NATIVE_CAPTURE_QA: "0"', "unset FLECK_ENHANCED_CANDIDATE FLECK_APP",
             "bash Tests/Scripts/validate-macos-no-launch.test.sh", "Scripts/validate-macos.sh",
@@ -2927,8 +2921,6 @@ for job_id in job_ids:
         raise SystemExit(f"CI job {job_id} must have exactly one runner selection")
     if job_id in ("detect-changes", "docs-validation", "macos"):
         expected_runner = "ubuntu-24.04"
-    elif job_id in blacksmith_jobs:
-        expected_runner = blacksmith_runner
     else:
         expected_runner = "macos-26"
     if runners[0] != expected_runner:
@@ -3191,7 +3183,7 @@ for name in (ordinary_name, candidate_name):
         + block.replace(environment, "", 1)
         + normalized_workflow[end:]
     )
-# Reverse only the approved portable and Blacksmith runner changes before comparing the
+# Reverse only the approved portable runner changes before comparing the
 # original frozen coverage contract; the actual labels are asserted above.
 for job_id in ("detect-changes", "docs-validation", "macos"):
     start, end, block = job_block(normalized_workflow, job_id)
@@ -3201,13 +3193,6 @@ for job_id in ("detect-changes", "docs-validation", "macos"):
 _, _, enhanced_current = job_block(current_workflow, "macos-enhanced")
 if enhanced_current.count("NOT RUN in hosted CI (FLECK_NATIVE_CAPTURE_QA=0).") != 1:
     raise SystemExit("Enhanced CI must declare its native-capture boundary")
-for job_id in blacksmith_jobs:
-    start, end, block = job_block(normalized_workflow, job_id)
-    label = f"    runs-on: {blacksmith_runner}\n"
-    if block.count(label) != 1:
-        raise SystemExit(f"CI {job_id} must contain its exact Blacksmith runner once")
-    block = block.replace(label, "    runs-on: macos-26\n", 1)
-    normalized_workflow = normalized_workflow[:start] + block + normalized_workflow[end:]
 for job_id, original in full_ci_job_names.items():
     dynamic_name = diagnostic_only_name(original)
     if normalized_workflow.count(dynamic_name) != 1:

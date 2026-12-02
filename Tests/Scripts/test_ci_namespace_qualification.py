@@ -43,14 +43,13 @@ NORMAL_JOB_NAMES = {
 }
 
 NATIVE_PROVIDER_RUNS_ON = "macos-26"
-BLACKSMITH_RUNS_ON = "blacksmith-6vcpu-macos-26"
 EXPECTED_RUNS_ON = {
     "detect-changes": "ubuntu-24.04",
-    "macos-build": BLACKSMITH_RUNS_ON,
-    "macos-validation": BLACKSMITH_RUNS_ON,
+    "macos-build": NATIVE_PROVIDER_RUNS_ON,
+    "macos-validation": NATIVE_PROVIDER_RUNS_ON,
     "docs-validation": "ubuntu-24.04",
     "macos": "ubuntu-24.04",
-    "macos-enhanced": BLACKSMITH_RUNS_ON,
+    "macos-enhanced": NATIVE_PROVIDER_RUNS_ON,
     "own-window-capture-probe": "macos-26",
     "folder-navigator-diagnostic": "macos-26",
     "folder-navigator-diagnostic-enhanced": "macos-26",
@@ -198,12 +197,7 @@ class NamespaceQualificationWorkflowTest(unittest.TestCase):
                 runners = re.findall(r"^    runs-on: (.+)$", contents, re.M)
                 self.assertTrue(runners)
                 allowed = {"ubuntu-24.04", "macos-26"}
-                if workflow == WORKFLOW:
-                    allowed.add(BLACKSMITH_RUNS_ON)
-                    self.assertEqual(runners.count(BLACKSMITH_RUNS_ON), 3)
-                    self.assertEqual(contents.count("blacksmith-"), 3)
-                else:
-                    self.assertNotIn("blacksmith-", contents)
+                self.assertNotIn("blacksmith-", contents)
                 self.assertLessEqual(set(runners), allowed)
                 self.assertNotIn("native_runner_provider", contents)
 
