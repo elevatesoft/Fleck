@@ -12,9 +12,11 @@ import Testing
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
-  for radius in [22, 12, 14, 10] {
+  for radius in [12, 14] {
     #expect(source.contains(".overlay { SettingsContainerOutline(cornerRadius: \(radius)) }"))
   }
+  #expect(source.contains("SettingsContainerOutline(cornerRadius: usesPaperLayout ? 9 : 10)"))
+  #expect(source.contains("Rectangle().fill(sidebarSeam)"))
   #expect(source.contains("theme.increasedContrast || colorSchemeContrast == .increased"))
   #expect(source.contains("? theme.color(.border) : Color(nsColor: .separatorColor)"))
 }
@@ -34,13 +36,11 @@ func settingsRestingContainerOutlinesRenderLightDarkAndIncreasedContrast() async
         )
         let host = NSHostingView(
           rootView: HStack(spacing: 24) {
-            SettingsSidebarSurface {
-              VStack(alignment: .leading) {
-                Text("General")
-                Text("Appearance")
-              }
-            }
-            .frame(width: 180, height: 280)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .fill(theme.color(.card))
+              .overlay { SettingsContainerOutline(cornerRadius: 12) }
+              .frame(width: 179, height: 280)
+              .padding(.horizontal, 0.5)
             VStack(alignment: .leading, spacing: 16) {
               SettingsSectionCard("Startup") {
                 Text("Launch at login")

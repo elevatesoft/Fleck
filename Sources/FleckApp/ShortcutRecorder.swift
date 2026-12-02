@@ -149,9 +149,12 @@
       return ShortcutChord(key: key, modifiers: modifiers)
     }
 
-    static func displayLabel(for shortcut: Shortcut?) -> String {
+    static func displayLabel(for shortcut: Shortcut?, paperStyle: Bool = false) -> String {
       guard let shortcut, let key = shortcut.key else { return "Not set" }
-      let modifiers = Shortcut.normalizedModifiers(shortcut.modifiers).map { modifier in
+      let order = paperStyle
+        ? ["command", "control", "option", "shift"].filter { shortcut.modifiers.contains($0) }
+        : Shortcut.normalizedModifiers(shortcut.modifiers)
+      let modifiers = order.map { modifier in
         switch modifier {
         case "command": "⌘"
         case "shift": "⇧"
@@ -159,11 +162,12 @@
         case "option": "⌥"
         default: modifier.uppercased()
         }
-      }.joined()
+      }
       let displayKey = specialKeys.first { $0.value.key == key }?.value.display
         ?? functionKeys.first { $0.value == key }?.value.uppercased()
         ?? key.uppercased()
-      return modifiers + displayKey
+      let keyLabel = paperStyle && key == "tab" ? "Tab" : displayKey
+      return (modifiers + [keyLabel]).joined(separator: paperStyle ? " " : "")
     }
 
     private static func key(for event: NSEvent) -> String? {
@@ -180,6 +184,93 @@
     }
   }
 
+  struct ShortcutSettingsButtonAppearance: ViewModifier {
+    enum Kind {
+      case recorder
+      case management
+    }
+
+    let kind: Kind
+    let isRecording: Bool
+    let action: () -> Void
+    @FocusState private var isFocused: Bool
+    @State private var isHovered = false
+
+    init(kind: Kind, isRecording: Bool = false, action: @escaping () -> Void) {
+      self.kind = kind
+      self.isRecording = isRecording
+      self.action = action
+    }
+
+    func body(content: Content) -> some View {
+      content
+        .buttonStyle(Style(kind: kind, isFocused: isFocused, isRecording: isRecording, isHovered: isHovered))
+        .focusable(interactions: .edit)
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .onKeyPress(keys: [.space, .return], phases: .down) { press in
+          guard !isRecording,
+            press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty
+          else { return .ignored }
+          action()
+          return .handled
+        }
+        .onHover { isHovered = $0 }
+    }
+
+    private struct Style: ButtonStyle {
+      @Environment(\.fleckThemeSnapshot) private var theme
+      @Environment(\.fleckUIFont) private var uiFont
+      @Environment(\.dynamicTypeSize) private var typeSize
+      @Environment(\.colorSchemeContrast) private var contrast
+      let kind: Kind
+      let isFocused: Bool
+      let isRecording: Bool
+      let isHovered: Bool
+
+      func makeBody(configuration: Configuration) -> some View {
+        let isRecorder = kind == .recorder
+        let highContrast = theme.increasedContrast || contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: 5)
+        let fill = Color(nsColor: NSColor(hex: isRecorder ? "#343434" : "#3A3A3A")!)
+        let edge = Color(nsColor: NSColor(hex: isRecorder ? "#575757" : "#505050")!)
+        return configuration.label
+          .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)))
+          .foregroundStyle(Color(nsColor: NSColor(hex: "#ECECEA")!))
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
+          .frame(width: isRecorder ? SettingsPaperStyle.scaled(122, for: typeSize) : nil)
+          .frame(minWidth: isRecorder ? nil : 67, minHeight: isRecorder ? 28 : 27)
+          .background {
+            shape
+              .fill(fill)
+              .overlay {
+                if isHovered || configuration.isPressed {
+                  shape.fill(.white.opacity(configuration.isPressed ? 0.12 : 0.06))
+                }
+              }
+          }
+          .overlay {
+            shape.strokeBorder(
+              isFocused ? Color.white.opacity(0.75) : isRecording ? Color.white.opacity(0.48)
+                : highContrast ? theme.color(.border) : edge,
+              lineWidth: isFocused || highContrast ? 2 : 1
+            )
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+          }
+          .contentShape(shape)
+          .background {
+            #if DEBUG
+              if isFocused {
+                SettingsSearchProbe(identifier: "settings-shortcut-focused")
+              }
+            #endif
+          }
+      }
+    }
+  }
+
   struct ShortcutRecorder: View {
     let action: Shortcut.Action
     let shortcut: Shortcut?
@@ -187,20 +278,34 @@
     let onBegin: () -> Void
     let onCapture: (ShortcutChord) -> Void
     let onCancel: () -> Void
+    var usesPaperStyle = false
 
     var body: some View {
-      ZStack {
-        Button(action: onBegin) {
-          Text(isRecording ? "Press shortcut…" : ShortcutEventNormalizer.displayLabel(for: shortcut))
+      let label = isRecording
+        ? "Press shortcut…"
+        : ShortcutEventNormalizer.displayLabel(for: shortcut, paperStyle: usesPaperStyle)
+      let button = Button(action: onBegin) {
+        if usesPaperStyle {
+          Text(label)
+        } else {
+          Text(label)
             .frame(minWidth: 112, alignment: .center)
         }
-        .buttonStyle(.bordered)
-        .accessibilityLabel("Record shortcut for \(action.title)")
-        .accessibilityValue(
-          isRecording
-            ? "Press shortcut"
-            : ShortcutEventNormalizer.displayLabel(for: shortcut)
-        )
+      }
+      .accessibilityLabel("Record shortcut for \(action.title)")
+      .accessibilityValue(
+        isRecording
+          ? "Press shortcut"
+          : ShortcutEventNormalizer.displayLabel(for: shortcut)
+      )
+
+      return ZStack {
+        if usesPaperStyle {
+          button.modifier(ShortcutSettingsButtonAppearance(kind: .recorder,
+            isRecording: isRecording, action: onBegin))
+        } else {
+          button.buttonStyle(.bordered)
+        }
 
         if isRecording {
           CaptureBridge(onCapture: onCapture, onCancel: onCancel)

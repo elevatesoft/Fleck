@@ -27,7 +27,7 @@ MPL-covered. External dependencies, tools, models, and other third-party
 material remain under their own terms. See THIRD_PARTY_NOTICES.md and
 Sources/FleckApp/Resources/ThirdPartyNotices.md.
 
-The Lucide- and Feather-derived Dark Solid Notes glyph geometry is not
+The Lucide- and Feather-derived Dark Solid Notes and Settings glyph geometry is not
 MPL-covered. See THIRD_PARTY_NOTICES.md and the ISC and MIT notices under docs/licenses/.
 
 CODE_OF_CONDUCT.md is adapted from Contributor Covenant 3.0 and is licensed

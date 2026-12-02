@@ -3,6 +3,92 @@ import Darwin
 import Foundation
 import Testing
 
+#if FLECK_VOCABULARY_DIAGNOSTIC
+@_silgen_name("sandbox_init")
+private func initializeVocabularySandbox(
+  _ profile: UnsafePointer<CChar>, _ flags: UInt64,
+  _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32
+
+@_silgen_name("fleck_diagnostic_path_denied")
+private func vocabularyPathDenied(
+  _ pid: pid_t, _ operation: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>
+) -> Int32
+
+private func isolateVocabularyDiagnostic(configurationPath: String) throws {
+  let files = FileManager.default
+  let state = URL(fileURLWithPath: configurationPath).deletingLastPathComponent()
+    .resolvingSymlinksInPath()
+  let home = state.appendingPathComponent("settings-home", isDirectory: true)
+  let temp = state.appendingPathComponent("settings-temp", isDirectory: true)
+  let runnerTemp = state.deletingLastPathComponent().deletingLastPathComponent()
+    .resolvingSymlinksInPath()
+  let systemTemp = files.temporaryDirectory.resolvingSymlinksInPath()
+  let darwinTempRoot = URL(fileURLWithPath: "/var/folders", isDirectory: true)
+    .resolvingSymlinksInPath()
+  let accountHome = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) }
+  let homeMatches = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path == home.path
+  let systemTempMatches = runnerTemp.path.hasPrefix(darwinTempRoot.path + "/")
+    && (systemTemp.path == runnerTemp.path || systemTemp.path == temp.path)
+  let tempAttributes = try? files.attributesOfItem(atPath: temp.path)
+  let fixtureTempMatches = temp.resolvingSymlinksInPath().path == temp.path
+    && tempAttributes?[.type] as? FileAttributeType == .typeDirectory
+    && tempAttributes?[.ownerAccountID] as? UInt32 == getuid()
+    && tempAttributes?[.posixPermissions] as? Int == 0o700
+  let supportMatches = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+    .resolvingSymlinksInPath().path == home.appendingPathComponent("Library/Application Support").path
+  print(
+    "Vocabulary path checks: account=\(accountHome != nil) home=\(homeMatches) "
+      + "runnerTemp=\(systemTempMatches) fixtureTemp=\(fixtureTempMatches) appSupport=\(supportMatches)"
+  )
+  guard let normal = accountHome, homeMatches, systemTempMatches, fixtureTempMatches, supportMatches
+  else { throw HostError("Vocabulary diagnostic did not resolve to disposable paths") }
+
+  let canary = temp.appendingPathComponent("denied-canary")
+  guard normal.hasPrefix("/Users/"),
+    [normal, canary.path].allSatisfy({ !$0.contains("\"") && !$0.contains("\\") && !$0.contains("\n") })
+  else { throw HostError("Unsafe sandbox paths in Vocabulary diagnostic") }
+  let support = normal + "/Library/Application Support"
+  let bases = [support, "/System/Volumes/Data" + support]
+  let roots = bases.map { "(subpath \"\($0)\")" }.joined(separator: "\n")
+  let bytes = Data([42])
+  guard (try? bytes.write(to: canary, options: .withoutOverwriting)) != nil
+  else { throw HostError("Could not create the disposable Vocabulary deny canary") }
+  let profile = "(version 1)\n(allow default)\n"
+    + "(deny file-read* file-write* \(roots) (literal \"\(canary.path)\"))"
+  var reason: UnsafeMutablePointer<CChar>?
+  guard profile.withCString({ initializeVocabularySandbox($0, 0, &reason) }) == 0
+  else { throw HostError("Could not install the Vocabulary diagnostic deny sandbox") }
+
+  for base in bases {
+    for product in ["Fleck", "MenuBarNotes"] {
+      let dictionary = base + "/" + product + "/PersonalDictionary/dictionary-v1.json"
+      for path in [dictionary, dictionary + ".recovery"] {
+        for operation in ["file-read-data", "file-write-data", "file-write-create"] {
+          guard operation.withCString({ op in
+            path.withCString { vocabularyPathDenied(getpid(), op, $0) }
+          }) == 1 else { throw HostError("Dictionary or recovery sandbox denial was not enforced") }
+        }
+      }
+    }
+  }
+  for flags in [O_RDONLY, O_WRONLY] {
+    let fd = Darwin.open(canary.path, flags)
+    let openError = errno
+    if fd >= 0 { close(fd) }
+    guard fd == -1, openError == EPERM || openError == EACCES
+    else { throw HostError("Vocabulary sandbox deny canary was not enforced") }
+  }
+  let allowed = temp.appendingPathComponent("allowed-canary")
+  guard (try? bytes.write(to: allowed, options: .withoutOverwriting)) != nil,
+    (try? Data(contentsOf: allowed)) == bytes
+  else { throw HostError("The disposable Vocabulary fixture is not writable") }
+  guard setenv("FLECK_TEST_SETTINGS_FIXTURE_TEMP", temp.path, 1) == 0
+  else { throw HostError("Could not set the verified Settings fixture temp") }
+  print("Vocabulary diagnostic verified disposable home and store, dictionary/recovery and APFS-alias denials, and synthetic read/write canaries.")
+}
+#endif
+
 private enum ModelsClickProbeNotification {
   static let arm = Notification.Name("org.fleck.appkit-test-host.models-click.arm")
   static let windowEvent = Notification.Name(
@@ -401,6 +487,14 @@ struct AppKitTestMain {
     } catch {
       failBeforeConfiguration("failed to initialize the AppKit test host: \(error)")
     }
+
+    #if FLECK_VOCABULARY_DIAGNOSTIC
+    do { try isolateVocabularyDiagnostic(configurationPath: parsedArguments.configurationPath) }
+    catch { failAfterConfiguration("\(error)", configuration: configuration) }
+    if parsedArguments.bundlePath == "--vocabulary-isolation-only" {
+      configuration.finish(status: 0)
+    }
+    #endif
 
     let sharedApplication = AppKitTestProbeApplication.shared
     guard let application = sharedApplication as? AppKitTestProbeApplication else {

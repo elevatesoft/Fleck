@@ -62,46 +62,51 @@ struct SettingsDisclosureGroupStyleTests {
   @Test func settingsRoutesTheSharedStyleOnceAcrossAllFourCurrentDisclosures() throws {
     let settings = try source(named: "SettingsView.swift")
     let agents = try source(named: "AgentSettingsView.swift")
+    let agentControls = try source(named: "AgentSettingsPaperControls.swift")
     let about = try source(named: "AboutSettingsView.swift")
     let modifier = ".disclosureGroupStyle(SettingsDisclosureGroupStyle())"
+    let agentModifier = ".agentPaperDisclosure(darkSolid)"
 
-    for (text, expectedCount) in [(settings, 1), (agents, 2), (about, 1)] {
-      #expect(text.components(separatedBy: modifier).count - 1 == expectedCount)
+    for text in [settings, about] {
+      #expect(text.components(separatedBy: modifier).count - 1 == 1)
     }
+    #expect(agentControls.contains("disclosureGroupStyle(SettingsDisclosureGroupStyle())"))
+    #expect(agentControls.contains("disclosureGroupStyle(AgentSettingsPaperDisclosure())"))
+    #expect(agents.components(separatedBy: agentModifier).count - 1 == 2)
     let agentGroupStart = try #require(
       agents.range(
-        of: "        VStack(alignment: .leading, spacing: 4) {\n"
-          + "          DisclosureGroup(\"Activity\", isExpanded: $isActivityExpanded)"
+        of: "      VStack(alignment: .leading, spacing: darkSolid ? 11 : 4) {\n"
+          + "        DisclosureGroup(\"Activity\", isExpanded: $isActivityExpanded)"
       )
     )
     let agentGroupEnd = try #require(
       agents.range(
-        of: "\n        }\n      }\n      .onChange(of: searchRequest?.id",
+        of: "\n      }\n      if darkSolid {",
         range: agentGroupStart.upperBound..<agents.endIndex
       )
     )
     let agentGroup = agents[agentGroupStart.lowerBound..<agentGroupEnd.lowerBound]
     #expect(agentGroup.components(separatedBy: "DisclosureGroup(").count - 1 == 2)
-    #expect(agentGroup.components(separatedBy: modifier).count - 1 == 2)
+    #expect(agentGroup.components(separatedBy: agentModifier).count - 1 == 2)
     #expect(agentGroup.contains(".settingsSearchAnchor(.agentsActivity, request: searchRequest)"))
     #expect(agentGroup.contains(".settingsSearchAnchor(.agentsAccess, request: searchRequest)"))
 
-    for (text, start, end) in [
+    for (text, start, end, expectedModifier) in [
       (
         settings, "        DisclosureGroup(isExpanded: $isDictationPrivacyExpanded)",
-        "\n    private var dictationReadinessButton:"
+        "\n    private var dictationReadinessButton:", modifier
       ),
       (
-        agents, "          DisclosureGroup(\"Activity\", isExpanded: $isActivityExpanded)",
-        "          DisclosureGroup(\"Access\", isExpanded: $isAccessExpanded)"
+        agents, "        DisclosureGroup(\"Activity\", isExpanded: $isActivityExpanded)",
+        "        DisclosureGroup(\"Access\", isExpanded: $isAccessExpanded)", agentModifier
       ),
       (
-        agents, "          DisclosureGroup(\"Access\", isExpanded: $isAccessExpanded)",
-        "\n    private var connectorStatus:"
+        agents, "        DisclosureGroup(\"Access\", isExpanded: $isAccessExpanded)",
+        "\n    private func revealSearchTarget()", agentModifier
       ),
       (
-        about, "        DisclosureGroup(\"Full build metadata\", isExpanded: $isMetadataExpanded)",
-        "        HStack(spacing: 10)"
+        about, "    private var metadata: some View {",
+        "\n    private var metadataDisclosure: some View {", modifier
       ),
     ] {
       let startRange = try #require(text.range(of: start))
@@ -109,7 +114,7 @@ struct SettingsDisclosureGroupStyleTests {
         text.range(of: end, range: startRange.upperBound..<text.endIndex)
       )
       let disclosure = text[startRange.lowerBound..<endRange.lowerBound]
-      #expect(disclosure.components(separatedBy: modifier).count - 1 == 1)
+      #expect(disclosure.components(separatedBy: expectedModifier).count - 1 == 1)
     }
     let transfer = try #require(settings.range(of: "Text(\"Transfer\")"))
     #expect(!settings[transfer.lowerBound...].contains(modifier))

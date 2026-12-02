@@ -522,24 +522,24 @@
       )
     )
     for description in [
-      "Set the keyboard shortcut for showing or hiding notes.",
-      "Set the keyboard shortcut for creating a new note.",
-      "Set the keyboard shortcut for closing the current note.",
-      "Set the keyboard shortcut for moving to the next note.",
-      "Set the keyboard shortcut for moving to the previous note.",
+      "Shortcut for showing or hiding notes.",
+      "Shortcut for creating a new note.",
+      "Shortcut for closing the current note.",
+      "Shortcut for moving to the next note.",
+      "Shortcut for moving to the previous note.",
     ] {
       #expect(settingsSource.contains(description))
     }
     #expect(!settingsSource.contains("Set the key combination used to"))
-    #expect(
-      settingsSource.contains(
-        "Click a shortcut, then press the key combination. Conflicts are highlighted. Restore brings back the default shortcut."
-      )
-    )
-    #expect(settingsSource.contains("setShortcutEnabled"))
+    #expect(settingsSource.contains("Label(\"Conflicts with another shortcut\", systemImage:"))
+    #expect(settingsSource.contains("Button(\"Remove\", action: removeShortcutAction)"))
+    #expect(settingsSource.contains("removeShortcut(action)"))
+    #expect(settingsSource.contains("Button(\"Restore to Default\", action: restoreShortcutAction)"))
+    #expect(settingsSource.contains("restoreShortcut(action)"))
     #expect(recorderSource.contains(".frame(minWidth: 112"))
     #expect(recorderSource.contains("Record shortcut for "))
-    #expect(recorderSource.contains("Press shortcut"))
+    #expect(recorderSource.contains("let label = isRecording\n        ? \"Press shortcut…\""))
+    #expect(recorderSource.contains("? \"Press shortcut\""))
     #expect(!recorderSource.contains(".animation"))
   }
 

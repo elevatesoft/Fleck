@@ -11,6 +11,10 @@ struct AgentIntegrationProfile: Codable, Identifiable, Equatable, Sendable {
   var isRevoked: Bool {
     revokedAt != nil
   }
+
+  func recordingContact(at date: Date) -> Self {
+    .init(id: id, displayName: displayName, createdAt: createdAt, lastConnectedAt: date, revokedAt: revokedAt)
+  }
 }
 
 struct AgentProfileProvisioning: Equatable, Sendable {
@@ -129,13 +133,7 @@ actor AgentProfileStore {
     }
 
     let profile = profiles[index]
-    let connected = AgentIntegrationProfile(
-      id: profile.id,
-      displayName: profile.displayName,
-      createdAt: profile.createdAt,
-      lastConnectedAt: now(),
-      revokedAt: nil
-    )
+    let connected = profile.recordingContact(at: now())
     profiles[index] = connected
     do {
       try saveProfiles(profiles)

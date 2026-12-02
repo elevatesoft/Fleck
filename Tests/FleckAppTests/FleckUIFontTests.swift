@@ -110,8 +110,9 @@
     #expect(settings.contains(".fleckUIFont(.callout, weight: .medium)"))
     #expect(settings.contains(".fleckUIFont(.footnote, weight: .medium)"))
     #expect(settings.contains(".fleckUIFont(.title2, weight: .semibold)"))
-    #expect(settings.contains(".font(uiFont.font(size: 10, weight: .bold, design: .rounded))"))
-    #expect(settings.contains(".font(uiFont.font(size: 13, weight: isSelected ? .semibold : .regular))"))
+    #expect(settings.contains(".font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize),"))
+    #expect(settings.contains("weight: isSelected ? .semibold : .regular))"))
+    #expect(settings.contains(".font(uiFont.font(size: captionSize, weight: isSelected ? .semibold : .regular))"))
     #expect(settings.contains("Text(detail).fleckUIFont(.caption)"))
 
     let notesWithoutIndentation = notes.split(separator: "\n").map {
@@ -163,14 +164,15 @@
     let theme = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"), encoding: .utf8)
     let settings = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"), encoding: .utf8)
     let typography = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckUIFont.swift"), encoding: .utf8)
-    let rowStart = try #require(settings.range(of: "\n          \"Interface font\",\n"))
+    let rowStart = try #require(settings.range(of: "    private var appearanceFont: some View"))
     let suffix = settings[rowStart.lowerBound...]
-    let rowEnd = try #require(suffix.range(of: "\n          \"Window appearance\",\n"))
+    let rowEnd = try #require(suffix.range(of: "    private var appearanceWindow: some View"))
     let row = suffix[..<rowEnd.lowerBound]
     #expect(theme.contains(".fleckUIFontFamily(appState.preferences.uiFontFamily, size: appState.preferences.uiFontSize)"))
     #expect(row.contains("FontFamilyPicker("))
     #expect(row.contains("appState.updatePreferences { $0.uiFontFamily = family }"))
-    #expect(row.contains("appState.preferences.uiFontFamily ?? \".AppleSystemUIFont\""))
+    #expect(row.contains("currentFamily: appState.preferences.uiFontFamily ?? \".AppleSystemUIFont\""))
+    #expect(row.contains("SettingsNumericValue(label: \"Interface font size\", value: preferenceBinding(\\.uiFontSize)"))
     #expect(!row.contains("$0.fontFamily"))
     #expect(!row.contains("commands."))
     #expect(settings.contains("(unavailable — using System)"))

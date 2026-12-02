@@ -121,6 +121,8 @@
     @Published private(set) var latestAgentFeedback: AgentChangeFeedback?
     @Published private(set) var agentProfiles: [AgentIntegrationProfile] = []
     @Published private(set) var cursorSetupStatus = CursorSetupStatus.idle
+    @Published private(set) var visualStudioCodeSetupStatus = AgentInstallSetupStatus.idle
+    @Published private(set) var cursorApplicationUnavailable = false
     @Published private(set) var agentConnectionPromptStatus = AgentConnectionPromptStatus.idle
     @Published private(set) var agentActivity: [AgentActivityRecord] = []
     @Published private(set) var agentEventSubscriptions: [AgentEventOwnerSummary] = []
@@ -160,28 +162,10 @@
     private let restoreOperation: RestoreOperation
     private let replaceAgentCapabilitiesOperation:
       AgentCapabilityBatchReplaceOperation
-    private lazy var cursorSetupFlow = CursorSetupFlow(
-      prepareConnector: { [weak self] in
-        guard let self else { throw CursorSetupFlowError.unavailable }
-        return try await self.prepareCursorHelper()
-      },
-      loadActiveProfiles: { [weak self] in
-        guard let self, await self.refreshAgentProfiles() else {
-          throw CursorSetupFlowError.unavailable
-        }
-        return self.agentProfiles
-      },
-      createProfile: { [weak self] in
-        guard let self, let profile = await self.addAgentProfile(named: "Cursor") else {
-          throw CursorSetupFlowError.unavailable
-        }
-        return profile
-      },
-      openURL: { NSWorkspace.shared.open($0) },
-      statusChanged: { [weak self] status in
-        self?.cursorSetupStatus = status
-      }
-    )
+    private let prepareAgentInstallConnector: (@MainActor () async throws -> URL)?
+    private let openAgentInstallPrompt: (@MainActor (AgentInstallClient, URL) async -> Bool)?
+    private lazy var cursorSetupFlow = makeAgentInstallFlow(for: .cursor)
+    private lazy var visualStudioCodeSetupFlow = makeAgentInstallFlow(for: .visualStudioCode)
     private lazy var agentConnectionPromptFlow = AgentConnectionPromptFlow(
       prepareConnector: { [weak self] in
         guard let self else { throw CursorSetupFlowError.unavailable }
@@ -258,6 +242,8 @@
       replaceAgentCapabilities: AgentCapabilityBatchReplaceOperation? = nil,
       provisionAgentProfile: AgentProfileProvisionOperation? = nil,
       disconnectAgentProfile: AgentProfileDisconnectOperation? = nil,
+      prepareAgentInstallConnector: (@MainActor () async throws -> URL)? = nil,
+      openAgentInstallPrompt: (@MainActor (AgentInstallClient, URL) async -> Bool)? = nil,
       startupMigrationError: FleckProductMigrationError? = nil
     ) {
       let appSupport = FileManager.default.urls(
@@ -350,6 +336,8 @@
             token: credential
           )
         }
+      self.prepareAgentInstallConnector = prepareAgentInstallConnector
+      self.openAgentInstallPrompt = openAgentInstallPrompt
       self.agentProfileDisconnectOperation =
         disconnectAgentProfile ?? { profileID in
           try await AgentBridgeInstaller.live().disconnectAsync(
@@ -2698,6 +2686,18 @@
       agentActivityIndicator.receive(event)
     }
 
+    func publishAuthenticatedAgentContact(_ profile: AgentIntegrationProfile) {
+      guard !profile.isRevoked, let contact = profile.lastConnectedAt,
+        let index = agentProfiles.firstIndex(where: { $0.id == profile.id && !$0.isRevoked }),
+        agentProfiles[index].lastConnectedAt.map({ $0 < contact }) ?? true
+      else { return }
+      agentProfiles[index] = agentProfiles[index].recordingContact(at: contact)
+    }
+
+    func revealWorkspaceInFinder() {
+      NSWorkspace.shared.activateFileViewerSelecting([store.rootURL])
+    }
+
     func refreshAgentConnectorStatus() async {
       agentConnectorStatusGeneration &+= 1
       let generation = agentConnectorStatusGeneration
@@ -2722,37 +2722,120 @@
       }
     }
 
+    var cursorInstallRequest: AgentInstallRequest? { cursorSetupFlow.sentRequest }
+    var visualStudioCodeInstallRequest: AgentInstallRequest? { visualStudioCodeSetupFlow.sentRequest }
+
     func setUpCursor(
       profileID: UUID? = nil,
       expectedCapabilities: AgentProfileCapabilities? = nil
     ) async {
-      guard agentConnectionPromptStatus != .preparing else { return }
+      guard agentConnectionPromptStatus != .preparing, !visualStudioCodeSetupFlow.isInFlight else {
+        return
+      }
       guard isAgentWorkspaceAvailable else {
         if !cursorSetupStatus.isInProgress {
           cursorSetupStatus = .failure
         }
         return
       }
-      await cursorSetupFlow.setUp(profileID: profileID) { [weak self] profile, isNewProfile in
-        guard
-          let self,
-          self.isAgentWorkspaceAvailable,
+      cursorApplicationUnavailable = false
+      await cursorSetupFlow.setUp(
+        profileID: profileID,
+        validateProfile: agentInstallValidator(
+          for: .cursor, profileID: profileID, expectedCapabilities: expectedCapabilities
+        )
+      )
+    }
+
+    func setUpVisualStudioCode(
+      profileID: UUID? = nil,
+      expectedCapabilities: AgentProfileCapabilities? = nil
+    ) async {
+      guard agentConnectionPromptStatus != .preparing, !cursorSetupFlow.isInFlight,
+        !visualStudioCodeSetupFlow.isInFlight
+      else { return }
+      guard isAgentWorkspaceAvailable else {
+        visualStudioCodeSetupStatus = .failure
+        return
+      }
+      await visualStudioCodeSetupFlow.setUp(
+        profileID: profileID,
+        validateProfile: agentInstallValidator(
+          for: .visualStudioCode, profileID: profileID, expectedCapabilities: expectedCapabilities
+        )
+      )
+    }
+
+    private func agentInstallValidator(
+      for client: AgentInstallClient,
+      profileID: UUID?,
+      expectedCapabilities: AgentProfileCapabilities?
+    ) -> AgentInstallSetupFlow.ProfileValidator {
+      { [weak self] profile, isNewProfile in
+        guard let self, self.isAgentWorkspaceAvailable,
           self.agentProfiles.contains(where: {
-            $0.id == profile.id && $0.displayName == "Cursor" && !$0.isRevoked
+            $0.id == profile.id && $0.displayName == client.rawValue && !$0.isRevoked
           }),
           let current = self.capabilityProfile(profile.id)
-        else {
-          return false
-        }
+        else { return false }
         if isNewProfile {
           return current.grantRevision == 0
             && current.allowedCapabilities.isEmpty
             && current.grants.isEmpty
             && !current.allowsEventObservation
         }
-        guard profileID == profile.id, let expectedCapabilities else { return false }
-        return current == expectedCapabilities
+        return profileID == profile.id && expectedCapabilities == current
       }
+    }
+
+    private func makeAgentInstallFlow(for client: AgentInstallClient) -> AgentInstallSetupFlow {
+      AgentInstallSetupFlow(
+        client: client,
+        prepareConnector: { [weak self] in
+          guard let self else { throw CursorSetupFlowError.unavailable }
+          if let prepareAgentInstallConnector = self.prepareAgentInstallConnector {
+            return try await prepareAgentInstallConnector()
+          }
+          return try await self.prepareCursorHelper()
+        },
+        loadActiveProfiles: { [weak self] in
+          guard let self, await self.refreshAgentProfiles() else {
+            throw CursorSetupFlowError.unavailable
+          }
+          return self.agentProfiles
+        },
+        createProfile: { [weak self] in
+          guard let self, let profile = await self.addAgentProfile(named: client.rawValue) else {
+            throw CursorSetupFlowError.unavailable
+          }
+          return profile
+        },
+        openURL: { [weak self] url in
+          guard !Task.isCancelled else { return false }
+          if let openAgentInstallPrompt = self?.openAgentInstallPrompt {
+            return await openAgentInstallPrompt(client, url)
+          }
+          let workspace = NSWorkspace.shared
+          guard let application = workspace.urlForApplication(withBundleIdentifier: client.bundleIdentifier) else {
+            if client == .cursor { self?.cursorApplicationUnavailable = true }
+            return false
+          }
+          do {
+            _ = try await workspace.open(
+              [url], withApplicationAt: application, configuration: .init()
+            )
+            return true
+          } catch {
+            return false
+          }
+        },
+        statusChanged: { [weak self] status in
+          switch client {
+          case .cursor: self?.cursorSetupStatus = status
+          case .visualStudioCode: self?.visualStudioCodeSetupStatus = status
+          }
+        }
+      )
     }
 
     func prepareAgentConnectionPrompt(
@@ -2760,7 +2843,9 @@
       profileID: UUID? = nil,
       expectedCapabilities: AgentProfileCapabilities? = nil
     ) async -> String? {
-      guard isAgentWorkspaceAvailable, !cursorSetupStatus.isInProgress else {
+      guard isAgentWorkspaceAvailable, !cursorSetupFlow.isInFlight,
+        !visualStudioCodeSetupFlow.isInFlight
+      else {
         return nil
       }
       return await agentConnectionPromptFlow.prepare(
@@ -2816,6 +2901,19 @@
         installedHelperURL: helperURL,
         profileID: profileID
       ).cursorManualConfiguration
+    }
+
+    func visualStudioCodeManualConfiguration(profileID: UUID) -> String? {
+      guard isAgentWorkspaceAvailable, isAgentConnectorInstalled,
+        agentProfiles.contains(where: {
+          $0.id == profileID && $0.displayName == AgentInstallClient.visualStudioCode.rawValue
+            && !$0.isRevoked
+        }),
+        capabilityProfile(profileID) != nil,
+        let helperURL = try? AgentBridgeInstaller.live().installedHelperURL
+      else { return nil }
+      return AgentClientSetup(installedHelperURL: helperURL, profileID: profileID)
+        .visualStudioCodeManualConfiguration
     }
 
     @discardableResult
@@ -2901,8 +2999,18 @@
     @discardableResult
     func refreshAgentProfiles() async -> Bool {
       do {
-        agentProfiles = try await agentProfileStore.activeProfiles()
-        agentActivityIndicator.retainProfiles(Set(agentProfiles.map(\.id)))
+        let loaded = try await agentProfileStore.activeProfiles()
+        let lastContacts = Dictionary(agentProfiles.compactMap { profile in
+          profile.lastConnectedAt.map { (profile.id, $0) }
+        }, uniquingKeysWith: { max($0, $1) })
+        agentProfiles = loaded.map { profile in
+          guard let contact = lastContacts[profile.id],
+            profile.lastConnectedAt.map({ $0 < contact }) ?? true
+          else { return profile }
+          return profile.recordingContact(at: contact)
+        }
+        let activeIDs = Set(agentProfiles.map(\.id))
+        agentActivityIndicator.retainProfiles(activeIDs)
         return true
       } catch {
         agentCleanupError = "Could not load agent profiles: \(error.localizedDescription)"

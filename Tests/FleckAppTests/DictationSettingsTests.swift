@@ -59,8 +59,8 @@ import Testing
   #expect(source.contains("if result.destination == .models"))
   #expect(source.contains("selectedSection = .models"))
   #expect(!source.contains("ModelLibraryLayout.windowIdentifier"))
-  #expect(source.contains("SettingsPreferenceRow(\n          \"Appearance\""))
-  #expect(source.contains("SettingsPreferenceRow(\n          \"Color theme\""))
+  #expect(source.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
+  #expect(source.contains(".settingsSearchAnchor(.appearanceColorTheme, request: searchRequest)"))
   #expect(source.contains("SettingsPreferenceRow(\n          \"Width\""))
   #expect(source.contains("ScrollView"))
   #expect(runtimeSource.contains(".defaultSize(width: 840, height: 600)"))
@@ -191,59 +191,300 @@ func candidateStartupUsesActivatedConfigurationAndRefreshesItsInstaller() throws
 
 @Test @MainActor
 func DictationSettingsSidebarFitsMinimumWindowAtAccessibilitySizes() async throws {
-  var selection = SettingsSection.appearance
-  let selected = Binding(
-    get: { selection },
-    set: { selection = $0 }
-  )
-
-  for dynamicTypeSize in [DynamicTypeSize.large, DynamicTypeSize.accessibility3] {
-    let host = NSHostingView(
-      rootView: SettingsSectionSidebar(selection: selected)
-        .environment(\.dynamicTypeSize, dynamicTypeSize)
-        .frame(width: 200, height: 520)
-    )
-    host.frame = NSRect(x: 0, y: 0, width: 200, height: 520)
-    let window = NSWindow(
-      contentRect: host.frame,
-      styleMask: [.borderless],
-      backing: .buffered,
-      defer: false
-    )
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  let size = NSSize(width: 760, height: 520)
+  for typeSize in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
+    let host = NSHostingView(rootView: SettingsView(runtime: fixture.runtime)
+      .environmentObject(fixture.appState)
+      .environment(\.dynamicTypeSize, typeSize))
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+      styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
     window.contentView = host
-    window.orderFront(nil)
-    host.layoutSubtreeIfNeeded()
-    await settleSettingsHost(host)
-
-    let visibleFrames = settingsSidebarDescendants(of: host)
-      .filter { !$0.isHidden && $0.alphaValue > 0 && !$0.bounds.isEmpty }
-      .map { $0.convert($0.bounds, to: host) }
-    #expect(!visibleFrames.isEmpty)
-    #expect(visibleFrames.allSatisfy { host.bounds.insetBy(dx: -1, dy: -1).contains($0) })
-
-    let table = try #require(settingsSidebarTableView(of: host))
-    let outline = try #require(table as? NSOutlineView)
-    let selectableRows = (0..<outline.numberOfRows).filter { row in
-      guard let item = outline.item(atRow: row) else { return false }
-      return !(outline.delegate?.outlineView?(outline, isGroupItem: item) ?? false)
-    }
-    let vocabularyIndex = try #require(SettingsSection.allCases.firstIndex(of: .vocabulary))
-    try #require(selectableRows.indices.contains(vocabularyIndex))
-    let vocabularyRow = selectableRows[vocabularyIndex]
     window.makeKeyAndOrderFront(nil)
-    table.selectRowIndexes(IndexSet(integer: vocabularyRow), byExtendingSelection: false)
-    NotificationCenter.default.post(
-      name: NSTableView.selectionDidChangeNotification,
-      object: table
-    )
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    try #require(await activateSettingsTestApplication(NSApp, keyWindow: window))
     await settleSettingsHost(host)
+    let (titlebar, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+    let surface = try #require(settingsSidebarSurface(of: host))
+    let frame = surface.convert(surface.bounds, to: nil)
+    let isRail = abs(frame.width - 56) <= 1
+    let compactRow = SettingsSectionSidebar.rowHeight(font: .system, size: typeSize, compact: true)
+    let compactHeading = SettingsSectionSidebar.headingHeight(font: .system, size: typeSize, compact: true)
+    let searchHeight = max(32, FleckUIFont.system.lineHeight("Search settings", size: 13) + 10)
+    #expect(isRail == (frame.height < searchHeight + 66 + compactRow * 8 + compactHeading * 3))
+    #expect(abs(frame.maxY - titlebar.minY) <= 1)
+    #expect(host.convert(host.bounds, to: nil).insetBy(dx: -1, dy: -1).contains(frame))
 
-    #expect(selection == .vocabulary)
-    #expect(table.selectedRow == vocabularyRow)
-
-    window.contentView = nil
-    window.orderOut(nil)
+    if isRail {
+      try #require(await waitForSettingsAppKitState {
+        !settingsAccessibilityElements(in: host, identifier: "settings-rail-vocabulary").isEmpty
+      })
+      let vocabulary = try #require(
+        settingsAccessibilityElements(in: host, identifier: "settings-rail-vocabulary").first
+      )
+      let button = try #require(settingsAccessibilityFrame(vocabulary))
+      #expect(window.convertToScreen(frame).contains(button))
+      try #require(performSettingsAccessibilityPress(vocabulary))
+    } else {
+      #expect(abs(frame.width - 210) <= 1)
+      let outline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
+      let row = try #require(settingsSidebarRow(.vocabulary, in: outline))
+      let rowFrame = outline.convert(outline.rect(ofRow: row), to: nil)
+      #expect(frame.insetBy(dx: -1, dy: -1).contains(rowFrame))
+      outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+      NotificationCenter.default.post(name: NSTableView.selectionDidChangeNotification, object: outline)
+    }
+    try #require(await waitForSettingsAppKitState {
+      settingsView(withAccessibilityIdentifier: "settings-page-vocabulary", in: host) != nil
+    })
   }
+}
+
+@Test @MainActor
+func SettingsPaperSidebarPaletteAndSearchTextGrowAtAccessibilitySizes() async throws {
+  let theme = FleckThemeSnapshot.resolve(
+    colorTheme: .monochrome, mode: .dark, systemAppearance: .dark,
+    reduceTransparency: false, increasedContrast: false)
+  let results = SettingsSearchIndex.results(for: "glass")
+  let result = try #require(results.first)
+  func content(_ size: DynamicTypeSize) -> some View {
+    HStack(alignment: .top, spacing: 12) {
+      SettingsSectionSidebar(selection: .constant(.editing)).frame(width: 210)
+      SettingsSearchResultsView(
+        results: results, highlightedTarget: result.target,
+        accentPresentation: SettingsAccentPresentation(theme: theme),
+        onHighlight: { _ in }, onActivate: { _ in }, onCancel: {}
+      )
+      .frame(width: 255)
+      ScrollView {
+        SettingsPaperPaletteGrid(selection: .constant(.standard(.monochrome)), theme: theme)
+      }
+      .frame(width: 390, height: 700)
+    }
+    .padding(12)
+    .environment(\.fleckThemeSnapshot, theme)
+    .environment(\.fleckChromeAppearance, .solid)
+    .environment(\.dynamicTypeSize, size)
+    .environment(\.colorScheme, .dark)
+  }
+  let host = NSHostingView(rootView: content(.large))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 900, height: 760), styleMask: [.titled, .closable],
+    backing: .buffered, defer: false
+  )
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  window.contentView = host
+  window.orderFrontRegardless()
+  func textHeights() throws -> [CGFloat] {
+    try [
+      "settings-paper-navigation-title-Editing",
+      "settings-paper-search-title-\(result.target.identifier)",
+      "settings-paper-palette-title-monochrome",
+    ].map {
+      let text = try #require(settingsView(withAccessibilityIdentifier: $0, in: host), "Missing \($0)")
+      return text.bounds.height
+    }
+  }
+  await settleSettingsHost(host)
+  let regular = try textHeights()
+  host.rootView = content(.accessibility2)
+  await settleSettingsHost(host)
+  let accessibility = try textHeights()
+  for (standard, enlarged) in zip(regular, accessibility) {
+    #expect(standard > 0 && enlarged > standard)
+  }
+}
+
+@Test @MainActor
+func SettingsPaperIconRailKeepsSelectionAndNativeSearchFocus() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  fixture.appState.updatePreferences {
+    $0.colorTheme = .monochrome
+    $0.theme = .dark
+    $0.chromeAppearance = .solid
+  }
+  let host = NSHostingView(
+    rootView: SettingsView(runtime: fixture.runtime)
+      .environmentObject(fixture.appState)
+      .fleckTheme(fixture.appState)
+  )
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
+    styleMask: [.titled, .fullSizeContentView, .resizable, .closable, .miniaturizable],
+    backing: .buffered,
+    defer: false
+  )
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  window.contentView = host
+  NSApp.activate(ignoringOtherApps: true)
+  window.makeKeyAndOrderFront(nil)
+  await settleSettingsHost(host)
+  try #require(
+    await waitForSettingsAppKitState { NSApp.keyWindow === window && window.isKeyWindow }
+  )
+  func button(_ id: String) throws -> NSObject {
+    try #require(settingsAccessibilityElements(in: host, identifier: id).first)
+  }
+  func press(_ id: String) async throws {
+    #expect(performSettingsAccessibilityPress(try button(id)), "Could not press \(id)")
+    await settleSettingsHost(host)
+  }
+  func probe(_ id: String) -> NSView? {
+    settingsView(withAccessibilityIdentifier: id, in: host)
+  }
+  func capture(_ state: String) throws {
+    guard let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] else {
+      return
+    }
+    try settingsCapture(host.superview ?? host, named: "paper-native-rail-\(state).png", in: directory)
+  }
+  func query(_ text: String, through field: NSSearchField) async throws {
+    let editor = try #require(field.currentEditor() as? NSTextView)
+    editor.selectAll(nil)
+    editor.insertText(text, replacementRange: editor.selectedRange())
+    await settleSettingsHost(host)
+  }
+  let toolbarFrame = try #require(settingsAccessibilityFrame(try button("settings-sidebar-toggle")))
+  let close = try #require(window.standardWindowButton(.closeButton))
+  let minimize = try #require(window.standardWindowButton(.miniaturizeButton))
+  let closeFrame = close.convert(close.bounds, to: nil)
+  #expect(!close.isHidden && !minimize.isHidden && close.isEnabled && minimize.isEnabled)
+
+  try await press("settings-sidebar-toggle")
+  #expect(await waitForSettingsAppKitState { probe("settings-sidebar-surface")?.bounds.width == 56 })
+  #expect(probe("settings-page-editing") != nil)
+  #expect(settingsAccessibilityFrame(try button("settings-sidebar-toggle")) == toolbarFrame)
+  let titleBar = try #require(probe("settings-paper-titlebar"))
+  #expect(titleBar.convert(titleBar.bounds, to: nil).contains(closeFrame))
+  #expect(close.convert(close.bounds, to: nil) == closeFrame)
+  try capture("collapsed")
+  let searchButton = try button("settings-rail-search")
+  #expect(settingsAccessibilityAttribute(searchButton, "accessibilityLabel") as? String == "Search settings")
+  for section in SettingsSection.allCases {
+    let destination = try button("settings-rail-\(section.title.lowercased())")
+    #expect(settingsAccessibilityAttribute(destination, "accessibilityLabel") as? String == section.title)
+    #expect(settingsAccessibilityFrame(destination)?.size == NSSize(width: 34, height: 34))
+  }
+  if ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] != nil {
+    let appearance = try #require(settingsAccessibilityFrame(try button("settings-rail-appearance")))
+    let position = try #require(CGEvent(source: nil)).location
+    defer { _ = CGWarpMouseCursorPosition(position) }
+    let display = try #require(window.screen)
+    let displayID = try #require(
+      display.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    )
+    let windowBounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+    let hoverPoint = appearance.center
+    let leavePoint = windowBounds.center
+    for point in [hoverPoint, leavePoint] {
+      try #require(windowBounds.contains(point) && display.frame.contains(point))
+      let screenBounds = CGDisplayBounds(displayID.uint32Value)
+      try #require(CGDisplayMoveCursorToPoint(displayID.uint32Value, CGPoint(
+        x: (point.x - display.frame.minX) * screenBounds.width / display.frame.width,
+        y: (display.frame.maxY - point.y) * screenBounds.height / display.frame.height
+      )) == .success)
+      window.acceptsMouseMovedEvents = true
+      let event = try #require(NSEvent.mouseEvent(
+        with: .mouseMoved, location: window.convertPoint(fromScreen: point), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+      ))
+      NSApp.postEvent(event, atStart: false)
+      await settleSettingsHost(host)
+      try #require(await waitForSettingsAppKitState {
+        (probe("settings-rail-tooltip") != nil) == (point == hoverPoint)
+      })
+      #expect(probe("settings-page-editing") != nil)
+      if point == hoverPoint { try capture("hover") }
+    }
+  }
+
+  try await press("settings-rail-search")
+  let panel = try #require(probe("settings-rail-search-panel"))
+  let field = try #require(probe("settings-search-field") as? NSSearchField)
+  #expect(panel.bounds.width == 284 && field.bounds.size == NSSize(width: 260, height: 32))
+  #expect(field.isBezeled)
+  let railEditor = try #require(field.currentEditor() as? NSTextView)
+  #expect(railEditor.convert(railEditor.bounds, to: field).minX >= 23)
+  #expect(field.currentEditor() != nil && window.firstResponder === field.currentEditor())
+  #expect(probe("settings-page-editing") != nil)
+  try capture("search-focused")
+  try await query("wallpaper", through: field)
+  #expect(probe("settings-search-empty") != nil)
+  #expect(window.firstResponder === field.currentEditor())
+  try capture("no-matches")
+  let background = host.convert(NSPoint(x: host.bounds.maxX - 16, y: host.bounds.midY), to: nil)
+  try postSettingsClick(at: background, in: window)
+  try #require(await waitForSettingsAppKitState { field.currentEditor() == nil })
+  #expect(probe("settings-rail-search-panel") != nil)
+  #expect(field.stringValue == "wallpaper" && window.isKeyWindow)
+  try capture("outside-background")
+  try postSettingsClick(at: field.convert(field.bounds, to: nil).center, in: window)
+  try #require(await waitForSettingsAppKitState { field.currentEditor() != nil })
+  #expect(field.stringValue == "wallpaper")
+  try sendSettingsKey(53, characters: "\u{1B}", ownedWindows: [window])
+  await settleSettingsHost(host)
+  #expect(probe("settings-rail-search-panel") == nil)
+  #expect(probe("settings-rail-focus") != nil)
+  try capture("keyboard-focus")
+  let modality = SettingsSearchInputModality.shared
+  modality.record(isKeyboardInput: false, windowNumber: window.windowNumber)
+  try #require(await waitForSettingsAppKitState { probe("settings-rail-focus") == nil })
+  modality.record(isKeyboardInput: true, windowNumber: window.windowNumber)
+  try #require(await waitForSettingsAppKitState { probe("settings-rail-focus") != nil })
+
+  try sendSettingsKey(49, characters: " ", ownedWindows: [window])
+  await settleSettingsHost(host)
+  let reopenedField = try #require(probe("settings-search-field") as? NSSearchField)
+  try await query("glass", through: reopenedField)
+  let results = SettingsSearchIndex.results(for: "glass")
+  let first = try #require(results.first)
+  let second = try #require(results.dropFirst().first)
+  let highlight = try #require(probe("settings-search-highlight-\(first.target.identifier)"))
+  #expect(highlight.bounds.size == NSSize(width: 262, height: 44))
+  try capture("results")
+  try sendSettingsKey(125, characters: "\u{F701}", ownedWindows: [window])
+  await settleSettingsHost(host)
+  #expect(probe("settings-search-highlight-\(second.target.identifier)") != nil)
+  try sendSettingsKey(126, characters: "\u{F700}", ownedWindows: [window])
+  await settleSettingsHost(host)
+  #expect(probe("settings-search-highlight-\(first.target.identifier)") != nil)
+  try sendSettingsKey(36, characters: "\r", ownedWindows: [window])
+  await settleSettingsHost(host)
+  #expect(probe("settings-rail-search-panel") == nil)
+  #expect(probe("settings-sidebar-surface")?.bounds.width == 56)
+  #expect(probe("settings-page-appearance") != nil)
+
+  window.setContentSize(NSSize(width: 760, height: 520))
+  await settleSettingsHost(host)
+  #expect(host.bounds.size == NSSize(width: 760, height: 520))
+  let aboutButton = try button("settings-rail-about")
+  let aboutFrame = try #require(settingsAccessibilityFrame(aboutButton))
+  #expect(window.frame.contains(aboutFrame))
+  try await press("settings-rail-about")
+  #expect(probe("settings-page-about") != nil)
+  try await press("settings-rail-appearance")
+
+  window.setContentSize(NSSize(width: 900, height: 760))
+  await settleSettingsHost(host)
+  try await press("settings-sidebar-toggle")
+  #expect(await waitForSettingsAppKitState { probe("settings-sidebar-surface")?.bounds.width == 210 })
+  #expect(probe("settings-page-appearance") != nil)
+  #expect(settingsAccessibilityFrame(try button("settings-sidebar-toggle")) == toolbarFrame)
+  #expect(close.convert(close.bounds, to: nil) == closeFrame)
 }
 
 @Test @MainActor
@@ -390,7 +631,7 @@ private struct SettingsSidebarThemeTestHost: View {
   )
 
   #expect(source.contains("struct SettingsSectionSidebar: View"))
-  #expect(source.contains("List(selection: $selection)"))
+  #expect(source.contains("List(selection: paperListSelection)"))
   #expect(source.contains(".listStyle(.sidebar)"))
   #expect(source.contains(".tag(section)"))
   #expect(source.contains(".accessibilityLabel(\"Settings sections\")"))
@@ -403,22 +644,23 @@ private struct SettingsSidebarThemeTestHost: View {
   #expect(source.contains(".accessibilityHint(detail)"))
   #expect(source.contains(".accessibilityIdentifier(title)"))
   #expect(source.contains("case .editing:\n        \"gearshape\""))
-  #expect(source.contains(".padding(.top, 44)"))
-  #expect(source.contains("settings-fleck-sidebar-heading"))
-  #expect(source.contains("Text(\"Fleck\")"))
-  #expect(source.contains("sectionRows(SettingsSection.fleckCases)"))
+  #expect(source.contains("settings-sidebar-disclosure-"))
+  #expect(source.contains("if !collapsedGroups.contains(group)"))
+  #expect(source.contains("sectionRows(group.sections)"))
   #expect(!source.contains(".padding(.leading, 58)"))
-  let sectionGroupStart = try #require(source.range(of: "private func sectionGroup("))
-  let sidebarSurfaceStart = try #require(
+  let disclosureStart = try #require(source.range(of: "private func disclosureRow("))
+  let toggleStart = try #require(
     source.range(
-      of: "  struct SettingsSidebarSurface",
-      range: sectionGroupStart.upperBound..<source.endIndex
+      of: "private func toggle(_ group:",
+      range: disclosureStart.upperBound..<source.endIndex
     )
   )
-  let sectionGroupSource = source[sectionGroupStart.lowerBound..<sidebarSurfaceStart.lowerBound]
-  #expect(sectionGroupSource.contains(".padding(.bottom, 4)"))
+  let disclosureSource = source[disclosureStart.lowerBound..<toggleStart.lowerBound]
+  #expect(disclosureSource.contains(".onKeyPress(keys: [.space, .return]"))
+  #expect(disclosureSource.contains(".accessibilityValue(expanded ? \"Expanded\" : \"Collapsed\")"))
+  #expect(disclosureSource.contains(".accessibilityAction { toggle(group) }"))
   #expect(source.contains("Create lists automatically"))
-  #expect(source.contains("Recognize list-shaped lines while you edit."))
+  #expect(source.contains("Start a list by typing “-”, “1.”, or “[]”, then a space."))
   #expect(source.contains("Confirm before moving notes to Trash"))
   #expect(source.contains("Ask before a note is moved to the Trash folder."))
   #expect(source.contains("Launch at login"))
@@ -429,7 +671,269 @@ private struct SettingsSidebarThemeTestHost: View {
   #expect(!source.contains("SettingsSectionSelector"))
   #expect(!source.contains("matchedGeometryEffect"))
   #expect(!source.contains("Picker(\"Settings section\""))
+  #expect(source.contains("dictationRows(.capture)"))
+  #expect(source.contains(".accessibilityAddTraits(.isHeader)"))
+  #expect(source.contains("DisclosureGroup(isExpanded: $isDictationPrivacyExpanded)"))
 }
+
+@Test func SettingsSectionHistoryDropsForwardRoutesOnlyOnANewDestination() {
+  var history = SettingsSectionHistory()
+  #expect(history.current == .editing)
+  #expect(history.move(.back) == nil)
+  #expect(history.move(.forward) == nil)
+  history.visit(.appearance)
+  history.visit(.models)
+  #expect(history.move(.back) == .appearance)
+  history.visit(.appearance)
+  #expect(history.move(.forward) == .models)
+  #expect(history.move(.back) == .appearance)
+  history.visit(.dictation)
+  #expect(history.move(.forward) == nil)
+  #expect(history.move(.back) == .appearance)
+  #expect(history.move(.back) == .editing)
+  #expect(history.move(.back) == nil)
+}
+
+
+@Test @MainActor
+func SettingsColorThemeCatalogIsTheOnlySelector() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  let state = fixture.appState
+  await state.waitUntilInitialLoad()
+  state.updatePreferences {
+    $0.colorTheme = .capy
+    $0.theme = .light
+    $0.chromeAppearance = .solid
+  }
+
+  let host = NSHostingView(rootView: SettingsColorThemeCatalogFixture(
+    state: state, runtime: fixture.runtime
+  ))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
+    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
+  )
+  window.contentView = host
+  window.orderFrontRegardless()
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  await settleSettingsHost(host)
+  fixture.runtime.requestSettings(.appearance)
+  await settleSettingsHost(host)
+
+  func select(_ choice: NotesSolidThemeChoice) async throws {
+    let tile = try #require(
+      settingsAccessibilityElements(in: host, identifier: "settings-palette-\(choice.identifier)").first
+    )
+    #expect(settingsAccessibilityRole(tile) == NSAccessibility.Role.button.rawValue)
+    try #require(performSettingsAccessibilityPress(tile))
+    await settleSettingsHost(host)
+    #expect(NotesSolidThemeChoice(preferences: state.preferences) == choice)
+  }
+
+  for appearance in [AppTheme.light, .dark] {
+    for chrome in [FleckChromeAppearance.solid, .glass] {
+      state.updatePreferences {
+        $0.theme = appearance
+        $0.chromeAppearance = chrome
+      }
+      await settleSettingsHost(host)
+      let themeControls = settingsAccessibilityElements(
+        in: host, identifier: "Color theme", attribute: "accessibilityLabel"
+      )
+      #expect(!themeControls.isEmpty)
+      #expect(!themeControls.contains { settingsAccessibilityRole($0) == NSAccessibility.Role.popUpButton.rawValue })
+      try await select(.standard(.monochrome))
+      try await select(.standard(.capy))
+    }
+  }
+}
+
+private struct SettingsColorThemeCatalogFixture: View {
+  @ObservedObject var state: AppState
+  let runtime: DictationRuntime
+
+  var body: some View {
+    FleckApp.settingsSceneContent(runtime: runtime, appState: state)
+  }
+}
+
+@Test @MainActor
+func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  fixture.appState.updatePreferences {
+    $0.theme = .dark
+    $0.colorTheme = .monochrome
+    $0.chromeAppearance = .solid
+  }
+  let host = NSHostingView(
+    rootView: SettingsView(runtime: fixture.runtime)
+      .environmentObject(fixture.appState)
+      .fleckTheme(fixture.appState)
+  )
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 840, height: 600),
+    styleMask: [.titled, .closable, .miniaturizable],
+    backing: .buffered,
+    defer: false
+  )
+  let toolbar = NSToolbar(identifier: "settings-paper-window-disclosure-toolbar")
+  window.toolbar = toolbar
+  window.toolbarStyle = .unifiedCompact
+  window.contentView = host
+  NSApp.activate(ignoringOtherApps: true)
+  window.makeKeyAndOrderFront(nil)
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  await settleSettingsHost(host)
+  try #require(await waitForSettingsAppKitState { window.isKeyWindow })
+
+  func press(_ identifier: String) async throws {
+    let element = try #require(
+      settingsAccessibilityElements(in: host, identifier: identifier).first,
+      "Missing Settings accessibility control: \(identifier)"
+    )
+    #expect(performSettingsAccessibilityPress(element), "Could not press \(identifier)")
+    await settleSettingsHost(host)
+  }
+
+  func probe(_ identifier: String) -> NSView? {
+    settingsView(withAccessibilityIdentifier: identifier, in: host)
+  }
+
+  func clickDisclosure(_ group: SettingsSidebarGroup) async throws {
+    let view = try #require(probe("settings-sidebar-disclosure-\(group.rawValue.lowercased())"))
+    let location = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    try #require(window.isKeyWindow && view.visibleRect.contains(
+      NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+    ))
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      let event = try #require(NSEvent.mouseEvent(
+        with: type, location: location, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+      ))
+      window.sendEvent(event)
+    }
+    await settleSettingsHost(host)
+  }
+
+  func row(_ section: SettingsSection, in outline: NSOutlineView) -> Int? {
+    let identifier = "settings-sidebar-\(section.rawValue.lowercased())"
+    return (0..<outline.numberOfRows).first { index in
+      guard let view = outline.view(atColumn: 0, row: index, makeIfNecessary: true) else {
+        return false
+      }
+      return settingsView(withAccessibilityIdentifier: identifier, in: view) != nil
+    }
+  }
+
+  for size in [NSSize(width: 840, height: 600), NSSize(width: 900, height: 760)] {
+    window.setContentSize(size)
+    await settleSettingsHost(host)
+    let title = try #require(probe("settings-paper-titlebar"))
+    let titleFrame = title.convert(title.bounds, to: nil)
+    let contentFrame = host.convert(host.bounds, to: nil)
+    let zoom = try #require(window.standardWindowButton(.zoomButton))
+    let toggle = try #require(settingsAccessibilityElements(in: host,
+      identifier: "settings-sidebar-toggle").first)
+    let toggleFrame = try #require(settingsAccessibilityFrame(toggle))
+    #expect(window.styleMask.contains(.fullSizeContentView))
+    #expect(window.styleMask.contains(.resizable))
+    #expect(!toolbar.isVisible)
+    #expect(abs(titleFrame.maxY - contentFrame.maxY) <= 1)
+    #expect(titleFrame.height == 48)
+    #expect(abs(toggleFrame.minX - window.convertToScreen(titleFrame).minX - 78) <= 1)
+    #expect(!zoom.isHidden && zoom.isEnabled)
+    #expect(titleFrame.contains(zoom.convert(zoom.bounds, to: nil)))
+  }
+
+  fixture.runtime.requestSettings(.appearance)
+  await settleSettingsHost(host)
+  let outline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
+  try await clickDisclosure(.workspace)
+  #expect(row(.appearance, in: outline) == nil)
+  #expect(outline.selectedRow == -1)
+  #expect(row(.dictation, in: outline) != nil)
+  #expect(probe("settings-page-appearance") != nil)
+  try await clickDisclosure(.voice)
+  #expect(row(.dictation, in: outline) == nil)
+  #expect(row(.agents, in: outline) != nil)
+  try await clickDisclosure(.intelligence)
+  #expect(row(.agents, in: outline) == nil)
+  #expect(row(.about, in: outline) != nil)
+  try await press("settings-sidebar-toggle")
+  #expect(await waitForSettingsAppKitState { probe("settings-sidebar-surface")?.bounds.width == 56 })
+  for section in SettingsSection.allCases {
+    #expect(!settingsAccessibilityElements(in: host,
+      identifier: "settings-rail-\(section.title.lowercased())").isEmpty)
+  }
+  try await press("settings-rail-search")
+  let field = try #require(probe("settings-search-field") as? NSSearchField)
+  let coordinator = try #require(field.delegate as? SettingsSearchField.Coordinator)
+  field.stringValue = "glass"
+  coordinator.controlTextDidChange(
+    Notification(name: NSControl.textDidChangeNotification, object: field)
+  )
+  await settleSettingsHost(host)
+  let firstMatch = try #require(SettingsSearchIndex.results(for: "glass").first)
+  #expect(probe("settings-search-highlight-\(firstMatch.target.identifier)") != nil)
+  #expect(probe("settings-page-appearance") != nil)
+  try await press("settings-history-back")
+  #expect(probe("settings-rail-search-panel") == nil)
+  #expect(probe("settings-page-editing") != nil)
+  try await press("settings-rail-search")
+  let reopenedField = try #require(probe("settings-search-field") as? NSSearchField)
+  #expect(reopenedField.stringValue.isEmpty)
+  try await press("settings-history-forward")
+  #expect(probe("settings-rail-search-panel") == nil)
+  #expect(probe("settings-page-appearance") != nil)
+  try await press("settings-sidebar-toggle")
+  try #require(await waitForSettingsAppKitState { probe("settings-sidebar-surface")?.bounds.width == 210 })
+  let restoredOutline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
+  #expect(row(.appearance, in: restoredOutline) == nil)
+  #expect(row(.dictation, in: restoredOutline) == nil)
+  #expect(row(.agents, in: restoredOutline) == nil)
+  try await clickDisclosure(.workspace)
+  let appearanceRow = try #require(row(.appearance, in: restoredOutline))
+  #expect(restoredOutline.selectedRow == appearanceRow)
+  #expect(row(.dictation, in: restoredOutline) == nil)
+  try await clickDisclosure(.voice)
+  #expect(row(.dictation, in: restoredOutline) != nil)
+  #expect(row(.agents, in: restoredOutline) == nil)
+  try await clickDisclosure(.intelligence)
+  #expect(row(.agents, in: restoredOutline) != nil)
+
+  let stableTitle = try #require(probe("settings-paper-titlebar"))
+  let stableSearch = try #require(probe("settings-search-field"))
+  let lights: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+  let frames = lights.compactMap { window.standardWindowButton($0) }.map { $0.convert($0.bounds, to: nil) }
+  let titleFrame = stableTitle.convert(stableTitle.bounds, to: nil)
+  let searchFrame = stableSearch.convert(stableSearch.bounds, to: nil)
+  #expect(frames.count == 3)
+  for appearance in [FleckChromeAppearance.glass, .solid] {
+    fixture.appState.updatePreferences { $0.chromeAppearance = appearance }
+    await settleSettingsHost(host)
+    #expect(window.styleMask.contains(.resizable))
+    #expect(window.styleMask.contains(.fullSizeContentView))
+    #expect(!toolbar.isVisible)
+    #expect(window.titleVisibility == .hidden)
+    #expect(probe("settings-paper-titlebar") === stableTitle)
+    #expect(probe("settings-search-field") === stableSearch)
+    #expect(approximatelyEqual(stableTitle.convert(stableTitle.bounds, to: nil), titleFrame))
+    #expect(approximatelyEqual(stableSearch.convert(stableSearch.bounds, to: nil), searchFrame))
+    #expect(lights.compactMap { window.standardWindowButton($0) }.map { $0.convert($0.bounds, to: nil) } == frames)
+  }
+}
+
 
 @Test func SettingsSidebarUsesTransparentListAndVocabularyKeepsOneTeachingHeadline() throws {
   let repository = URL(fileURLWithPath: #filePath)
@@ -447,6 +951,8 @@ private struct SettingsSidebarThemeTestHost: View {
     "Manage personal vocabulary and dictation corrections.")
   #expect(SettingsSection.vocabulary.description !=
     "Teach Fleck the words and spellings that matter to you.")
+  #expect(SettingsSection.vocabulary.darkSolidDescription ==
+    "Save spellings and corrections Fleck uses when you dictate.")
 }
 
 @Test func SettingsPresentationUsesNativeSwitchesAndConsumerPreferenceRows() throws {
@@ -469,7 +975,8 @@ private struct SettingsSidebarThemeTestHost: View {
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Create lists automatically\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Confirm before moving notes to Trash\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Launch at login\""))
-  #expect(settingsSource.contains("SettingsPreferenceRow(\n          \"Appearance\""))
+  #expect(settingsSource.contains("SettingsPreferenceRow(\"Mode\", detail:"))
+  #expect(settingsSource.contains(".settingsSearchAnchor(.appearanceChromeAppearance, request: searchRequest)"))
   #expect(settingsSource.contains("SettingsPreferenceRow(\n          \"Modifier key\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Show status capsule\""))
   #expect(settingsSource.contains("SettingsPreferenceRow(\n          \"Blur amount\""))
@@ -478,7 +985,7 @@ private struct SettingsSidebarThemeTestHost: View {
   #expect(!settingsSource.contains("JSON workspace manifest"))
   #expect(agentSource.contains("SettingsPreferenceRow("))
   #expect(agentSource.contains(
-    "SettingsPreferenceRow(\n          AgentConnectorPresentation.sectionTitle"
+    "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
   ))
   #expect(agentSource.contains("SettingsPreferenceRow(integration.displayName"))
   #expect(agentSource.contains("SettingsPreferenceRow(profile.displayName"))
@@ -493,16 +1000,22 @@ private struct SettingsSidebarThemeTestHost: View {
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let glassSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/FleckGlassSurface.swift"),
+    encoding: .utf8
+  )
 
-  #expect(!source.contains("Glass.regular.tint(Color.primary.opacity"))
-  #expect(!source.contains("Color.primary.opacity(0.04)"))
-  #expect(source.contains(".glassEffect(.regular, in: shape)"))
-  #expect(source.contains("shape.fill(.ultraThinMaterial)"))
+  #expect(!glassSource.contains("Glass.regular.tint(Color.primary.opacity"))
+  #expect(!glassSource.contains("Color.primary.opacity(0.04)"))
+  #expect(source.contains("FleckGlassSurface.resolve("))
+  #expect(glassSource.contains(".fill(material)"))
+  #expect(glassSource.contains("guard appearance == .glass, material != .opaque else { return nil }"))
   #expect(source.contains("FleckChromeMaterialPolicy.current("))
-  #expect(source.contains("reduceTransparency: reduceTransparency"))
-  #expect(source.contains("increasedContrast: colorSchemeContrast == .increased"))
-  #expect(source.contains("theme.color(.window)"))
-  #expect(source.contains("theme.color(.sidebar)"))
+  #expect(source.contains("reduceTransparency: reduceTransparency || theme.reduceTransparency"))
+  #expect(source.contains("increasedContrast: theme.increasedContrast || colorSchemeContrast == .increased"))
+  #expect(source.contains("FleckWindowTheme(usesOpaqueBackground: glassSurface == nil)"))
+  #expect(source.contains("SettingsPaperStyle.window(theme)"))
+  #expect(source.contains("fallback: .sidebar, theme: theme"))
 }
 
 @Test func DictationSettingsUsesReadinessCaptureAndHistoryGroups() throws {
@@ -530,14 +1043,15 @@ private struct SettingsSidebarThemeTestHost: View {
     ".accessibilityHint(\"Show dictation readiness and recovery actions.\")"
   ))
   #expect(source.contains(".accessibilityIdentifier(\"settings-dictation-readiness-button\")"))
-  #expect(source.contains("Text(DictationSettingsGroup.capture.rawValue)"))
+  #expect(source.contains("dictationRows(.capture)"))
   #expect(source.contains(
-    "Text(DictationSettingsGroup.experience.rawValue)"
+    "dictationRows(.experience)"
   ))
   #expect(source.contains("isReady ? \"Ready\" : \"Needs attention\""))
   #expect(source.contains("private var modelsLink: some View"))
   #expect(source.contains("Button(\"Open Models\", action: openModelsFromSettingsNavigation)"))
   #expect(source.contains("DisclosureGroup(isExpanded: $isDictationPrivacyExpanded)"))
+  #expect(source.contains(".settingsSearchAnchor(.dictationPrivacy, request: searchRequest)"))
   #expect(!source.contains("Text(DictationSettingsGroup.models.rawValue)"))
   #expect(!source.contains("SettingsSectionCard(\"Controls\")"))
 
@@ -591,7 +1105,7 @@ private struct SettingsSidebarThemeTestHost: View {
 }
 
 @Test @MainActor
-func DictationSettingsHostedWindowDoesNotEnableFullSizeContentViewChrome()
+func DictationSettingsHostedWindowPlacesPaperChromeInFullSizeContent()
   async throws
 {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
@@ -609,7 +1123,8 @@ func DictationSettingsHostedWindowDoesNotEnableFullSizeContentViewChrome()
   window.makeKeyAndOrderFront(nil)
   await settleSettingsHost(host)
 
-  #expect(!window.styleMask.contains(.fullSizeContentView))
+  #expect(window.styleMask.contains(.fullSizeContentView))
+  _ = try settingsTitlebarAndNativeButtons(in: host, window: window)
 
   window.contentView = nil
   window.orderOut(nil)
@@ -626,6 +1141,8 @@ func DictationSettingsModelsPaneKeepsSidebarAndFitsRequestedSizes() async throws
     speechModelViewModel: modelViewModels.speech,
     cleanupModelViewModel: modelViewModels.cleanup
   )
+  await fixture.appState.waitUntilInitialLoad()
+  fixture.appState.updatePreferences { $0.theme = .light; $0.chromeAppearance = .solid }
   let sizes = [NSSize(width: 840, height: 600), NSSize(width: 760, height: 520)]
   let speechID = ModelLibraryEntry.pinKey(
     for: .asr,
@@ -849,7 +1366,7 @@ func DictationSettingsHostedWindowUsesNormalMinimizableChromeWithoutFullScreen()
   #expect(minimizeButton.isEnabled)
   #expect(minimizeButton.target === window)
   #expect(minimizeButton.action == #selector(NSWindow.miniaturize(_:)))
-  #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
+  _ = try settingsTitlebarAndNativeButtons(in: host, window: window)
   #expect(window.collectionBehavior.contains(.fullScreenNone))
   #expect(!window.collectionBehavior.contains(.fullScreenPrimary))
   #expect(!window.collectionBehavior.contains(.fullScreenAuxiliary))
@@ -905,7 +1422,8 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
 
     #expect(window.standardWindowButton(.closeButton)?.isHidden == false)
     #expect(window.standardWindowButton(.miniaturizeButton)?.isHidden == false)
-    #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
+    let (titlebarFrame, trafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+    #expect(window.toolbar == nil && !toolbar.isVisible)
     let contentView = try #require(window.contentView)
     #expect(settingsNativeSplitViewController(of: contentView) == nil)
     let toolbarItemIdentifiers = toolbar.items.map(\.itemIdentifier)
@@ -926,25 +1444,9 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
     #expect(!baselineLayoutRect.isEmpty)
     #expect(!baselineSidebarFrame.isEmpty)
     #expect(!outerSidebarSurfaceFrame.isEmpty)
-    #expect(outerSidebarSurfaceFrame.minX >= baselineContentFrame.minX + 8)
+    #expect(abs(outerSidebarSurfaceFrame.minX - baselineContentFrame.minX) <= 1)
+    #expect(abs(outerSidebarSurfaceFrame.maxY - titlebarFrame.minY) <= 1)
     #expect(outerSidebarSurfaceFrame.maxX <= baselineContentFrame.maxX - 8)
-    let trafficLightButtons: [NSButton?] = [
-      window.standardWindowButton(.closeButton),
-      window.standardWindowButton(.miniaturizeButton),
-    ]
-    let trafficLightFrames: [NSRect] = trafficLightButtons.compactMap { button in
-      guard let button else { return nil }
-      return button.convert(button.bounds, to: nil)
-    }
-    #expect(!trafficLightFrames.isEmpty)
-    #expect(trafficLightFrames.allSatisfy {
-      settingsRoundedSurfaceContains(
-        $0,
-        in: outerSidebarSurfaceFrame,
-        cornerRadius: 22,
-        margin: 8
-      )
-    })
     #expect(trafficLightFrames.allSatisfy { !$0.intersects(baselineSidebarFrame) })
 
     for destination in destinations {
@@ -976,9 +1478,7 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
         sidebarSurface.convert(sidebarSurface.bounds, to: nil),
         outerSidebarSurfaceFrame
       ))
-      let currentTrafficLightFrames = trafficLightButtons.compactMap { button in
-        button.map { $0.convert($0.bounds, to: nil) }
-      }
+      let (_, currentTrafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
       #expect(currentTrafficLightFrames.allSatisfy { !$0.intersects(sidebarFrame) })
 
       if destination == .models {
@@ -1026,9 +1526,7 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
       #expect(detailDocumentFrame.maxX <= baselineLayoutRect.maxX + 1)
       #expect(detailDocumentFrame.maxY <= baselineLayoutRect.maxY + 1)
       #expect(detailDocumentFrame.intersects(baselineLayoutRect))
-      let detailTopGap = baselineLayoutRect.maxY - detailDocumentFrame.maxY
-      #expect(detailTopGap >= -1)
-      #expect(detailTopGap <= 20)
+      #expect(abs(titlebarFrame.minY - detailDocumentFrame.maxY - 26) <= 1)
       let pageTitleName = destination == .vocabulary ? "Dictionary" : destination.rawValue
       let pageTitleProbes = settingsSidebarDescendants(of: detailDocument).filter {
         String(reflecting: type(of: $0)).contains("SettingsPageHeaderProbe")
@@ -1042,9 +1540,7 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
       #expect(detailFrame.contains(pageTitleFrame.center))
       #expect(pageTitleFrame.minX >= detailDocumentFrame.minX - 1)
       #expect(pageTitleFrame.maxX <= detailDocumentFrame.maxX + 1)
-      let pageTitleTopGap = baselineLayoutRect.maxY - pageTitleFrame.maxY
-      #expect(pageTitleTopGap >= -1)
-      #expect(pageTitleTopGap <= 20)
+      #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
 
     }
 
@@ -1056,37 +1552,65 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
   }
 }
 
-@Test @MainActor
-func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async throws {
+@Test func DictationSettingsReadinessPanelFitsOnEitherSideOfItsTrigger() {
+  let screen = CGRect(x: -1280, y: 34, width: 1280, height: 760)
+  let size = CGSize(width: 264, height: 141)
+  let trigger = CGRect(x: -1000, y: 500, width: 130, height: 28)
+  let normal = SettingsReadinessPanelPlacement.frame(anchor: trigger, fittingSize: size, visibleFrame: screen)
+  #expect(normal.minX == trigger.minX)
+  #expect(normal.maxY == trigger.minY - 5)
+  #expect(normal.size == size)
+
+  let edgeTrigger = CGRect(x: -155, y: 44, width: 130, height: 28)
+  let flipped = SettingsReadinessPanelPlacement.frame(anchor: edgeTrigger, fittingSize: size, visibleFrame: screen)
+  #expect(flipped.maxX == screen.maxX)
+  #expect(flipped.minY == edgeTrigger.maxY + 5)
+  #expect(flipped.size == size)
+
+  let tall = SettingsReadinessPanelPlacement.frame(
+    anchor: trigger, fittingSize: CGSize(width: 264, height: 900), visibleFrame: screen
+  )
+  #expect(tall.minY == screen.minY)
+  #expect(tall.maxY == trigger.minY - 5)
+  #expect(screen.contains(tall))
+}
+
+@Test(arguments: [false, true]) @MainActor
+func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize(expectsReady: Bool) async throws {
   let application = NSApplication.shared
   try await withSettingsTestApplicationActivationState(application) {
     let previousAccessibility = enableSettingsAccessibility()
     defer { restoreSettingsAccessibility(previousAccessibility) }
+    let permission: DictationPermissionStatus = expectsReady ? .authorized : .denied
     let fixture = try await RuntimeFixture(
       finalText: nil,
       capsuleEnabled: false,
-      monitorAccessGranted: false,
+      monitorAccessGranted: expectsReady,
       monitorRequestAccessResult: false,
       permissionController: DictationPermissionController(
-        microphoneStatus: { .denied },
-        speechStatus: { .denied }
+        microphoneStatus: { permission },
+        speechStatus: { permission }
       ),
       availability: .evaluate(
         .init(
-          osMajorVersion: 13,
-          architecture: .intel,
-          microphonePermission: .denied,
-          speechPermission: .denied,
-          appleOnDeviceRecognitionSupported: false,
+          osMajorVersion: 26,
+          architecture: .appleSilicon,
+          microphonePermission: permission,
+          speechPermission: permission,
+          appleOnDeviceRecognitionSupported: true,
           enhancedModelReady: false,
-          foundationModelAvailable: false
+          foundationModelAvailable: true
         ))
     )
     await fixture.runtime.awaitStartupAssessment()
     fixture.runtime.preferencesDidChange()
-    #expect(fixture.runtime.modifierMonitorState == .unauthorized)
+    #expect((fixture.runtime.modifierMonitorState == .unauthorized) == !expectsReady)
 
     var openedSettings: [DictationSystemSettingsAction] = []
+    let style = FleckThemeSnapshot.resolve(
+      colorTheme: .monochrome, mode: expectsReady ? .dark : .light,
+      systemAppearance: .light, reduceTransparency: false, increasedContrast: false
+    )
     #if DEBUG
     let host = NSHostingView(
       rootView: SettingsView(
@@ -1094,8 +1618,9 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
         openSystemSettingsAction: { openedSettings.append($0) }
       )
         .environmentObject(fixture.appState)
-        .environment(\.dynamicTypeSize, .accessibility5)
-        .environment(\.colorScheme, .light)
+        .environment(\.dynamicTypeSize, expectsReady ? .large : .accessibility5)
+        .environment(\.fleckThemeSnapshot, style)
+        .environment(\.colorScheme, style.colorScheme)
         .environment(\.settingsReadinessReturnObservationSource, fixture.runtime)
     )
     #else
@@ -1105,8 +1630,9 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
         openSystemSettingsAction: { openedSettings.append($0) }
       )
         .environmentObject(fixture.appState)
-        .environment(\.dynamicTypeSize, .accessibility5)
-        .environment(\.colorScheme, .light)
+        .environment(\.dynamicTypeSize, expectsReady ? .large : .accessibility5)
+        .environment(\.fleckThemeSnapshot, style)
+        .environment(\.colorScheme, style.colorScheme)
     )
     #endif
     let window = NSWindow(
@@ -1116,7 +1642,7 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
       defer: false
     )
     window.title = "Settings"
-    window.appearance = NSAppearance(named: .aqua)
+    window.appearance = NSAppearance(named: expectsReady ? .darkAqua : .aqua)
     window.contentView = host
     window.center()
     defer {
@@ -1148,6 +1674,9 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
       NSPoint(x: readinessAnchor.bounds.midX, y: readinessAnchor.bounds.midY),
       to: nil
     )
+    if expectsReady, let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+      try settingsCapture(host.superview ?? host, named: "dictation-actions-resting.png", in: directory)
+    }
     try #require(
       await waitForSettingsAppKitState {
         application.isActive && application.keyWindow === window && window.isKeyWindow
@@ -1203,16 +1732,23 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
     let popover = try #require(popoverWindow.contentView)
     await settleSettingsHost(popover)
     popoverWindow.displayIfNeeded()
-    let popoverScrollViews = settingsHostedScrollViews(of: popover)
-    let scrollView = try #require(popoverScrollViews.first)
-    let documentView = try #require(scrollView.documentView)
-    let visibleViewportHeight =
-      scrollView.contentView.bounds.height
-      - scrollView.contentInsets.top
-      - scrollView.contentInsets.bottom
-    #expect(scrollView.hasVerticalScroller)
-    #expect(visibleViewportHeight <= 300)
-    #expect(documentView.frame.height > visibleViewportHeight)
+    #expect(popoverWindow is NSPanel)
+    #expect(popoverWindow.parent === window)
+    let screen = try #require(window.screen)
+    let anchorFrame = window.convertToScreen(readinessAnchor.convert(readinessAnchor.bounds, to: nil))
+    #expect(screen.visibleFrame.contains(popoverWindow.frame))
+    #expect(abs(popoverWindow.frame.minX - anchorFrame.minX) < 1)
+    #expect(abs(popoverWindow.frame.maxY - (anchorFrame.minY - 5)) < 1
+      || abs(popoverWindow.frame.minY - (anchorFrame.maxY + 5)) < 1)
+    #expect(abs(popoverWindow.frame.width - 264) < 1)
+    if let scrollView = settingsHostedScrollViews(of: popover).first {
+      let documentView = try #require(scrollView.documentView)
+      #expect(documentView.frame.height > scrollView.contentView.bounds.height)
+    }
+    let verdict = settingsAccessibilityElements(in: popover, identifier: "settings-dictation-readiness-verdict")
+    #expect(verdict.count == 1)
+    #expect(verdict.first?.value(forKey: "accessibilityLabel") as? String
+      == (expectsReady ? "Dictation is ready" : "Dictation is blocked"))
 
     let captureDirectory = ProcessInfo.processInfo.environment[
       "FLECK_SETTINGS_WINDOW_CAPTURE_DIR"
@@ -1220,17 +1756,10 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
     if let captureDirectory {
       let directory = URL(fileURLWithPath: captureDirectory, isDirectory: true)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      let visibleFrame = try #require(window.screen?.visibleFrame)
-      popoverWindow.setFrameOrigin(
-        NSPoint(
-          x: visibleFrame.midX - popoverWindow.frame.width / 2,
-          y: visibleFrame.midY - popoverWindow.frame.height / 2
-        ))
-      await settleSettingsHost(popover)
-      popoverWindow.displayIfNeeded()
+      let scenario = expectsReady ? "ready-dark" : "blocked-light-large"
       for (name, captureWindow) in [
-        ("settings-dictation-840x600", window),
-        ("settings-dictation-readiness-popover", popoverWindow),
+        ("settings-dictation-840x600-\(scenario)", window),
+        ("settings-dictation-readiness-\(scenario)", popoverWindow),
       ] {
         let cgImage = try #require(
           CGWindowListCreateImage(
@@ -1242,13 +1771,9 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
         if captureWindow === window {
           #expect(cgImage.width >= 840)
           #expect(cgImage.height >= 600)
-        } else if cgImage.width < 300 || cgImage.height < 250 {
-          print(
-            "Readiness popover window-level capture was incomplete: "
-              + "\(cgImage.width)×\(cgImage.height) pixels for a "
-              + "\(Int(captureWindow.frame.width))×\(Int(captureWindow.frame.height))-point window."
-          )
-          continue
+        } else {
+          #expect(cgImage.width >= Int(popoverWindow.frame.width))
+          #expect(cgImage.height >= Int(popoverWindow.frame.height))
         }
         let image = NSBitmapImageRep(cgImage: cgImage)
         let png = try #require(image.representation(using: .png, properties: [:]))
@@ -1262,83 +1787,31 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
       ) != nil
     )
 
-    let actionTitles = [
-      "Open Microphone Settings", "Open Speech Recognition Settings", "Enable Input Monitoring",
-    ]
-    @MainActor
-    func readinessAction(_ index: Int) throws -> NSObject {
-      let content = try #require(popoverWindow.contentView)
-      let matches = settingsAccessibilityElements(
-        in: content, identifier: actionTitles[index], attribute: "accessibilityLabel"
-      )
-      try #require(matches.count == 1)
-      return try #require(matches.first)
+    let actionTitle = "Open Microphone Settings"
+    for label in ["Open Speech Recognition Settings", "Enable Input Monitoring", "Done"] {
+      #expect(settingsAccessibilityElements(in: popover, identifier: label, attribute: "accessibilityLabel").isEmpty)
     }
-    @MainActor
-    func accessibilityFlag(_ element: NSObject, _ key: String) throws -> Bool {
-      let selector = NSSelectorFromString(
-        "is" + key.prefix(1).uppercased() + String(key.dropFirst())
-      )
-      try #require(element.responds(to: selector))
-      return try #require(element.value(forKey: key) as? Bool)
-    }
-    for index in actionTitles.indices {
-      #expect(try accessibilityFlag(readinessAction(index), "accessibilityEnabled"))
-    }
+    let actions = settingsAccessibilityElements(in: popover, identifier: actionTitle, attribute: "accessibilityLabel")
+    #expect(actions.count == (expectsReady ? 0 : 1))
     let keyboardWindows = [window, popoverWindow]
     let usesFullKeyboardAccess = application.isFullKeyboardAccessEnabled
-    print("Readiness full keyboard access: \(usesFullKeyboardAccess)")
-    if usesFullKeyboardAccess {
-      let firstActionIsFocused = try accessibilityFlag(readinessAction(0), "accessibilityFocused")
-      if !firstActionIsFocused {
-        try sendSettingsKey(48, characters: "\t", ownedWindows: keyboardWindows)
-        await settleSettingsHost(popover)
-      }
-      try #require(try accessibilityFlag(readinessAction(0), "accessibilityFocused"))
-      try sendSettingsKey(49, characters: " ", ownedWindows: keyboardWindows)
-      await settleSettingsHost(popover)
-      #expect(openedSettings.map(\.pane) == [.microphone])
-
-      try sendSettingsKey(48, characters: "\t", ownedWindows: keyboardWindows)
-      await settleSettingsHost(popover)
-      try #require(try accessibilityFlag(readinessAction(1), "accessibilityFocused"))
-      try sendSettingsKey(49, characters: " ", ownedWindows: keyboardWindows)
-      await settleSettingsHost(popover)
-      #expect(openedSettings.map(\.pane) == [.microphone, .speechRecognition])
-
-      try sendSettingsKey(
-        48, characters: "\u{19}", modifierFlags: [.shift], ownedWindows: keyboardWindows
-      )
-      await settleSettingsHost(popover)
-      #expect(try accessibilityFlag(readinessAction(0), "accessibilityFocused"))
-      try sendSettingsKey(48, characters: "\t", ownedWindows: keyboardWindows)
-      await settleSettingsHost(popover)
-      #expect(try accessibilityFlag(readinessAction(1), "accessibilityFocused"))
-      try sendSettingsKey(48, characters: "\t", ownedWindows: keyboardWindows)
-      await settleSettingsHost(popover)
-      try #require(try accessibilityFlag(readinessAction(2), "accessibilityFocused"))
-      try sendSettingsKey(49, characters: " ", ownedWindows: keyboardWindows)
-      await settleSettingsHost(popover)
-      #expect(fixture.monitor.requestCount == 1)
-      #expect(openedSettings.map(\.pane) == [.microphone, .speechRecognition, .inputMonitoring])
-    } else {
-      for index in actionTitles.indices {
-        let action = try readinessAction(index)
-        let selector = NSSelectorFromString("accessibilityPerformPress")
-        try #require(action.responds(to: selector))
-        _ = action.perform(selector)
-        await settleSettingsHost(popover)
-        switch index {
-        case 0:
-          #expect(openedSettings.map(\.pane) == [.microphone])
-        case 1:
-          #expect(openedSettings.map(\.pane) == [.microphone, .speechRecognition])
-        default:
-          #expect(openedSettings.map(\.pane) == [.microphone, .speechRecognition, .inputMonitoring])
+    if !expectsReady {
+      let action = try #require(actions.first)
+      if usesFullKeyboardAccess {
+        try #require(action.responds(to: NSSelectorFromString("isAccessibilityFocused")))
+        if action.value(forKey: "accessibilityFocused") as? Bool != true {
+          try sendSettingsKey(48, characters: "\t", ownedWindows: keyboardWindows)
+          await settleSettingsHost(popover)
         }
+        try #require(action.value(forKey: "accessibilityFocused") as? Bool == true)
+        try sendSettingsKey(49, characters: " ", ownedWindows: keyboardWindows)
+      } else {
+        try #require(performSettingsAccessibilityPress(action))
       }
-      #expect(fixture.monitor.requestCount == 1)
+      await settleSettingsHost(popover)
     }
+    #expect(openedSettings.map(\.pane) == (expectsReady ? [] : [.microphone]))
+    #expect(fixture.monitor.requestCount == 0)
 
     #if DEBUG
       let observationModality = SettingsSearchInputModality.shared
@@ -1431,6 +1904,9 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
     )
     #expect(focusedAXTarget() == "readiness-trigger")
     #expect(focusCue != nil)
+    if expectsReady, let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+      try settingsCapture(host.superview ?? host, named: "dictation-actions-keyboard-focus.png", in: directory)
+    }
     if usesFullKeyboardAccess {
       try sendSettingsKey(49, characters: " ", ownedWindows: [window])
     } else {
@@ -1461,11 +1937,31 @@ func DictationSettingsReadinessPopoverIsAccessibleAtMinimumWindowSize() async th
     )
     #expect(focusedAXTarget() == "readiness-trigger")
     #expect(returnedFocusCue != nil)
+
+    try #require(performSettingsAccessibilityPress(try #require(returnedTriggers.first)))
+    await settleSettingsHost(host)
+    let outsideWindow = try #require(window.childWindows?.first { $0.isVisible && $0 is NSPanel })
+    let content = window.contentLayoutRect.insetBy(dx: 12, dy: 12)
+    let corners = [NSPoint(x: content.minX, y: content.minY), NSPoint(x: content.maxX, y: content.minY),
+      NSPoint(x: content.minX, y: content.maxY), NSPoint(x: content.maxX, y: content.maxY)]
+    let outside = try #require(corners.first {
+      !outsideWindow.frame.contains(window.convertPoint(toScreen: $0))
+    })
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      let event = try #require(NSEvent.mouseEvent(
+        with: type, location: outside, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+      ))
+      NSApp.sendEvent(event)
+    }
+    await settleSettingsHost(host)
+    #expect(!outsideWindow.isVisible)
   }
 }
 
 @Test @MainActor
-func DictationSettingsHostedWindowKeepsInsetSidebarAndTrafficLightsContained()
+func DictationSettingsHostedWindowAlignsSidebarAndContainsTrafficLights()
   async throws
 {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
@@ -1497,36 +1993,15 @@ func DictationSettingsHostedWindowKeepsInsetSidebarAndTrafficLightsContained()
   let sidebarSurface = try #require(settingsSidebarSurface(of: host))
   let contentFrame = contentView.convert(contentView.bounds, to: nil)
   let surfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
-  let topInset = contentFrame.maxY - surfaceFrame.maxY
-  let bottomInset = surfaceFrame.minY - contentFrame.minY
-
-  #expect(surfaceFrame.minX >= contentFrame.minX + 8)
-  #expect(topInset >= 8)
-  #expect(topInset <= 12)
-  #expect(bottomInset >= 8)
-  #expect(bottomInset <= 12)
+  let (titlebarFrame, trafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+  #expect(abs(surfaceFrame.minX - contentFrame.minX) <= 1)
+  #expect(abs(surfaceFrame.maxY - titlebarFrame.minY) <= 1)
+  #expect(abs(surfaceFrame.minY - contentFrame.minY) <= 1)
   #expect(window.titleVisibility == .hidden)
   #expect(window.titlebarSeparatorStyle == .none)
   #expect(window.titlebarAppearsTransparent)
 
-  let trafficLightButtons: [NSButton?] = [
-    window.standardWindowButton(.closeButton),
-    window.standardWindowButton(.miniaturizeButton),
-  ]
-  let trafficLightFrames: [NSRect] = trafficLightButtons.compactMap { button in
-    guard let button else { return nil }
-    return button.convert(button.bounds, to: nil)
-  }
-  #expect(trafficLightFrames.count == 2)
-  #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
-  #expect(trafficLightFrames.allSatisfy {
-    settingsRoundedSurfaceContains(
-      $0,
-      in: surfaceFrame,
-      cornerRadius: 22,
-      margin: 12
-    )
-  })
+  #expect(trafficLightFrames.allSatisfy { !$0.intersects(surfaceFrame) })
 
   for destination in SettingsSection.allCases where destination != .models {
     let row = try #require(settingsSidebarRow(destination, in: outline))
@@ -1543,9 +2018,7 @@ func DictationSettingsHostedWindowKeepsInsetSidebarAndTrafficLightsContained()
     let sidebarFrame = sidebar.convert(sidebar.bounds, to: nil)
     #expect(!sidebar.isHidden)
     #expect(!sidebarFrame.isEmpty)
-    let currentTrafficLightFrames = trafficLightButtons.compactMap { button in
-      button.map { $0.convert($0.bounds, to: nil) }
-    }
+    let (_, currentTrafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
     #expect(currentTrafficLightFrames.allSatisfy { !$0.intersects(sidebarFrame) })
 
     let detailScroll = try #require(
@@ -1561,7 +2034,7 @@ func DictationSettingsHostedWindowKeepsInsetSidebarAndTrafficLightsContained()
 }
 
 @Test @MainActor
-func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderAtMinimumSizes()
+func DictationSettingsHostedSidebarSearchStaysReachableAtMinimumSizes()
   async throws
 {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
@@ -1590,7 +2063,26 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       window.contentView = host
       window.setContentSize(size)
       window.makeKeyAndOrderFront(nil)
+      defer {
+        window.contentView = nil
+        window.orderOut(nil)
+      }
       await settleSettingsHost(host)
+
+      let (titlebar, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+      let sidebarSurface = try #require(settingsSidebarSurface(of: host))
+      let sidebarSurfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
+      if abs(sidebarSurfaceFrame.width - 56) <= 1 {
+        let search = try #require(settingsAccessibilityElements(in: host, identifier: "settings-rail-search").first)
+        try #require(performSettingsAccessibilityPress(search))
+        await settleSettingsHost(host)
+        let searchField = try #require(
+          settingsView(withAccessibilityIdentifier: "settings-search-field", in: host) as? NSSearchField
+        )
+        #expect(searchField.currentEditor() != nil)
+        #expect(!titlebar.intersects(searchField.convert(searchField.bounds, to: nil)))
+        continue
+      }
 
       let closeButton = try #require(window.standardWindowButton(.closeButton))
       let minimizeButton = try #require(window.standardWindowButton(.miniaturizeButton))
@@ -1600,7 +2092,7 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       let sidebar = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
       let fleckHeading = try #require(
         settingsView(
-          withAccessibilityIdentifier: "settings-fleck-sidebar-heading",
+          withAccessibilityIdentifier: "settings-sidebar-disclosure-workspace",
           in: sidebar
         )
       )
@@ -1614,8 +2106,6 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
         settingsView(withAccessibilityIdentifier: "settings-page-header", in: host)
       )
       let pageHeaderFrame = pageHeader.convert(pageHeader.bounds, to: nil)
-      let sidebarSurface = try #require(settingsSidebarSurface(of: host))
-      let sidebarSurfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
       let generalRow = try #require(settingsSidebarRow(.editing, in: sidebar))
       let generalRowView = try #require(sidebar.rowView(atRow: generalRow, makeIfNecessary: true))
       let generalRowFrame = generalRowView.convert(generalRowView.bounds, to: nil)
@@ -1624,7 +2114,7 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       let gapAboveSearch = trafficLightsBottom - searchFieldFrame.maxY
       let gapBelowSearch = searchFieldFrame.minY - fleckHeaderTop
       let fleckHeaders = settingsSidebarDescendants(of: host)
-        .filter { $0.accessibilityIdentifier() == "settings-fleck-sidebar-heading" }
+        .filter { $0.accessibilityIdentifier() == "settings-sidebar-disclosure-workspace" }
 
       #expect(!fleckHeadingFrame.isEmpty)
       #expect(!searchFieldFrame.isEmpty)
@@ -1637,9 +2127,7 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
       #expect(searchFieldFrame.minY >= fleckHeaderTop - 1)
       #expect(gapAboveSearch >= 0)
       #expect(gapBelowSearch >= 0)
-      #expect(abs(gapAboveSearch - gapBelowSearch) <= 1)
-      #expect(searchFieldFrame.minY < size.height - 74)
-      #expect(abs(fleckHeaderTop - (size.height - 95)) <= 1)
+      #expect(abs(titlebar.minY - searchFieldFrame.maxY - 20) <= 1)
       #expect(abs(trafficLightFrames[0].midY - trafficLightFrames[1].midY) <= 1)
       #expect(trafficLightFrames.allSatisfy { !$0.intersects(fleckHeadingFrame) })
       #expect(trafficLightFrames.allSatisfy { !$0.intersects(searchFieldFrame) })
@@ -1749,8 +2237,6 @@ func DictationSettingsHostedSidebarSearchFitsBetweenTrafficLightsAndFleckHeaderA
           || window.firstResponder === searchFieldAfterSwitch.currentEditor()
       )
 
-      window.contentView = nil
-      window.orderOut(nil)
     }
   }
 }
@@ -1821,30 +2307,16 @@ func DictationSettingsTrafficLightsRecoverAfterNativeTitlebarReset() async throw
   window.makeKeyAndOrderFront(nil)
   await settleSettingsHost(host)
 
-  let surface = try #require(settingsSidebarSurface(of: host))
-  let surfaceFrame = surface.convert(surface.bounds, to: nil)
-  #expect(buttons.allSatisfy {
-    settingsRoundedSurfaceContains(
-      $0.convert($0.bounds, to: nil),
-      in: surfaceFrame,
-      cornerRadius: 22,
-      margin: 12
-    )
-  })
+  let (titlebar, baselineFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
 
   for (button, origin) in zip(buttons, nativeOrigins) {
     button.setFrameOrigin(origin)
   }
   for _ in 0..<10 { await Task.yield() }
 
-  #expect(buttons.allSatisfy {
-    settingsRoundedSurfaceContains(
-      $0.convert($0.bounds, to: nil),
-      in: surfaceFrame,
-      cornerRadius: 22,
-      margin: 12
-    )
-  })
+  let (restoredTitlebar, restoredFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
+  #expect(approximatelyEqual(restoredTitlebar, titlebar))
+  #expect(zip(restoredFrames, baselineFrames).allSatisfy { approximatelyEqual($0.0, $0.1) })
 
   window.contentView = nil
   window.orderOut(nil)
@@ -1875,7 +2347,7 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
   window.makeKeyAndOrderFront(nil)
   await settleSettingsHost(host)
 
-  let contentLayoutRect = window.contentLayoutRect
+  let (titlebarFrame, _) = try settingsTitlebarAndNativeButtons(in: host, window: window)
   let outline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
   let sidebarTable = try #require(settingsSidebarTableView(of: host))
   let sidebarScroll = try #require(settingsScrollViewAncestor(of: sidebarTable))
@@ -1927,9 +2399,7 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
     )
     let pageTitleFrame = pageTitle.convert(pageTitle.bounds, to: nil)
     #expect(!pageTitleFrame.isEmpty)
-    let pageTitleTopGap = contentLayoutRect.maxY - pageTitleFrame.maxY
-    #expect(pageTitleTopGap >= -1)
-    #expect(pageTitleTopGap <= 20)
+    #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
   }
 
   window.contentView = nil
@@ -2053,39 +2523,19 @@ func DictationSettingsHostedWindowKeepsChromeAfterSameWindowResize() async throw
     let sidebarScroll = try #require(settingsScrollViewAncestor(of: sidebar))
     let sidebarSurface = try #require(settingsSidebarSurface(of: host))
     let sidebarSurfaceFrame = sidebarSurface.convert(sidebarSurface.bounds, to: nil)
-    let topInset = contentFrame.maxY - sidebarSurfaceFrame.maxY
-    let bottomInset = sidebarSurfaceFrame.minY - contentFrame.minY
+    let (titlebarFrame, trafficLightFrames) = try settingsTitlebarAndNativeButtons(in: host, window: window)
 
     #expect(!contentFrame.isEmpty)
     #expect(!layoutRect.isEmpty)
-    #expect(sidebarSurfaceFrame.minX >= contentFrame.minX + 8)
+    #expect(abs(sidebarSurfaceFrame.minX - contentFrame.minX) <= 1)
     #expect(sidebarSurfaceFrame.maxX <= contentFrame.maxX - 8)
-    #expect(topInset >= 8)
-    #expect(topInset <= 12)
-    #expect(bottomInset >= 8)
-    #expect(bottomInset <= 12)
-    #expect(window.toolbar === toolbar)
+    #expect(abs(sidebarSurfaceFrame.maxY - titlebarFrame.minY) <= 1)
+    #expect(abs(sidebarSurfaceFrame.minY - contentFrame.minY) <= 1)
+    #expect(window.toolbar == nil && !toolbar.isVisible)
     let toolbarItemIdentifiers = toolbar.items.map(\.itemIdentifier)
     #expect(!toolbarItemIdentifiers.contains(.toggleSidebar))
     #expect(!toolbarItemIdentifiers.contains(.sidebarTrackingSeparator))
 
-    let trafficLightButtons: [NSButton?] = [
-      window.standardWindowButton(.closeButton),
-      window.standardWindowButton(.miniaturizeButton),
-    ]
-    let trafficLightFrames = trafficLightButtons.compactMap { button in
-      button.map { $0.convert($0.bounds, to: nil) }
-    }
-    #expect(trafficLightFrames.count == 2)
-    #expect(window.standardWindowButton(.zoomButton)?.isHidden == true)
-    #expect(trafficLightFrames.allSatisfy {
-      settingsRoundedSurfaceContains(
-        $0,
-        in: sidebarSurfaceFrame,
-        cornerRadius: 22,
-        margin: 12
-      )
-    })
 
     let sidebarFrame = sidebar.convert(sidebar.bounds, to: nil)
     #expect(!sidebar.isHidden)
@@ -2106,15 +2556,34 @@ func DictationSettingsHostedWindowKeepsChromeAfterSameWindowResize() async throw
       settingsView(withAccessibilityIdentifier: "settings-page-header", in: detailDocument)
     )
     let pageTitleFrame = pageTitle.convert(pageTitle.bounds, to: nil)
-    let pageTitleTopGap = layoutRect.maxY - pageTitleFrame.maxY
     #expect(!pageTitleFrame.isEmpty)
-    #expect(pageTitleTopGap >= -1)
-    #expect(pageTitleTopGap <= 20)
+    #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
     #expect(outline.numberOfRows > 0)
   }
 
   window.contentView = nil
   window.orderOut(nil)
+}
+
+@MainActor
+private func settingsTitlebarAndNativeButtons(
+  in host: NSView, window: NSWindow
+) throws -> (NSRect, [NSRect]) {
+  let titleBar = try #require(settingsView(withAccessibilityIdentifier: "settings-paper-titlebar", in: host))
+  let frame = titleBar.convert(titleBar.bounds, to: nil)
+  #expect(abs(frame.maxY - host.convert(host.bounds, to: nil).maxY) <= 1)
+  #expect(abs(frame.height - 48) <= 1)
+  let trafficLights: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+  let buttons = try zip(trafficLights, [CGFloat(24), 44, 64]).map { type, center in
+    let button = try #require(window.standardWindowButton(type))
+    let buttonFrame = button.convert(button.bounds, to: nil)
+    #expect(!button.isHidden && button.isEnabled)
+    #expect(frame.contains(buttonFrame))
+    #expect(abs(buttonFrame.midX - frame.minX - center) <= 1)
+    #expect(abs(frame.maxY - buttonFrame.midY - 23.5) <= 1)
+    return buttonFrame
+  }
+  return (frame, buttons)
 }
 
 @MainActor
@@ -2214,7 +2683,8 @@ private func sendSettingsKey(
   _ keyCode: UInt16,
   characters: String,
   modifierFlags: NSEvent.ModifierFlags = [],
-  ownedWindows: [NSWindow]
+  ownedWindows: [NSWindow],
+  queued: Bool = false
 ) throws {
   let window = try #require(NSApp.keyWindow)
   try #require(ownedWindows.contains { $0 === window })
@@ -2233,7 +2703,23 @@ private func sendSettingsKey(
         keyCode: keyCode
       )
     )
-    NSApp.sendEvent(event)
+    if queued { NSApp.postEvent(event, atStart: false) }
+    else { NSApp.sendEvent(event) }
+  }
+}
+
+@MainActor
+private func postSettingsClick(at point: NSPoint, in window: NSWindow) throws {
+  try #require(window.isKeyWindow && NSApp.keyWindow === window)
+  let host = try #require(window.contentView)
+  try #require(host.convert(host.bounds, to: nil).contains(point))
+  for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+    let event = try #require(NSEvent.mouseEvent(
+      with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+      pressure: type == .leftMouseDown ? 1 : 0
+    ))
+    NSApp.postEvent(event, atStart: false)
   }
 }
 
@@ -2284,29 +2770,14 @@ private func performSettingsAccessibilityPress(_ element: NSObject) -> Bool {
 }
 
 @MainActor
-private func settingsRoundedSurfaceContains(
-  _ candidate: NSRect,
-  in surface: NSRect,
-  cornerRadius: CGFloat,
-  margin: CGFloat
-) -> Bool {
-  guard surface.insetBy(dx: margin, dy: margin).contains(candidate) else { return false }
-  let path = NSBezierPath(
-    roundedRect: surface,
-    xRadius: cornerRadius,
-    yRadius: cornerRadius
-  )
-  let corners = [
-    NSPoint(x: candidate.minX, y: candidate.minY),
-    NSPoint(x: candidate.minX, y: candidate.maxY),
-    NSPoint(x: candidate.maxX, y: candidate.minY),
-    NSPoint(x: candidate.maxX, y: candidate.maxY),
-  ]
-  return corners.allSatisfy(path.contains)
-}
-
-@MainActor
 private func settingsSidebarRow(_ section: SettingsSection, in outline: NSOutlineView) -> Int? {
+  if settingsView(withAccessibilityIdentifier: "settings-sidebar-disclosure-workspace", in: outline) != nil {
+    let identifier = "settings-sidebar-\(section.rawValue.lowercased())"
+    return (0..<outline.numberOfRows).first { row in
+      guard let view = outline.view(atColumn: 0, row: row, makeIfNecessary: true) else { return false }
+      return settingsView(withAccessibilityIdentifier: identifier, in: view) != nil
+    }
+  }
   let selectableRows = (0..<outline.numberOfRows).filter { row in
     guard let item = outline.item(atRow: row) else { return false }
     return !(outline.delegate?.outlineView?(outline, isGroupItem: item) ?? false)
@@ -2622,7 +3093,7 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   )
   #expect(
     settings.range(
-      of: #"if selectedSection != \.vocabulary\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: selectedSection == \.dictation\s*\?\s*AnyView\(dictationReadinessButton\)\s*:\s*nil\s*\)\s*\}"#,
+      of: #"if selectedSection != \.vocabulary && !\(usesPaperPane && selectedSection == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: selectedSection == \.dictation\s*\?\s*AnyView\(dictationReadinessButton\)\s*:\s*nil\s*\)\s*\}"#,
       options: .regularExpression
     ) != nil
   )
@@ -6822,6 +7293,7 @@ private final class RuntimeFixture {
     installer: (any AdmittedModelInstalling)? = nil,
     speechModelViewModel: AdmittedModelSettingsViewModel? = nil,
     cleanupModelViewModel: AdmittedModelSettingsViewModel? = nil,
+    makeAppState: ((LocalStore) -> AppState)? = nil,
     routingNotes: [Note] = [],
     ambiguousRouting: Bool = false,
     resolvedDestinationID: UUID? = nil,
@@ -6868,7 +7340,7 @@ private final class RuntimeFixture {
       trashedNotes: []
     )
     initialLoadBlocker?.beginBlocking()
-    appState = AppState(store: store, saveOperation: { _, _, _ in })
+    appState = makeAppState?(store) ?? AppState(store: store, saveOperation: { _, _, _ in })
     if waitForInitialLoadBeforeRuntime {
       for _ in 0..<100 {
         if appState.selectedNote?.id == persistedSelectedNoteID { break }
@@ -8053,6 +8525,168 @@ private func clickRuntimeRetryThroughNativeHitTest(_ runtime: DictationRuntime, 
   let record = try #require(fixture.history.records.first)
   #expect(record.destination?.title == "Inbox")
   #expect(record.insertionOutcome == .saved)
+}
+
+@Test @MainActor
+func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let readable = Note(title: "Synthetic reading note")
+  let editable = Note(title: "Synthetic editing note")
+  var opens: [AgentInstallClient] = []
+  let fixture = try await RuntimeFixture(
+    finalText: nil,
+    makeAppState: { store in
+      AppState(
+        store: store,
+        agentProfileStore: AgentProfileStore(
+          profilesURL: store.rootURL.appendingPathComponent("test-profiles.json"),
+          secretStore: EventIPCSecretStore()
+        ),
+        provisionAgentProfile: { _, _ in },
+        disconnectAgentProfile: { _ in },
+        prepareAgentInstallConnector: { URL(fileURLWithPath: "/tmp/Synthetic Fleck/fleck") },
+        openAgentInstallPrompt: { client, _ in
+          opens.append(client)
+          return client == .visualStudioCode
+        }
+      )
+    },
+    routingNotes: [readable, editable]
+  )
+  let state = fixture.appState
+  await state.waitUntilInitialLoad()
+  state.updatePreferences {
+    $0.theme = .dark
+    $0.colorTheme = .monochrome
+    $0.chromeAppearance = .solid
+    $0.reduceMotionInFleck = true
+  }
+  let host = NSHostingView(rootView: FleckApp.settingsSceneContent(
+    runtime: fixture.runtime, appState: state
+  ).environment(\.dynamicTypeSize, .large))
+  let size = NSSize(width: 900, height: 760)
+  let window = NSWindow(
+    contentRect: NSRect(origin: .zero, size: size),
+    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+    backing: .buffered,
+    defer: false
+  )
+  window.toolbar = NSToolbar(identifier: "settings-agents-native-fixture")
+  window.toolbarStyle = .unifiedCompact
+  window.contentView = host
+  window.setContentSize(size)
+  window.orderFrontRegardless()
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  await settleSettingsHost(host)
+  fixture.runtime.requestSettings(.agents)
+  await settleSettingsHost(host)
+  window.makeFirstResponder(nil)
+  await settleSettingsHost(host)
+
+  func elements(_ value: String, attribute: String = "accessibilityIdentifier") -> [NSObject] {
+    settingsAccessibilityElements(in: host, identifier: value, attribute: attribute)
+  }
+  func press(_ value: String, attribute: String = "accessibilityIdentifier") async throws {
+    let element = try #require(elements(value, attribute: attribute).first, "Missing \(value)")
+    try #require(performSettingsAccessibilityPress(element), "Could not press \(value)")
+    await settleSettingsHost(host)
+  }
+  func capture(_ name: String) throws {
+    guard let dir = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] else {
+      return
+    }
+    try settingsCapture(host.superview ?? host, named: "settings-agents-\(name).png", in: dir)
+  }
+  func scopeIsVisible(_ scope: String) -> Bool {
+    let matchingLabels = elements(scope, attribute: "accessibilityLabel")
+    return elements("settings-agents-note-scope").contains { element in
+      settingsAccessibilityValue(element) == scope || matchingLabels.contains { $0 === element }
+    }
+  }
+
+  try #require(state.isAgentWorkspaceAvailable)
+  try capture("default")
+  try #require(settingsView(
+    withAccessibilityIdentifier: SettingsSearchTarget.agentsVisualStudioCode.accessibilityIdentifier,
+    in: host
+  ) != nil)
+  try #require(!elements("settings-agents-open-vscode").isEmpty)
+  #expect(opens.isEmpty)
+  for (client, name) in [("Claude Code", "claude"), ("Codex CLI", "codex")] {
+    try await press("Show \(client) setup", attribute: "accessibilityLabel")
+    try #require(!elements("Hide \(client) setup", attribute: "accessibilityLabel").isEmpty)
+    try capture(name)
+  }
+  try await press("Hide Codex CLI setup", attribute: "accessibilityLabel")
+  try await press("settings-agents-open-vscode")
+  try #require(await waitForSettingsAppKitState { state.visualStudioCodeSetupStatus == .requestSent })
+  await settleSettingsHost(host)
+  try #require(!elements("settings-agents-vscode-request-sent").isEmpty)
+  let visualStudioCode = try #require(state.agentProfiles.first)
+  let initialScope = try #require(state.capabilityProfile(visualStudioCode.id))
+  #expect(initialScope.grants.isEmpty && initialScope.allowedCapabilities.isEmpty)
+  #expect(visualStudioCode.lastConnectedAt == nil && opens == [.visualStudioCode])
+  try capture("vscode-request")
+
+  try await press("settings-agents-open-cursor")
+  try #require(await waitForSettingsAppKitState { state.cursorSetupStatus == .manualFallback })
+  await settleSettingsHost(host)
+  let cursor = try #require(state.agentProfiles.first { $0.displayName == "Cursor" })
+  #expect(state.capabilityProfile(cursor.id)?.grants.isEmpty == true)
+  #expect(opens == [.visualStudioCode, .cursor])
+  try capture("cursor-fallback")
+
+  let granted = AgentProfileCapabilities(
+    profileID: visualStudioCode.id,
+    grantRevision: initialScope.grantRevision + 1,
+    allowedCapabilities: [.readNotes, .writeNotes],
+    grants: [
+      .init(scope: .note(noteID: readable.id), authority: .read),
+      .init(scope: .note(noteID: editable.id), authority: .write),
+    ]
+  )
+  await state.updateAgentCapabilities(granted, expectedGrantRevision: initialScope.grantRevision)
+  try #require(state.capabilityProfile(visualStudioCode.id) == granted)
+  await settleSettingsHost(host)
+  try #require(scopeIsVisible("Read + write · 2 notes"))
+  await state.setAgentNotePrivate(noteID: editable.id, isPrivate: true)
+  await settleSettingsHost(host)
+  try #require(scopeIsVisible("Read only · 1 note"))
+  let afterPrivacy = try #require(state.capabilityProfile(visualStudioCode.id))
+  #expect(afterPrivacy.grants == granted.grants)
+  #expect(afterPrivacy.allowedCapabilities == granted.allowedCapabilities)
+  #expect(afterPrivacy.grantRevision > granted.grantRevision)
+  try capture("profile-scope")
+
+  await state.setUpVisualStudioCode(profileID: visualStudioCode.id, expectedCapabilities: granted)
+  #expect(state.visualStudioCodeSetupStatus == .profileScopeChanged)
+  #expect(opens == [.visualStudioCode, .cursor])
+  await state.setUpVisualStudioCode(profileID: visualStudioCode.id, expectedCapabilities: afterPrivacy)
+  #expect(state.visualStudioCodeSetupStatus == .requestSent)
+  #expect(opens == [.visualStudioCode, .cursor, .visualStudioCode])
+  #expect(state.capabilityProfile(visualStudioCode.id) == afterPrivacy)
+
+  await settleSettingsHost(host)
+  try await press("settings-agents-edit-capabilities")
+  try #require(await waitForSettingsAppKitState { window.attachedSheet != nil })
+  let sheet = try #require(window.attachedSheet)
+  let cancel = try #require(settingsAccessibilityElements(
+    in: sheet, identifier: "Cancel", attribute: "accessibilityLabel"
+  ).first)
+  try #require(performSettingsAccessibilityPress(cancel))
+  try #require(await waitForSettingsAppKitState { window.attachedSheet == nil })
+  #expect(state.capabilityProfile(visualStudioCode.id) == afterPrivacy)
+
+  host.rootView = FleckApp.settingsSceneContent(runtime: fixture.runtime, appState: state)
+    .environment(\.dynamicTypeSize, .accessibility1)
+  window.setContentSize(NSSize(width: 840, height: 600))
+  await settleSettingsHost(host)
+  try #require(!elements("settings-agents-edit-capabilities").isEmpty)
+  try capture("accessibility")
 }
 
 @Test @MainActor func DictationRuntimeDeletedChoiceShowsActionableFailureWithOnlyValidChoices()

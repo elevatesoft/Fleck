@@ -95,6 +95,24 @@ import Testing
   }
 }
 
+@Test func settingsGlyphsKeepTheirUpstreamLicensesAndNotices() throws {
+  let root = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+  let notice = try String(contentsOf: root.appendingPathComponent("NOTICE"), encoding: .utf8)
+  let thirdParty = try String(
+    contentsOf: root.appendingPathComponent("THIRD_PARTY_NOTICES.md"), encoding: .utf8
+  )
+  #expect(notice.contains("Dark Solid Notes and Settings glyph geometry is not"))
+  #expect(thirdParty.contains("Sources/FleckApp/SettingsPaperGlyph.swift"))
+  #expect(thirdParty.contains("The copied path geometry is not MPL-covered."))
+  for path in ["docs/licenses/Lucide-0.511.0-LICENSE.txt", "docs/licenses/Feather-4.29.2-LICENSE.txt"] {
+    #expect(thirdParty.contains(path))
+    #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path))
+  }
+}
+
 @Test @MainActor func fleckMarkUsesCanonicalTemplateLogicalSizeForMenuBarAndHeader() {
   let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()

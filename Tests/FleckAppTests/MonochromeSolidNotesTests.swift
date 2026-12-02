@@ -2031,7 +2031,7 @@
   }
 
   @MainActor
-  private final class ReadyNotesFixtureMonitor: ModifierKeyMonitoring {
+  final class ReadyNotesFixtureMonitor: ModifierKeyMonitoring {
     var transitionHandler: ((ModifierKeyTransition) -> Void)?
     var stateHandler: ((ModifierMonitorState) -> Void)?
     var accessGranted: Bool { true }

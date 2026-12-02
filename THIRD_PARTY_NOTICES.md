@@ -38,7 +38,7 @@ and renaming unslop's skill to `unslop-ui` in `SKILL.md` and
 The CC BY credit inside `SKILL.md` is unchanged. Re-vendoring must update the
 pins above and reapply the rename.
 
-## Dark Solid Notes toolbar artwork
+## Dark Solid Notes and Settings artwork
 
 The glyph paths in `Sources/FleckApp/NotesPaperIcon.swift` are adapted from
 [Lucide 0.511.0](https://github.com/lucide-icons/lucide/tree/0.511.0/icons).
@@ -48,6 +48,11 @@ search, plus, chevron, horizontal ellipsis and microphone also retain the upstre
 [Feather MIT license](docs/licenses/Feather-4.29.2-LICENSE.txt). Both notices
 are retained in source and included by the app packager. Fleck renders the paths
 in SwiftUI without adding a runtime dependency.
+
+`Sources/FleckApp/SettingsPaperGlyph.swift` renders the glyph paths from the
+original Monochrome Settings artboards. Those paths retain the same Lucide
+and Feather license notices, including the Feather-derived search, info,
+and sidebar glyphs. The copied path geometry is not MPL-covered.
 
 ## Ordinary application and agent link graph
 
