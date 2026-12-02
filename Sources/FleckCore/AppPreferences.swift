@@ -8,16 +8,32 @@ public enum FleckChromeAppearance: String, Codable, CaseIterable, Sendable {
   case solid, glass
 }
 
+package enum FleckMonochromeGlassStyle: String, Codable, CaseIterable, Sendable {
+  case neutral, smoke, pearl, frosted
+}
+
+package enum FleckNotesSolidTheme: String, Codable, CaseIterable, Identifiable, Sendable {
+  case everforest, evernight, firecrawl, tidal
+
+  package var id: Self { self }
+  package var title: String { rawValue.capitalized }
+}
+
 public struct AppPreferences: Codable, Equatable, Sendable {
   public static let currentEditorTypographyVersion = 1
   public static let currentPanelSizingVersion = 2
   public static let defaultAccentHex = "#6B6B70"
   public static let defaultScrollEdgeBlurAmount = 0.35
+  public static let defaultUIFontSize: Double = 13
+  public static let uiFontSizeRange: ClosedRange<Double> = 10...22
 
   public var fontFamily: String
   public var fontSize: Double
   public var uiFontFamily: String? {
     didSet { uiFontFamily = Self.normalizedUIFontFamily(uiFontFamily) }
+  }
+  public var uiFontSize: Double {
+    didSet { uiFontSize = Self.clampedUIFontSize(uiFontSize) }
   }
   public var editorTypographyVersion: Int
   public var accentHex: String
@@ -26,13 +42,16 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   public var panelOpacity: Double
   public var theme: AppTheme
   public var colorTheme: FleckColorTheme
+  package var notesSolidTheme: FleckNotesSolidTheme?
   public var chromeAppearance: FleckChromeAppearance
+  package var monochromeGlassStyle: FleckMonochromeGlassStyle = .neutral
   public var panelWidth: Double
   public var panelHeight: Double
   public var panelSizingVersion: Int
   public var pinnedPanelWidth: Double
   public var pinnedPanelHeight: Double
   public var showFormattingBar: Bool
+  public var reduceMotionInFleck: Bool
   public var showScrollEdgeBlur: Bool
   public var scrollEdgeBlurAmount: Double
   public var showAgentUpdateBanners: Bool
@@ -63,7 +82,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
 
   public init(
     fontFamily: String = "Avenir Next", fontSize: Double = 17,
-    uiFontFamily: String? = nil,
+    uiFontFamily: String? = nil, uiFontSize: Double = AppPreferences.defaultUIFontSize,
     editorTypographyVersion: Int = AppPreferences.currentEditorTypographyVersion,
     accentHex: String = AppPreferences.defaultAccentHex, editorTextHex: String? = nil,
     editorBackgroundHex: String? = nil, panelOpacity: Double = 0.82,
@@ -74,6 +93,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     panelSizingVersion: Int = AppPreferences.currentPanelSizingVersion,
     pinnedPanelWidth: Double = 800, pinnedPanelHeight: Double = 430,
     showFormattingBar: Bool = true, showScrollEdgeBlur: Bool = false,
+    reduceMotionInFleck: Bool = false,
     scrollEdgeBlurAmount: Double = AppPreferences.defaultScrollEdgeBlurAmount,
     showAgentUpdateBanners: Bool = true,
     isUnfiledCompact: Bool = false,
@@ -96,6 +116,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     self.fontFamily = fontFamily
     self.fontSize = fontSize
     self.uiFontFamily = Self.normalizedUIFontFamily(uiFontFamily)
+    self.uiFontSize = Self.clampedUIFontSize(uiFontSize)
     self.editorTypographyVersion = editorTypographyVersion
     self.accentHex = accentHex
     self.editorTextHex = editorTextHex
@@ -110,6 +131,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     self.pinnedPanelWidth = Self.clampedPanelDimension(pinnedPanelWidth, minimum: 480)
     self.pinnedPanelHeight = Self.clampedPanelDimension(pinnedPanelHeight, minimum: 320)
     self.showFormattingBar = showFormattingBar
+    self.reduceMotionInFleck = reduceMotionInFleck
     self.showScrollEdgeBlur = showScrollEdgeBlur
     self.scrollEdgeBlurAmount = Self.clampedScrollEdgeBlurAmount(scrollEdgeBlurAmount)
     self.showAgentUpdateBanners = showAgentUpdateBanners
@@ -136,17 +158,17 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case fontFamily, fontSize, uiFontFamily, editorTypographyVersion, accentHex, editorTextHex,
+    case fontFamily, fontSize, uiFontFamily, uiFontSize, editorTypographyVersion, accentHex, editorTextHex,
       editorBackgroundHex, panelOpacity, theme, colorTheme, chromeAppearance, panelWidth, panelHeight, panelSizingVersion,
       pinnedPanelWidth, pinnedPanelHeight, showFormattingBar, showScrollEdgeBlur,
-      scrollEdgeBlurAmount, showAgentUpdateBanners,
+      scrollEdgeBlurAmount, showAgentUpdateBanners, reduceMotionInFleck,
       isUnfiledCompact, confirmBeforeMovingNotesToTrash, automaticLists,
       launchAtLogin, shortcuts, dictationSpeechEngine,
       legacyDictationShortcut = "dictationShortcut", dictationModifierKey,
       dictationCapsuleDock, dictationHistoryEnabled, dictationCapsuleEnabled,
       showDictationShortcutGuide, dictationMicrophoneUID,
       pendingDictationModelID, pendingCleanupModelID, pinnedLocalModelKeys,
-      onboardingProgress
+      onboardingProgress, notesSolidTheme, monochromeGlassStyle
   }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -226,6 +248,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       fontFamily: migratesUntouchedTypography ? "Avenir Next" : decodedFamily,
       fontSize: migratesUntouchedTypography ? 17 : decodedSize,
       uiFontFamily: try? c.decodeIfPresent(String.self, forKey: .uiFontFamily),
+      uiFontSize: (try? c.decodeIfPresent(Double.self, forKey: .uiFontSize)) ?? Self.defaultUIFontSize,
       editorTypographyVersion:
         decodedTypographyVersion ?? Self.currentEditorTypographyVersion,
       accentHex: decodedAccentHex ?? Self.defaultAccentHex,
@@ -245,6 +268,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       pinnedPanelHeight: decodedPinnedPanelHeight,
       showFormattingBar: try c.decodeIfPresent(Bool.self, forKey: .showFormattingBar) ?? true,
       showScrollEdgeBlur: try c.decodeIfPresent(Bool.self, forKey: .showScrollEdgeBlur) ?? false,
+      reduceMotionInFleck: try c.decodeIfPresent(Bool.self, forKey: .reduceMotionInFleck) ?? false,
       scrollEdgeBlurAmount: try c.decodeIfPresent(
         Double.self,
         forKey: .scrollEdgeBlurAmount
@@ -297,6 +321,9 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         OnboardingProgress.self,
         forKey: .onboardingProgress
       ))
+    notesSolidTheme = try? c.decodeIfPresent(FleckNotesSolidTheme.self, forKey: .notesSolidTheme)
+    monochromeGlassStyle = (try? c.decodeIfPresent(FleckMonochromeGlassStyle.self,
+      forKey: .monochromeGlassStyle)) ?? .neutral
   }
 
   public static func clampedScrollEdgeBlurAmount(_ value: Double) -> Double {
@@ -311,6 +338,11 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       family.rangeOfCharacter(from: .controlCharacters) == nil
     else { return nil }
     return family
+  }
+
+  private static func clampedUIFontSize(_ size: Double) -> Double {
+    guard size.isFinite else { return defaultUIFontSize }
+    return min(uiFontSizeRange.upperBound, max(uiFontSizeRange.lowerBound, size))
   }
 
   private static func clampedPanelDimension(

@@ -973,13 +973,14 @@
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FleckReduceMotion private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckThemeSnapshot) private var appTheme
     @Environment(\.menuPanelGeometryStore) private var menuPanelGeometryStore
     @ObservedObject var dictationRuntime: DictationRuntime
     let isPinned: Bool
+    private let isEmbedded: Bool
     let sizing: NotesPanelSizing
     @StateObject private var editorCommands = EditorCommands()
     @StateObject private var searchController: WorkspaceSearchController
@@ -1015,6 +1016,7 @@
     init(
       dictationRuntime: DictationRuntime,
       isPinned: Bool = false,
+      isEmbedded: Bool = false,
       sizing: NotesPanelSizing = .storedPreferences,
       editorCommands: EditorCommands? = nil,
       searchController: WorkspaceSearchController? = nil,
@@ -1026,6 +1028,7 @@
       let noteLinkPickerController = noteLinkPickerController ?? NoteLinkPickerController()
       self.dictationRuntime = dictationRuntime
       self.isPinned = isPinned
+      self.isEmbedded = isEmbedded
       self.sizing = sizing
       _editorCommands = StateObject(wrappedValue: editorCommands ?? EditorCommands())
       _searchController = StateObject(wrappedValue: searchController)
@@ -1038,18 +1041,43 @@
     private var chromeMaterialPolicy: FleckChromeMaterialPolicy {
       FleckChromeMaterialPolicy.current(
         appearance: appState.preferences.chromeAppearance,
-        reduceTransparency: reduceTransparency,
-        increasedContrast: colorSchemeContrast == .increased
+        reduceTransparency: reduceTransparency || appTheme.reduceTransparency,
+        increasedContrast: colorSchemeContrast == .increased || appTheme.increasedContrast
+      )
+    }
+
+    private var glassSurface: FleckGlassSurface? {
+      guard !isEmbedded else { return nil }
+      return FleckGlassSurface.resolve(
+        theme: theme,
+        appearance: appState.preferences.chromeAppearance,
+        material: chromeMaterialPolicy
       )
     }
 
     private var solidChrome: NotesSolidChrome {
-      NotesSolidChrome(theme: theme, appearance: appState.preferences.chromeAppearance)
+      NotesSolidChrome(theme: notesBaseTheme, appearance: appState.preferences.chromeAppearance)
+    }
+
+    private var notesBaseTheme: FleckThemeSnapshot {
+      var notesTheme = appTheme
+      notesTheme.notesSolidTheme = appState.preferences.notesSolidTheme
+      return notesTheme
+    }
+
+    private var theme: FleckThemeSnapshot {
+      let base = notesBaseTheme
+      let glassFamily = !isEmbedded && chromeMaterialPolicy != .opaque && base.colorTheme != .monochrome
+        ? base.colorTheme.rawValue : nil
+      let paint = solidChrome.paint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
+        NotesSolidPaint.resolve(family: $0, appearance: base.appearance)
+      }
+      return paint?.apply(to: base) ?? base
     }
 
     private var navigationDivider: some View {
       Group {
-        if solidChrome.isActive {
+        if solidChrome.isActive || solidChrome.paint != nil {
           Rectangle().fill(solidChrome.notesNavigationDivider).frame(height: 1)
         } else {
           Divider().opacity(0.35)
@@ -1060,7 +1088,7 @@
 
     var body: some View {
       ZStack {
-        if isPinned {
+        if isPinned && glassSurface == nil {
           PinnedWritingSurface(color: theme.nsColor(.editorOpaque))
             .accessibilityHidden(true)
         }
@@ -1128,11 +1156,13 @@
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                   Text("Could not save: \(error)")
                     .fleckUIFont(.caption)
-                    .foregroundStyle(theme.color(.error))
+                    .foregroundStyle(solidChrome.paint?.saveErrorInk ?? theme.color(.error))
                     .frame(maxWidth: .infinity, alignment: .leading)
                   if appState.canRetryPersistenceSave {
-                    Button("Retry") {
+                    Button {
                       appState.retryPersistenceSave()
+                    } label: {
+                      Text("Retry").foregroundColor(solidChrome.paint?.saveRetryInk)
                     }
                     .buttonStyle(.link)
                     .controlSize(.small)
@@ -1141,6 +1171,7 @@
                   }
                 }
                 .padding(8)
+                .background(solidChrome.paint?.saveErrorSurface ?? .clear)
               }
             }
             if let error = appState.noteFileReferenceError {
@@ -1266,27 +1297,36 @@
         maxHeight: sizing == .container ? .infinity : storedPanelSize?.height
       )
       .background {
-        if !isPinned {
+        if !isPinned || glassSurface != nil {
           Group {
-            switch chromeMaterialPolicy {
-            case .liquidGlass:
-              Rectangle()
-                .fill(.regularMaterial)
-                .opacity(appState.preferences.panelOpacity)
-            case .legacyMaterial:
-              Rectangle()
-                .fill(.ultraThinMaterial)
-                .opacity(appState.preferences.panelOpacity)
-            case .opaque:
-              Rectangle().fill(theme.color(solidChrome.isActive ? .editorOpaque : .window))
+            if let glassSurface {
+              glassSurface.panel(
+                style: appState.preferences.monochromeGlassStyle,
+                opacity: appState.preferences.panelOpacity,
+                cornerRadius: isPinned ? 0 : 16
+              )
+            } else {
+              switch chromeMaterialPolicy {
+              case .liquidGlass:
+                Rectangle()
+                  .fill(.regularMaterial)
+                  .opacity(appState.preferences.panelOpacity)
+              case .legacyMaterial:
+                Rectangle()
+                  .fill(.ultraThinMaterial)
+                  .opacity(appState.preferences.panelOpacity)
+              case .opaque:
+                Rectangle().fill(theme.color(solidChrome.isActive ? .editorOpaque : .window))
+              }
             }
           }
           .opacity(menuPanelBodyIsPainted ? 1 : 0)
         }
       }
-      .modifier(NotesSolidWindowOutline(
+      .modifier(NotesWindowOutline(
         outline: solidChrome.isActive && !isPinned && menuPanelBodyIsPainted
-          ? solidChrome.outline : nil
+          ? solidChrome.outline : nil,
+        glass: !isPinned && menuPanelBodyIsPainted ? glassSurface : nil
       ))
       .background {
         if solidChrome.isActive, isEditorVisible,
@@ -1320,13 +1360,14 @@
       }
       .background(
         FleckWindowTheme(
-          usesOpaqueBackground: isPinned
+          usesOpaqueBackground: (isPinned && glassSurface == nil)
             || (sizing == .container && chromeMaterialPolicy == .opaque)
         )
         .frame(width: 0, height: 0)
       )
       .tint(theme.color(.accent))
       .foregroundStyle(theme.color(.textPrimary))
+      .environment(\.fleckThemeSnapshot, theme)
       .environment(\.fleckChromeAppearance, appState.preferences.chromeAppearance)
       .background(
         ShortcutMonitor(
@@ -1459,7 +1500,7 @@
         tabStrip
         navigationDivider
       }
-      .modifier(PinnedNavigationChromeSurface())
+      .modifier(PinnedNavigationChromeSurface(usesSharedGlass: glassSurface != nil))
     }
 
     private var modifierShortcutPresentation: DictationModifierSettingsPresentation {
@@ -1645,7 +1686,8 @@
         SaveFeedbackView(
           presentation: appState.saveFeedback,
           motion: motion,
-          usesDarkSolidNotesChrome: solidChrome.isActive
+          usesDarkSolidNotesChrome: solidChrome.isActive,
+          paint: solidChrome.paint
         )
         .padding(.trailing, solidChrome.isActive ? 5 : 0)
         .padding(.bottom, solidChrome.isActive ? 2 : 0)
@@ -2230,7 +2272,7 @@
     }
 
     private func selectedTabLabelInk(for note: Note) -> Color {
-      if solidChrome.isActive, note.tabColorHex == nil {
+      if (solidChrome.isActive || solidChrome.paint != nil), note.tabColorHex == nil {
         return theme.color(.textPrimary)
       }
       return Color(
@@ -2242,7 +2284,7 @@
     }
 
     private func selectedTabCapsuleFill(for note: Note) -> NSColor {
-      if solidChrome.isActive, note.tabColorHex == nil {
+      if (solidChrome.isActive || solidChrome.paint != nil), note.tabColorHex == nil {
         return theme.nsColor(.selectionFill)
       }
       return NoteTabInk.selectedCapsuleFill(
@@ -2603,6 +2645,7 @@
         onDismiss: { isShowingAgentActivity = false }
       )
       .environmentObject(appState)
+      .environment(\.fleckThemeSnapshot, theme)
     }
 
     private var agentActivityOverlay: some View {
@@ -2847,7 +2890,8 @@
               appState: appState,
               commands: editorCommands,
               dictationRuntime: dictationRuntime,
-              isPinned: isPinned,
+              isPinned: isPinned && glassSurface == nil,
+              glassSurface: glassSurface,
               isEditorVisible: isEditorVisible,
               isTitleFocused: editorFocus == .title,
               windowReserve: menuPanelResizePaintInsets,
@@ -2891,6 +2935,7 @@
             title: note.title,
             titleFontFamily: note.titleFontFamily ?? appState.preferences.fontFamily,
             isPinned: isPinned,
+            usesTranslucentCanvas: glassSurface != nil,
             onTitleChange: { title in
               guard visibleSelectedNote?.id == note.id else { return }
               appState.updateSelected(title: title)
@@ -2968,6 +3013,9 @@
           .padding(.leading, solidChrome.isActive ? 1 : 0)
           .padding(.top, editorTopPadding)
           .padding(.bottom, solidChrome.isActive ? 8 : 10)
+          .background {
+            glassSurface?.editorWash
+          }
         }
       }
     }
@@ -3090,11 +3138,12 @@
     }
 
     @EnvironmentObject private var appState: AppState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
     @FocusState private var focusedRow: FocusedRow?
     @FocusState private var isUnfiledDisclosureFocused: Bool
+    @State private var pointerFocusedRow: FocusedRow?
     @Binding private var draggedSource: NoteDropSource?
     @Binding private var dragSession: ReorderDropSession?
     @State private var editingFolderID: UUID?
@@ -3224,6 +3273,9 @@
       .onPreferenceChange(FolderContentWidthKey.self) { folderContentWidth = $0 }
       .onPreferenceChange(FolderBandWidthKey.self) { preTrashBandWidth = $0 }
       .onPreferenceChange(FolderRowFrameKey.self) { rowFrames = $0 }
+      .onChange(of: focusedRow) { _, row in
+        if row != pointerFocusedRow { pointerFocusedRow = nil }
+      }
       .onChange(of: isUnfiledCompact) { _, _ in
         if isCreatingFolder { frozenUnfiledDisclosure = nil }
       }
@@ -3276,6 +3328,7 @@
       }
       .onKeyPress(keys: [.return, .space], phases: .down) { _ in
         guard !isFolderTextInputActive else { return .ignored }
+        pointerFocusedRow = nil
         activateFocusedRow()
         return .handled
       }
@@ -3300,6 +3353,7 @@
                       .background(rowFrameReader(for: .folder(folder.id)))
                   }
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .background {
                   GeometryReader { content in
                     Color.clear.preference(
@@ -3694,8 +3748,7 @@
       let isDisclosurePainted = frozenUnfiledDisclosure ?? showsUnfiledDisclosure
       return HStack(spacing: 0) {
         Button {
-          focusedRow = .unfiled
-          onSelect(nil)
+          selectFolder(nil, source: currentInteractionSource)
         } label: {
           rowLabel(
             name: "Unfiled",
@@ -3705,7 +3758,7 @@
             isSelected: activeFolderID == nil,
             isEmpty: unfiledNotes.isEmpty,
             isDropTarget: isNoteDropTarget(.unfiled),
-            isFocused: focusedRow == .unfiled,
+            isFocused: focusedRow == .unfiled && pointerFocusedRow != .unfiled,
             showsName: !isUnfiledCompact,
             revealsName: true
           )
@@ -3776,8 +3829,7 @@
         )
       } else {
         Button {
-          focusedRow = .folder(folder.id)
-          onSelect(folder.id)
+          selectFolder(folder.id, source: currentInteractionSource)
         } label: {
           rowLabel(
             name: folder.name,
@@ -3787,7 +3839,7 @@
             isSelected: activeFolderID == folder.id,
             isEmpty: appState.visibleNotes(in: folder.id).isEmpty,
             isDropTarget: isNoteDropTarget(.folder(folder.id)),
-            isFocused: focusedRow == .folder(folder.id)
+            isFocused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id)
           )
         }
         .buttonStyle(.plain)
@@ -3844,6 +3896,13 @@
         .allowsHitTesting(!isCovered(.folder(folder.id)))
         .accessibilityHidden(isCovered(.folder(folder.id)))
       }
+    }
+
+    private func selectFolder(_ id: UUID?, source: AppInteractionSource) {
+      let row = id.map(FocusedRow.folder) ?? .unfiled
+      pointerFocusedRow = source == .pointer ? row : nil
+      focusedRow = row
+      onSelect(id)
     }
 
     @ViewBuilder
@@ -4251,6 +4310,7 @@
           }
         } + [.trash]
       guard !rows.isEmpty else { return }
+      pointerFocusedRow = nil
       let currentIndex = focusedRow.flatMap { rows.firstIndex(of: $0) } ?? 0
       focusedRow = rows[
         FolderNavigatorFocus.nextIndex(
@@ -4433,22 +4493,25 @@
     }
   }
 
-  private struct NotesSolidWindowOutline: ViewModifier {
+  private struct NotesWindowOutline: ViewModifier {
     let outline: Color?
+    let glass: FleckGlassSurface?
 
     func body(content: Content) -> some View {
-      if let outline {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .circular)
-        content
-          .clipShape(shape)
-          .overlay {
+      let shape = RoundedRectangle(cornerRadius: outline == nil && glass == nil ? 0 : 16, style: .circular)
+      content
+        .clipShape(shape)
+        .overlay {
+          if let glass {
+            shape.strokeBorder(glass.rim, lineWidth: 1)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          } else if let outline {
             shape.strokeBorder(outline, lineWidth: 1)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
           }
-      } else {
-        content
-      }
+        }
     }
   }
 
@@ -4632,21 +4695,14 @@
     }
 
     private enum PresentedPopover: Identifiable, Equatable {
-      case overflow([FormattingToolbarItem])
       case font
       case fontSize
       case foregroundColor
       case backgroundColor
       case webLink
 
-      var isOverflow: Bool {
-        if case .overflow = self { return true }
-        return false
-      }
-
       var id: Int {
         switch self {
-        case .overflow: 0
         case .font: 1
         case .fontSize: 2
         case .foregroundColor: 3
@@ -4671,13 +4727,14 @@
       var text: String?
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.font) private var inheritedFont
     @ObservedObject var appState: AppState
     @ObservedObject var commands: EditorCommands
     @ObservedObject var dictationRuntime: DictationRuntime
     let isPinned: Bool
+    let glassSurface: FleckGlassSurface?
     let isEditorVisible: Bool
     let isTitleFocused: Bool
     let windowReserve: EdgeInsets
@@ -4693,8 +4750,8 @@
     @State private var webLinkTarget: EditorWebLinkTarget?
     @State private var presentedPopover: PresentedPopover?
     @State private var popoverOwner: PopoverOwner = .toolbar
-    @State private var requestAfterOverflow: (() -> Void)?
     @State private var selectedVisibleCount: Int?
+    @State private var nativeOverflow = NotesOverflowMenu()
 
     private var solidChrome: NotesSolidChrome {
       NotesSolidChrome(theme: theme, appearance: appState.preferences.chromeAppearance)
@@ -4707,14 +4764,12 @@
         itemCount: Self.overflowableItems.count,
         spacing: solidChrome.isActive ? 2 : 8,
         minimumTrailingSpacing: solidChrome.isActive ? 4 : 8,
-        pinsOverflowToTrailing: solidChrome.isActive,
+        maximumOverflowGap: solidChrome.isActive ? 15 : nil,
         onVisibleCountChange: { count in
           guard selectedVisibleCount != count else { return }
           selectedVisibleCount = count
-          requestAfterOverflow = nil
-          if popoverOwner == .more || presentedPopover?.isOverflow == true {
-            presentedPopover = nil
-          }
+          nativeOverflow.cancel()
+          if popoverOwner == .more { presentedPopover = nil }
         }
       ) { index, measuring in
         let item = Self.overflowableItems[index]
@@ -4732,7 +4787,7 @@
         }
       } overflow: { range, measuring in
         formattingPopover(
-          .more, attachedTo: overflowMenu(items: Array(Self.overflowableItems[range])),
+          .more, attachedTo: overflowMenu(items: Array(Self.overflowableItems[range]), measuring: measuring),
           measuring: measuring
         )
       } trailing: { measuring in
@@ -4751,6 +4806,11 @@
       .frame(height: solidChrome.isActive ? 36 : 44)
       .frame(maxWidth: .infinity)
       .modifier(FormattingBarSurface(isPinned: isPinned))
+      .background {
+        if let glassSurface, glassSurface.isDark {
+          glassSurface.formattingBar
+        }
+      }
       .padding(solidChrome.isActive
         ? solidChrome.windowEdgePadding(horizontal: 11, after: windowReserve)
         : EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
@@ -4761,15 +4821,29 @@
       .accessibilityLabel("Editor toolbar")
       .accessibilityHidden(!isEditorVisible)
       .popover(item: popoverBinding(for: .toolbar), arrowEdge: .bottom) { popover in
+        let fontGlass = popover == .font ? glassSurface : nil
         popoverContent(popover)
-          .fleckPopoverTheme(theme)
+          .environment(\.fleckThemeSnapshot, theme)
+          .environment(\.colorScheme, theme.colorScheme)
+          .foregroundStyle(theme.color(.textPrimary))
+          .tint(theme.color(.accent))
+          .presentationBackground {
+            if let fontGlass {
+              fontGlass.fontPopover
+            } else {
+              theme.color(.card)
+            }
+          }
+          .background(fontGlass == nil ? theme.color(.card) : .clear)
       }
       .onAppear(perform: syncFontSizeText)
       .onChange(of: commands.currentFontSize) { _, _ in syncFontSizeText() }
       .onChange(of: commands.isFontSizeMixed) { _, _ in syncFontSizeText() }
       .onChange(of: appState.selectedNote) { oldNote, newNote in
+        if oldNote?.id != newNote?.id || oldNote?.revision != newNote?.revision {
+          nativeOverflow.cancel()
+        }
         if solidChrome.isActive && oldNote?.id != newNote?.id {
-          requestAfterOverflow = nil
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
@@ -4777,8 +4851,8 @@
         dismissWebLinkEditor()
       }
       .onChange(of: isEditorVisible) { _, isVisible in
+        if !isVisible { nativeOverflow.cancel() }
         if solidChrome.isActive && !isVisible {
-          requestAfterOverflow = nil
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
@@ -4786,16 +4860,6 @@
         dismissWebLinkEditor()
       }
       .onChange(of: presentedPopover) { oldPopover, newPopover in
-        if oldPopover?.isOverflow == true, newPopover == nil, let request = requestAfterOverflow {
-          requestAfterOverflow = nil
-          let visibleCount = selectedVisibleCount
-          DispatchQueue.main.async {
-            guard presentedPopover == nil, selectedVisibleCount == visibleCount, isEditorVisible,
-              solidChrome.isActive
-            else { return }
-            request()
-          }
-        }
         if oldPopover == .font, newPopover != .font {
           fontPickerTarget = nil
           fontPickerIsSearching = false
@@ -4816,7 +4880,7 @@
         if solidChrome.isActive { dismissInvalidFontSizePicker() }
       }
       .onChange(of: solidChrome.isActive) { _, isSolid in
-        requestAfterOverflow = nil
+        nativeOverflow.cancel()
         presentedPopover = nil
         guard !isSolid, let edit = solidFontSizeEdit else { return }
         discardSolidFontSize(edit.field)
@@ -4850,7 +4914,9 @@
     ) -> some View {
       if solidChrome.isActive && !measuring {
         trigger.background {
-          NotesAnchoredPanel(item: popoverBinding(for: owner), chrome: solidChrome, theme: theme) { popover in
+          NotesAnchoredPanel(
+            item: popoverBinding(for: owner), chrome: solidChrome, theme: theme, followsThemeAppearance: true
+          ) { popover in
             popoverContent(popover)
           }
           .allowsHitTesting(false)
@@ -4988,7 +5054,7 @@
         directFormattingMenu(item)
       case .tools:
         formattingPopover(
-          .control(.tools), attachedTo: toolsInsertMenu,
+          .control(.tools), attachedTo: toolsInsertMenu(measuring: measuring),
           measuring: measuring
         )
       case .delete:
@@ -5043,7 +5109,7 @@
         .padding(.horizontal, solidChrome.isActive ? 8 : 0)
         .frame(width: solidChrome.isActive ? 110 : 112, height: solidChrome.isActive ? 28 : nil)
         .background(
-          solidChrome.isActive ? solidChrome.toolbarField : .clear,
+          solidChrome.toolbarField,
           in: RoundedRectangle(cornerRadius: 5)
         )
         .contentShape(Rectangle())
@@ -5127,52 +5193,53 @@
       .disabled(bodyCommandDisabled)
     }
 
-    private var isMorePopoverOpen: Bool {
-      presentedPopover?.isOverflow == true
-        || (solidChrome.isActive && popoverOwner == .more && presentedPopover != nil)
-    }
-
-    private func overflowMenu(items: [FormattingToolbarItem]) -> some View {
+    private func overflowMenu(items: [FormattingToolbarItem], measuring: Bool) -> some View {
       Button {
-        if isMorePopoverOpen { presentedPopover = nil }
-        else { showPopover(.overflow(items), from: .more) }
+        if !measuring { openOverflowMenu(items) }
       } label: {
         FormattingOverflowLabel()
           .background {
-            if solidChrome.isActive && isMorePopoverOpen {
+            if solidChrome.isActive && popoverOwner == .more && presentedPopover != nil {
               RoundedRectangle(cornerRadius: 5)
                 .fill(solidChrome.popoverSelection)
             }
           }
       }
+      .background {
+        if !measuring {
+          NotesOverflowMenuAnchor(menu: nativeOverflow)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
       .accessibilityLabel("More formatting")
       .onKeyPress(.downArrow) {
-        guard solidChrome.isActive, isEditorVisible, !isMorePopoverOpen else { return .ignored }
-        showPopover(.overflow(items), from: .more)
+        guard !measuring, isEditorVisible else { return .ignored }
+        openOverflowMenu(items)
         return .handled
+      }
+    }
+
+    private func openOverflowMenu(_ items: [FormattingToolbarItem]) {
+      guard isEditorVisible, let note = appState.selectedNote else { return }
+      if popoverOwner == .more, presentedPopover != nil {
+        presentedPopover = nil
+        return
+      }
+      presentedPopover = nil
+      let visibleCount = selectedVisibleCount
+      let editor = commands.textView
+      let selection = editor?.selectedRange()
+      nativeOverflow.present(overflowItems(items)) {
+        appState.selectedNote?.id == note.id && appState.selectedNote?.revision == note.revision
+          && selectedVisibleCount == visibleCount && commands.textView === editor
+          && commands.textView?.selectedRange() == selection
       }
     }
 
     @ViewBuilder
     private func popoverContent(_ popover: PresentedPopover) -> some View {
       switch popover {
-      case .overflow(let items):
-        if solidChrome.isActive {
-          NotesFormattingCascade(items: overflowItems(items), chrome: solidChrome) {
-            presentedPopover = nil
-          }
-        } else {
-          VStack(alignment: .leading, spacing: 6) {
-            ForEach(items) { item in
-              if item != items.first, item.hasSeparatorBefore { Divider() }
-              NotesNativeMenuItem(item: overflowItem(item),
-                displayTitle: item == .textStyles ? commands.currentTextStyle?.rawValue : nil)
-            }
-          }
-          .buttonStyle(.plain)
-          .frame(minWidth: 180, alignment: .leading)
-          .padding(10)
-        }
       case .font:
         fontPickerContent
       case .fontSize:
@@ -5189,7 +5256,8 @@
     private func overflowItems(_ items: [FormattingToolbarItem]) -> [NotesCascadeItem?] {
       items.flatMap { item in
         let row = overflowItem(item)
-        return item == .tools && item != items.first ? [nil, row] : [row]
+        let separates = solidChrome.isActive ? item == .tools : item.hasSeparatorBefore
+        return separates && item != items.first ? [nil, row] : [row]
       }
     }
 
@@ -5221,25 +5289,28 @@
         }
       case .bold:
         return NotesCascadeItem("Bold", value: formattingStateValue(isOn: commands.isBold, isMixed: commands.isBoldMixed),
-          shortcut: KeyboardShortcut("b"), isEnabled: enabled) {
+          shortcut: KeyboardShortcut("b"), isEnabled: enabled, isSelected: commands.isBold,
+          isMixed: commands.isBoldMixed) {
           performOverflowAction { commands.toggleBold() }
         }
       case .italic:
         return NotesCascadeItem("Italic",
           value: formattingStateValue(isOn: commands.isItalic, isMixed: commands.isItalicMixed),
-          shortcut: KeyboardShortcut("i"), isEnabled: enabled) {
+          shortcut: KeyboardShortcut("i"), isEnabled: enabled, isSelected: commands.isItalic,
+          isMixed: commands.isItalicMixed) {
           performOverflowAction { commands.toggleItalic() }
         }
       case .underline:
         return NotesCascadeItem("Underline",
           value: formattingStateValue(isOn: commands.isUnderlined, isMixed: commands.isUnderlineMixed),
-          shortcut: KeyboardShortcut("u"), isEnabled: enabled) {
+          shortcut: KeyboardShortcut("u"), isEnabled: enabled, isSelected: commands.isUnderlined,
+          isMixed: commands.isUnderlineMixed) {
           performOverflowAction { commands.toggleUnderline() }
         }
       case .strikethrough:
         return NotesCascadeItem("Strikethrough",
           value: formattingStateValue(isOn: commands.isStrikethrough, isMixed: commands.isStrikethroughMixed),
-          isEnabled: enabled) {
+          isEnabled: enabled, isSelected: commands.isStrikethrough, isMixed: commands.isStrikethroughMixed) {
           performOverflowAction { commands.toggleStrikethrough() }
         }
       case .font:
@@ -5279,7 +5350,7 @@
         return formattingBranch(item, fromOverflow: true)
       case .tools:
         return NotesCascadeItem("Tools / Insert", icon: "link", help: "Links and find tools",
-          isEnabled: enabled, items: toolsInsertActions(fromOverflow: true))
+          isEnabled: enabled, items: toolsInsertActions(fromOverflow: true, includesShortcuts: solidChrome.isActive))
       case .delete:
         return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
           isEnabled: enabled, role: .destructive) {
@@ -5407,60 +5478,61 @@
       }
     }
 
-    private func toolsInsertActions(fromOverflow: Bool) -> [NotesCascadeItem?] {
+    private func toolsInsertActions(fromOverflow: Bool, includesShortcuts: Bool = false) -> [NotesCascadeItem?] {
       let perform = { (command: () -> Void) in
         if solidChrome.isActive { performOverflowAction(command) }
         else { command() }
       }
       return [
-        NotesCascadeItem("Web Link…", paperGlyph: .backlinks) {
-          if solidChrome.isActive && fromOverflow { presentWebLinkEditor(afterOverflow: true) }
+        NotesCascadeItem("Web Link…") {
+          if fromOverflow { presentWebLinkEditor(afterOverflow: true) }
           else { perform { presentWebLinkEditor() } }
         },
-        NotesCascadeItem("Link to Note…", paperGlyph: .toolsDocument) {
+        NotesCascadeItem("Link to Note…") {
           guard isEditorVisible, let textView = commands.textView as? ListAwareTextView,
             let note = appState.selectedNote
           else { return }
           let range = textView.selectedRange()
-          let request = { [weak textView] in
+          let request: @MainActor @Sendable () -> Void = { [weak textView] in
             guard let textView, commands.textView === textView,
               appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
             else { return }
             textView.onRequestNoteLink?(range)
           }
-          if solidChrome.isActive && fromOverflow {
-            requestAfterOverflow = request
-            presentedPopover = nil
+          if fromOverflow {
+            presentOverflowPicker(request)
           } else {
             request()
           }
         },
         nil,
-        NotesCascadeItem("Find in Note", paperGlyph: .search) { perform { _ = commands.performFind(.showFind) } },
-        NotesCascadeItem("Replace in Note", paperGlyph: .toolsReplace) { perform { _ = commands.performFind(.showReplace) } },
-        NotesCascadeItem("Find Next", paperGlyph: .fontDisclosure) { perform { _ = commands.performFind(.nextMatch) } },
-        NotesCascadeItem("Find Previous", paperGlyph: .chevron) { perform { _ = commands.performFind(.previousMatch) } },
+        NotesCascadeItem("Find in Note",
+          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option]) : nil
+        ) { perform { _ = commands.performFind(.showFind) } },
+        NotesCascadeItem("Replace in Note",
+          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option, .shift]) : nil
+        ) { perform { _ = commands.performFind(.showReplace) } },
+        NotesCascadeItem("Find Next",
+          shortcut: includesShortcuts ? KeyboardShortcut("g") : nil
+        ) { perform { _ = commands.performFind(.nextMatch) } },
+        NotesCascadeItem("Find Previous",
+          shortcut: includesShortcuts ? KeyboardShortcut("g", modifiers: [.command, .shift]) : nil
+        ) { perform { _ = commands.performFind(.previousMatch) } },
       ]
     }
 
-    @ViewBuilder private var toolsInsertMenu: some View {
-      let actions = toolsInsertActions(fromOverflow: false)
-      let icon = FormattingMenuIconLabel(systemImage: "wrench.adjustable")
-      if solidChrome.isActive {
-        NotesToolsMenu(title: "Tools", chrome: solidChrome, actions: actions) { icon }
-        .disabled(bodyCommandDisabled)
-        .help("Links and find tools")
-      } else {
-        Menu {
-          NotesNativeMenuItems(items: actions)
-        } label: {
-          icon
-        }
-        .menuIndicator(.hidden)
-        .disabled(bodyCommandDisabled)
-        .accessibilityLabel("Tools")
-        .help("Links and find tools")
+    private func toolsInsertMenu(measuring: Bool) -> some View {
+      Menu {
+        NotesNativeMenuItems(items: toolsInsertActions(
+          fromOverflow: false, includesShortcuts: solidChrome.isActive && !measuring
+        ))
+      } label: {
+        FormattingMenuIconLabel(systemImage: "wrench.adjustable")
       }
+      .menuIndicator(.hidden)
+      .disabled(bodyCommandDisabled)
+      .accessibilityLabel("Tools")
+      .help("Links and find tools")
     }
 
     private var bodyCommandDisabled: Bool {
@@ -5481,7 +5553,7 @@
             : commands.currentFontFamily,
           isMixed: isMixed,
           targetLabel: target.label,
-          notesChrome: solidChrome.isActive ? solidChrome : nil,
+          notesChrome: solidChrome,
           onSearchChanged: {
             if isCurrentPresentation() { fontPickerIsSearching = $0 }
           },
@@ -5506,6 +5578,7 @@
             if isCurrentPresentation() { presentedPopover = nil }
           }
         )
+        .id(solidChrome.paint != nil)
         .id(solidChrome.isActive ? ObjectIdentifier(target) : nil)
         .frame(width: 280, height: FontFamilyPickerController.presentationHeight(
           isCompact: solidChrome.isActive, isMixed: isMixed, isSearching: fontPickerIsSearching
@@ -5651,20 +5724,17 @@
     private func presentOverflowPicker(
       _ action: @escaping @MainActor @Sendable () -> Void
     ) {
-      guard isEditorVisible else { return }
-      if solidChrome.isActive && presentedPopover?.isOverflow == true {
-        let note = appState.selectedNote
-        requestAfterOverflow = {
-          guard let note, appState.selectedNote?.id == note.id,
-            appState.selectedNote?.revision == note.revision
-          else { return }
-          action()
-        }
-        presentedPopover = nil
-        return
-      }
+      guard isEditorVisible, let note = appState.selectedNote else { return }
+      let visibleCount = selectedVisibleCount
+      let appearance = appState.preferences.chromeAppearance
       presentedPopover = nil
-      DispatchQueue.main.async(execute: action)
+      DispatchQueue.main.async {
+        guard isEditorVisible, presentedPopover == nil, selectedVisibleCount == visibleCount,
+          appState.preferences.chromeAppearance == appearance,
+          appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
+        else { return }
+        action()
+      }
     }
 
     private func presentFontPicker(from owner: PopoverOwner) {
@@ -5683,9 +5753,9 @@
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorWebLinkTarget(note: note, commands: commands)
       else { return }
-      if afterOverflow, presentedPopover?.isOverflow == true {
-        requestAfterOverflow = {
-          guard presentedPopover == nil, target.isValid(
+      if afterOverflow {
+        presentOverflowPicker {
+          guard target.isValid(
             note: appState.selectedNote,
             isEditorVisible: isEditorVisible,
             commands: commands
@@ -5693,7 +5763,6 @@
           webLinkTarget = target
           showPopover(.webLink, from: .more)
         }
-        presentedPopover = nil
       } else {
         webLinkTarget = target
         showPopover(.webLink, from: .control(.tools))
@@ -5760,6 +5829,7 @@
         prompt: Text(commands.isFontSizeMixed ? "Mixed" : "Size")
       )
         .textFieldStyle(.plain)
+        .fleckEditableTextPointer()
         .focusEffectDisabled()
         .multilineTextAlignment(.center)
         .monospacedDigit()
@@ -5768,7 +5838,7 @@
           : inheritedFont)
         .frame(width: fontSizeFieldWidth, height: solidChrome.isActive ? 28 : nil)
         .background(
-          solidChrome.isActive ? solidChrome.toolbarField : .clear,
+          solidChrome.toolbarField,
           in: RoundedRectangle(cornerRadius: 5)
         )
         .focused($focusedFontSizeField, equals: field)
@@ -6039,25 +6109,28 @@
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
+    let usesSharedGlass: Bool
 
     func body(content: Content) -> some View {
-      switch materialPolicy {
-      case .liquidGlass:
-        if #available(macOS 26, *) {
-          content.background {
-            Rectangle()
-              .fill(.clear)
-              .glassEffect(.regular, in: Rectangle())
-              .allowsHitTesting(false)
+      content.background {
+        if !usesSharedGlass {
+          switch materialPolicy {
+          case .liquidGlass:
+            if #available(macOS 26, *) {
+              Rectangle()
+                .fill(.clear)
+                .glassEffect(.regular, in: Rectangle())
+                .allowsHitTesting(false)
+            } else {
+              Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+            }
+          case .legacyMaterial:
+            Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+          case .opaque:
+            let solidChrome = NotesSolidChrome(theme: theme, appearance: appearance)
+            theme.color(solidChrome.isActive ? .editorOpaque : .window).ignoresSafeArea()
           }
-        } else {
-          content.background(.ultraThinMaterial)
         }
-      case .legacyMaterial:
-        content.background(.ultraThinMaterial)
-      case .opaque:
-        let solidChrome = NotesSolidChrome(theme: theme, appearance: appearance)
-        content.background(theme.color(solidChrome.isActive ? .editorOpaque : .window))
       }
     }
 
@@ -6110,6 +6183,13 @@
           content.background {
             compactShape.fill(solidChrome.toolbarSurface)
               .overlay { compactShape.strokeBorder(solidChrome.toolbarOutline, lineWidth: 1) }
+          }
+        } else if solidChrome.paint != nil {
+          content.background {
+            shape.fill(solidChrome.toolbarSurface)
+              .overlay {
+                shape.strokeBorder(solidChrome.toolbarOutline, lineWidth: 1)
+              }
           }
         } else {
           content.background { shape.fill(theme.color(.card)) }
@@ -7403,6 +7483,7 @@
       Group {
         if let paperGlyph {
           NotesPaperIcon(glyph: paperGlyph)
+            .accessibilityRepresentation { Image(systemName: systemImage) }
         } else {
           Image(systemName: systemImage)
         }
@@ -7417,16 +7498,25 @@
   }
 
   private struct FormattingMenuIconLabel: View {
+    @Environment(\.fleckChromeAppearance) private var appearance
+    @Environment(\.fleckThemeSnapshot) private var theme
     let systemImage: String
 
     var body: some View {
+      let solid = NotesSolidChrome(theme: theme, appearance: appearance).isActive
       HStack(spacing: 3) {
-        ToolbarIconLabel(systemImage: systemImage)
+        if solid {
+          Image(systemName: systemImage).frame(width: 18, height: 28)
+        } else {
+          ToolbarIconLabel(systemImage: systemImage)
+        }
         Image(systemName: "chevron.down")
           .font(.system(size: 8, weight: .semibold))
           .accessibilityHidden(true)
       }
+      .padding(.horizontal, solid ? 5 : 0)
       .contentShape(Rectangle())
+      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), isAllowed: solid, opacity: 0.10)
     }
   }
 

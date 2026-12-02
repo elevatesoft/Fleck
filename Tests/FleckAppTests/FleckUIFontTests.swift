@@ -43,6 +43,23 @@
     #expect(resolutions == 3)
   }
 
+  @Test @MainActor
+  func interfaceFontCatalogRefreshesAPreviouslyMissingFamilyOnFontSetChange() {
+    var installed: [String] = []
+    let catalog = FleckUIFontCatalog(installedFamilies: { installed }, fontNameForFamily: { _ in "AvenirNext-Regular" })
+    #expect(catalog.typography(for: "Avenir Next") == .system)
+    installed.append("Avenir Next")
+    catalog.invalidate()
+    #expect(catalog.typography(for: "Avenir Next").fontName == "AvenirNext-Regular")
+  }
+
+  @Test func interfaceFontMetricsFollowTheIndependentBaseSizeAndFallBack() {
+    let defaultFont = FleckUIFont.system
+    let larger = FleckUIFont(fontName: "Fixture-Missing", basePointSize: 19)
+    #expect(larger.pointSize(13) == 19)
+    #expect(larger.lineHeight("Search settings", size: 13) > defaultFont.lineHeight("Search settings", size: 13))
+  }
+
   @Test(arguments: [Font.TextStyle.body, .headline, .title2, .callout, .caption, .caption2, .footnote])
   func interfaceFontSystemFallbackPreservesSemanticStyles(_ style: Font.TextStyle) {
     #expect(FleckUIFont.system.font(style) == Font.system(style))
@@ -146,20 +163,21 @@
     let theme = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"), encoding: .utf8)
     let settings = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"), encoding: .utf8)
     let typography = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckUIFont.swift"), encoding: .utf8)
-    let rowStart = try #require(settings.range(of: "        SettingsPreferenceRow(\n          \"Interface font\","))
+    let rowStart = try #require(settings.range(of: "\n          \"Interface font\",\n"))
     let suffix = settings[rowStart.lowerBound...]
-    let rowEnd = try #require(suffix.range(of: "        SettingsPreferenceRow(\n          \"Window appearance\","))
+    let rowEnd = try #require(suffix.range(of: "\n          \"Window appearance\",\n"))
     let row = suffix[..<rowEnd.lowerBound]
-    #expect(theme.contains(".fleckUIFontFamily(appState.preferences.uiFontFamily)"))
+    #expect(theme.contains(".fleckUIFontFamily(appState.preferences.uiFontFamily, size: appState.preferences.uiFontSize)"))
     #expect(row.contains("FontFamilyPicker("))
     #expect(row.contains("appState.updatePreferences { $0.uiFontFamily = family }"))
+    #expect(row.contains("appState.preferences.uiFontFamily ?? \".AppleSystemUIFont\""))
     #expect(!row.contains("$0.fontFamily"))
     #expect(!row.contains("commands."))
     #expect(settings.contains("(unavailable — using System)"))
     #expect(settings.contains("@ScaledMetric(relativeTo: .body) private var generalTitleSize"))
     #expect(settings.contains("uiFont.font(size: generalTitleSize"))
     #expect(typography.contains(".transformEnvironment(\\.font)"))
-    #expect(typography.contains("guard typography.fontName != nil else { return }"))
+    #expect(typography.contains("guard typography != .system else { return }"))
     #expect(typography.contains("relativeTo: style"))
   }
 #endif

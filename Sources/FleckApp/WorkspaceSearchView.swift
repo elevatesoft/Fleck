@@ -730,6 +730,7 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     let solid: NotesSolidChrome
     let cornerRadius: CGFloat
+    var idleOutline: Color?
 
     private static let surface = Color(nsColor: NSColor(hex: "#202123")!)
     private static let outline = Color(nsColor: NSColor(hex: "#3F4042")!)
@@ -740,11 +741,13 @@
     func body(content: Content) -> some View {
       let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
       return content
-        .background(solid.isActive ? Self.surface : theme.color(.card), in: shape)
+        .background(solid.isActive && solid.paint == nil ? Self.surface : theme.color(.card), in: shape)
         .overlay {
           Group {
-            if solid.isActive {
-              shape.strokeBorder(solid.increasedContrast ? solid.outline : Self.outline)
+            if let idleOutline {
+              shape.strokeBorder(solid.increasedContrast ? theme.color(.border) : idleOutline)
+            } else if solid.isActive {
+              shape.strokeBorder(solid.increasedContrast ? solid.outline : solid.paint?.outline ?? Self.outline)
             } else {
               shape.strokeBorder(.quaternary)
             }
@@ -779,6 +782,14 @@
     var body: some View {
       let solid = NotesSolidChrome(theme: theme, appearance: appearance)
       let compact = solid.isActive
+      let paint = solid.paint
+      let detailInk = paint.map { _ in AnyShapeStyle(theme.color(.caption)) }
+        ?? AnyShapeStyle(HierarchicalShapeStyle.secondary)
+      let matchInk = paint.map { _ in
+        Color(nsColor: FleckColorContrast.accessibleForeground(
+          theme.nsColor(.accent), against: theme.nsColor(.card)
+        ))
+      } ?? accent
       ZStack(alignment: .topTrailing) {
         Color.clear
           .contentShape(Rectangle())
@@ -788,77 +799,109 @@
 
         VStack(alignment: .leading, spacing: 8) {
           HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-              .font(compact ? .system(size: 12) : nil)
-              .foregroundStyle(.secondary)
-              .accessibilityHidden(true)
-            let prompt = compact
-              ? Text("Search notes").foregroundColor(NotesQueryPanelChrome.searchPrompt)
-              : nil
-            TextField("Search notes", text: $controller.query, prompt: prompt)
-              .font(compact ? .system(size: 14) : nil)
-              .textFieldStyle(.plain)
-              .focusEffectDisabled()
-              .focused($isQueryFocused)
-              .fleckNeutralControlOutline(
-                isFocused: compact && solid.increasedContrast && isQueryFocused,
-                cornerRadius: 6
-              )
-              .accessibilityLabel("Search notes")
-              .accessibilityHint("Search note titles and bodies")
-              .onKeyPress(.upArrow) {
-                _ = controller.handleKey(
-                  .upArrow,
-                  currentNoteIDs: currentNoteIDs(),
-                  activate: onActivate,
-                  onDismiss: onDismiss
-                )
-                return .handled
+            HStack(spacing: 8) {
+              Image(systemName: "magnifyingglass")
+                .font(compact ? .system(size: 12) : nil)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+              let prompt = compact ? Text("Search notes").foregroundColor(
+                paint == nil ? NotesQueryPanelChrome.searchPrompt : theme.color(.caption)
+              ) : nil
+              TextField("Search notes", text: $controller.query, prompt: prompt)
+                .font(compact ? .system(size: 14) : nil)
+                .textFieldStyle(.plain)
+                .focusEffectDisabled()
+                .focused($isQueryFocused)
+                .accessibilityLabel("Search notes")
+                .accessibilityHint("Search note titles and bodies")
+                .fleckEditableTextPointer()
+                .onKeyPress(.upArrow) {
+                  _ = controller.handleKey(
+                    .upArrow,
+                    currentNoteIDs: currentNoteIDs(),
+                    activate: onActivate,
+                    onDismiss: onDismiss
+                  )
+                  return .handled
+                }
+                .onKeyPress(.downArrow) {
+                  _ = controller.handleKey(
+                    .downArrow,
+                    currentNoteIDs: currentNoteIDs(),
+                    activate: onActivate,
+                    onDismiss: onDismiss
+                  )
+                  return .handled
+                }
+                .onKeyPress(.return) {
+                  _ = controller.handleKey(
+                    .return,
+                    currentNoteIDs: currentNoteIDs(),
+                    activate: onActivate,
+                    onDismiss: onDismiss
+                  )
+                  return .handled
+                }
+                .onKeyPress(.escape) {
+                  _ = controller.handleKey(
+                    .escape,
+                    currentNoteIDs: currentNoteIDs(),
+                    activate: onActivate,
+                    onDismiss: onDismiss
+                  )
+                  return .handled
+                }
+              if !controller.query.isEmpty {
+                Button(action: clearQuery) {
+                  Text("Clear")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 38, minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(FleckQuietButtonStyle())
+                .accessibilityLabel("Clear search")
+                .help("Clear search")
+                .modifier(WorkspaceSearchArrowPointer())
+                .focusable(interactions: .edit)
+                .onKeyPress(keys: [.space, .return], phases: .down) { press in
+                  guard press.modifiers.isEmpty else { return .ignored }
+                  clearQuery()
+                  return .handled
+                }
+                .onKeyPress(.escape) {
+                  onDismiss()
+                  return .handled
+                }
               }
-              .onKeyPress(.downArrow) {
-                _ = controller.handleKey(
-                  .downArrow,
-                  currentNoteIDs: currentNoteIDs(),
-                  activate: onActivate,
-                  onDismiss: onDismiss
-                )
-                return .handled
-              }
-              .onKeyPress(.return) {
-                _ = controller.handleKey(
-                  .return,
-                  currentNoteIDs: currentNoteIDs(),
-                  activate: onActivate,
-                  onDismiss: onDismiss
-                )
-                return .handled
-              }
-              .onKeyPress(.escape) {
-                _ = controller.handleKey(
-                  .escape,
-                  currentNoteIDs: currentNoteIDs(),
-                  activate: onActivate,
-                  onDismiss: onDismiss
-                )
-                return .handled
-              }
+            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: 26)
+            .overlay {
+              RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(theme.color(.border).opacity(solid.increasedContrast ? 1 : 0.55))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .fleckNeutralControlOutline(
+              isFocused: compact && solid.increasedContrast && isQueryFocused,
+              cornerRadius: 6
+            )
 
-            Button {
-              onDismiss()
-            } label: {
+            Button(action: onDismiss) {
               Image(systemName: "xmark")
-                .font(compact ? .system(size: 10, weight: .medium) : nil)
-                .frame(minWidth: compact ? 16 : nil, minHeight: compact ? 24 : nil)
+                .font(.system(size: 10, weight: .medium))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
             }
             .buttonStyle(FleckQuietButtonStyle())
-            .accessibilityLabel("Dismiss search")
-            .help("Dismiss search")
-            .onKeyPress(.upArrow) {
-              controller.moveHighlight(.up)
-              return .handled
-            }
-            .onKeyPress(.downArrow) {
-              controller.moveHighlight(.down)
+            .accessibilityLabel("Close search")
+            .help("Close search")
+            .modifier(WorkspaceSearchArrowPointer())
+            .focusable(interactions: .edit)
+            .onKeyPress(keys: [.space, .return], phases: .down) { press in
+              guard press.modifiers.isEmpty else { return .ignored }
+              onDismiss()
               return .handled
             }
             .onKeyPress(.escape) {
@@ -873,7 +916,7 @@
               : controller.resultCountAccessibilityValue
           )
             .font(compact ? .system(size: 11) : .caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(detailInk)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Search result count")
             .accessibilityValue(controller.resultCountAccessibilityValue)
@@ -881,7 +924,7 @@
           if !controller.hasQuery || controller.results.isEmpty {
             Text(controller.hasQuery ? "No matching notes" : "Type to search notes")
               .font(compact ? .system(size: 14) : .callout)
-              .foregroundStyle(.secondary)
+              .foregroundStyle(detailInk)
               .padding(.vertical, 8)
               .opacity(controller.isUpdatingResults ? 0 : 1)
               .accessibilityHidden(controller.isUpdatingResults)
@@ -910,7 +953,7 @@
                           workspaceSearchHighlightedAttributedString(
                             result.displayTitle,
                             query: resultQuery,
-                            accent: isSelected ? theme.color(.selectionText) : accent,
+                            accent: isSelected ? theme.color(.selectionText) : matchInk,
                             underlineMatches: isSelected
                           )
                         )
@@ -923,14 +966,15 @@
                           workspaceSearchHighlightedAttributedString(
                             snippet,
                             query: resultQuery,
-                            accent: compact ? theme.color(.caption)
+                            accent: compact || paint != nil ? theme.color(.caption)
                               : isSelected ? theme.color(.selectionText) : accent,
                             underlineMatches: isSelected
                           )
                         )
                           .font(compact ? .system(size: 11) : .caption)
                           .foregroundStyle(
-                            isSelected && !compact ? theme.color(.selectionText) : theme.color(.caption)
+                            isSelected && !compact && paint == nil
+                              ? theme.color(.selectionText) : theme.color(.caption)
                           )
                           .lineLimit(2)
                       }
@@ -941,7 +985,8 @@
                       .background {
                         if isSelected {
                           RoundedRectangle(cornerRadius: 6).fill(
-                            compact ? NotesQueryPanelChrome.searchSelection : theme.color(.selectionFill)
+                            compact && paint == nil
+                              ? NotesQueryPanelChrome.searchSelection : theme.color(.selectionFill)
                           )
                         }
                       }
@@ -984,7 +1029,9 @@
         }
         .padding(12)
         .frame(maxWidth: 360, alignment: .leading)
-        .modifier(NotesQueryPanelChrome(solid: solid, cornerRadius: 10))
+        .modifier(NotesQueryPanelChrome(
+          solid: solid, cornerRadius: 10, idleOutline: paint?.searchOutline
+        ))
         .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
         .padding(.horizontal, 10)
         .padding(.top, 8)
@@ -1011,8 +1058,12 @@
         onDismiss()
       }
       .onAppear {
-        isQueryFocused = true
         controller.refresh(in: notes)
+      }
+      .task(id: presentationID) {
+        await Task.yield()
+        guard !Task.isCancelled, controller.isPresented, controller.presentationID == presentationID else { return }
+        isQueryFocused = true
       }
       .onChange(of: controller.query) {
         controller.refresh(in: notes)
@@ -1022,6 +1073,34 @@
       }
       .onDisappear {
         controller.dismiss(ifPresentationID: presentationID)
+      }
+    }
+
+    private func clearQuery() {
+      controller.query = ""
+      isQueryFocused = true
+    }
+  }
+
+  private struct WorkspaceSearchArrowPointer: ViewModifier {
+    func body(content: Content) -> some View {
+      if #available(macOS 15.0, *) {
+        content.pointerStyle(.default)
+      } else {
+        content.background { WorkspaceSearchArrowCursor() }
+      }
+    }
+  }
+
+  private struct WorkspaceSearchArrowCursor: NSViewRepresentable {
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+    func updateNSView(_ view: CursorView, context: Context) {}
+
+    final class CursorView: NSView {
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+      override func resetCursorRects() {
+        addCursorRect(visibleRect, cursor: .arrow)
       }
     }
   }

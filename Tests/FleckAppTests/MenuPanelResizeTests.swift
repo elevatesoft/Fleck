@@ -2849,13 +2849,7 @@ private final class MenuPanelNativeRoundingWindow: NSWindow {
     )
     window.setFrame(reopenFrame, display: false)
     #expect(!window.isVisible)
-    #expect(window.frame.maxY == reopenFrame.maxY)
-    #expect(window.frame.size == reopenFrame.size)
-    if side == .left {
-      #expect(window.frame.minX == buttonFrame.minX)
-    } else {
-      #expect(window.frame.maxX == buttonFrame.maxX)
-    }
+    #expect(window.frame == reopenFrame)
     window.makeKeyAndOrderFront(nil)
     #expect(window.frame.maxY == reopenFrame.maxY)
     #expect(window.frame.size == reopenFrame.size)
@@ -2984,14 +2978,17 @@ private final class MenuPanelNativeRoundingWindow: NSWindow {
   #expect(controller.effectiveContentSize == nil)
   #expect(publications.isEmpty)
 
-  window.setContentSize(CGSize(width: 450, height: 410))
-  #expect(window.frame == expectedFrame)
+  let observed = CGRect(
+    x: expectedFrame.maxX - 450, y: expectedFrame.maxY - 410, width: 450, height: 410)
+  window.setFrame(observed, display: false)
+  #expect(window.frame == observed)
   #expect(controller.effectiveContentSize == nil)
   #expect(publications.isEmpty)
 
   await settleResizeHost(host)
-  #expect(controller.effectiveContentSize == CGSize(width: 500, height: 430))
-  #expect(publications == [CGSize(width: 500, height: 430)])
+  #expect(window.frame == observed)
+  #expect(controller.effectiveContentSize == observed.size)
+  #expect(publications == [observed.size])
 
   withExtendedLifetime(observation) {}
   host.uninstall()
@@ -4899,8 +4896,7 @@ private final class DisplayRecordingWindow: NSWindow {
 
   for callback in ["layout", "configuration"] {
     let writesBefore = window.frameWrites
-    window.reportedFrame = CGRect(
-      x: frame.minX + 20, y: frame.minY, width: frame.width - 20, height: frame.height)
+    window.reportedFrame = frame.offsetBy(dx: 20, dy: 0)
     if callback == "layout" {
       anchor.layout()
     } else {
@@ -4913,6 +4909,110 @@ private final class DisplayRecordingWindow: NSWindow {
     }
     #expect(window.frameWrites == writesBefore + 1)
     #expect(window.frame == frame)
+  }
+}
+
+@Test @MainActor func menuPanelPassiveHostSizeDoesNotFightAResponsiveWindow() async throws {
+  let screen = try #require(NSScreen.main)
+  let visible = screen.visibleFrame
+  let buttonFrame = CGRect(x: visible.maxX - 90, y: visible.maxY + 2, width: 34, height: 22)
+  let statusButton = PublicStatusButtonFixture(screenFrame: buttonFrame)
+  let geometry = MenuPanelGeometryStore(windows: { [statusButton.window] })
+  geometry.rememberCompletedSide(.right)
+  let controller = MenuPanelResizeController()
+  let anchor = MenuPanelResizeInstallationView(controller: controller)
+  let preferred = CGRect(x: buttonFrame.maxX - 520, y: visible.maxY - 400, width: 520, height: 400)
+  let proposed = CGRect(x: preferred.maxX - 480, y: preferred.minY, width: 480, height: 400)
+  let window = MenuPanelResponsiveResizeWindow(
+    contentRect: preferred, styleMask: .borderless, backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  let root = NSView(frame: CGRect(origin: .zero, size: preferred.size))
+  let strip = NSHostingView(rootView: ScrollView(.horizontal) {
+    Color.clear.frame(width: 1_000, height: 32)
+  }.frame(maxWidth: .infinity, maxHeight: .infinity))
+  strip.sizingOptions = []
+  strip.frame = root.bounds
+  strip.autoresizingMask = [.width, .height]
+  root.addSubview(strip)
+  window.contentView = root
+  var commits: [CGSize] = []
+  let commit: (CGSize) -> Void = { commits.append($0) }
+  anchor.configure(geometryStore: geometry, preferredSize: preferred.size, canResize: true,
+    onCommit: commit)
+  root.addSubview(anchor)
+  window.setPresented(true)
+  defer {
+    window.onDisplayedFrame = nil
+    anchor.dismantle()
+    window.contentView = nil
+    window.close()
+  }
+  await settleResizeHost(root)
+  try #require(anchor.host.isInstalled)
+  try #require(window.frame == preferred)
+  let scroll = try #require(resizeDescendants(in: strip, as: NSScrollView.self).first)
+  let document = try #require(scroll.documentView)
+  var reassertions = 0
+  window.onDisplayedFrame = { [weak window] size in
+    guard size == preferred.size else { return }
+    reassertions += 1
+    DispatchQueue.main.async { [weak window] in
+      guard let window, window.onDisplayedFrame != nil else { return }
+      window.setFrame(proposed, display: false, animate: false)
+    }
+  }
+  window.setFrame(proposed, display: false, animate: false)
+  #expect(window.frame == proposed)
+  anchor.configure(geometryStore: geometry, preferredSize: preferred.size, canResize: true,
+    onCommit: commit)
+  await settleResizeHost(root)
+  try #require(reassertions == 0)
+  #expect(window.frame == proposed)
+  #expect(controller.effectiveContentSize == proposed.size)
+  #expect(scroll.contentView.bounds.width == proposed.width)
+  #expect(window.contentView === root)
+  #expect(resizeDescendants(in: strip, as: NSScrollView.self).first === scroll)
+  #expect(scroll.documentView === document)
+  #expect(commits.isEmpty)
+
+  let compact = CGRect(x: preferred.maxX - 350, y: preferred.maxY - 270, width: 350, height: 270)
+  window.setFrame(compact, display: false, animate: false)
+  await settleResizeHost(root)
+  #expect(window.frame == compact)
+  #expect(controller.effectiveContentSize == compact.size)
+
+  let settings = CGSize(width: 500, height: 400)
+  anchor.configure(geometryStore: geometry, preferredSize: settings, canResize: true,
+    onCommit: commit)
+  await settleResizeHost(root)
+  #expect(window.frame.size == settings)
+  #expect(controller.effectiveContentSize == nil)
+  window.setFrame(proposed, display: false, animate: false)
+  await settleResizeHost(root)
+  #expect(window.frame == proposed)
+  window.setPresented(false)
+  window.setPresented(true)
+  await settleResizeHost(root)
+  #expect(window.frame.size == settings)
+  #expect(scroll.contentView.bounds.width == settings.width)
+  #expect(commits.isEmpty)
+}
+
+@MainActor
+private final class MenuPanelResponsiveResizeWindow: NSWindow {
+  private var presented = false
+  override var isVisible: Bool { presented || super.isVisible }
+  var onDisplayedFrame: ((CGSize) -> Void)?
+
+  func setPresented(_ value: Bool) {
+    willChangeValue(forKey: "visible")
+    presented = value
+    didChangeValue(forKey: "visible")
+  }
+
+  override func setFrame(_ frameRect: NSRect, display flag: Bool, animate animateFlag: Bool) {
+    super.setFrame(frameRect, display: flag, animate: animateFlag)
+    if flag { onDisplayedFrame?(frameRect.size) }
   }
 }
 

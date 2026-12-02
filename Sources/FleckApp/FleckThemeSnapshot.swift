@@ -20,6 +20,7 @@
     let palette: FleckThemePalette
     let reduceTransparency: Bool
     let increasedContrast: Bool
+    var notesSolidTheme: FleckNotesSolidTheme? = nil
 
     var colorScheme: ColorScheme {
       appearance == .dark ? .dark : .light
@@ -319,12 +320,14 @@
       )
     }
 
-    func fleckTheme(_ appState: AppState) -> some View {
-      environment(\.fleckThemeSnapshot, appState.themeSnapshot)
-        .fleckUIFontFamily(appState.preferences.uiFontFamily)
-        .environment(\.colorScheme, appState.themeSnapshot.colorScheme)
-        .tint(appState.themeSnapshot.color(.accent))
-        .animation(nil, value: appState.themeSnapshot.revision)
+    func fleckTheme(_ appState: AppState, snapshot: FleckThemeSnapshot? = nil) -> some View {
+      let snapshot = snapshot ?? appState.themeSnapshot
+      return environment(\.fleckThemeSnapshot, snapshot)
+        .environment(\.fleckMotionPreference, appState.preferences.reduceMotionInFleck)
+        .fleckUIFontFamily(appState.preferences.uiFontFamily, size: appState.preferences.uiFontSize)
+        .environment(\.colorScheme, snapshot.colorScheme)
+        .tint(snapshot.color(.accent))
+        .animation(nil, value: snapshot)
         .background(FleckThemeAppearanceObserver(appState: appState).frame(width: 0, height: 0))
     }
   }

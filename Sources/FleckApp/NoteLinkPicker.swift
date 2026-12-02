@@ -480,6 +480,7 @@
             TextField("Link to note", text: $controller.query)
               .font(compact ? .system(size: 14) : nil)
               .textFieldStyle(.plain)
+              .fleckEditableTextPointer()
               .focusEffectDisabled()
               .focused($isQueryFocused)
               .fleckNeutralControlOutline(
@@ -597,7 +598,8 @@
                       .background {
                         if selected {
                           RoundedRectangle(cornerRadius: 6).fill(
-                            compact ? NotesQueryPanelChrome.linkSelection : accent.opacity(0.14)
+                            compact ? solid.paint?.selectionFill ?? NotesQueryPanelChrome.linkSelection
+                              : accent.opacity(0.14)
                           )
                         }
                       }

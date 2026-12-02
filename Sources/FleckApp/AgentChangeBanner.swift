@@ -41,12 +41,17 @@
 
   struct AgentChangeBanner: View {
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var appearance
     let presentation: AgentBannerPresentation
     let motion: AppMotion
     var usesDarkSolidNotesChrome = false
     let onUndo: () -> Void
     let onDoNotShowAgain: () -> Void
     let onDismiss: () -> Void
+
+    private var solidChrome: NotesSolidChrome {
+      NotesSolidChrome(theme: theme, appearance: appearance)
+    }
 
     var body: some View {
       Group {
@@ -83,16 +88,17 @@
       .padding(.horizontal, 10)
       .padding(.vertical, 7)
       .foregroundStyle(theme.color(.textPrimary))
-      .background(theme.color(.raised))
+      .background(solidChrome.paint?.bannerSurface ?? theme.color(.raised))
     }
 
     // W0V-0 / 34GI-0: the action hitboxes never move as their fills appear.
     private var paperBanner: some View {
-      let primary = ink("#F2F2F0")
+      let primary = solidChrome.paint?.bannerInk ?? ink("#F2F2F0")
+      let muted = solidChrome.paint?.bannerMute ?? ink("#B6B9BD")
       return HStack(spacing: 0) {
         Image(systemName: "point.3.connected.trianglepath.dotted")
           .font(.system(size: 13))
-          .foregroundStyle(theme.increasedContrast ? primary : ink("#B6B9BD"))
+          .foregroundStyle(theme.increasedContrast ? primary : muted)
           .frame(width: 14, height: 14)
           .accessibilityHidden(true)
           .padding(.trailing, 8)
@@ -103,7 +109,7 @@
           if presentation.count > 1 {
             Text(" · \(presentation.count) updates")
               .font(.system(size: 11))
-              .foregroundStyle(ink("#B6B9BD"))
+              .foregroundStyle(muted)
               .layoutPriority(1)
           }
         }
@@ -117,7 +123,7 @@
           dismissButton
         }
       }
-      .modifier(NotesBannerSurface())
+      .modifier(NotesBannerSurface(paint: solidChrome.paint))
       .padding(.horizontal, 11)
     }
 
@@ -135,7 +141,7 @@
       Button(action: onDoNotShowAgain) {
         Text("Do not show again")
           .font(.system(size: 11))
-          .foregroundStyle(ink("#C7C9CC"))
+          .foregroundStyle(solidChrome.paint?.bannerMute ?? ink("#C7C9CC"))
           .frame(width: 111, height: 28)
           .contentShape(Rectangle())
       }

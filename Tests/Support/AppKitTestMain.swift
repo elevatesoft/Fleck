@@ -442,11 +442,12 @@ struct AppKitTestMain {
   private static func parseArguments() throws -> ParsedArguments {
     let arguments = Array(CommandLine.arguments.dropFirst())
     guard let bundlePath = arguments.first else {
-      throw HostError("usage: AppKitTestHost <test-bundle-binary> [--list-tests] [--filter <regex>] [--no-parallel] --host-config <path>")
+      throw HostError("usage: AppKitTestHost <test-bundle-binary> [--list-tests] [--filter <regex>] [--skip <regex>] [--no-parallel] --host-config <path>")
     }
 
     var testingArguments = Testing.__CommandLineArguments_v0()
     var filters: [String] = []
+    var skippedFilter: String?
     var configurationPath: String?
     var index = 1
     while index < arguments.count {
@@ -459,6 +460,14 @@ struct AppKitTestMain {
           throw HostError("missing value for --filter")
         }
         filters.append(arguments[index + 1])
+        index += 2
+      case "--skip":
+        guard skippedFilter == nil, index + 1 < arguments.count,
+          !arguments[index + 1].isEmpty
+        else {
+          throw HostError("missing or duplicate value for --skip")
+        }
+        skippedFilter = arguments[index + 1]
         index += 2
       case "--no-parallel":
         testingArguments.parallel = false
@@ -478,6 +487,9 @@ struct AppKitTestMain {
     }
     if !filters.isEmpty {
       testingArguments.filter = filters
+    }
+    if let skippedFilter {
+      testingArguments.skip = [skippedFilter]
     }
     return ParsedArguments(
       bundlePath: bundlePath,

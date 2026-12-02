@@ -106,6 +106,10 @@ struct NotesPanelActionLifecycleTests {
 
   @Test(arguments: PanelHostCase.all)
   func trashRestoreAndDoneStayInsideOwningPanel(hostCase: PanelHostCase) async throws {
+    let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+    NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+    defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("notes-panel-trash-" + UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -144,6 +148,7 @@ struct NotesPanelActionLifecycleTests {
       AnyView(
         TrashPanelOverlay(onDone: { doneCount += 1 })
           .environmentObject(state)
+          .environment(\.fleckChromeAppearance, .glass)
       ),
       hostCase: hostCase
     )
@@ -152,33 +157,50 @@ struct NotesPanelActionLifecycleTests {
       window.orderOut(nil)
     }
     let refreshedTrash = await initialTrashRefresh.next(timeout: .seconds(1))
-    #expect(refreshedTrash?.map(\.id) == [trashed.id])
+    try #require(refreshedTrash?.map(\.id) == [trashed.id])
     await settle(host)
 
-    let cardFrame = try #require(
-      descendants(in: host, as: NSVisualEffectView.self)
-        .map { material in
-          material.superview?.convert(material.frame, to: host) ?? material.frame
+    var listEvidence = "no mounted outline"
+    var restoreFrame: NSRect?
+    _ = try await waitForHostedNotesState(host) {
+      var views: [NSView] = [host]
+      while let view = views.popLast() {
+        guard let list = view as? NSOutlineView else {
+          views.append(contentsOf: view.subviews)
+          continue
         }
-        .max { $0.width * $0.height < $1.width * $1.height }
-    )
-    #expect(host.bounds.contains(cardFrame))
-    #expect(host.fittingSize.width <= host.bounds.width + 0.5)
-    #expect(host.fittingSize.height <= host.bounds.height + 0.5)
+        let visibleRows = list.rows(in: list.visibleRect)
+        listEvidence = "outline rows=\(list.numberOfRows) visible=\(visibleRows) viewport=\(list.visibleRect)"
+        for row in 0..<list.numberOfRows where NSLocationInRange(row, visibleRows) {
+          for column in 0..<list.numberOfColumns {
+            guard let cell = list.view(atColumn: column, row: row, makeIfNecessary: false) else { continue }
+            listEvidence += " mountedCell(row=\(row), column=\(column))"
+            guard hostedNotesAccessibilityFrame(labeled: trashed.displayTitle, role: .staticText, in: cell) != nil
+            else { continue }
+            listEvidence += " noteMatched"
+            if let frame = hostedNotesAccessibilityFrame(labeled: "Restore", role: .button, in: cell) {
+              restoreFrame = frame
+              return true
+            }
+          }
+        }
+      }
+      return false
+    }
+    let card = try #require(hostedNotesAccessibilityFrame(labeled: "Trash", role: .group, in: host))
+    let restore = try #require(restoreFrame, "No Restore button in the visible Trash cell for the saved note: \(listEvidence)")
+    let done = try #require(hostedNotesAccessibilityFrame(labeled: "Done", role: .button, in: host))
+    let hostFrame = window.convertToScreen(host.convert(host.bounds, to: nil))
+    #expect(abs(hostFrame.width - hostCase.size.width) <= 0.5)
+    #expect(abs(hostFrame.height - hostCase.size.height) <= 0.5)
+    #expect(hostFrame.insetBy(dx: -0.5, dy: -0.5).contains(card))
+    #expect(card.contains(restore))
+    #expect(card.contains(done))
+    #expect(window.contentView === host)
 
-    let trashList = try #require(
-      descendants(in: host, as: NSOutlineView.self).first { $0.numberOfRows == 1 }
-    )
-    let row = try #require(trashList.view(atColumn: 0, row: 0, makeIfNecessary: false))
-    click(
-      at: row.convert(
-        NSPoint(x: row.bounds.maxX - 35, y: row.bounds.midY),
-        to: host
-      ),
-      in: window,
-      root: host
-    )
     let completedTrashRefresh = TrashPublicationProbe(state: state)
+    let restoreInHost = host.convert(window.convertFromScreen(restore), from: nil)
+    click(at: NSPoint(x: restoreInHost.midX, y: restoreInHost.midY), in: window, root: host)
     let restoreReachedCompletion = await firstValue(
       from: restoreCompletion.stream,
       timeout: .seconds(1)
@@ -337,15 +359,6 @@ private func hostOverlay(
   window.contentView = host
   window.makeKeyAndOrderFront(nil)
   return (window, host)
-}
-
-@MainActor
-private func descendants<T: NSView>(in view: NSView, as type: T.Type) -> [T] {
-  var result = view as? T == nil ? [] : [view as! T]
-  for subview in view.subviews {
-    result.append(contentsOf: descendants(in: subview, as: type))
-  }
-  return result
 }
 
 @MainActor

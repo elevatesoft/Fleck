@@ -3,6 +3,23 @@ import Testing
 
 @testable import FleckCore
 
+@Test(arguments: FleckMonochromeGlassStyle.allCases)
+func monochromeGlassStyleRoundTripsAcrossChromeModes(_ style: FleckMonochromeGlassStyle) throws {
+  var preferences = AppPreferences(chromeAppearance: .glass)
+  preferences.monochromeGlassStyle = style
+  preferences.chromeAppearance = .solid
+  let data = try JSONEncoder().encode(preferences)
+  let decoded = try JSONDecoder().decode(AppPreferences.self, from: data)
+  #expect(decoded.monochromeGlassStyle == style)
+  #expect(decoded.chromeAppearance == .solid)
+}
+
+@Test(arguments: ["{}", #"{"monochromeGlassStyle":"future"}"#])
+func monochromeGlassStyleFallsBackToNeutral(_ json: String) throws {
+  let decoded = try JSONDecoder().decode(AppPreferences.self, from: Data(json.utf8))
+  #expect(decoded.monochromeGlassStyle == .neutral)
+}
+
 @Test func packageGraphControlsEnhancedCandidateEvaluation() {
   let optedIn = ProcessInfo.processInfo.environment["FLECK_ENHANCED_CANDIDATE"] == "1"
   #expect(CleanDictationFeatures.enhancedLocalCandidateEnabled == optedIn)
@@ -205,6 +222,17 @@ import Testing
       AppPreferences.self,
       from: Data(#"{"showAgentUpdateBanners":"yes"}"#.utf8)
     )
+  }
+}
+
+@Test func reduceMotionInFleckDefaultsOffAndPersists() throws {
+  #expect(!AppPreferences().reduceMotionInFleck)
+  let legacy = try JSONDecoder().decode(AppPreferences.self, from: Data("{}".utf8))
+  #expect(!legacy.reduceMotionInFleck)
+
+  for enabled in [false, true] {
+    let encoded = try JSONEncoder().encode(AppPreferences(reduceMotionInFleck: enabled))
+    #expect(try JSONDecoder().decode(AppPreferences.self, from: encoded).reduceMotionInFleck == enabled)
   }
 }
 

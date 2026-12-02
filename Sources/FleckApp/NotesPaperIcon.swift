@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import FleckCore
   import SwiftUI
 
   struct NotesPaperIcon: View {
@@ -318,6 +319,7 @@
     }
 
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var appearance
     let glyph: Glyph
     var highlightInk: Color? = nil
     var drawSize: CGFloat? = nil
@@ -327,7 +329,11 @@
       let scale = size / glyph.viewBox
       let transform = CGAffineTransform(scaleX: scale, y: scale)
       let outline = glyph.outline.applying(transform)
-      let highContrastInk = Color(nsColor: NSColor(hex: "#F2F2F0")!)
+      let paint = NotesSolidChrome(theme: theme, appearance: appearance).paint
+      let referenceInk = Color(nsColor: NSColor(hex: "#F2F2F0")!)
+      let ink = paint == nil
+        ? theme.increasedContrast ? referenceInk : Color(nsColor: NSColor(hex: glyph.ink)!)
+        : theme.color(theme.increasedContrast ? .textPrimary : .textSecondary)
       let stroke = StrokeStyle(
         lineWidth: glyph.strokeWidth * scale,
         lineCap: glyph == .bell ? .butt : .round,
@@ -346,13 +352,10 @@
           .fill(highlightInk)
         }
         outline
-          .stroke(
-            theme.increasedContrast ? highContrastInk : Color(nsColor: NSColor(hex: glyph.ink)!),
-            style: stroke
-          )
+          .stroke(ink, style: stroke)
           .overlay {
-            if glyph == .options && !theme.increasedContrast {
-              outline.stroke(highContrastInk, style: stroke)
+            if glyph == .options && !theme.increasedContrast && paint == nil {
+              outline.stroke(referenceInk, style: stroke)
                 .mask { Rectangle().frame(width: 14 * scale, height: 4 * scale) }
             }
           }

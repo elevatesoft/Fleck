@@ -161,7 +161,8 @@
       frameInsets: MenuPanelFrameInsets,
       visibleFrame: CGRect,
       statusLabelFrame: CGRect,
-      preferredSide: MenuPanelFixedSide?
+      preferredSide: MenuPanelFixedSide?,
+      enforcesMinimumSize: Bool = true
     ) -> MenuPanelResizeProposal? {
       guard isValid(contentSize), isValid(inheritedFrame), isValid(frameInsets),
         isValid(visibleFrame), isValid(statusLabelFrame),
@@ -216,10 +217,10 @@
       let maximumHeight = fixedTop - visibleFrame.minY - frameInsets.vertical
       guard maximumWidth > 0, maximumHeight > 0 else { return nil }
 
-      let width = maximumWidth >= minimumContentSize.width
+      let width = enforcesMinimumSize && maximumWidth >= minimumContentSize.width
         ? min(max(contentSize.width, minimumContentSize.width), maximumWidth)
         : min(contentSize.width, maximumWidth)
-      let height = maximumHeight >= minimumContentSize.height
+      let height = enforcesMinimumSize && maximumHeight >= minimumContentSize.height
         ? min(max(contentSize.height, minimumContentSize.height), maximumHeight)
         : min(contentSize.height, maximumHeight)
       return makeProposal(
@@ -1530,6 +1531,12 @@
   final class MenuPanelResizeHostView: NSView {
     typealias FallbackVisibleFrameProvider = @MainActor (NSWindow) -> CGRect?
 
+    private enum PlacementSizing {
+      case preferred
+      case host
+      case rollback(CGSize)
+    }
+
     private let controller: MenuPanelResizeController
     private let fallbackVisibleFrameProvider: FallbackVisibleFrameProvider
     private var attachmentID: UUID?
@@ -1555,7 +1562,9 @@
     private var alignedFixedSide: MenuPanelFixedSide?
     private var alignedFrame: CGRect?
     private var presentationTop: CGFloat?
+    private var placementSizing = PlacementSizing.preferred
     private var pendingExternalPreference = false
+    private var committedPreferenceAwaitingUpdate: CGSize?
     private var isPresented = false
     private var isApplyingFrame = false
     private var installationRevision = 0
@@ -1908,7 +1917,11 @@
       self.canResize = canResize
       self.onCommit = onCommit
       if preferredSizeChanged {
-        pendingExternalPreference = true
+        if preferredSize != committedPreferenceAwaitingUpdate {
+          placementSizing = .preferred
+          pendingExternalPreference = true
+        }
+        committedPreferenceAwaitingUpdate = nil
       }
       if geometryStoreChanged || preferredSizeChanged || !canResize {
         invalidateQueuedWork()
@@ -2039,6 +2052,8 @@
       activeStatusButtonSource = nil
       clearAlignment()
       presentationTop = nil
+      placementSizing = .preferred
+      committedPreferenceAwaitingUpdate = nil
       isPresented = false
       guard let oldAttachmentID else { return }
       if wasPresentationOwner {
@@ -2274,6 +2289,7 @@
           if isVisible {
             self.reconcileNativePresentation()
           } else {
+            self.placementSizing = .preferred
             self.scheduleReconcile()
           }
         }
@@ -2575,6 +2591,10 @@
       alignedVisibleFrame = screen.visibleFrame
       alignedFixedSide = final.fixedSide
       alignedFrame = final.frame
+      placementSizing = .host
+      if final.contentSize != preferredSize, final.contentSize != controller.initialContentSize {
+        committedPreferenceAwaitingUpdate = final.contentSize
+      }
       onCommit(final.contentSize)
       refreshResizeLayout()
       let interactionAfterCommit = isCurrentInteraction(completedInteraction, in: window)
@@ -2642,6 +2662,7 @@
       guard ownsPresentation else { return }
       isPresented = false
       presentationTop = nil
+      placementSizing = .preferred
       invalidateQueuedWork()
       if let installedWindow {
         cancelAndRestore(in: installedWindow, publication: .deferred)
@@ -2670,6 +2691,10 @@
 
     @objc private func windowPresented() {
       guard ownsPresentation else { return }
+      if isPresented {
+        scheduleReconcile()
+        return
+      }
       isPresented = true
       presentationTop = nil
       invalidateQueuedWork()
@@ -2679,7 +2704,7 @@
     @objc private func windowGeometryChanged() {
       guard ownsPresentation, !isApplyingFrame else { return }
       invalidateQueuedWork()
-      reconcileNativePresentation()
+      scheduleReconcile()
     }
 
     @discardableResult
@@ -3048,16 +3073,19 @@
       if !isVisible || presentationTop == nil { presentationTop = inheritedFrame.maxY }
       var topFrame = inheritedFrame
       topFrame.origin.y = (presentationTop ?? inheritedFrame.maxY) - inheritedFrame.height
-      let requestedSize = alignedFrame == nil
-        ? preferredSize
-        : controller.presentationContentSize(ownerID: attachmentID) ?? preferredSize
+      let (requestedSize, enforcesMinimumSize) = switch placementSizing {
+      case .preferred: (preferredSize, true)
+      case .host: (window.contentRect(forFrameRect: inheritedFrame).size, false)
+      case .rollback(let size): (size, false)
+      }
       guard let placement = MenuPanelResizeGeometry.presentation(
         contentSize: requestedSize,
         inheritedFrame: topFrame,
         frameInsets: insets,
         visibleFrame: screen.visibleFrame,
         statusLabelFrame: statusButton.screenFrame,
-        preferredSide: geometryStore?.rememberedFixedSide
+        preferredSide: geometryStore?.rememberedFixedSide,
+        enforcesMinimumSize: enforcesMinimumSize
       ) else {
         applyOwnedContainedFallback(
           frame: window.frame,
@@ -3067,17 +3095,29 @@
         )
         return
       }
+      if isVisible { placementSizing = .host }
       applyFrame(placement.frame, to: window)
+      guard self.attachmentID == attachmentID, installedWindow === window,
+        controller.isPresentationOwner(attachmentID)
+      else { return }
+      let nativeFrame = window.frame
+      let contentSize = window.contentRect(forFrameRect: nativeFrame).size
       _ = controller.setPresentationContentSize(
-        placement.contentSize == preferredSize ? nil : placement.contentSize,
+        contentSize == preferredSize ? nil : contentSize,
         ownerID: attachmentID,
         publication: publication
       )
+      guard MenuPanelResizeGeometry.anchoredSide(
+        panelFrame: nativeFrame, statusLabelFrame: statusButton.screenFrame
+      ) == placement.fixedSide, screen.visibleFrame.contains(nativeFrame) else {
+        clearAlignment()
+        return
+      }
       alignedStatusButtonSource = statusButton.sourceIdentity
       alignedStatusButtonFrame = statusButton.screenFrame
       alignedVisibleFrame = screen.visibleFrame
       alignedFixedSide = placement.fixedSide
-      alignedFrame = placement.frame
+      alignedFrame = nativeFrame
       updateTrackingAreas()
       invalidateResizeCursorRegions()
     }
@@ -3099,19 +3139,22 @@
           frameInsets: insets,
           visibleFrame: screen.visibleFrame,
           statusLabelFrame: statusButton.screenFrame,
-          preferredSide: snapshot.fixedSide
+          preferredSide: snapshot.fixedSide,
+          enforcesMinimumSize: false
       )
       {
         guard expectedInteraction.map({ isCurrentInteraction($0, in: window) }) ?? true else { return }
         applyFrame(placement.frame, to: window)
       } else {
-        applyOwnedContainedFallback(
+        if applyOwnedContainedFallback(
           frame: snapshot.initialFrame,
           to: window,
           ownerID: ownerID,
           publication: publication,
           expectedInteraction: expectedInteraction
-        )
+        ), !pendingExternalPreference, isPresented, window.isVisible {
+          placementSizing = .rollback(snapshot.initialContentSize)
+        }
       }
     }
 
@@ -3136,7 +3179,8 @@
           frameInsets: insets,
           visibleFrame: screen.visibleFrame,
           statusLabelFrame: statusButton.screenFrame,
-          preferredSide: snapshot.fixedSide
+          preferredSide: snapshot.fixedSide,
+          enforcesMinimumSize: false
         )
       {
         if window.frame != placement.frame {

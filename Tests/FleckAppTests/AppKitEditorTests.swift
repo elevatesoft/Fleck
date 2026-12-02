@@ -2651,7 +2651,7 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   )
   let overflowMenus = try #require(
     source.components(separatedBy: "private func formattingBranch").last?
-      .components(separatedBy: "@ViewBuilder private var toolsInsertMenu").first
+      .components(separatedBy: "private func toolsInsertMenu").first
   )
   let iconLabel = try #require(
     source.components(separatedBy: "private struct FormattingMenuIconLabel: View").last?
@@ -2666,7 +2666,7 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   #expect(directMenus.contains("formattingBranch(item, fromOverflow: false)"))
   #expect(overflowItems.contains("case .textStyles, .text, .paragraph:\n        return formattingBranch(item, fromOverflow: true)"))
   #expect(overflowItems.contains("NotesCascadeItem(\"Tools / Insert\""))
-  #expect(overflowItems.contains("items: toolsInsertActions(fromOverflow: true)"))
+  #expect(overflowItems.contains("items: toolsInsertActions(fromOverflow: true, includesShortcuts:"))
   #expect(source.contains("FormattingMenuIconLabel(systemImage: \"textformat.alt\")"))
   #expect(source.contains("FormattingMenuIconLabel(systemImage: \"arrow.up.and.down.text.horizontal\")"))
   #expect(source.contains("FormattingMenuIconLabel(systemImage: \"wrench.adjustable\")"))
@@ -2676,15 +2676,15 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   #expect(iconLabel.contains(".font(.system(size: 8, weight: .semibold))"))
   #expect(iconLabel.contains(".accessibilityHidden(true)"))
   #expect(iconLabel.contains(".contentShape(Rectangle())"))
-  #expect(!iconLabel.contains(".frame(width:"))
+  #expect(iconLabel.components(separatedBy: ".frame(width:").count - 1 == 1)
+  #expect(iconLabel.contains("Image(systemName: systemImage).frame(width: 18, height: 28)"))
   #expect(source.contains(".frame(width: 28, height: 26)"))
   #expect(directMenus.contains(".menuIndicator(item == .textStyles ? .automatic : .hidden)"))
   #expect(directMenus.contains(".accessibilityLabel(branch.title)"))
   #expect(directMenus.contains(".help(branch.help"))
   #expect(overflowMenus.contains("NotesCascadeItem(\"Text\", icon: \"bold\", help: \"Text formatting\""))
   #expect(overflowMenus.contains("NotesCascadeItem(\"Paragraph\", icon: \"list.bullet\", help: \"Paragraph formatting\""))
-  #expect(source.contains("NotesNativeMenuItem(item: overflowItem(item)"))
-  #expect(source.contains("NotesFormattingCascade(items: overflowItems(items), chrome: solidChrome)"))
+  #expect(source.contains("nativeOverflow.present(overflowItems(items))"))
   #expect(source.contains(".accessibilityLabel(\"Tools\")"))
   #expect(source.contains(".help(\"Links and find tools\")"))
   #expect(source.contains("FormattingOverflowLabel()"))
@@ -2855,7 +2855,10 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   }
 }
 
-@Test @MainActor func formattingBarAdaptsOneReachableCommandSurfaceAtSupportedWidths() async throws {
+@Test(arguments: [FleckChromeAppearance.glass, .solid])
+@MainActor func formattingBarAdaptsOneReachableCommandSurfaceAtSupportedWidths(
+  chrome: FleckChromeAppearance
+) async throws {
   #expect(
     NotesPanelSizing.storedSize(
       preferred: CGSize(width: 800, height: 430),
@@ -2878,7 +2881,10 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     root: root,
     workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: [])
   )
-  state.updatePreferences { $0.fontFamily = "Avenir Next" }
+  state.updatePreferences {
+    $0.fontFamily = "Avenir Next"
+    $0.chromeAppearance = chrome
+  }
   let commands = EditorCommands()
   let (window, host) = hostedPanel(root: root, state: state, commands: commands)
   defer { window.orderOut(nil) }
@@ -2999,7 +3005,15 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     let deleteFrame = try #require(
       delete.value(forKey: "accessibilityFrame") as? NSValue
     ).rectValue
-    #expect(abs(contentFrame.maxX - deleteFrame.maxX - (deleteTrailingInset ?? 0)) <= 0.5)
+    if chrome == .solid {
+      if let more = snapshot["More formatting"]?.first {
+        let moreFrame = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+        #expect(abs(deleteFrame.minX - moreFrame.maxX - 15) <= 0.5)
+        #expect(moreFrame.width == 28)
+      }
+    } else {
+      #expect(abs(contentFrame.maxX - deleteFrame.maxX - (deleteTrailingInset ?? 0)) <= 0.5)
+    }
     var visibleFrames: [CGRect] = []
     for label in Array(leadingLabels.prefix(visibleCount)) + overflowLabels {
       let element = try #require(snapshot[label]?.first)
@@ -3214,16 +3228,10 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     window.setContentSize(NSSize(width: width, height: 430))
     await settleHostedView(host)
   }
-  func openOverflow() async throws {
-    let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-    _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
-    await settleHostedView(host)
-  }
-
   await setWidth(380)
-  try await openOverflow()
-  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window)
-  #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
+  let initial = try await trackedToolbarOverflow(in: host)
+  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window, menu: initial)
+  #expect(initial.items.contains { $0.title == "Checklist" })
 
   await setWidth(1_600)
   #expect(fontPickerAccessibilityElement(host, label: "More formatting") == nil)
@@ -3231,29 +3239,23 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
 
   await setWidth(800)
-  #expect(fontPickerAccessibilityElement(host, label: "More formatting") != nil)
-  #expect(visibleFormattingActionCount(labels: ["Tools / Insert"], owner: window) == 0)
-  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window)
-  #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
+  let wide = try await trackedToolbarOverflow(in: host)
+  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window, menu: wide)
+  #expect(!wide.items.contains { $0.title == "Checklist" })
 
   await setWidth(650)
-  try await openOverflow()
-  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window)
-  #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
-
-  await setWidth(380)
-  #expect(fontPickerAccessibilityElement(host, label: "More formatting") != nil)
+  _ = try await trackedToolbarOverflow(in: host, expecting: .dismisses) { menu in
+    state.updatePreferences { $0.panelWidth = 380 }
+    window.setContentSize(NSSize(width: 380, height: 430))
+    host.layoutSubtreeIfNeeded()
+    #expect(!menu.items.isEmpty)
+  }
+  await settleHostedView(host)
   #expect(visibleFormattingActionCount(labels: ["Font"], owner: window) == 0)
   #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == 0)
-  #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
-
-  try await openOverflow()
-  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window)
-  #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == 1)
-  #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
-  let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-  _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
-  await settleHostedView(host)
+  let reopened = try await trackedToolbarOverflow(in: host)
+  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window, menu: reopened)
+  #expect(reopened.items.contains { $0.title == "Checklist" })
   #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == 0)
   #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
 }
@@ -3299,25 +3301,17 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   }
   let stableWidth = try #require(samePrefixWidth)
   await setWidth(650)
-  let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-  _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
+  let initial = try await trackedToolbarOverflow(in: host, expecting: .staysOpen) { menu in
+    state.updatePreferences { $0.panelWidth = Double(stableWidth) }
+    window.setContentSize(NSSize(width: stableWidth, height: 430))
+    host.layoutSubtreeIfNeeded()
+    #expect(menu.items.contains { $0.title == "Checklist" })
+  }
   await settleHostedView(host)
-  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window)
-  await settleHostedView(host)
-  #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == 1)
-  #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
-
-  await setWidth(stableWidth)
   #expect(visibleCount() == initialCount)
-  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window)
-  #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == 1)
-  #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
-
-  let stableMore = try #require(
-    fontPickerAccessibilityElement(host, label: "More formatting")
-  )
-  _ = stableMore.perform(NSSelectorFromString("accessibilityPerformPress"))
-  await settleHostedView(host)
+  let stable = try await trackedToolbarOverflow(in: host)
+  #expect(stable.items.map(\.title) == initial.items.map(\.title))
+  expectOneReachableFormattingActionAcrossVisibleWindows(owner: window, menu: stable)
   #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == 0)
   #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
 }
@@ -3467,10 +3461,10 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     }
   )
   #expect(window.makeFirstResponder(directSize))
-  directSize.stringValue = "123"
-  directSize.delegate?.controlTextDidChange?(
-    Notification(name: NSControl.textDidChangeNotification, object: directSize)
-  )
+  await settleHostedView(host)
+  let sizeEditor = try #require(directSize.currentEditor() as? NSTextView)
+  sizeEditor.insertText("123", replacementRange: NSRange(location: 0, length: sizeEditor.string.utf16.count))
+  #expect(sizeEditor.string == "123")
   await settleHostedView(host)
   await setWidth(measuredTransition.lower)
   let transitionedSize = try #require(
@@ -3478,7 +3472,7 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
       hostedTextFieldMatches($0, label: "Font size")
     }
   )
-  #expect(transitionedSize.stringValue == "123")
+  #expect(((transitionedSize.currentEditor() as? NSTextView)?.string ?? transitionedSize.stringValue) == "123")
   #expect(editor.selectedRange() == NSRange(location: 0, length: 4))
 }
 
@@ -3714,16 +3708,24 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   #expect(commands.isForegroundColorMixed)
   #expect(commands.isBackgroundColorMixed)
 
-  let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-  _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
-  await settleHostedView(host)
-  let expectedValues = [
-    "Bold": "Mixed", "Italic": "Mixed", "Underline": "On", "Font": "Mixed fonts",
-    "Font Size": "Mixed", "Font Color": "Mixed", "Highlight": "Mixed",
+  let menu = try await trackedToolbarOverflow(in: host)
+  let titles = menu.items.map(\.title)
+  for title in ["Font… — Mixed fonts",
+    "Font Size… — Mixed", "Font Color… — Mixed", "Highlight… — Mixed"]
+  {
+    #expect(titles.contains(title))
+  }
+  let states: [(String, String, NSControl.StateValue)] = [
+    ("Bold", "Mixed", .mixed), ("Italic", "Mixed", .mixed), ("Underline", "On", .on),
   ]
-  for (label, expectedValue) in expectedValues {
-    let row = try #require(visibleAccessibilityElement(label: label, owner: window))
-    #expect(hostedAccessibilityValue(row) == expectedValue)
+  for (label, value, nativeState) in states {
+    if let direct = fontPickerAccessibilityElement(host, label: label) {
+      #expect(hostedAccessibilityValue(direct) == value)
+      #expect(!menu.items.contains { $0.title == label })
+    } else {
+      let item = try #require(menu.items.first { $0.title == label })
+      #expect(item.state == nativeState)
+    }
   }
 }
 
@@ -3750,6 +3752,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   )
   state.updatePreferences {
     $0.panelWidth = width
+    $0.chromeAppearance = .solid
     $0.uiFontFamily = "Menlo"
   }
   let commands = EditorCommands()
@@ -3778,27 +3781,23 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
     #expect((fieldWindow === window) == (width == 800))
     #expect(ownedWindowTree(window).contains { $0 === fieldWindow })
     let alignmentRect = field.alignmentRect(forFrame: field.frame)
-    #expect(abs(alignmentRect.width - 48) < 0.5)
+    #expect(abs(alignmentRect.width - 38) < 0.5)
     #expect(field.alignment == .center)
-    #expect(field.font?.familyName == "Menlo")
+    #expect(field.font?.familyName == NSFont.systemFont(ofSize: 12).familyName)
+    #expect(field.font?.pointSize == 12)
     return field
   }
 
   @MainActor
   func finishEditing(_ field: NSTextField) async throws {
     if width == 380 {
-      let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-      window.makeKeyAndOrderFront(nil)
-      try sendHostedAccessibilityPress(more, to: window)
+      let fieldHost = try #require(field.window?.contentView)
+      let done = try #require(fontPickerAccessibilityElement(fieldHost, label: "Done"))
+      _ = done.perform(NSSelectorFromString("accessibilityPerformPress"))
       await settleHostedView(host)
-      #expect(visibleHostedTextFields(label: "Font size", as: NSTextField.self, owner: window).isEmpty)
-      if visibleAccessibilityElement(label: "Font Size", owner: window) != nil {
-        let expandedMore = try #require(
-          fontPickerAccessibilityElement(host, label: "More formatting")
-        )
-        try sendHostedAccessibilityPress(expandedMore, to: window)
-        await settleHostedView(host)
-      }
+      try #require(visibleHostedTextFields(
+        label: "Font size", as: NSTextField.self, owner: window
+      ).isEmpty)
     } else {
       #expect(window.makeFirstResponder(editor))
       await settleHostedView(host)
@@ -3853,7 +3852,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   await settleHostedView(host)
   #expect(commands.isFontSizeMixed)
   if width == 800 {
-    #expect(unchangedEditor.string == "28")
+    #expect(unchangedEditor.string.isEmpty)
     try await finishEditing(field)
   }
   field = try await presentedField()
@@ -3905,6 +3904,12 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   let submitWindow = try #require(field.window)
   try sendHostedKeyDown("\r", keyCode: 36, to: submitWindow)
   await settleHostedView(host)
+  if width == 380 {
+    try #require(visibleHostedTextFields(
+      label: "Font size", as: NSTextField.self, owner: window
+    ).isEmpty)
+    field = try await presentedField()
+  }
   #expect(field.stringValue == "20" && commands.currentFontSize == 20)
   #expect(editor.selectedRange() == NSRange(location: 0, length: 10))
   #expect((storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 20)
@@ -3932,7 +3937,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   #expect(source.contains("Show Editor toolbar"))
   #expect(source.contains("showFormattingBar.toggle()"))
   #expect(source.contains("let showsFormattingBar = appState.preferences.showFormattingBar"))
-  #expect(source.contains("notesHeaderIcon(systemName: \"chevron.up\", paperGlyph: .chevron)"))
+  #expect(source.contains("\"chevron.up\""))
   #expect(source.contains(".rotationEffect("))
   #expect(
     source.contains(
@@ -4202,15 +4207,17 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
     source.components(separatedBy: "private struct FolderNavigator").last
   )
   let bodyStart = try #require(navigator.range(of: "var body: some View"))
-  let rootDefinition = try #require(navigator.range(of: "private var rootRow"))
-  let body = String(navigator[bodyStart.upperBound..<rootDefinition.lowerBound])
+  let navigationDefinition = try #require(navigator.range(of: "private var folderNavigationLayer"))
+  let body = String(navigator[bodyStart.upperBound..<navigationDefinition.lowerBound])
+  let navigationEnd = try #require(navigator.range(of: "private func overflowControls"))
+  let navigation = String(navigator[navigationDefinition.lowerBound..<navigationEnd.lowerBound])
   let folderScroll = try #require(
-    body.components(separatedBy: "ScrollView(.horizontal, showsIndicators: false)").last?
-      .components(separatedBy: "beginNewFolder()").first
+    navigation.components(separatedBy: "ScrollView(.horizontal, showsIndicators: false)")
+      .dropFirst().first?.components(separatedBy: ".accessibilityLabel(\"Folders\")").first
   )
   let trashBlock = try #require(
-    body.components(separatedBy: "Divider()").last?
-      .components(separatedBy: ".accessibilityValue(").first
+    navigator.components(separatedBy: "private var trashRow: some View")
+      .dropFirst().first?.components(separatedBy: ".accessibilityIdentifier(\"folder-trash\")").first
   )
   let rootRow = try #require(
     navigator.components(separatedBy: "private var rootRow").last?
@@ -4233,10 +4240,10 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
   #expect(trashBlock.contains("onOpenTrash()"))
   #expect(trashBlock.contains("name: \"Trash\""))
   #expect(trashBlock.contains(".fixedSize(horizontal: true, vertical: false)"))
-  #expect(
-    body.components(separatedBy: ".fixedSize(horizontal: true, vertical: false)").count
-      - 1 == 1
-  )
+  #expect(body.contains("folderNavigationLayer\n          .frame(maxWidth: .infinity)"))
+  #expect(body.contains("trashRow\n"))
+  #expect(!body.contains(".fixedSize(horizontal: true, vertical: false)"))
+  #expect(folderScroll.contains("}\n            .frame(maxWidth: .infinity)"))
   #expect(rootRow.contains(".fixedSize(horizontal: true, vertical: false)"))
   #expect(!rootRow.contains(".fixedSize(horizontal: isUnfiledCompact, vertical: false)"))
   #expect(!folderRow.contains(".fixedSize(horizontal: true, vertical: false)"))
@@ -6251,15 +6258,22 @@ private func captureHostedGlassAndSolidMenuPanels() async throws {
   defer { backdrop.orderOut(nil) }
 
   var captures: [(FleckChromeAppearance, NSBitmapImageRep)] = []
+  let captureTheme = FleckThemeSnapshot.resolve(
+    colorTheme: .capy, mode: .dark, systemAppearance: .dark,
+    reduceTransparency: false, increasedContrast: false
+  )
   for appearance in [FleckChromeAppearance.glass, .solid] {
     state.updatePreferences { $0.chromeAppearance = appearance }
     let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
     let panel = NotesPanel(dictationRuntime: runtime, sizing: .container)
     let host = NSHostingView(
       rootView: AnyView(
-        FleckThemeTestRoot(state: state) { panel }
-          .environment(\._accessibilityReduceTransparency, false)
-          .environment(\._colorSchemeContrast, .standard)
+        FleckThemeTestRoot(state: state) {
+          panel
+            .environment(\.fleckThemeSnapshot, captureTheme)
+            .environment(\._accessibilityReduceTransparency, false)
+            .environment(\._colorSchemeContrast, .standard)
+        }
       )
     )
     let window = NSWindow(
@@ -6281,10 +6295,17 @@ private func captureHostedGlassAndSolidMenuPanels() async throws {
       await settleHostedView(host)
 
       let editor = try #require(hostedDescendant(in: host, as: NativeEditorDocumentView.self))
-      #expect(editor.isOpaque)
-      let canvasCGColor = try #require(editor.layer?.backgroundColor)
-      let canvasColor = try #require(NSColor(cgColor: canvasCGColor))
-      #expect(hostedThemeColorsMatch(canvasColor, state.themeSnapshot.nsColor(.editorOpaque)))
+      if appearance == .glass {
+        #expect(!editor.isOpaque)
+        #expect(editor.layer?.backgroundColor == nil)
+        #expect(!editor.textView.drawsBackground)
+      } else {
+        #expect(editor.isOpaque)
+        let canvasCGColor = try #require(editor.layer?.backgroundColor)
+        let canvasColor = try #require(NSColor(cgColor: canvasCGColor))
+        let expectedColor = try #require(NSColor(hex: "#09090A"))
+        #expect(hostedThemeColorsMatch(canvasColor, expectedColor))
+      }
 
       let image = try await hostedNativeWindowCapture(window)
       captures.append((appearance, image))
@@ -7525,11 +7546,18 @@ func hostedNativeWindowCapture(_ window: NSWindow) async throws -> NSBitmapImage
   let deadline = clock.now.advanced(by: .seconds(2))
   var shareableWindow: SCWindow?
   repeat {
-    let shareableContent = try await SCShareableContent.excludingDesktopWindows(
-      true,
-      onScreenWindowsOnly: true
-    )
-    shareableWindow = shareableContent.windows.first { $0.windowID == targetWindowID }
+    let shareableContent: SCShareableContent
+    if #available(macOS 14.4, *) {
+      shareableContent = try await SCShareableContent.currentProcess
+    } else {
+      shareableContent = try await SCShareableContent.excludingDesktopWindows(
+        true, onScreenWindowsOnly: true
+      )
+    }
+    shareableWindow = shareableContent.windows.first {
+      $0.windowID == targetWindowID && $0.isOnScreen
+        && $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+    }
     guard shareableWindow == nil, clock.now < deadline else { break }
     try await Task.sleep(for: .milliseconds(25))
   } while clock.now < deadline
@@ -7577,14 +7605,22 @@ private func pressHostedToolbarAction(_ label: String, in host: NSView) async th
     _ = direct.perform(NSSelectorFromString("accessibilityPerformPress"))
     return
   }
+  _ = try await trackedToolbarOverflow(in: host, choosing: label + "…")
+  await settleHostedView(host)
+}
+
+@MainActor
+private func trackedToolbarOverflow(
+  in host: NSView,
+  choosing action: String? = nil,
+  expecting expectation: MonochromeSolidNotesTests.NativeMenuTrackingExpectation? = nil,
+  duringTracking: ((NSMenu) throws -> Void)? = nil
+) async throws -> NSMenu {
   let owner = try #require(host.window)
-  let more = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
-  _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
-  await settleHostedView(host)
-  let item = visibleAccessibilityElement(label: "\(label)…", owner: owner)
-    ?? visibleAccessibilityElement(label: label, owner: owner)
-  _ = try #require(item).perform(NSSelectorFromString("accessibilityPerformPress"))
-  await settleHostedView(host)
+  owner.makeKeyAndOrderFront(nil)
+  return try await MonochromeSolidNotesTests.trackNativeNotesMenu("More formatting", matchingItem: "Tools / Insert",
+    in: host, owner: owner, choosing: action, expecting: expectation, openWithAccessibility: true,
+    duringTracking: duringTracking)
 }
 
 @MainActor
@@ -7622,15 +7658,21 @@ private func visibleFormattingActionCount(labels: [String], owner: NSWindow) -> 
 }
 
 @MainActor
-private func expectOneReachableFormattingActionAcrossVisibleWindows(owner: NSWindow) {
+private func expectOneReachableFormattingActionAcrossVisibleWindows(owner: NSWindow, menu: NSMenu? = nil) {
   let actions = [
     ["Start Dictation"], ["Undo"], ["Redo"], ["Bold"], ["Italic"], ["Underline"],
     ["Strikethrough"], ["Font"], ["Font size", "Font Size"], ["Font Color"],
     ["Highlight"], ["Bullets"], ["Numbers"], ["Checklist"], ["Delete"],
   ]
   for labels in actions {
+    let menuCount = menu?.items.count { item in
+      let title = item.title.components(separatedBy: " — ").first?
+        .trimmingCharacters(in: CharacterSet(charactersIn: "…")) ?? item.title
+      return labels.contains { title.localizedCaseInsensitiveCompare($0) == .orderedSame }
+        || (title == "Dictation" && labels.contains("Start Dictation"))
+    } ?? 0
     #expect(
-      visibleFormattingActionCount(labels: labels, owner: owner) == 1,
+      visibleFormattingActionCount(labels: labels, owner: owner) + menuCount == 1,
       "labels=\(labels) ownerContent=\(owner.contentView?.bounds.size ?? .zero) visibleWindows=\(ownedWindowTree(owner).filter(\.isVisible).map(\.frame))"
     )
   }
@@ -7891,16 +7933,8 @@ private func hostedAccessibilityValue(_ element: NSObject) -> String? {
       #expect(value == "Avenir Next")
     } else {
       #expect(fontPickerAccessibilityElement(host, label: "Font") == nil)
-      let more = try #require(
-        fontPickerAccessibilityElement(host, label: "More formatting")
-      )
-      _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
-      await settleHostedView(host)
-      let restoredFont = try #require(
-        visibleAccessibilityElement(label: "Font", owner: window)
-      )
-      #expect(hostedAccessibilityValue(restoredFont) == "Avenir Next")
-      _ = more.perform(NSSelectorFromString("accessibilityPerformPress"))
+      let more = try await trackedToolbarOverflow(in: host)
+      #expect(more.items.contains { $0.title == "Font… — Avenir Next" })
       await settleHostedView(host)
       #expect(visibleAccessibilityElement(label: "Font", owner: window) == nil)
     }
