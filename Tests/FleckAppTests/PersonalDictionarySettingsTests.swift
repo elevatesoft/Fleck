@@ -1774,7 +1774,9 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     print(
       "Vocabulary \(layout.name) Sort menu: began=\(sortMenuProbe.began) ended=\(sortMenuProbe.ended) "
         + "escapePosted=\(sortMenuProbe.escapePosted) forcedCancel=\(sortMenuProbe.forcedCancel) "
-        + "items=\(sortMenuProbe.itemCount) responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")"
+        + "items=\(sortMenuProbe.itemCount) responderAtBegin=\(sortMenuProbe.responderAtBegin) "
+        + "responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil") "
+        + "sortAnchorKeyboardFocus=\(personalDictionarySettingsAccessibilityElement(withAccessibilityIdentifier: "settings-keyboard-focus-vocabulary-sort", in: host) != nil)"
     )
     #expect(sortMenuProbe.began == 1)
     #expect(sortMenuProbe.ended == 1)
@@ -3254,6 +3256,7 @@ private final class PersonalDictionaryNativeMenuEscapeProbe {
   private(set) var itemCount = 0
   private(set) var escapePosted = false
   private(set) var forcedCancel = false
+  private(set) var responderAtBegin = "nil"
   private var trackedMenu: NSMenu?
   private var fallback: Timer?
   private var observers: [NSObjectProtocol] = []
@@ -3286,6 +3289,8 @@ private final class PersonalDictionaryNativeMenuEscapeProbe {
     guard began == 1 else { return }
     trackedMenu = menu
     itemCount = menu?.items.count ?? 0
+    responderAtBegin = NSApp.windows.compactMap(\.firstResponder).map { String(describing: type(of: $0)) }
+      .joined(separator: ",")
     if let escape = NSEvent.keyEvent(
       with: .keyDown,
       location: .zero,
