@@ -712,7 +712,7 @@ private final class ManagedBulletImageFixture {
   for type in declaredTextTypes {
     #expect(source.writeSelection(to: pasteboard, type: type))
   }
-  #expect(pasteboard.string(forType: .string) == "• \(reference)")
+  #expect(pasteboard.string(forType: .string) == "• Image")
   #expect(pasteboard.data(forType: .rtf) != nil)
 }
 
@@ -747,7 +747,12 @@ private final class ManagedBulletImageFixture {
   #expect(source.writeSelection(to: pasteboard, types: source.writablePasteboardTypes))
   #expect(pasteboard.string(forType: .string) == nil)
   #expect(pasteboard.data(forType: .rtf) == nil)
-  #expect(pasteboard.string(forType: managedReferenceType) == reference)
+  let privateReference = try #require(pasteboard.string(forType: managedReferenceType))
+  #expect(!privateReference.contains("file://"))
+  let destination = ListAwareTextView(frame: source.frame)
+  destination.inlineImageStore = fixture.store
+  #expect(destination.readSelection(from: pasteboard))
+  #expect(InlineNoteImageProjection.expanded(try #require(destination.textStorage)).string == reference)
   let tiffData = try #require(pasteboard.data(forType: .tiff))
   let tiff = try #require(NSBitmapImageRep(data: tiffData))
   #expect(tiff.pixelsWide == 2)

@@ -5,6 +5,277 @@ import Testing
 
 @testable import FleckApp
 
+@Test @MainActor func imageClipboardVendsOriginalPixelsAndPrivateOrderedContentWithoutPaths() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let reference = try fixture.store.importImage(
+    at: fixture.makeImage(name: "large-screenshot.png", width: 2_560, height: 12)
+  ).reference
+  let otherReference = try fixture.store.importImage(
+    at: fixture.makeImage(name: "second-screenshot.png", width: 18, height: 8)
+  ).reference.replacingOccurrences(of: "![Image]", with: "![Chart]")
+  let leading = String(repeating: "Synthetic line. ", count: 250)
+  let canonical = leading + "\(reference) between \(otherReference) final tail"
+  let editor = mixedImageEditor(fixture, canonical: canonical)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+
+  editor.setSelectedRange(NSRange(location: leading.utf16.count, length: 1))
+  #expect(editor.writeSelection(to: pasteboard, types: editor.writablePasteboardTypes))
+  let png = try #require(pasteboard.data(forType: .png))
+  let tiff = try #require(pasteboard.data(forType: .tiff))
+  for data in [png, tiff] {
+    let bitmap = try #require(NSBitmapImageRep(data: data))
+    #expect(bitmap.pixelsWide == 2_560)
+    #expect(bitmap.pixelsHigh == 12)
+  }
+  #expect(pasteboard.string(forType: .string) == nil)
+  #expect(pasteboard.data(forType: .fileURL) == nil)
+  let token = try #require(pasteboard.string(forType: managedImageReferencePasteboardType()))
+  #expect(!token.contains("file://"))
+  #expect(!token.contains(fixture.root.path))
+
+  editor.selectAll(nil)
+  #expect(editor.writeSelection(to: pasteboard, types: editor.writablePasteboardTypes))
+  let plain = try #require(pasteboard.string(forType: .string))
+  #expect(plain == leading + "Image between Chart final tail")
+  #expect(pasteboard.data(forType: .png) == nil)
+  #expect(pasteboard.data(forType: .fileURL) == nil)
+  let html = try #require(pasteboard.data(forType: .html))
+  let htmlText = try #require(String(data: html, encoding: .utf8))
+  #expect(ProbePayloadSupport.inlinePNGData(in: htmlText).count == 2)
+  #expect(!htmlText.contains("file://"))
+  #expect(!htmlText.contains(fixture.root.path))
+  let canonicalData = try #require(pasteboard.data(forType: projectedSelectionPasteboardType()))
+  let privateText = try NSAttributedString(
+    data: canonicalData, options: [.documentType: NSAttributedString.DocumentType.rtf],
+    documentAttributes: nil
+  ).string
+  #expect(!privateText.contains("file://"))
+  #expect(!privateText.contains(fixture.root.path))
+
+  let destination = fixture.editor(text: "start end")
+  let window = offscreenWindow(containing: destination)
+  defer { window.orderOut(nil) }
+  destination.setSelectedRange(NSRange(location: 6, length: 0))
+  #expect(destination.readSelection(from: pasteboard))
+  let destinationStorage = try #require(destination.textStorage)
+  #expect(InlineNoteImageProjection.expanded(destinationStorage).string == "start " + canonical + "end")
+  destination.undoManager?.undo()
+  #expect(destination.string == "start end")
+}
+
+@Test @MainActor func mixedImageClipboardKeepsLiteralReferenceText() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let reference = try fixture.store.importImage(
+    at: fixture.makeImage(name: "fixture.png", width: 20, height: 10)
+  ).reference
+  let literal = try clipboardReference(reference)
+  let prefix = "Type ![ before "
+  let canonical = "\(reference) and literal \(literal)"
+  let source = mixedImageEditor(fixture, canonical: canonical)
+  let sourceStorage = try #require(source.textStorage)
+  sourceStorage.insert(NSAttributedString(string: prefix, attributes: source.typingAttributes), at: 0)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  source.selectAll(nil)
+  try #require(source.writeSelection(to: pasteboard, types: source.writablePasteboardTypes))
+
+  let destination = fixture.editor()
+  let window = offscreenWindow(containing: destination)
+  defer { window.orderOut(nil) }
+  try #require(destination.readSelection(from: pasteboard))
+  #expect(destination.string == "\(prefix)\u{fffc} and literal \(literal)")
+  let attachment = (try #require(destination.textStorage)).attribute(
+    .attachment, at: prefix.utf16.count, effectiveRange: nil
+  ) as? InlineNoteImageAttachment
+  #expect(attachment?.sourceReference == reference)
+  #expect(InlineNoteImageProjection.expanded(try #require(destination.textStorage)).string == prefix + canonical)
+}
+
+@Test @MainActor func richClipboardTableTakesPrecedenceOverItsRasterPreview() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  let item = NSPasteboardItem()
+  let html = "<html><body><table><tr><td>Alpha</td><td>Beta</td></tr></table></body></html>"
+  try #require(item.setData(Data(html.utf8), forType: .html))
+  try #require(item.setData(Data(contentsOf: fixture.makeImage(name: "preview.png", width: 20, height: 10)), forType: .png))
+  try #require(pasteboard.writeObjects([item]))
+
+  let editor = fixture.editor()
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  try #require(editor.readSelection(from: pasteboard))
+  let storage = try #require(editor.textStorage)
+  #expect(storage.string.contains("Alpha") && storage.string.contains("Beta"))
+  #expect(!storage.string.contains("\u{fffc}"))
+}
+
+@Test(arguments: [false, true])
+@MainActor func invalidPNGDoesNotHideValidTIFF(typed: Bool) throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "valid.png", width: 20, height: 10)
+  let tiff = try #require(NSImage(contentsOf: source)?.tiffRepresentation)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  let item = NSPasteboardItem()
+  let type = managedImageReferencePasteboardType()
+  try #require(item.setString("Unavailable managed image", forType: type))
+  try #require(item.setData(Data([0, 1, 2]), forType: .png))
+  try #require(item.setData(tiff, forType: .tiff))
+  try #require(pasteboard.writeObjects([item]))
+
+  let editor = fixture.editor()
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  var errors: [String] = []
+  editor.onInlineImageError = { errors.append($0) }
+  try #require(typed ? editor.readSelection(from: pasteboard, type: type)
+    : editor.readSelection(from: pasteboard))
+  #expect(editor.string == "\u{fffc}")
+  #expect(errors.isEmpty)
+}
+
+@Test(arguments: [false, true])
+@MainActor func fileClipboardImportsOriginalPixelsInsteadOfCompanionTIFF(
+  useFileReference: Bool
+) async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let file = try fixture.makeImage(name: "finder.png", width: 96, height: 72)
+  let originalBytes = try Data(contentsOf: file)
+  let original = try #require(NSBitmapImageRep(data: originalBytes))
+  let thumbnail = try #require(NSBitmapImageRep(data: originalBytes))
+  let previewColor = NSColor(deviceRed: 1, green: 0, blue: 1, alpha: 1)
+  for y in 0..<thumbnail.pixelsHigh {
+    for x in 0..<thumbnail.pixelsWide {
+      thumbnail.setColor(previewColor, atX: x, y: y)
+    }
+  }
+  let preview = try #require(thumbnail.tiffRepresentation)
+  let url = useFileReference ? try #require((file as NSURL).fileReferenceURL()) as URL : file
+  let item = NSPasteboardItem()
+  try #require(item.setString(url.absoluteString, forType: .fileURL))
+  try #require(item.setData(preview, forType: .tiff))
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.writeObjects([item]))
+
+  let editor = fixture.editor(text: "before after")
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  editor.setSelectedRange(NSRange(location: 7, length: 0))
+  editor.undoManager?.removeAllActions()
+  try #require(editor.readSelection(from: pasteboard))
+  #expect(editor.string == "before \u{fffc}after")
+  #expect(editor.selectedRange() == NSRange(location: 8, length: 0))
+  let canonical = InlineNoteImageProjection.expanded(try #require(editor.textStorage))
+  let storedURL = try #require(managedReferenceURLs(in: canonical.string).first)
+  #expect(try Data(contentsOf: storedURL) == originalBytes)
+
+  let undoManager = try #require(editor.undoManager)
+  undoManager.undo()
+  #expect(editor.string == "before after")
+  undoManager.redo()
+  #expect(editor.string == "before \u{fffc}after")
+
+  let localStore = LocalStore(rootURL: fixture.root)
+  let note = Note(
+    title: "Finder clipboard", body: canonical.string,
+    richTextRTF: try NoteRichTextCodec.encode(canonical)
+  )
+  try await localStore.save(
+    workspace: Workspace(notes: [note], selectedNoteID: note.id), preferences: .init()
+  )
+  let workspace = try await localStore.loadWorkspace()
+  let reopened = try #require(workspace.notes.first)
+  #expect(reopened.body == canonical.string)
+  let rich = try NoteRichTextCodec.decode(#require(reopened.richTextRTF))
+  let reopenedEditor = fixture.editor()
+  reopenedEditor.inlineImageStore = InlineNoteImageStore(rootURL: fixture.store.rootURL)
+  let display = try #require(reopenedEditor.inlineImageStore).projectedContent(from: rich)
+  #expect(display.string == "before \u{fffc}after")
+  reopenedEditor.textStorage?.setAttributedString(display)
+  reopenedEditor.setSelectedRange(NSRange(location: 7, length: 1))
+  try #require(
+    reopenedEditor.writeSelection(to: pasteboard, types: reopenedEditor.writablePasteboardTypes)
+  )
+  let copiedPNG = try #require(pasteboard.data(forType: .png))
+  let copied = try #require(NSBitmapImageRep(data: copiedPNG))
+  #expect(copied.pixelsWide == original.pixelsWide)
+  #expect(copied.pixelsHigh == original.pixelsHigh)
+  for (x, y) in [(2, 2), (74, 16), (19, 43)] {
+    let actual = try #require(copied.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+    let expected = try #require(original.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+    #expect(abs(actual.redComponent - expected.redComponent) < 0.02)
+    #expect(abs(actual.greenComponent - expected.greenComponent) < 0.02)
+    #expect(abs(actual.blueComponent - expected.blueComponent) < 0.02)
+  }
+}
+
+@Test @MainActor func unrelatedFileURLDoesNotDisplaceAvailableRasterClipboard() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let file = fixture.root.appendingPathComponent("unrelated.txt")
+  try Data("Not an image".utf8).write(to: file)
+  let png = try Data(contentsOf: fixture.makeImage(name: "bitmap.png", width: 22, height: 13))
+  let item = NSPasteboardItem()
+  try #require(item.setString(file.absoluteString, forType: .fileURL))
+  try #require(item.setData(png, forType: .png))
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.writeObjects([item]))
+
+  let editor = fixture.editor(text: "before after")
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  editor.setSelectedRange(NSRange(location: 7, length: 0))
+  try #require(editor.readSelection(from: pasteboard))
+  #expect(editor.string == "before \u{fffc}after")
+  let canonical = InlineNoteImageProjection.expanded(try #require(editor.textStorage))
+  let storedURL = try #require(managedReferenceURLs(in: canonical.string).first)
+  #expect(try Data(contentsOf: storedURL) == png)
+}
+
+@Test(arguments: [NSPasteboard.PasteboardType.png.rawValue, NSPasteboard.PasteboardType.tiff.rawValue],
+  [0, 3])
+@MainActor func rasterClipboardReplacesOnlyTheInsertionRange(format: String, length: Int) throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "screenshot.png", width: 20, height: 10)
+  let type = NSPasteboard.PasteboardType(format)
+  let bytes = try #require(type == .png
+    ? try Data(contentsOf: source)
+    : NSImage(contentsOf: source)?.tiffRepresentation)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  #expect(pasteboard.setData(bytes, forType: type))
+
+  let editor = fixture.editor(text: "beforeXYZafter")
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  let range = NSRange(location: 6, length: length)
+  editor.setSelectedRange(range)
+  editor.undoManager?.removeAllActions()
+  #expect(editor.readSelection(from: pasteboard))
+  let suffix = length == 0 ? "XYZafter" : "after"
+  #expect(editor.string == "before\u{fffc}" + suffix)
+  #expect(editor.selectedRange() == NSRange(location: 7, length: 0))
+  let image = try #require(
+    editor.textStorage?.attribute(.attachment, at: 6, effectiveRange: nil)
+      as? InlineNoteImageAttachment
+  )
+  #expect(image.originalPixelSize == NSSize(width: 20, height: 10))
+  editor.undoManager?.undo()
+  #expect(editor.string == "beforeXYZafter")
+  editor.undoManager?.redo()
+  #expect(editor.string == "before\u{fffc}" + suffix)
+}
+
 @Test @MainActor func managedReferencesRoundTripWhenStoreRootContainsParentheses() throws {
   let fixture = try InlineImageFixture()
   defer { fixture.remove() }
@@ -930,7 +1201,7 @@ import Testing
   #expect(textView.string == "Before draft after")
 }
 
-@Test @MainActor func copyingProjectedImageWritesUsableReferenceWithoutImagePayload() throws {
+@Test @MainActor func explicitImageTextCopyOmitsPathsAndLegacyReferencesStillPaste() throws {
   let fixture = try InlineImageFixture()
   defer { fixture.remove() }
   let image = try fixture.makeImage(name: "copy.png", width: 20, height: 10)
@@ -944,14 +1215,20 @@ import Testing
   defer { pasteboard.releaseGlobally() }
 
   #expect(editor.writeSelection(to: pasteboard, types: [.rtf, .string]))
-  #expect(pasteboard.string(forType: .string) == reference)
+  #expect(pasteboard.string(forType: .string) == "Image")
   let decoded = try NSAttributedString(
     data: #require(pasteboard.data(forType: .rtf)),
     options: [.documentType: NSAttributedString.DocumentType.rtf],
     documentAttributes: nil
   )
-  #expect(decoded.string == reference)
+  #expect(decoded.string == "Image")
   #expect(pasteboard.data(forType: .tiff) == nil)
+  let legacyData = try NSAttributedString(string: reference).data(
+    from: NSRange(location: 0, length: reference.utf16.count),
+    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+  )
+  #expect(pasteboard.setData(legacyData, forType: .rtf))
+  #expect(pasteboard.setString(reference, forType: .string))
 
   let pasted = fixture.editor(text: "Replace")
   let window = NSWindow(
@@ -1032,9 +1309,8 @@ import Testing
   #expect(editor.writeSelection(to: pasteboard, types: editor.writablePasteboardTypes))
   #expect(pasteboard.string(forType: .string) == nil)
   #expect(pasteboard.data(forType: .rtf) == nil)
-  #expect(
-    pasteboard.string(forType: managedImageReferencePasteboardType()) == reference
-  )
+  let expectedToken = try clipboardReference(reference)
+  #expect(pasteboard.string(forType: managedImageReferencePasteboardType()) == expectedToken)
   let tiffData = try #require(pasteboard.data(forType: .tiff))
   let tiff = try #require(NSBitmapImageRep(data: tiffData))
   #expect(tiff.pixelsWide == 20)
@@ -1169,9 +1445,8 @@ import Testing
   #expect(pasteboard.data(forType: .rtf) == nil)
   #expect(pasteboard.data(forType: .tiff) != nil)
   #expect(pasteboard.data(forType: .png) != nil)
-  #expect(
-    pasteboard.string(forType: managedImageReferencePasteboardType()) == reference
-  )
+  let expectedToken = try clipboardReference(reference)
+  #expect(pasteboard.string(forType: managedImageReferencePasteboardType()) == expectedToken)
   #expect(editor.selectedRanges.map(\.rangeValue) == menuSelection)
   #expect(editor.selectedRanges.map(\.rangeValue) != [preMenuSelection])
 }
@@ -1202,9 +1477,8 @@ import Testing
     let bitmap = try #require(NSBitmapImageRep(data: decodedData))
     #expect(bitmap.pixelsWide == 20)
     #expect(bitmap.pixelsHigh == 10)
-    #expect(
-      pasteboard.string(forType: managedImageReferencePasteboardType()) == reference
-    )
+    let expectedToken = try clipboardReference(reference)
+    #expect(pasteboard.string(forType: managedImageReferencePasteboardType()) == expectedToken)
   }
 }
 
@@ -1290,7 +1564,7 @@ import Testing
       options: [.documentType: NSAttributedString.DocumentType.rtf],
       documentAttributes: nil
     )
-    #expect(canonical.string.contains(reference))
+    #expect(canonical.string.contains(try clipboardReference(reference)))
     let copied = try #require(pasteboard.string(forType: .string))
     #expect(!copied.contains(reference))
     #expect(!copied.contains("file://"))
@@ -1331,8 +1605,11 @@ import Testing
       options: [.documentType: NSAttributedString.DocumentType.rtf],
       documentAttributes: nil
     )
-    #expect(canonical.string.contains(first))
-    #expect(canonical.string.contains(second))
+    let firstToken = try clipboardReference(first)
+    let secondToken = try clipboardReference(second)
+    #expect(canonical.string == "\(firstToken)\n\(secondToken)")
+    #expect(!canonical.string.contains("file://"))
+    #expect(!canonical.string.contains(fixture.root.path))
     let copied = try #require(pasteboard.string(forType: .string))
     #expect(!copied.contains(first))
     #expect(!copied.contains(second))
@@ -2403,9 +2680,8 @@ import Testing
     #expect(!types.contains(.string))
     #expect(!types.contains(.rtf))
     #expect(NSImage(pasteboard: pasteboard) != nil)
-    #expect(
-      pasteboard.string(forType: managedImageReferencePasteboardType()) == reference
-    )
+    let expectedToken = try clipboardReference(reference)
+    #expect(pasteboard.string(forType: managedImageReferencePasteboardType()) == expectedToken)
     #expect(editor.selectedRanges.map(\.rangeValue) == menuSelection)
     #expect(editor.selectedRanges.map(\.rangeValue) != [preMenuSelection])
   }
@@ -2928,6 +3204,12 @@ private func projectedSelectionPasteboardType() -> NSPasteboard.PasteboardType {
 
 private func managedImageReferencePasteboardType() -> NSPasteboard.PasteboardType {
   NSPasteboard.PasteboardType("com.harryjin.fleck.managed-image-reference")
+}
+
+private func clipboardReference(_ reference: String) throws -> String {
+  let parsed = try #require(InlineNoteImageReference.parse(reference))
+  let url = try #require(parsed.url)
+  return reference.replacingOccurrences(of: parsed.urlText, with: "fleck-image:" + url.lastPathComponent)
 }
 
 @MainActor

@@ -139,8 +139,11 @@ final class InlineImageEditingController {
     return true
   }
 
-  func draw() {
-    guard let layout = currentLayout else { return }
+  func draw(in dirtyRect: NSRect) {
+    guard let layout = currentLayout else {
+      drawImagesInTextSelection(in: dirtyRect)
+      return
+    }
     if let previewImage = dragState?.previewImage {
       fillPreviewBackground()
       previewImage.draw(
@@ -152,7 +155,9 @@ final class InlineImageEditingController {
         hints: nil
       )
     }
-    drawOutline(layout)
+    let path = selectionPath(for: layout)
+    drawSelectionFill(path)
+    drawOutline(path)
     guard let textView, textView.isEditable else { return }
     drawHandles(layout)
     drawRotationHandle(layout)
@@ -554,14 +559,49 @@ final class InlineImageEditingController {
     NSBezierPath(rect: state.originalLayout.bounds).fill()
   }
 
-  private func drawOutline(_ layout: InlineImageEditingLayout) {
-    guard let first = layout.corners.first else { return }
+  private func drawImagesInTextSelection(in dirtyRect: NSRect) {
+    guard let textView, let storage = textView.textStorage,
+      let manager = textView.layoutManager, let container = textView.textContainer
+    else { return }
+    let selections = textView.selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
+    guard !selections.isEmpty else { return }
+    let origin = textView.textContainerOrigin
+    let visibleGlyphs = manager.glyphRange(
+      forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container
+    )
+    guard visibleGlyphs.length > 0 else { return }
+    let visibleCharacters = manager.characterRange(
+      forGlyphRange: visibleGlyphs, actualGlyphRange: nil
+    )
+    for selection in selections {
+      let visibleSelection = NSIntersectionRange(selection, visibleCharacters)
+      guard visibleSelection.length > 0 else { continue }
+      storage.enumerateAttribute(.attachment, in: visibleSelection) { value, range, _ in
+        guard let image = value as? InlineNoteImageAttachment,
+          let layout = layout(for: Selection(attachment: image, range: range))
+        else { return }
+        drawSelectionFill(selectionPath(for: layout))
+      }
+    }
+  }
+
+  private func selectionPath(for layout: InlineImageEditingLayout) -> NSBezierPath {
     let path = NSBezierPath()
+    guard let first = layout.corners.first else { return path }
     path.move(to: first)
     for corner in layout.corners.dropFirst() {
       path.line(to: corner)
     }
     path.close()
+    return path
+  }
+
+  private func drawSelectionFill(_ path: NSBezierPath) {
+    accentColor.withAlphaComponent(0.3).setFill()
+    path.fill()
+  }
+
+  private func drawOutline(_ path: NSBezierPath) {
     path.lineWidth = 1
     let dashPattern: [CGFloat] = [4, 3]
     path.setLineDash(dashPattern, count: dashPattern.count, phase: 0)

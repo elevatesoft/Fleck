@@ -981,11 +981,13 @@
         }
       }
       do {
-        try await Task.sleep(for: .milliseconds(250))
         try await Self.awaitKeyWindow(pinned)
+        let pinnedHost = try #require(pinned.contentView)
+        let pinnedEditor = try await Self.waitForEditor(
+          pinnedCommands, in: pinned, host: pinnedHost, body: note.body
+        )
         try #require(pinned.isKeyWindow && pinned.isVisible && unpinned.isVisible)
-        let pinnedEditor = try #require(pinnedCommands.textView)
-        #expect(pinned.makeFirstResponder(pinnedEditor))
+        try #require(pinned.makeFirstResponder(pinnedEditor))
         let command = try #require(NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: [.command],
           timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1562,6 +1564,20 @@
         if let text = value as? NSAttributedString, !text.string.isEmpty { return text.string }
       }
       return nil
+    }
+
+    private static func waitForEditor(
+      _ commands: EditorCommands, in window: NSWindow, host: NSView, body: String
+    ) async throws -> NSTextView {
+      for _ in 0..<40 {
+        host.layoutSubtreeIfNeeded()
+        if let editor = commands.textView, editor.window === window, editor.string == body {
+          return editor
+        }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      Issue.record("The fixture window never showed the expected note body")
+      throw CocoaError(.featureUnsupported)
     }
 
     private static func awaitKeyWindow(_ window: NSWindow) async throws {

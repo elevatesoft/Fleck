@@ -1123,8 +1123,11 @@
       {
         layoutManager.ensureLayout(for: textContainer)
       }
-      let usedHeight = textView.textContainer.flatMap { textContainer in
-        textView.layoutManager?.usedRect(for: textContainer).height
+      let usedHeight = textView.textContainer.flatMap { textContainer -> CGFloat? in
+        guard let layoutManager = textView.layoutManager else { return nil }
+        let extraLineEnd = layoutManager.extraLineFragmentTextContainer === textContainer
+          ? layoutManager.extraLineFragmentUsedRect.maxY : 0
+        return max(layoutManager.usedRect(for: textContainer).maxY, extraLineEnd)
       } ?? 0
       let textInsets = textView.textContainerInset.height * 2
       let contentHeight = max(1, usedHeight + textInsets)
@@ -1290,18 +1293,87 @@
     }
 
     func isCaretVisible(in textView: NSTextView) -> Bool {
-      guard let window = textView.window else { return true }
       let caretLocation = min(
         textView.selectedRange().location,
         (textView.string as NSString).length
       )
-      let screenRect = textView.firstRect(
-        forCharacterRange: NSRange(location: caretLocation, length: 0),
-        actualRange: nil
-      )
-      var caret = contentView.convert(window.convertFromScreen(screenRect), from: nil)
-      caret.size.width = max(caret.size.width, 1)
+      guard let caret = caretRect(at: caretLocation, in: textView) else { return true }
       return contentView.bounds.contains(caret)
+    }
+
+    func revealCaret(at location: Int, in textView: NSTextView) -> Bool {
+      guard let caret = caretRect(at: location, in: textView) else { return false }
+      let visible = contentView.bounds
+      var origin = visible.origin
+      if caret.minX < visible.minX {
+        origin.x = caret.minX
+      } else if caret.maxX > visible.maxX {
+        origin.x += caret.maxX - visible.maxX
+      }
+      if caret.height > visible.height {
+        origin.y = min(max(origin.y, caret.minY), caret.maxY - visible.height)
+      } else if caret.minY < visible.minY {
+        origin.y = caret.minY
+      } else if caret.maxY > visible.maxY {
+        origin.y += caret.maxY - visible.maxY
+      }
+      if origin != visible.origin {
+        let proposed = NSRect(origin: origin, size: visible.size)
+        let constrained = contentView.constrainBoundsRect(proposed).origin
+        if constrained != visible.origin {
+          contentView.scroll(to: constrained)
+          reflectScrolledClipView(contentView)
+        }
+      }
+      return true
+    }
+
+    func caretRect(at location: Int, in textView: NSTextView) -> NSRect? {
+      guard let storage = textView.textStorage,
+        (0...storage.length).contains(location)
+      else { return nil }
+      if let window = textView.window {
+        let screenRect = textView.firstRect(
+          forCharacterRange: NSRange(location: location, length: 0), actualRange: nil
+        )
+        if screenRect.height > 0 {
+          var caret = contentView.convert(window.convertFromScreen(screenRect), from: nil)
+          caret.size.width = max(caret.size.width, 1)
+          return caret
+        }
+      }
+      guard let manager = textView.layoutManager, let container = textView.textContainer
+      else { return nil }
+      var caret: NSRect
+      if location == storage.length, manager.extraLineFragmentTextContainer === container {
+        caret = manager.extraLineFragmentUsedRect
+        caret.origin.x += container.lineFragmentPadding
+      } else {
+        guard storage.length > 0 else { return nil }
+        let probe = min(location, storage.length - 1)
+        let glyph = manager.glyphIndexForCharacter(at: probe)
+        guard glyph < manager.numberOfGlyphs else { return nil }
+        let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        caret = manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let count = manager.getLineFragmentInsertionPoints(
+          forCharacterAt: probe, alternatePositions: false, inDisplayOrder: false,
+          positions: nil, characterIndexes: nil
+        )
+        var positions = [CGFloat](repeating: 0, count: count)
+        var characters = [Int](repeating: 0, count: count)
+        _ = manager.getLineFragmentInsertionPoints(
+          forCharacterAt: probe, alternatePositions: false, inDisplayOrder: false,
+          positions: &positions, characterIndexes: &characters
+        )
+        caret.origin.x = characters.firstIndex(of: location).map { line.minX + positions[$0] }
+          ?? line.minX + manager.location(forGlyphAt: glyph).x
+      }
+      guard caret.height > 0 else { return nil }
+      caret.size.width = 1
+      return contentView.convert(
+        caret.offsetBy(dx: textView.textContainerOrigin.x, dy: textView.textContainerOrigin.y),
+        from: textView
+      )
     }
 
     func relayoutDocument() {
@@ -2914,6 +2986,11 @@
     static func matchedStylePasteboardContent(
       from pasteboard: NSPasteboard
     ) -> NSAttributedString? {
+      richClipboardText(from: pasteboard)
+        ?? pasteboard.string(forType: .string).map { NSAttributedString(string: $0) }
+    }
+
+    private static func richClipboardText(from pasteboard: NSPasteboard) -> NSAttributedString? {
       let formats: [(NSPasteboard.PasteboardType, NSAttributedString.DocumentType)] = [
         (.rtfd, .rtfd),
         (.rtf, .rtf),
@@ -2930,8 +3007,7 @@
         else { continue }
         return attributed
       }
-      guard let text = pasteboard.string(forType: .string) else { return nil }
-      return NSAttributedString(string: text)
+      return nil
     }
 
     static func mergePaste(
@@ -3494,7 +3570,7 @@
         }
       }
       drawScaledListMarkers(in: dirtyRect)
-      imageEditing.draw()
+      imageEditing.draw(in: dirtyRect)
     }
 
     override func deleteBackward(_ sender: Any?) {
@@ -4153,8 +4229,8 @@
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
       let inherited = [.fileURL] + super.readablePasteboardTypes.filter { $0 != .fileURL }
       guard inlineImageStore != nil else { return inherited }
-      let privateTypes = [Self.managedImageReferenceType, Self.projectedSelectionType]
-      return privateTypes + inherited.filter { !privateTypes.contains($0) }
+      let managedTypes = [Self.managedImageReferenceType, Self.projectedSelectionType, .fileURL, .png, .tiff]
+      return managedTypes + inherited.filter { !managedTypes.contains($0) }
     }
 
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
@@ -4211,6 +4287,33 @@
         return insertProjectedPaste(projected)
           || super.readSelection(from: pasteboard)
       }
+      if let inlineImageStore, pasteboard.availableType(from: Self.publicImagePasteboardTypes) != nil {
+        if pasteboard.availableType(from: [.fileURL]) != nil,
+          let urls = declaredImageFileURLs(from: pasteboard, store: inlineImageStore)
+        {
+          return readImageFiles(urls, from: pasteboard, store: inlineImageStore)
+        }
+        let richTypes: [NSPasteboard.PasteboardType] = [.rtfd, .rtf]
+        for richType in richTypes where pasteboard.types?.contains(richType) == true {
+          if super.readSelection(from: pasteboard, type: richType) { return true }
+        }
+        if let richText = Self.richClipboardText(from: pasteboard), richText.length > 0,
+          insertProjectedPaste(richText)
+        {
+          return true
+        }
+        if readRasterImage(from: pasteboard, store: inlineImageStore) {
+          return true
+        }
+        let otherTypes = readablePasteboardTypes.filter {
+          !Self.isInlineImagePasteboardType($0)
+            && $0 != Self.managedImageReferenceType && $0 != Self.projectedSelectionType
+        }
+        guard let fallback = preferredPasteboardType(
+          from: pasteboard.types ?? [], restrictedToTypesFrom: otherTypes
+        ) else { return false }
+        return readSelection(from: pasteboard, type: fallback)
+      }
       return super.readSelection(from: pasteboard)
     }
 
@@ -4239,6 +4342,12 @@
         return insertProjectedPaste(projected)
           || super.readSelection(from: pasteboard, type: type)
       }
+      if type == Self.managedImageReferenceType, let inlineImageStore {
+        return readRasterImage(from: pasteboard, store: inlineImageStore)
+      }
+      if pasteboard.name != .drag, let inlineImageStore, Self.isInlineImagePasteboardType(type) {
+        return readRasterImage(from: pasteboard, type: type, store: inlineImageStore)
+      }
       if let inlineImageStore,
         let projected = projectedManagedReferencePaste(
           from: pasteboard,
@@ -4252,20 +4361,24 @@
       guard type == .fileURL else {
         return super.readSelection(from: pasteboard, type: type)
       }
-      guard let inlineImageStore else { return fallbackFileURLRead(from: pasteboard) }
+      guard let inlineImageStore,
+        let urls = declaredImageFileURLs(from: pasteboard, store: inlineImageStore)
+      else { return fallbackFileURLRead(from: pasteboard) }
+      return readImageFiles(urls, from: pasteboard, store: inlineImageStore)
+    }
+
+    private func declaredImageFileURLs(from pasteboard: NSPasteboard, store: InlineNoteImageStore) -> [URL]? {
       let urls = (pasteboard.readObjects(
         forClasses: [NSURL.self],
         options: [.urlReadingFileURLsOnly: true]
       ) as? [URL]) ?? []
-      guard !urls.isEmpty,
-        urls.allSatisfy(inlineImageStore.isDeclaredImageFile)
-      else {
-        return fallbackFileURLRead(from: pasteboard)
-      }
+      return !urls.isEmpty && urls.allSatisfy(store.isDeclaredImageFile) ? urls : nil
+    }
 
+    private func readImageFiles(_ urls: [URL], from pasteboard: NSPasteboard, store: InlineNoteImageStore) -> Bool {
       let imported: [InlineNoteImageImport]
       do {
-        imported = try urls.map(inlineImageStore.importImage)
+        imported = try urls.map(store.importImage)
       } catch let error as InlineNoteImageError {
         onInlineImageError?(error.message)
         return fallbackFileURLRead(from: pasteboard)
@@ -4283,7 +4396,7 @@
           insertion.append(NSAttributedString(string: "\n", attributes: attributes))
         }
         let reference = NSAttributedString(string: item.reference, attributes: attributes)
-        guard let attachment = inlineImageStore.projectedAttachment(for: reference) else {
+        guard let attachment = store.projectedAttachment(for: reference) else {
           onInlineImageError?(InlineNoteImageError.unsupportedImage.message)
           return fallbackFileURLRead(from: pasteboard)
         }
@@ -4314,6 +4427,28 @@
         )
       }
       return super.readSelection(from: pasteboard, type: .fileURL)
+    }
+
+    private func readRasterImage(
+      from pasteboard: NSPasteboard,
+      type: NSPasteboard.PasteboardType? = nil,
+      store: InlineNoteImageStore
+    ) -> Bool {
+      guard isEditable else { return false }
+      var failure: InlineNoteImageError?
+      for candidate in type.map({ [$0] }) ?? [.png, .tiff] {
+        guard let data = pasteboard.data(forType: candidate) else { continue }
+        do {
+          let imported = try store.importImage(data: data)
+          guard let attachment = projectedManagedImageReference(imported.reference, store: store)
+          else { throw InlineNoteImageError.unsupportedImage }
+          return insertProjectedPaste(attachment)
+        } catch {
+          failure = error as? InlineNoteImageError ?? .importFailed
+        }
+      }
+      if let failure { onInlineImageError?(failure.message) }
+      return false
     }
 
     private func projectedManagedReferencePaste(
@@ -4423,7 +4558,7 @@
         return writeManagedImageCopy(image.attachment, to: pasteboard)
       }
       let containsImages = selections.contains { containsInlineImage(in: $0) }
-      if containsImages, selectedImageCopy() == nil {
+      if containsImages {
         let textOnly = !types.isEmpty
           && types.allSatisfy { Self.copyFormat(for: $0) != nil }
         if textOnly {
@@ -4630,15 +4765,14 @@
         )
       }
       let expandedSelections = expandedCopySelections(selections)
-      if let image = selectedImageCopy(),
-        Self.isInlineImagePasteboardType(type),
-        let data = Self.inlineImageData(image.attachment, type: type)
-      {
+      if let image = selectedImageCopy(), Self.isInlineImagePasteboardType(type) {
+        guard let bitmap = bitmapForImageCopy(image.attachment),
+          let data = bitmap.representation(using: type == .png ? .png : .tiff, properties: [:])
+        else { return false }
         return pasteboard.setData(data, forType: type)
       }
       let containsImages = selections.contains { containsInlineImage(in: $0) }
-      if containsImages, selectedImageCopy() == nil,
-        let requestedFormat = Self.copyFormat(for: type)
+      if containsImages, let requestedFormat = Self.copyFormat(for: type)
       {
         return writeSanitizedTextFlavor(
           requestedFormat,
@@ -4737,7 +4871,9 @@
       _ reference: String,
       store: InlineNoteImageStore
     ) -> NSAttributedString? {
-      guard let attachment = store.projectedAttachment(for: NSAttributedString(string: reference))
+      let source = NSAttributedString(string: reference)
+      guard let attachment = store.projectClipboardReferences(in: source)
+        ?? store.projectedAttachment(for: source), attachment.length == 1
       else { return nil }
       let projected = NSMutableAttributedString(attributedString: attachment)
       var attributes = pasteDestinationAttributes(for: selectedRange())
@@ -4755,16 +4891,20 @@
       _ image: InlineNoteImageAttachment,
       to pasteboard: NSPasteboard
     ) -> Bool {
+      guard let bitmap = bitmapForImageCopy(image) else { return false }
       let item = NSPasteboardItem()
       var wrotePublicImage = false
       for type in Self.publicImagePasteboardTypes {
-        guard let data = Self.inlineImageData(image, type: type) else { continue }
+        guard let data = bitmap.representation(
+          using: type == .png ? .png : .tiff, properties: [:]
+        ) else { continue }
         guard item.setData(data, forType: type) else { return false }
         wrotePublicImage = true
       }
-      guard wrotePublicImage,
-        item.setString(image.sourceReference, forType: Self.managedImageReferenceType)
-      else { return false }
+      guard wrotePublicImage else { return false }
+      if let reference = inlineImageStore?.clipboardReference(for: image),
+        !item.setString(reference, forType: Self.managedImageReferenceType)
+      { return false }
       pasteboard.clearContents()
       return pasteboard.writeObjects([item])
     }
@@ -4774,15 +4914,14 @@
       let rtfd: Data
       let rtf: Data
       let plain: String
-      let canonical: Data
+      let canonical: Data?
     }
 
     private func mixedClipboardPayload(_ selections: [NSRange]) -> MixedClipboardPayload? {
       let displaySelections = expandedCopySelections(selections)
       guard let display = mixedClipboardDisplay(displaySelections),
         let html = htmlClipboardData(for: display),
-        let rtfd = rtfdClipboardData(for: display),
-        let canonical = canonicalSelectionRTF(displaySelections)
+        let rtfd = rtfdClipboardData(for: display)
       else { return nil }
       let sanitized = sanitizedSelectionText(display)
       guard let rtf = try? sanitized.data(
@@ -4794,7 +4933,7 @@
         rtfd: rtfd,
         rtf: rtf,
         plain: sanitized.string,
-        canonical: canonical
+        canonical: canonicalSelectionRTF(display)
       )
     }
 
@@ -4807,9 +4946,11 @@
       guard item.setData(payload.html, forType: .html),
         item.setData(payload.rtfd, forType: .rtfd),
         item.setData(payload.rtf, forType: .rtf),
-        item.setString(payload.plain, forType: .string),
-        item.setData(payload.canonical, forType: Self.projectedSelectionType)
+        item.setString(payload.plain, forType: .string)
       else { return false }
+      if let canonical = payload.canonical,
+        !item.setData(canonical, forType: Self.projectedSelectionType)
+      { return false }
       pasteboard.clearContents()
       return pasteboard.writeObjects([item])
     }
@@ -4918,10 +5059,17 @@
       return count
     }
 
-    private func canonicalSelectionRTF(_ displaySelections: [NSRange]) -> Data? {
-      guard let projection = projectedCopy(selections: displaySelections),
-        let text = projectedExportText(projection.selections, from: projection.source)
-      else { return nil }
+    private func canonicalSelectionRTF(_ display: NSAttributedString) -> Data? {
+      guard let inlineImageStore else { return nil }
+      var unresolved = false
+      let text = sanitizedSelectionText(display, link: InlineNoteImageStore.clipboardAttachmentLink) { image in
+        guard let reference = inlineImageStore.clipboardReference(for: image) else {
+          unresolved = true
+          return ""
+        }
+        return reference
+      }
+      guard !unresolved else { return nil }
       guard let data = try? text.data(
         from: NSRange(location: 0, length: text.length),
         documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
@@ -4930,7 +5078,11 @@
       return data
     }
 
-    private func sanitizedSelectionText(_ display: NSAttributedString) -> NSAttributedString {
+    private func sanitizedSelectionText(
+      _ display: NSAttributedString,
+      link: URL? = nil,
+      replacement: (InlineNoteImageAttachment) -> String = { clipboardAltText(for: $0) }
+    ) -> NSAttributedString {
       let sanitized = NSMutableAttributedString(attributedString: display)
       var replacements: [(NSRange, NSAttributedString)] = []
       display.enumerateAttribute(
@@ -4940,11 +5092,11 @@
         guard let attachment = value as? InlineNoteImageAttachment else { return }
         var attributes = display.attributes(at: range.location, effectiveRange: nil)
         attributes.removeValue(forKey: .attachment)
-        attributes.removeValue(forKey: .link)
+        attributes[.link] = link
         replacements.append((
           range,
           NSAttributedString(
-            string: Self.clipboardAltText(for: attachment),
+            string: replacement(attachment),
             attributes: attributes
           )
         ))
@@ -5114,7 +5266,7 @@
     }
 
     private static func clipboardAltText(for attachment: InlineNoteImageAttachment) -> String {
-      let label = attachment.image?.accessibilityDescription ?? ""
+      let label = attachment.reference?.altText ?? ""
       let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty,
         !trimmed.contains("/"),
@@ -5137,6 +5289,7 @@
         ),
         !Self.containsAttachment(in: decoded)
       else { return nil }
+      if let projected = store.projectClipboardReferences(in: decoded, markedOnly: true) { return projected }
       let expectedImages = InlineNoteImageStore.referenceRanges(in: decoded.string).count
       guard expectedImages > 0 else { return nil }
       let projected = store.projectedContent(from: decoded)
@@ -5199,14 +5352,10 @@
       type == .tiff || type == .png
     }
 
-    private static func inlineImageData(
-      _ attachment: InlineNoteImageAttachment,
-      type: NSPasteboard.PasteboardType
-    ) -> Data? {
-      guard isInlineImagePasteboardType(type), let tiff = attachment.image?.tiffRepresentation
-      else { return nil }
-      if type == .tiff { return tiff }
-      return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+    private func bitmapForImageCopy(_ attachment: InlineNoteImageAttachment) -> NSBitmapImageRep? {
+      if let original = inlineImageStore?.originalClipboardBitmap(for: attachment) { return original }
+      guard let tiff = attachment.image?.tiffRepresentation else { return nil }
+      return NSBitmapImageRep(data: tiff)
     }
 
     override func paste(_ sender: Any?) {
@@ -5227,7 +5376,11 @@
         plainText: plainText,
         hasRichFormatting: hasRichFormatting
       ) {
-        super.paste(sender)
+        if inlineImageStore != nil, pasteboard.availableType(from: [.png, .tiff]) != nil {
+          _ = readSelection(from: pasteboard)
+        } else {
+          super.paste(sender)
+        }
       }
     }
 
@@ -6007,6 +6160,21 @@
       applyCompositionInk()
       needsDisplay = true
       window?.invalidateCursorRects(for: self)
+      let caret = selectedRange()
+      if window?.firstResponder === self, caret.length == 0,
+        let scrollView = enclosingScrollView as? NativeEditorScrollView
+      {
+        _ = scrollView.revealCaret(at: caret.location, in: self)
+        updateInsertionPointStateAndRestartTimer(false)
+      }
+    }
+
+    override func scrollRangeToVisible(_ range: NSRange) {
+      if range.length == 0,
+        let scrollView = enclosingScrollView as? NativeEditorScrollView,
+        scrollView.revealCaret(at: range.location, in: self)
+      { return }
+      super.scrollRangeToVisible(range)
     }
 
     /// The paragraphs a typed edit can change the markers of: the one the caret
