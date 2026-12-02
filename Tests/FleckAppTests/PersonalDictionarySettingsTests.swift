@@ -1764,7 +1764,9 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))
-    let sortMenuProbe = PersonalDictionaryNativeMenuEscapeProbe()
+    let sortMenuProbe = PersonalDictionaryNativeMenuDismissalProbe {
+      personalDictionaryEscapeEvent(for: nil).map { [$0] } ?? []
+    }
     defer { sortMenuProbe.invalidate() }
     try clickPersonalDictionaryControlAtPaddedEdge(
       "settings-search-target-vocabulary-sort",
@@ -1778,15 +1780,17 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     await settlePersonalDictionarySettingsHost(host)
     print(
       "Vocabulary \(layout.name) Sort menu: began=\(sortMenuProbe.began) ended=\(sortMenuProbe.ended) "
-        + "escapePosted=\(sortMenuProbe.escapePosted) forcedCancel=\(sortMenuProbe.forcedCancel) "
+        + "escapePosted=\(sortMenuProbe.dismissalPosted) forcedCancel=\(sortMenuProbe.forcedCancel) "
+        + "endEventWasEscape=\(sortMenuProbe.endEventWasEscape) "
         + "items=\(sortMenuProbe.itemCount) "
         + "responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")"
     )
     #expect(sortMenuProbe.began == 1)
     #expect(sortMenuProbe.ended == 1)
     #expect(sortMenuProbe.itemCount >= 2)
-    #expect(sortMenuProbe.escapePosted)
+    #expect(sortMenuProbe.dismissalPosted)
     #expect(!sortMenuProbe.forcedCancel)
+    #expect(sortMenuProbe.endEventWasEscape)
     #expect((window.childWindows ?? []).isEmpty)
     #expect(localSearchFields().count == 1)
     #expect(viewModel.query == "Synthetic")
@@ -1869,6 +1873,41 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     )
     #expect(viewModel.revision == revisionBeforeExternalUpdate + 1)
     #expect(viewModel.entries.contains { $0.id == settingsUUID(76) })
+
+    if layout.name == "wide-light" {
+      sortMenuProbe.invalidate()
+      try clickPersonalDictionaryControlAtPaddedEdge(
+        "settings-vocabulary-search-trigger", in: host, window: window
+      )
+      try await Task.sleep(for: .milliseconds(250))
+      await settlePersonalDictionarySettingsHost(host)
+      let field = try #require(personalDictionaryLocalSearchTextField(in: host))
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      try #require(window.firstResponder === editor)
+
+      let clickAway = NSPoint(
+        x: host.bounds.minX + 12,
+        y: host.isFlipped ? host.bounds.maxY - 12 : host.bounds.minY + 12
+      )
+      let clickAwayProbe = PersonalDictionaryNativeMenuDismissalProbe {
+        (try? personalDictionaryMouseClickEvents(at: clickAway, in: host, window: window)) ?? []
+      }
+      defer { clickAwayProbe.invalidate() }
+      try clickPersonalDictionaryControlAtPaddedEdge(
+        "settings-search-target-vocabulary-sort", in: host, window: window,
+        dispatch: NSApp.sendEvent
+      )
+      for _ in 0..<40 where clickAwayProbe.ended == 0 {
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      await settlePersonalDictionarySettingsHost(host)
+      #expect(clickAwayProbe.began == 1)
+      #expect(clickAwayProbe.ended == 1)
+      #expect(clickAwayProbe.dismissalPosted)
+      #expect(!clickAwayProbe.forcedCancel)
+      #expect(!clickAwayProbe.endEventWasEscape)
+      #expect(field.currentEditor() == nil)
+    }
   }
 }
 
@@ -3064,12 +3103,21 @@ private func sendPersonalDictionaryMouseClick(
   window: NSWindow,
   dispatch: (@MainActor (NSEvent) -> Void)? = nil
 ) throws {
+  for event in try personalDictionaryMouseClickEvents(at: point, in: host, window: window) {
+    (dispatch ?? window.sendEvent)(event)
+  }
+}
+
+@MainActor
+private func personalDictionaryMouseClickEvents(
+  at point: NSPoint, in host: NSView, window: NSWindow
+) throws -> [NSEvent] {
   let location = host.convert(point, to: nil)
-  for (eventType, eventNumber, pressure) in [
+  return try [
     (NSEvent.EventType.leftMouseDown, 1, 1.0),
     (NSEvent.EventType.leftMouseUp, 2, 0.0),
-  ] {
-    let event = try #require(
+  ].map { eventType, eventNumber, pressure in
+    try #require(
       NSEvent.mouseEvent(
         with: eventType,
         location: location,
@@ -3082,7 +3130,6 @@ private func sendPersonalDictionaryMouseClick(
         pressure: Float(pressure)
       )
     )
-    (dispatch ?? window.sendEvent)(event)
   }
 }
 
@@ -3255,13 +3302,13 @@ private func personalDictionaryCommandFEvent(for window: NSWindow) -> NSEvent? {
 }
 
 @MainActor
-private func personalDictionaryEscapeEvent(for window: NSWindow) -> NSEvent? {
+private func personalDictionaryEscapeEvent(for window: NSWindow?) -> NSEvent? {
   NSEvent.keyEvent(
     with: .keyDown,
     location: .zero,
     modifierFlags: [],
     timestamp: ProcessInfo.processInfo.systemUptime,
-    windowNumber: window.windowNumber,
+    windowNumber: window?.windowNumber ?? 0,
     context: nil,
     characters: "\u{1b}",
     charactersIgnoringModifiers: "\u{1b}",
@@ -3271,17 +3318,20 @@ private func personalDictionaryEscapeEvent(for window: NSWindow) -> NSEvent? {
 }
 
 @MainActor
-private final class PersonalDictionaryNativeMenuEscapeProbe {
+private final class PersonalDictionaryNativeMenuDismissalProbe {
   private(set) var began = 0
   private(set) var ended = 0
   private(set) var itemCount = 0
-  private(set) var escapePosted = false
+  private(set) var dismissalPosted = false
+  private(set) var endEventWasEscape = false
   private(set) var forcedCancel = false
   private var trackedMenu: NSMenu?
   private var fallback: Timer?
   private var observers: [NSObjectProtocol] = []
+  private let dismissalEvents: @MainActor () -> [NSEvent]
 
-  init() {
+  init(events: @escaping @MainActor () -> [NSEvent]) {
+    dismissalEvents = events
     let center = NotificationCenter.default
     observers.append(center.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
@@ -3309,21 +3359,9 @@ private final class PersonalDictionaryNativeMenuEscapeProbe {
     guard began == 1 else { return }
     trackedMenu = menu
     itemCount = menu?.items.count ?? 0
-    if let escape = NSEvent.keyEvent(
-      with: .keyDown,
-      location: .zero,
-      modifierFlags: [],
-      timestamp: ProcessInfo.processInfo.systemUptime,
-      windowNumber: 0,
-      context: nil,
-      characters: "\u{1b}",
-      charactersIgnoringModifiers: "\u{1b}",
-      isARepeat: false,
-      keyCode: 53
-    ) {
-      NSApp.postEvent(escape, atStart: false)
-      escapePosted = true
-    }
+    let events = dismissalEvents()
+    events.forEach { NSApp.postEvent($0, atStart: false) }
+    dismissalPosted = !events.isEmpty
     let timer = Timer(timeInterval: 3, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated { self?.cancelStuckMenu() }
     }
@@ -3333,6 +3371,7 @@ private final class PersonalDictionaryNativeMenuEscapeProbe {
 
   private func menuDidEndTracking() {
     ended += 1
+    endEventWasEscape = NSApp.currentEvent.map { $0.type == .keyDown && $0.keyCode == 53 } ?? false
     fallback?.invalidate()
     fallback = nil
   }

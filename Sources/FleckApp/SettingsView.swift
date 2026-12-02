@@ -5813,12 +5813,15 @@
         }
 
         weak var field: NSTextField?
+        weak var menuResponder: NSResponder?
         let selection: NSRange
+        let pressTimestamp: TimeInterval
         var phase: Phase = .pressed
 
-        init(field: NSTextField, selection: NSRange) {
+        init(field: NSTextField, selection: NSRange, pressTimestamp: TimeInterval) {
           self.field = field
           self.selection = selection
+          self.pressTimestamp = pressTimestamp
         }
       }
 
@@ -5845,8 +5848,10 @@
           nonisolated(unsafe) let menu = notification.object as? NSMenu
           MainActor.assumeIsolated {
             guard let self, let menu, let focus = self.sortFocusReturn,
-              case .pressed = focus.phase, self.window?.isKeyWindow == true
+              case .pressed = focus.phase,
+              let window = self.window, window.isKeyWindow
             else { return }
+            focus.menuResponder = window.firstResponder
             focus.phase = .tracking(menu)
           }
         })
@@ -5858,6 +5863,12 @@
             guard let self, let menu, let focus = self.sortFocusReturn,
               case .tracking(let trackedMenu) = focus.phase, menu === trackedMenu
             else { return }
+            guard let event = NSApp.currentEvent, event.type == .keyDown,
+              event.keyCode == UInt16(kVK_Escape), event.timestamp >= focus.pressTimestamp
+            else {
+              self.sortFocusReturn = nil
+              return
+            }
             focus.phase = .dismissed
             Task { @MainActor [weak self, weak focus] in
               guard let focus else { return }
@@ -5871,14 +5882,17 @@
           let type = event.type
           let location = event.locationInWindow
           let windowNumber = event.windowNumber
+          let timestamp = event.timestamp
           MainActor.assumeIsolated {
-            self?.handleEvent(type, at: location, windowNumber: windowNumber)
+            self?.handleEvent(type, at: location, windowNumber: windowNumber, timestamp: timestamp)
           }
           return event
         }
       }
 
-      private func handleEvent(_ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int) {
+      private func handleEvent(
+        _ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int, timestamp: TimeInterval
+      ) {
         if let focus = sortFocusReturn {
           if case .tracking = focus.phase { return }
           if type == .leftMouseUp {
@@ -5909,8 +5923,9 @@
         if type == .leftMouseDown,
           let contentView = window.contentView, containsSortTarget(at: location, in: contentView)
         {
-          sortFocusReturn = SortFocusReturn(field: field, selection: editor.selectedRange())
-          return
+          sortFocusReturn = SortFocusReturn(
+            field: field, selection: editor.selectedRange(), pressTimestamp: timestamp
+          )
         }
         window.makeFirstResponder(nil)
       }
@@ -5922,7 +5937,8 @@
           !field.isHiddenOrHasHiddenAncestor
         else { return }
         if let editor = field.currentEditor(), window.firstResponder === editor { return }
-        guard window.makeFirstResponder(field),
+        guard window.firstResponder === focus.menuResponder || window.firstResponder === window,
+          window.makeFirstResponder(field),
           let editor = field.currentEditor() as? NSTextView
         else { return }
         if NSMaxRange(focus.selection) <= editor.string.utf16.count {
