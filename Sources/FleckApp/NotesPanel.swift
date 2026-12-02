@@ -3506,6 +3506,7 @@
         if context.coordinator.focusRequest != focusRequest {
           context.coordinator.focusRequest = focusRequest
           context.coordinator.hasFocused = false
+          context.coordinator.focusAttempts = 0
         }
         if (field.currentEditor() as? NSTextView)?.hasMarkedText() != true,
           field.stringValue != text
@@ -3541,11 +3542,15 @@
           return resignedFirstResponder
         }
 
+        var ownsEditor: Bool {
+          let editor = currentEditor()
+          return editor != nil && window?.firstResponder === editor
+        }
+
         func reportOwnershipAfterResponderTransition() {
           DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let editor = currentEditor()
-            onOwnershipChange?(editor != nil && window?.firstResponder === editor)
+            onOwnershipChange?(ownsEditor)
           }
         }
       }
@@ -3560,6 +3565,8 @@
         var hasFocused = false
         var focusRequest: UInt64 = 0
         var focusGeneration: UInt64 = 0
+        var focusAttempts = 0
+        private static let maximumFocusAttempts = 8
 
         init(
           text: Binding<String>,
@@ -3574,13 +3581,20 @@
         }
 
         func requestFocus(for field: OwnershipReportingTextField) {
-          guard !hasFocused else { return }
+          guard !hasFocused, focusAttempts < Self.maximumFocusAttempts else { return }
           focusGeneration &+= 1
           let generation = focusGeneration
           DispatchQueue.main.async {
-            guard self.isActive, self.focusGeneration == generation, field.window != nil else { return }
-            self.hasFocused = field.window?.makeFirstResponder(field) == true
+            guard self.isActive, self.focusGeneration == generation, let window = field.window
+            else { return }
+            self.focusAttempts += 1
+            _ = window.makeFirstResponder(field)
             field.reportOwnershipAfterResponderTransition()
+            DispatchQueue.main.async {
+              guard self.isActive, self.focusGeneration == generation else { return }
+              self.hasFocused = field.ownsEditor
+              self.requestFocus(for: field)
+            }
           }
         }
 
