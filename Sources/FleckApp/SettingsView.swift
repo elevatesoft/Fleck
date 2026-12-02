@@ -5805,6 +5805,7 @@
     func updateNSView(_ view: SearchBoundsView, context: Context) {}
 
     final class SearchBoundsView: NSView {
+      @MainActor
       private final class SortFocusReturn {
         enum Phase {
           case pressed
