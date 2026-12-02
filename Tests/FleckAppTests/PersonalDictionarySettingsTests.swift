@@ -1778,10 +1778,8 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     for _ in 0..<40 where sortMenuProbe.ended == 0 {
       try await Task.sleep(for: .milliseconds(50))
     }
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      RunLoop.main.perform(inModes: [.default]) { continuation.resume() }
-    }
-    await settlePersonalDictionarySettingsHost(host)
+    try #require(sortMenuProbe.ended > 0)
+    await settlePersonalDictionaryHostAfterMenu(host)
     print(
       "Vocabulary \(layout.name) Sort menu: began=\(sortMenuProbe.began) ended=\(sortMenuProbe.ended) "
         + "escapePosted=\(sortMenuProbe.dismissalPosted) forcedCancel=\(sortMenuProbe.forcedCancel) "
@@ -1904,7 +1902,8 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       for _ in 0..<40 where clickAwayProbe.ended == 0 {
         try await Task.sleep(for: .milliseconds(50))
       }
-      await settlePersonalDictionarySettingsHost(host)
+      try #require(clickAwayProbe.ended > 0)
+      await settlePersonalDictionaryHostAfterMenu(host)
       #expect(clickAwayProbe.began == 1)
       #expect(clickAwayProbe.ended == 1)
       #expect(clickAwayProbe.dismissalPosted)
@@ -3384,6 +3383,14 @@ private final class PersonalDictionaryNativeMenuDismissalProbe {
     forcedCancel = true
     trackedMenu?.cancelTracking()
   }
+}
+
+@MainActor
+private func settlePersonalDictionaryHostAfterMenu(_ view: NSView) async {
+  await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+    RunLoop.main.perform(inModes: [.default]) { continuation.resume() }
+  }
+  await settlePersonalDictionarySettingsHost(view)
 }
 
 @MainActor
