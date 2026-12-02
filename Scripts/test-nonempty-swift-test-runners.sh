@@ -645,7 +645,7 @@ printf '%s\n' "${forwarded_environment_names[*]}" \
   printf '%s\n' 'error: fake open did not receive -n, -W, and -a' >&2
   exit 92
 }
-host_binary="$app_path/Contents/MacOS/AppKitTestHost"
+host_binary="$(cd -- "$app_path" && pwd -P)/Contents/MacOS/AppKitTestHost"
 [[ -x "$host_binary" && -f "$app_path/Contents/Info.plist" ]] || {
   printf '%s\n' 'error: fake open received an invalid AppKit test bundle' >&2
   exit 93
@@ -1909,7 +1909,7 @@ FAKE_LIST_OUTPUT='FleckCoreTests.known()' \
     "$fixture_scripts/run-nonempty-swift-tests.sh" \
       '^FleckCoreTests\.known\(\)$'
 assert_status 124
-/usr/bin/grep -Eq '^AppKit CI progress: elapsed=[0-9]+s host_rss_kib=([0-9]+|unavailable) output_bytes=[0-9]+$' \
+/usr/bin/grep -Eq '^AppKit CI progress: elapsed=[0-9]+s host_rss_kib=([0-9]+|unavailable) output_bytes=[0-9]+ memory_free_percent=([0-9]+|unavailable) swap_used_mib=([0-9]+|unavailable)$' \
   "$fixture_state/output" || fail 'CI watchdog did not emit live host progress'
 /usr/bin/grep -Fq 'error: AppKit test host watchdog terminated the owned host' \
   "$fixture_state/output" || fail 'AppKit host watchdog did not report its timeout'
