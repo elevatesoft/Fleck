@@ -3494,6 +3494,7 @@
         field.onOwnershipChange = { [weak coordinator = context.coordinator] ownsEditor in
           coordinator?.setEditingOwnership(ownsEditor)
         }
+        context.coordinator.focusRequest = focusRequest
         context.coordinator.requestFocus(for: field)
         return field
       }
@@ -3506,7 +3507,9 @@
         if context.coordinator.focusRequest != focusRequest {
           context.coordinator.focusRequest = focusRequest
           context.coordinator.hasFocused = false
-          context.coordinator.focusAttempts = 0
+          context.coordinator.focusGeneration &+= 1
+          context.coordinator.isRestoringFocus = false
+          context.coordinator.remainingRestoreAttempts = 8
         }
         if (field.currentEditor() as? NSTextView)?.hasMarkedText() != true,
           field.stringValue != text
@@ -3565,8 +3568,8 @@
         var hasFocused = false
         var focusRequest: UInt64 = 0
         var focusGeneration: UInt64 = 0
-        var focusAttempts = 0
-        private static let maximumFocusAttempts = 8
+        var isRestoringFocus = false
+        var remainingRestoreAttempts: Int?
 
         init(
           text: Binding<String>,
@@ -3581,19 +3584,38 @@
         }
 
         func requestFocus(for field: OwnershipReportingTextField) {
-          guard !hasFocused, focusAttempts < Self.maximumFocusAttempts else { return }
+          guard !hasFocused else { return }
+          guard !isRestoringFocus, remainingRestoreAttempts != 0 else { return }
+          isRestoringFocus = remainingRestoreAttempts != nil
           focusGeneration &+= 1
           let generation = focusGeneration
           DispatchQueue.main.async {
-            guard self.isActive, self.focusGeneration == generation, let window = field.window
-            else { return }
-            self.focusAttempts += 1
-            _ = window.makeFirstResponder(field)
+            guard self.isActive, self.focusGeneration == generation, field.window != nil else {
+              if self.focusGeneration == generation { self.isRestoringFocus = false }
+              return
+            }
+            if field.ownsEditor {
+              self.hasFocused = true
+              self.remainingRestoreAttempts = nil
+              self.isRestoringFocus = false
+              field.reportOwnershipAfterResponderTransition()
+              return
+            }
+            if let remaining = self.remainingRestoreAttempts {
+              self.remainingRestoreAttempts = remaining - 1
+            }
+            self.hasFocused = field.window?.makeFirstResponder(field) == true
             field.reportOwnershipAfterResponderTransition()
+            guard self.isRestoringFocus else { return }
             DispatchQueue.main.async {
               guard self.isActive, self.focusGeneration == generation else { return }
+              self.isRestoringFocus = false
               self.hasFocused = field.ownsEditor
-              self.requestFocus(for: field)
+              if self.hasFocused {
+                self.remainingRestoreAttempts = nil
+              } else {
+                self.requestFocus(for: field)
+              }
             }
           }
         }
