@@ -5813,7 +5813,6 @@
         }
 
         weak var field: NSTextField?
-        weak var menuResponder: NSResponder?
         let selection: NSRange
         let pressTimestamp: TimeInterval
         var phase: Phase = .pressed
@@ -5848,10 +5847,8 @@
           nonisolated(unsafe) let menu = notification.object as? NSMenu
           MainActor.assumeIsolated {
             guard let self, let menu, let focus = self.sortFocusReturn,
-              case .pressed = focus.phase,
-              let window = self.window, window.isKeyWindow
+              case .pressed = focus.phase
             else { return }
-            focus.menuResponder = window.firstResponder
             focus.phase = .tracking(menu)
           }
         })
@@ -5870,9 +5867,11 @@
               return
             }
             focus.phase = .dismissed
-            Task { @MainActor [weak self, weak focus] in
-              guard let focus else { return }
-              self?.restoreEditingAfterSort(focus)
+            RunLoop.main.perform(inModes: [.default]) { [weak self, weak focus] in
+              MainActor.assumeIsolated {
+                guard let focus else { return }
+                self?.restoreEditingAfterSort(focus)
+              }
             }
           }
         })
@@ -5920,7 +5919,7 @@
         else { return }
         let fieldCenter = NSPoint(x: field.bounds.midX, y: field.bounds.midY)
         guard bounds.contains(convert(fieldCenter, from: field)) else { return }
-        if type == .leftMouseDown,
+        if type == .leftMouseDown, window.isKeyWindow,
           let contentView = window.contentView, containsSortTarget(at: location, in: contentView)
         {
           sortFocusReturn = SortFocusReturn(
@@ -5936,9 +5935,8 @@
         guard let window, let field = focus.field, field.window === window, window.isKeyWindow,
           !field.isHiddenOrHasHiddenAncestor
         else { return }
-        if let editor = field.currentEditor(), window.firstResponder === editor { return }
-        guard window.firstResponder === focus.menuResponder || window.firstResponder === window,
-          window.makeFirstResponder(field),
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
+        guard window.makeFirstResponder(field),
           let editor = field.currentEditor() as? NSTextView
         else { return }
         if NSMaxRange(focus.selection) <= editor.string.utf16.count {

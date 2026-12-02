@@ -1760,6 +1760,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       sortElement, attribute: "accessibilityValue"
     )
     #expect(sortValueBeforeMenu != nil)
+    try #require(window.isKeyWindow)
     let searchEditorBeforeSort = try #require(reopenedSearchField.currentEditor() as? NSTextView)
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
@@ -1776,6 +1777,9 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     )
     for _ in 0..<40 where sortMenuProbe.ended == 0 {
       try await Task.sleep(for: .milliseconds(50))
+    }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      RunLoop.main.perform(inModes: [.default]) { continuation.resume() }
     }
     await settlePersonalDictionarySettingsHost(host)
     print(
