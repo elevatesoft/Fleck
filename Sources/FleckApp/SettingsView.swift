@@ -4854,18 +4854,25 @@
           Menu {
             sortPicker.pickerStyle(.inline)
           } label: {
-            Text(label).font(uiFont.font(size: size))
-              .frame(minHeight: 40)
-              .contentShape(Rectangle())
+            HStack(spacing: 5) {
+              Text(label).font(uiFont.font(size: size))
+              Image(systemName: "chevron.down")
+                .font(.system(size: SettingsPaperStyle.scaled(8, for: dynamicTypeSize), weight: .semibold))
+                .accessibilityHidden(true)
+            }
+            .foregroundStyle(DictionaryPaper.ink(theme))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+              shape.fill(DictionaryPaper.button(theme))
+                .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)) }
+                .frame(height: 27)
+            }
+            .contentShape(Rectangle())
           }
-          .menuStyle(.borderlessButton)
+          .menuStyle(.button)
+          .buttonStyle(.plain)
+          .menuIndicator(.hidden)
           .frame(width: max(85, uiFont.textMetrics(label, size: size).width + 36), height: 40)
-          .background {
-            shape.fill(DictionaryPaper.button(theme))
-              .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)) }
-              .frame(height: 27)
-              .allowsHitTesting(false)
-          }
         } else {
           sortPicker.pickerStyle(.menu)
         }

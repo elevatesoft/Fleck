@@ -1609,13 +1609,9 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       try personalDictionarySettingsAccessibilityFrame($0, in: host)
     }
     print("Vocabulary \(layout.name) Search/Sort/Reload AX sizes: \(accessibilityFrames.map(\.size))")
-    for (identifier, frame) in zip(actionIdentifiers, accessibilityFrames) {
+    for frame in accessibilityFrames {
       #expect(frame.width >= 39.5)
-      if identifier == "settings-search-target-vocabulary-sort" {
-        #expect(frame.height >= 20)
-      } else {
-        #expect(frame.height >= 39.5)
-      }
+      #expect(frame.height >= 39.5)
     }
     for firstIndex in accessibilityFrames.indices {
       for secondIndex in accessibilityFrames.indices where secondIndex > firstIndex {
@@ -1752,6 +1748,54 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     }
     let reopenedEditor = try #require(reopenedSearchField.currentEditor() as? NSTextView)
     #expect(window.firstResponder === reopenedEditor)
+
+    viewModel.query = "Synthetic"
+    await settlePersonalDictionarySettingsHost(host)
+    let sortElement = try #require(
+      personalDictionarySettingsAccessibilityElement(
+        withAccessibilityIdentifier: "settings-search-target-vocabulary-sort", in: host
+      )
+    )
+    let sortValueBeforeMenu = personalDictionaryAccessibilityString(
+      sortElement, attribute: "accessibilityValue"
+    )
+    #expect(sortValueBeforeMenu != nil)
+    let sortMenuProbe = PersonalDictionaryNativeMenuEscapeProbe()
+    defer { sortMenuProbe.invalidate() }
+    try clickPersonalDictionaryControlAtPaddedEdge(
+      "settings-search-target-vocabulary-sort",
+      in: host,
+      window: window
+    )
+    for _ in 0..<40 where sortMenuProbe.ended == 0 {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    await settlePersonalDictionarySettingsHost(host)
+    print(
+      "Vocabulary \(layout.name) Sort menu: began=\(sortMenuProbe.began) ended=\(sortMenuProbe.ended) "
+        + "escapePosted=\(sortMenuProbe.escapePosted) forcedCancel=\(sortMenuProbe.forcedCancel) "
+        + "items=\(sortMenuProbe.itemCount) responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")"
+    )
+    #expect(sortMenuProbe.began == 1)
+    #expect(sortMenuProbe.ended == 1)
+    #expect(sortMenuProbe.itemCount >= 2)
+    #expect(sortMenuProbe.escapePosted)
+    #expect(!sortMenuProbe.forcedCancel)
+    #expect((window.childWindows ?? []).isEmpty)
+    #expect(localSearchFields().count == 1)
+    #expect(viewModel.query == "Synthetic")
+    let sortElementAfterMenu = try #require(
+      personalDictionarySettingsAccessibilityElement(
+        withAccessibilityIdentifier: "settings-search-target-vocabulary-sort", in: host
+      )
+    )
+    #expect(
+      personalDictionaryAccessibilityString(sortElementAfterMenu, attribute: "accessibilityValue")
+        == sortValueBeforeMenu
+    )
+    let searchFieldAfterSortMenu = try #require(personalDictionaryLocalSearchTextField(in: host))
+    let editorAfterSortMenu = try #require(searchFieldAfterSortMenu.currentEditor() as? NSTextView)
+    #expect(window.firstResponder === editorAfterSortMenu)
 
     window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
     await settlePersonalDictionarySettingsHost(host)
@@ -3201,6 +3245,78 @@ private func personalDictionaryEscapeEvent(for window: NSWindow) -> NSEvent? {
     isARepeat: false,
     keyCode: 53
   )
+}
+
+@MainActor
+private final class PersonalDictionaryNativeMenuEscapeProbe {
+  private(set) var began = 0
+  private(set) var ended = 0
+  private(set) var itemCount = 0
+  private(set) var escapePosted = false
+  private(set) var forcedCancel = false
+  private var trackedMenu: NSMenu?
+  private var fallback: Timer?
+  private var observers: [NSObjectProtocol] = []
+
+  init() {
+    let center = NotificationCenter.default
+    observers.append(center.addObserver(
+      forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
+    ) { [weak self] notification in
+      MainActor.assumeIsolated { self?.menuDidBeginTracking(notification.object as? NSMenu) }
+    })
+    observers.append(center.addObserver(
+      forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.menuDidEndTracking() }
+    })
+  }
+
+  func invalidate() {
+    observers.forEach { NotificationCenter.default.removeObserver($0) }
+    observers.removeAll()
+    fallback?.invalidate()
+    fallback = nil
+    trackedMenu = nil
+  }
+
+  private func menuDidBeginTracking(_ menu: NSMenu?) {
+    began += 1
+    guard began == 1 else { return }
+    trackedMenu = menu
+    itemCount = menu?.items.count ?? 0
+    if let escape = NSEvent.keyEvent(
+      with: .keyDown,
+      location: .zero,
+      modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: 0,
+      context: nil,
+      characters: "\u{1b}",
+      charactersIgnoringModifiers: "\u{1b}",
+      isARepeat: false,
+      keyCode: 53
+    ) {
+      NSApp.postEvent(escape, atStart: false)
+      escapePosted = true
+    }
+    let timer = Timer(timeInterval: 3, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.cancelStuckMenu() }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    fallback = timer
+  }
+
+  private func menuDidEndTracking() {
+    ended += 1
+    fallback?.invalidate()
+    fallback = nil
+  }
+
+  private func cancelStuckMenu() {
+    forcedCancel = true
+    trackedMenu?.cancelTracking()
+  }
 }
 
 @MainActor
