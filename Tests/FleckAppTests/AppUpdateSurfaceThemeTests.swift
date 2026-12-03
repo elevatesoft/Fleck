@@ -1,0 +1,54 @@
+#if os(macOS)
+import AppKit
+import FleckCore
+import Testing
+@testable import FleckApp
+
+@Test(arguments: FleckColorTheme.allCases, FleckThemeAppearance.allCases)
+@MainActor func UpdateSurfacesRemainReadableInEachTheme(
+  family: FleckColorTheme, appearance: FleckThemeAppearance
+) {
+  for mode in [AppTheme.system, .light, .dark] {
+    for increasedContrast in [false, true] {
+      for reduceTransparency in [false, true] {
+        let theme = FleckThemeSnapshot.resolve(
+          colorTheme: family, mode: mode, systemAppearance: appearance,
+          reduceTransparency: reduceTransparency, increasedContrast: increasedContrast
+        )
+        checkUpdateContrast(theme)
+        let paint = NotesSolidPaint.resolve(family: family.rawValue, appearance: theme.appearance)
+        if let paint {
+          checkUpdateContrast(paint.apply(to: theme))
+          checkUpdateContrast(paint.applyToSettings(theme))
+        }
+      }
+    }
+  }
+}
+
+@Test(arguments: FleckNotesSolidTheme.allCases, FleckThemeAppearance.allCases)
+@MainActor func UpdateSurfacesRemainReadableInEveryNamedNotesTheme(
+  family: FleckNotesSolidTheme, appearance: FleckThemeAppearance
+) throws {
+  let paint = try #require(NotesSolidPaint.resolve(family: family.rawValue, appearance: appearance))
+  var theme = FleckThemeSnapshot.resolve(
+    colorTheme: .monochrome, mode: .system, systemAppearance: appearance,
+    reduceTransparency: false, increasedContrast: true
+  )
+  theme.notesSolidTheme = family
+  checkUpdateContrast(paint.apply(to: theme))
+  checkUpdateContrast(paint.applyToSettings(theme))
+}
+
+@MainActor private func checkUpdateContrast(_ theme: FleckThemeSnapshot) {
+  let palette = UpdateSurfacePalette(theme: theme)
+  for text in [palette.title, palette.detail, palette.error] {
+    #expect(FleckColorContrast.contrastRatio(text, against: palette.surface) >= 4.5)
+  }
+  #expect(FleckColorContrast.contrastRatio(palette.accentText, against: palette.accent) >= 4.5)
+  #expect(FleckColorContrast.contrastRatio(palette.focus, against: palette.surface) >= 3)
+  if theme.increasedContrast {
+    #expect(FleckColorContrast.contrastRatio(palette.border, against: palette.surface) >= 3)
+  }
+}
+#endif

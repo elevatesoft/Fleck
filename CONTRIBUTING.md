@@ -29,7 +29,7 @@ Fork the repository on GitHub, then:
 ```sh
 git clone https://github.com/YOUR-USER/fleck.git
 cd fleck
-git remote add upstream https://github.com/exterminatorrat/fleck.git
+git remote add upstream https://github.com/elevatesoft/fleck.git
 git fetch upstream
 git switch -c your-focused-branch upstream/main
 ```
@@ -111,6 +111,19 @@ Keep the pull request small enough to review. Explain:
 Screenshots are useful only for a visual change and must come from the current
 candidate, contain synthetic content, and include useful alt text. Do not reuse
 an older screenshot because it looks close enough.
+
+## Release notes and labels
+
+In a PR, state what a user will notice in one sentence, or say that there is
+no user-facing change. Include any upgrade, permission, or compatibility
+impact. The maintainer uses this to write the release notes, so describe
+behavior rather than commits.
+
+Use the existing `bug`, `enhancement`, or `documentation` label when it fits.
+The maintainer can use `release-note: skip` for a PR with no user-facing change
+that should stay out of generated notes, such as internal CI maintenance.
+Uncategorized PRs remain visible for review. Labels and generated notes don't
+approve or publish releases; see the [promotion checklist](docs/RELEASES.md#promotion-checklist).
 
 ## Licensing
 

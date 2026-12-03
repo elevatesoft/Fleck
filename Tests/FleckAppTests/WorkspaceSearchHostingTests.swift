@@ -1407,7 +1407,7 @@ func WorkspaceSearchHostingRestoresTheTargetTitleFieldAfterCrossNoteActivation()
     )
     .environmentObject(state)
   )
-  let window = NSWindow(
+  let window = DelayedWorkspaceSearchTitleFocusWindow(
     contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
     styleMask: [.titled],
     backing: .buffered,
@@ -1447,11 +1447,21 @@ func WorkspaceSearchHostingRestoresTheTargetTitleFieldAfterCrossNoteActivation()
       currentNoteIDs: Set(state.workspace.notes.map(\.id)),
       activate: { noteID in
         activations.append(noteID)
+        window.delayedTitle = target.title
         state.select(noteID)
       }
     )
   )
-  await settleWorkspaceSearchHost(host)
+  try #require(
+    await waitForHostedNotesState(host) {
+      guard let field = hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
+        .first(where: { $0.stringValue == target.title && $0.frame.width > 200 }),
+        let editor = field.currentEditor() as? NSTextView
+      else { return false }
+      return window.firstResponder === editor
+    },
+    "Timed out restoring the target title's native field editor after delayed focus readiness"
+  )
 
   #expect(activations == [target.id])
   #expect(state.workspace.selectedNoteID == target.id)
@@ -1462,6 +1472,7 @@ func WorkspaceSearchHostingRestoresTheTargetTitleFieldAfterCrossNoteActivation()
   )
   let targetFieldEditor = try #require(targetTitleField.currentEditor() as? NSTextView)
   #expect(window.firstResponder === targetFieldEditor)
+  #expect(window.refusedTitleFocusAttempts == 13)
   #expect(targetFieldEditor.selectedRange() != originalSelection)
   #expect(NSMaxRange(targetFieldEditor.selectedRange()) <= target.title.utf16.count)
   #expect(targetTitleField.stringValue == target.title)
@@ -1469,6 +1480,23 @@ func WorkspaceSearchHostingRestoresTheTargetTitleFieldAfterCrossNoteActivation()
   window.contentView = nil
   window.orderOut(nil)
   await runtime.shutdown()
+}
+
+@MainActor
+private final class DelayedWorkspaceSearchTitleFocusWindow: NSWindow {
+  var delayedTitle: String?
+  private(set) var refusedTitleFocusAttempts = 0
+
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    if let delayedTitle, let field = responder as? NSTextField,
+      field.placeholderString == "Note title", field.stringValue == delayedTitle,
+      refusedTitleFocusAttempts < 13
+    {
+      refusedTitleFocusAttempts += 1
+      return false
+    }
+    return super.makeFirstResponder(responder)
+  }
 }
 
 @Test @MainActor

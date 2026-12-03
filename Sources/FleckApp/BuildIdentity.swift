@@ -1,6 +1,8 @@
 import Foundation
 
 struct BuildIdentity: Equatable, Sendable {
+  static let publicStableFlavor = "public-stable"
+
   let productVersion: String?
   let buildNumber: String?
   let bundleVersion: String?
@@ -27,7 +29,7 @@ struct BuildIdentity: Equatable, Sendable {
 
   init(infoDictionary: [String: Any]?, bundleIdentifier: String?) {
     let info = infoDictionary ?? [:]
-    let requiredKeys = [
+    var requiredKeys = [
       "FleckVersion",
       "FleckBuildNumber",
       "CFBundleVersion",
@@ -38,10 +40,13 @@ struct BuildIdentity: Equatable, Sendable {
       "FleckBuildFlavor",
       "FleckBuildConfiguration",
       "FleckCandidateStatus",
-      "FleckBaselineManifestSHA256",
-      "FleckBaselineRecordID",
-      "FleckBaselineRegistryStatus",
     ]
+    let baselineKeys = [
+      "FleckBaselineManifestSHA256", "FleckBaselineRecordID", "FleckBaselineRegistryStatus",
+    ]
+    if info["FleckBuildFlavor"] as? String != Self.publicStableFlavor {
+      requiredKeys += baselineKeys
+    }
     let values = Dictionary(uniqueKeysWithValues: requiredKeys.compactMap { key in
       (info[key] as? String).map { (key, $0) }
     })
@@ -57,9 +62,9 @@ struct BuildIdentity: Equatable, Sendable {
     flavor = packaged ? values["FleckBuildFlavor"] : nil
     configuration = packaged ? values["FleckBuildConfiguration"] : nil
     candidateStatus = packaged ? values["FleckCandidateStatus"] : nil
-    baselineManifestSHA256 = packaged ? values["FleckBaselineManifestSHA256"] : nil
-    baselineRecordID = packaged ? values["FleckBaselineRecordID"] : nil
-    baselineRegistryStatus = packaged ? values["FleckBaselineRegistryStatus"] : nil
+    baselineManifestSHA256 = packaged ? info["FleckBaselineManifestSHA256"] as? String : nil
+    baselineRecordID = packaged ? info["FleckBaselineRecordID"] as? String : nil
+    baselineRegistryStatus = packaged ? info["FleckBaselineRegistryStatus"] as? String : nil
     inputBuildID = packaged ? info["FleckInputBuildID"] as? String : nil
     inputManifestSHA256 = packaged ? info["FleckInputManifestSHA256"] as? String : nil
     self.bundleIdentifier = bundleIdentifier ?? info["CFBundleIdentifier"] as? String

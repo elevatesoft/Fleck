@@ -9,33 +9,23 @@ import CryptoKit
 struct AppUpdateInformation: Equatable, Sendable {
   let productVersion: String
   let bundleVersion: String
+  var notes: BundledReleaseNotes? = nil
 }
 
-enum AppUpdateProbeResult: Equatable, Sendable {
+enum AppUpdateEvent {
+  case available(AppUpdateInformation, decide: @MainActor (Bool) -> Void)
+  case downloading(Double?, cancel: @MainActor () -> Void)
+  case verifying
+  case ready(installAndRelaunch: @MainActor () -> Void)
+  case installing
+}
+
+enum AppUpdateResult: Equatable, Sendable {
   case current
-  case updateAvailable(AppUpdateInformation)
+  case completed
   case error
   case verificationFailure
   case cancelled
-}
-
-enum AppUpdatePendingResultPolicy {
-  static func allowsUpdateCandidate(after result: AppUpdateProbeResult?) -> Bool {
-    result != .verificationFailure
-  }
-
-  static func keepsExistingFailureOrCancellation(
-    _ existing: AppUpdateProbeResult,
-    over next: AppUpdateProbeResult
-  ) -> Bool {
-    switch (existing, next) {
-    case (.verificationFailure, _), (.error, .current), (.error, .updateAvailable(_)),
-      (.cancelled, .current), (.cancelled, .updateAvailable(_)):
-      return true
-    default:
-      return false
-    }
-  }
 }
 
 enum AppUpdateErrorPolicy {
@@ -73,29 +63,56 @@ enum AppUpdateState: Equatable, Sendable {
   case unavailable(String)
   case idle
   case checking
+  case available(AppUpdateInformation)
+  case downloading(Double?)
+  case verifying
+  case ready
+  case installing
   case current
-  case newVersionAvailable(AppUpdateInformation)
+  case completed
   case error(String)
   case verificationFailure(String)
   case cancelled
 }
 
 @MainActor
-protocol AppUpdateInformationChecking: AnyObject {
+protocol AppUpdateChecking: AnyObject {
   var canCheckForUpdates: Bool { get }
-  func startInformationCheck(
-    completion: @escaping @MainActor (AppUpdateProbeResult) -> Void
+  func startManualCheck(
+    onEvent: @escaping @MainActor (AppUpdateEvent) -> Void,
+    completion: @escaping @MainActor (AppUpdateResult) -> Void
   )
 }
 
-struct AppUpdateConfiguration: Equatable, Sendable {
+struct AppUpdateDistribution: Equatable, Sendable {
+  let bundleIdentifier: String
   let feedURL: URL
+  let releasesURL: URL
+
+  static let publicStable = AppUpdateDistribution(
+    bundleIdentifier: "com.harryjin.fleck",
+    feedURL: URL(string: "https://raw.githubusercontent.com/elevatesoft/Fleck/main/appcast.xml")!,
+    releasesURL: URL(string: "https://github.com/elevatesoft/Fleck/releases/download/")!
+  )
+
+  func archiveURL(productVersion: String, buildNumber: UInt64) -> URL {
+    releasesURL
+      .appendingPathComponent("v\(productVersion)")
+      .appendingPathComponent("Fleck.\(productVersion).Build.\(buildNumber)-arm64.zip")
+  }
+}
+
+struct AppUpdateConfiguration: Equatable, Sendable {
+  let distribution: AppUpdateDistribution
   let publicKey: Data
 
-  init?(infoDictionary: [String: Any]?) {
+  init?(
+    infoDictionary: [String: Any]?,
+    distribution: AppUpdateDistribution = .publicStable
+  ) {
     guard let infoDictionary,
       let rawFeedURL = infoDictionary["SUFeedURL"] as? String,
-      let feedURL = Self.validatedFeedURL(rawFeedURL),
+      rawFeedURL == distribution.feedURL.absoluteString,
       let rawPublicKey = infoDictionary["SUPublicEDKey"] as? String,
       let publicKey = Self.validatedPublicKey(rawPublicKey)
     else { return nil }
@@ -111,10 +128,7 @@ struct AppUpdateConfiguration: Equatable, Sendable {
       ("SUShowReleaseNotes", false),
     ]
     guard booleanPolicies.allSatisfy({ policy in
-      guard let value = infoDictionary[policy.key] as? NSNumber,
-        CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
-      else { return false }
-      return value.boolValue == policy.value
+      Self.plistBoolean(infoDictionary[policy.key]) == policy.value
     }),
       let expiration = infoDictionary["SUSignedFeedFailureExpirationInterval"] as? NSNumber,
       CFGetTypeID(expiration as CFTypeRef) != CFBooleanGetTypeID(),
@@ -123,42 +137,15 @@ struct AppUpdateConfiguration: Equatable, Sendable {
       infoDictionary["SUPublicDSAKeyFile"] == nil
     else { return nil }
 
-    self.feedURL = feedURL
+    self.distribution = distribution
     self.publicKey = publicKey
   }
 
-  private static func validatedFeedURL(_ value: String) -> URL? {
-    guard let components = URLComponents(string: value),
-      components.scheme == "https",
-      components.user == nil,
-      components.password == nil,
-      components.query == nil,
-      components.fragment == nil,
-      components.port == nil || components.port == 443,
-      let host = components.host,
-      host == "github.com" || host == "raw.githubusercontent.com"
+  static func plistBoolean(_ object: Any?) -> Bool? {
+    guard let value = object as? NSNumber,
+      CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
     else { return nil }
-
-    let path = components.percentEncodedPath
-    guard path.hasPrefix("/"),
-      !path.contains("%"),
-      !path.contains("\\"),
-      !path.hasSuffix("/")
-    else { return nil }
-
-    let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-    guard segments.allSatisfy({ segment in
-      !segment.isEmpty
-        && segment != "."
-        && segment != ".."
-        && segment.range(of: #"^[A-Za-z0-9._~-]+$"#, options: .regularExpression) != nil
-    }),
-      segments.count >= (host == "github.com" ? 3 : 4),
-      segments[0] == "exterminatorrat",
-      segments[1] == "fleck"
-    else { return nil }
-
-    return components.url
+    return value.boolValue
   }
 
   private static func validatedPublicKey(_ value: String) -> Data? {
@@ -184,10 +171,22 @@ struct AppUpdateCurrentIdentity: Equatable, Sendable {
   let bundleIdentifier: String
   let buildFlavor: String
 
-  init?(_ identity: BuildIdentity) {
-    guard identity.isPackaged,
+  init?(
+    infoDictionary info: [String: Any]?,
+    bundleIdentifier: String?,
+    distribution: AppUpdateDistribution = .publicStable
+  ) {
+    let identity = BuildIdentity(infoDictionary: info, bundleIdentifier: bundleIdentifier)
+    guard let info,
+      bundleIdentifier == distribution.bundleIdentifier,
+      info["CFBundleIdentifier"] as? String == distribution.bundleIdentifier,
+      AppUpdateConfiguration.plistBoolean(info["FleckAppleDictationOnly"]) == true,
+      AppUpdateConfiguration.plistBoolean(info["FleckDevelopmentAccess"]) == false,
+      identity.isPackaged,
       let productVersionString = identity.productVersion,
       let productVersion = AppUpdateSemanticVersion(productVersionString),
+      !productVersion.isPrerelease,
+      info["CFBundleShortVersionString"] as? String == productVersionString,
       let buildNumberString = identity.buildNumber,
       let buildNumber = UInt64(buildNumberString),
       String(buildNumber) == buildNumberString,
@@ -201,29 +200,26 @@ struct AppUpdateCurrentIdentity: Equatable, Sendable {
       Self.matches(sourceCommit, pattern: #"^[0-9a-f]{40}$"#),
       let sourceTree = identity.sourceTree,
       Self.matches(sourceTree, pattern: #"^[0-9a-f]{40}$"#),
-      let buildFlavor = identity.flavor,
-      Self.matches(buildFlavor, pattern: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#),
-      let configuration = identity.configuration,
-      !configuration.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      let candidateStatus = identity.candidateStatus,
-      !candidateStatus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      let baselineManifestSHA256 = identity.baselineManifestSHA256,
-      Self.matches(baselineManifestSHA256, pattern: #"^[0-9a-f]{64}$"#),
-      let baselineRecordID = identity.baselineRecordID,
-      !baselineRecordID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      let baselineRegistryStatus = identity.baselineRegistryStatus,
-      !baselineRegistryStatus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      identity.bundleIdentifier == "com.harryjin.fleck"
+      identity.flavor == BuildIdentity.publicStableFlavor,
+      identity.configuration == "Release",
+      identity.candidateStatus == "Public stable release",
+      info["FleckBaselineManifestSHA256"] == nil,
+      info["FleckBaselineRecordID"] == nil,
+      info["FleckBaselineRegistryStatus"] == nil,
+      info["FleckInputBuildID"] == nil,
+      info["FleckInputManifestSHA256"] == nil,
+      info["FleckInputReceiptID"] == nil,
+      info["FleckInputReceiptSHA256"] == nil
     else { return nil }
 
     self.productVersion = productVersion
     self.buildNumber = buildNumber
     self.buildID = buildID
-    self.bundleIdentifier = "com.harryjin.fleck"
-    self.buildFlavor = buildFlavor
+    self.bundleIdentifier = distribution.bundleIdentifier
+    self.buildFlavor = BuildIdentity.publicStableFlavor
   }
 
-  private static func validatedUUID(_ value: String) -> UUID? {
+  static func validatedUUID(_ value: String) -> UUID? {
     guard matches(
       value,
       pattern: #"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"#
@@ -232,7 +228,7 @@ struct AppUpdateCurrentIdentity: Equatable, Sendable {
   }
 
   fileprivate static func matches(_ value: String, pattern: String) -> Bool {
-    value.range(of: pattern, options: .regularExpression) != nil
+    value.range(of: pattern, options: .regularExpression) == value.startIndex..<value.endIndex
   }
 }
 
@@ -329,6 +325,7 @@ enum AppUpdateBundleVersion {
 
 struct AppUpdateCandidateMetadata: Equatable, Sendable {
   let productVersion: String
+  let displayVersion: String
   let bundleVersion: String
   let buildID: String
   let bundleIdentifier: String
@@ -365,7 +362,8 @@ enum AppUpdateNoUpdateReason: Equatable, Sendable {
 enum AppUpdateCandidatePolicy {
   static func assess(
     _ candidate: AppUpdateCandidateMetadata,
-    against current: AppUpdateCurrentIdentity
+    against current: AppUpdateCurrentIdentity,
+    distribution: AppUpdateDistribution = .publicStable
   ) -> AppUpdateCandidateAssessment {
     guard candidate.feedSignatureValidated, candidate.itemFeedSignatureValidated else {
       return .verificationFailure
@@ -378,13 +376,15 @@ enum AppUpdateCandidatePolicy {
         minimumSystemVersion,
         pattern: #"^(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*)){0,2}$"#
       ),
-      candidate.channel == nil || candidate.channel == "stable",
+      candidate.channel == "stable",
       let productVersion = AppUpdateSemanticVersion(candidate.productVersion),
       !productVersion.isPrerelease,
+      candidate.displayVersion == candidate.productVersion,
       let buildNumber = AppUpdateBundleVersion.buildNumber(for: candidate.bundleVersion),
-      let buildID = UUID(uuidString: candidate.buildID),
-      let fileURL = candidate.fileURL,
-      isCanonicalReleaseAssetURL(fileURL),
+      let buildID = AppUpdateCurrentIdentity.validatedUUID(candidate.buildID),
+      candidate.fileURL?.absoluteString == distribution.archiveURL(
+        productVersion: candidate.productVersion, buildNumber: buildNumber
+      ).absoluteString,
       candidate.contentLength > 0,
       hasCanonicalSignature(candidate.enclosureSignature),
       candidate.installationType == "application",
@@ -394,7 +394,7 @@ enum AppUpdateCandidatePolicy {
 
     guard candidate.supportsCurrentOS,
       candidate.supportsArm64,
-      candidate.hardwareRequirements.allSatisfy({ $0 == "arm64" })
+      candidate.hardwareRequirements == ["arm64"]
     else { return .incompatible }
 
     let productVersionComparison: ComparisonResult
@@ -445,41 +445,6 @@ enum AppUpdateCandidatePolicy {
     else { return false }
     return signature.base64EncodedString() == value
   }
-
-  private static func isCanonicalReleaseAssetURL(_ url: URL) -> Bool {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-      components.scheme == "https",
-      components.host == "github.com",
-      components.user == nil,
-      components.password == nil,
-      components.query == nil,
-      components.fragment == nil,
-      components.port == nil || components.port == 443,
-      url.pathExtension == "zip"
-    else { return false }
-
-    let path = components.percentEncodedPath
-    guard path.hasPrefix("/"),
-      !path.contains("%"),
-      !path.contains("\\"),
-      !path.hasSuffix("/")
-    else { return false }
-
-    let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-    guard segments.count == 6,
-      segments.allSatisfy({ segment in
-        !segment.isEmpty
-          && segment != "."
-          && segment != ".."
-          && segment.range(of: #"^[A-Za-z0-9._~-]+$"#, options: .regularExpression) != nil
-      })
-    else { return false }
-
-    return segments[0] == "exterminatorrat"
-      && segments[1] == "fleck"
-      && segments[2] == "releases"
-      && segments[3] == "download"
-  }
 }
 
 enum AppUpdateNoUpdatePolicy {
@@ -487,7 +452,7 @@ enum AppUpdateNoUpdatePolicy {
     reason: AppUpdateNoUpdateReason,
     candidate: AppUpdateCandidateAssessment?,
     feedCandidates: [AppUpdateCandidateAssessment]
-  ) -> AppUpdateProbeResult {
+  ) -> AppUpdateResult {
     guard reason == .latestVersion || reason == .newerThanLatestVersion,
       let candidate
     else { return .error }
@@ -516,113 +481,185 @@ enum AppUpdateNoUpdatePolicy {
 
 typealias AppUpdateCheckerFactory = @MainActor (
   AppUpdateConfiguration,
-  BuildIdentity
-) -> (any AppUpdateInformationChecking)?
+  AppUpdateCurrentIdentity
+) -> (any AppUpdateChecking)?
 
 @MainActor
 final class AppUpdateController: ObservableObject {
   @Published private(set) var state: AppUpdateState
+  @Published private(set) var bannerDismissed = false
+  @Published private(set) var availableVersion: String?
+  @Published private(set) var failurePhase: AppUpdateState?
+  @Published private var reviewOwner: UUID?
+  let installedNotes: BundledReleaseNotes?
+  private let notesHistory: InstalledReleaseNotesHistory
+  private var pendingNotes: Bool
+  private var offerDecision: (@MainActor (Bool) -> Void)?
+  private var cancelDownload: (@MainActor () -> Void)?
+  private var relaunch: (@MainActor () -> Void)?
+  private var downloadCancellationRequested = false
 
   private let configuration: AppUpdateConfiguration?
   private let currentIdentity: AppUpdateCurrentIdentity?
-  private let buildIdentity: BuildIdentity?
   private let checkerFactory: AppUpdateCheckerFactory?
-  private var activeChecker: (any AppUpdateInformationChecking)?
+  private var activeChecker: (any AppUpdateChecking)?
   private var activeCheckID: UUID?
 
   convenience init() {
-    let bundle = Bundle.main
-    let configuration = AppUpdateConfiguration(infoDictionary: bundle.infoDictionary)
-    let identity = BuildIdentity.current(bundle: bundle)
-    let currentIdentity = AppUpdateCurrentIdentity(identity)
-
-    #if canImport(Sparkle)
+    #if canImport(Sparkle) && FLECK_APPLE_DICTATION_ONLY
     self.init(
-      configuration: configuration,
-      currentIdentity: currentIdentity,
-      buildIdentity: currentIdentity == nil ? nil : identity,
-      checkerFactory: { configuration, currentIdentity in
-        guard let validatedIdentity = AppUpdateCurrentIdentity(currentIdentity) else { return nil }
-        return SparkleUpdateInformationChecker(
+      infoDictionary: Bundle.main.infoDictionary,
+      bundleIdentifier: Bundle.main.bundleIdentifier,
+      checkerFactory: { configuration, identity in
+        SparkleManualUpdateChecker(
           configuration: configuration,
-          currentIdentity: validatedIdentity
+          currentIdentity: identity
         )
       }
     )
     #else
     self.init(
-      configuration: configuration,
-      currentIdentity: currentIdentity,
-      buildIdentity: currentIdentity == nil ? nil : identity,
+      infoDictionary: Bundle.main.infoDictionary,
+      bundleIdentifier: Bundle.main.bundleIdentifier,
       checkerFactory: nil
     )
     #endif
   }
 
-  convenience init(
+  init(
     infoDictionary: [String: Any]?,
-    identity: BuildIdentity,
-    checkerFactory: @escaping AppUpdateCheckerFactory
+    bundleIdentifier: String?,
+    checkerFactory: AppUpdateCheckerFactory?,
+    releaseNotes: ((String) -> BundledReleaseNotes?) = { BundledReleaseNotes.installed(version: $0) },
+    defaults: UserDefaults = .standard
   ) {
-    let currentIdentity = AppUpdateCurrentIdentity(identity)
-    self.init(
-      configuration: AppUpdateConfiguration(infoDictionary: infoDictionary),
-      currentIdentity: currentIdentity,
-      buildIdentity: currentIdentity == nil ? nil : identity,
-      checkerFactory: checkerFactory
+    self.configuration = AppUpdateConfiguration(infoDictionary: infoDictionary)
+    self.currentIdentity = AppUpdateCurrentIdentity(
+      infoDictionary: infoDictionary, bundleIdentifier: bundleIdentifier
     )
-  }
-
-  private init(
-    configuration: AppUpdateConfiguration?,
-    currentIdentity: AppUpdateCurrentIdentity?,
-    buildIdentity: BuildIdentity?,
-    checkerFactory: AppUpdateCheckerFactory?
-  ) {
-    self.configuration = configuration
-    self.currentIdentity = currentIdentity
-    self.buildIdentity = buildIdentity
     self.checkerFactory = checkerFactory
+    let history = InstalledReleaseNotesHistory(defaults: defaults)
+    notesHistory = history
+    if let version = infoDictionary?["CFBundleShortVersionString"] as? String,
+      let semanticVersion = AppUpdateSemanticVersion(version), !semanticVersion.isPrerelease,
+      infoDictionary?["FleckVersion"] as? String == version {
+      let notes = releaseNotes(version)
+      installedNotes = notes
+      pendingNotes = history.isPending(version: version, hasSummary: notes != nil)
+    } else {
+      installedNotes = nil
+      pendingNotes = false
+    }
     self.state = configuration != nil && currentIdentity != nil && checkerFactory != nil
       ? .idle
       : .unavailable("Update checking is unavailable.")
   }
 
   var canCheckForUpdates: Bool {
-    configuration != nil && currentIdentity != nil && buildIdentity != nil && checkerFactory != nil
+    configuration != nil && currentIdentity != nil && checkerFactory != nil
       && activeCheckID == nil
   }
+
+  var canReview: Bool {
+    reviewOwner == nil && offerDecision != nil
+  }
+
+  var canCancelDownload: Bool { cancelDownload != nil }
 
   var statusText: String {
     switch state {
     case .unavailable(let message), .error(let message), .verificationFailure(let message):
       return message
     case .idle:
-      return "Check for updates."
+      return "Check for signed Fleck updates."
     case .checking:
-      return "Checking for updates…"
+      return "Checking for signed updates…"
+    case .available(let update):
+      return "Fleck \(update.productVersion) is available."
+    case .downloading:
+      return "Downloading update"
+    case .verifying:
+      return "Verifying update"
+    case .ready:
+      return "Update ready. Installs the next time you quit Fleck."
+    case .installing:
+      return "Installing update"
     case .current:
       return "No newer compatible release is listed in the signed feed."
-    case .newVersionAvailable(let information):
-      return "Version \(information.productVersion) is listed in signed update information; "
-        + "its artifact, architecture, and extraction have not been verified."
+    case .completed:
+      return "The update completed."
     case .cancelled:
-      return "The update check was cancelled."
+      return "The update was cancelled."
+    }
+  }
+
+  func claimWhatsNew() -> BundledReleaseNotes? {
+    guard pendingNotes, let installedNotes else { return nil }
+    pendingNotes = false
+    notesHistory.markShown(installedNotes.version)
+    return installedNotes
+  }
+
+  func beginReview(owner: UUID) -> AppUpdateInformation? {
+    guard canReview, case .available(let update) = state else { return nil }
+    reviewOwner = owner
+    return update
+  }
+
+  func endReview(owner: UUID, install: Bool) {
+    guard reviewOwner == owner, let offerDecision else { return }
+    reviewOwner = nil
+    self.offerDecision = nil
+    if install {
+      state = .downloading(nil)
+    } else {
+      bannerDismissed = true
+    }
+    offerDecision(install)
+  }
+
+  func cancelUpdateDownload() {
+    guard case .downloading = state, let cancelDownload else { return }
+    downloadCancellationRequested = true
+    self.cancelDownload = nil
+    cancelDownload()
+  }
+
+  func installAndRelaunch() {
+    guard case .ready = state, let relaunch else { return }
+    self.relaunch = nil
+    state = .installing
+    bannerDismissed = false
+    relaunch()
+  }
+
+  func dismissBanner() {
+    if case .available = state {
+      guard reviewOwner == nil, let offerDecision else { return }
+      self.offerDecision = nil
+      bannerDismissed = true
+      offerDecision(false)
+    } else {
+      bannerDismissed = true
     }
   }
 
   func checkForUpdates() {
     guard canCheckForUpdates,
       let configuration,
-      let buildIdentity,
+      let currentIdentity,
       let checkerFactory
     else { return }
 
     let checkID = UUID()
     activeCheckID = checkID
     state = .checking
+    bannerDismissed = false
+    availableVersion = nil
+    failurePhase = nil
+    downloadCancellationRequested = false
 
-    guard let checker = checkerFactory(configuration, buildIdentity) else {
+    guard let checker = checkerFactory(configuration, currentIdentity) else {
       complete(.error, checkID: checkID)
       return
     }
@@ -632,7 +669,12 @@ final class AppUpdateController: ObservableObject {
     }
 
     activeChecker = checker
-    checker.startInformationCheck { [weak self, weak checker] result in
+    checker.startManualCheck(onEvent: { [weak self, weak checker] event in
+      guard let self, let checker, self.activeCheckID == checkID,
+        self.activeChecker === checker
+      else { return }
+      self.receive(event)
+    }) { [weak self, weak checker] result in
       guard let self,
         let checker,
         self.activeCheckID == checkID,
@@ -643,20 +685,54 @@ final class AppUpdateController: ObservableObject {
     }
   }
 
-  private func complete(_ result: AppUpdateProbeResult, checkID: UUID) {
+  private func receive(_ event: AppUpdateEvent) {
+    switch event {
+    case .available(let information, let decide):
+      guard state == .checking else { return }
+      availableVersion = information.productVersion
+      offerDecision = decide
+      state = .available(information)
+    case .downloading(let progress, let cancel):
+      guard case .downloading = state, !downloadCancellationRequested else { return }
+      cancelDownload = cancel
+      state = .downloading(progress.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil })
+    case .verifying:
+      guard case .downloading = state, !downloadCancellationRequested else { return }
+      cancelDownload = nil
+      state = .verifying
+    case .ready(let installAndRelaunch):
+      guard state == .verifying || state == .installing else { return }
+      relaunch = installAndRelaunch
+      state = .ready
+    case .installing:
+      guard state == .verifying || state == .ready || state == .installing else { return }
+      relaunch = nil
+      state = .installing
+    }
+  }
+
+  private func complete(_ result: AppUpdateResult, checkID: UUID) {
     guard activeCheckID == checkID else { return }
     activeCheckID = nil
     activeChecker = nil
+    offerDecision = nil
+    cancelDownload = nil
+    relaunch = nil
+    reviewOwner = nil
 
     switch result {
     case .current:
       state = .current
-    case .updateAvailable(let information):
-      state = .newVersionAvailable(information)
+    case .completed:
+      state = .completed
     case .error:
-      state = .error("The update check failed.")
+      failurePhase = state
+      bannerDismissed = false
+      state = .error("The update could not be completed.")
     case .verificationFailure:
-      state = .verificationFailure("Update information could not be verified.")
+      failurePhase = state
+      bannerDismissed = false
+      state = .verificationFailure("The update could not be verified.")
     case .cancelled:
       state = .cancelled
     }

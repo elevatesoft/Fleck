@@ -41,6 +41,7 @@ enum OnboardingGateState: Equatable {
   case blocked(String)
 }
 
+#if !FLECK_APPLE_DICTATION_ONLY
 @MainActor
 final class OnboardingCoordinator: ObservableObject {
   static let firstNoteTitle = "First Note"
@@ -315,3 +316,4 @@ final class OnboardingCoordinator: ObservableObject {
     }
   }
 }
+#endif

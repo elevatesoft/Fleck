@@ -45,6 +45,11 @@ on:
         required: false
         type: boolean
         default: false
+      stable_updater_fixture:
+        description: Exercise the synthetic Sparkle install and relaunch in the ordinary macOS lane.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -116,6 +121,7 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Verify exact workflow source
         id: source
         run: |
@@ -170,6 +176,15 @@ jobs:
         run: |
           unset FLECK_ENHANCED_CANDIDATE
           swift build -c release --product Fleck
+      - name: Verify synthetic updater install and relaunch
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.stable_updater_fixture }}
+        timeout-minutes: 8
+        run: |
+          fixture_root="$(mktemp -d "$RUNNER_TEMP/surface-transport.XXXXXX")"
+          env -i PATH="$PATH" HOME="$HOME" LANG=C CI=true GITHUB_ACTIONS=true \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_SHA="$GITHUB_SHA" \
+            RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TEMP="$RUNNER_TEMP" \
+            FLECK_FIXTURE_ROOT="$fixture_root" python3 -B Tests/Scripts/fixtures/stable-update/run.py
       - name: Build agent bridge release product
         run: |
           unset FLECK_ENHANCED_CANDIDATE

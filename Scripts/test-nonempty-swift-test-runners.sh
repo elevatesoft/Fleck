@@ -3215,6 +3215,31 @@ if len(pointer_arm) != 1 or hashlib.sha256(pointer_arm[0].encode()).hexdigest() 
 normalized_workflow = (
     normalized_workflow[:start] + diagnostic.replace(pointer_arm[0], "", 1) + normalized_workflow[end:]
 )
+stable_updater_input = (
+    "      stable_updater_fixture:\n"
+    "        description: Exercise the synthetic Sparkle install and relaunch in the ordinary macOS lane.\n"
+    "        required: false\n"
+    "        type: boolean\n"
+    "        default: false\n"
+)
+if normalized_workflow.count(stable_updater_input) != 1:
+    raise SystemExit("stable updater fixture input changed")
+normalized_workflow = normalized_workflow.replace(stable_updater_input, "", 1)
+start, end, build_job = job_block(normalized_workflow, "macos-build")
+build_checkout = "          ref: ${{ github.sha }}\n"
+if build_job.count(build_checkout + "          persist-credentials: false\n") != 1:
+    raise SystemExit("CI macos-build checkout must not persist credentials")
+build_job = build_job.replace(build_checkout + "          persist-credentials: false\n", build_checkout, 1)
+updater_step = re.findall(
+    r"^      - name: Verify synthetic updater install and relaunch\n(?:^ {8}[^\n]*\n)+",
+    build_job, re.M,
+)
+if len(updater_step) != 1 or hashlib.sha256(updater_step[0].encode()).hexdigest() != (
+    "026b4dcac615c3c0ab2e4f009de768e46e241ae1336dd55951ee999b82cd4c33"
+):
+    raise SystemExit("stable updater fixture step changed")
+build_job = build_job.replace(updater_step[0], "", 1)
+normalized_workflow = normalized_workflow[:start] + build_job + normalized_workflow[end:]
 if hashlib.sha256(normalized_workflow.encode()).hexdigest() != (
     "233bed77d0ba5836d08b9d0b1eb24e8e2ad6cbae258040d06bf24045fc9028a1"
 ):

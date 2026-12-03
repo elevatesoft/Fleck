@@ -93,8 +93,13 @@
   struct FleckApp: App {
     @StateObject private var appState: AppState
     @StateObject private var updateController: AppUpdateController
-    @StateObject private var dictationRuntime: DictationRuntime
-    @StateObject private var onboarding: OnboardingCoordinator
+    #if FLECK_APPLE_DICTATION_ONLY
+      @StateObject private var toolbarDictation = AppleToolbarDictation()
+      @StateObject private var settingsNavigation = SettingsNavigationRuntime()
+    #else
+      @StateObject private var dictationRuntime: DictationRuntime
+      @StateObject private var onboarding: OnboardingCoordinator
+    #endif
     @StateObject private var menuPanelGeometry = MenuPanelGeometryStore()
     private let agentRuntime: AgentIPCRuntime
     private let statusItemContextMenuController: StatusItemContextMenuController
@@ -171,6 +176,8 @@
         appState: appState,
         server: agentServer
       )
+      _appState = StateObject(wrappedValue: appState)
+      #if !FLECK_APPLE_DICTATION_ONLY
       let dictationRuntime = DictationRuntime(
         appState: appState,
         applicationSupportURL: appSupport
@@ -180,25 +187,32 @@
         dictationRuntime: dictationRuntime,
         accessActions: FleckAccessActionsFactory.make()
       )
-      _appState = StateObject(wrappedValue: appState)
       _dictationRuntime = StateObject(wrappedValue: dictationRuntime)
       _onboarding = StateObject(wrappedValue: onboarding)
+      #endif
     }
 
     var body: some Scene {
       MenuBarExtra {
-        FleckMenuBarRoot(
+        Group {
+          #if FLECK_APPLE_DICTATION_ONLY
+            NotesPanel(dictationRuntime: toolbarDictation)
+          #else
+            FleckMenuBarRoot(
           onboarding: onboarding,
           dictationRuntime: dictationRuntime
         )
+          #endif
+        }
           .environmentObject(appState)
           .environment(\.menuPanelGeometryStore, menuPanelGeometry)
+          .environment(\.appUpdateController, updateController)
           .fleckTheme(appState)
           .focusEffectDisabled()
       }
       label: {
         DictationSettingsEnvironmentBridge(
-          runtime: dictationRuntime,
+          runtime: settingsRuntime,
           statusItemContextMenuController: statusItemContextMenuController
         ) {
           Group {
@@ -216,17 +230,25 @@
       .menuBarExtraStyle(.window)
 
       Window("Fleck", id: "pinned-notes") {
-        FleckPinnedNotesRoot(
+        Group {
+          #if FLECK_APPLE_DICTATION_ONLY
+            FleckPinnedNotesRoot(dictationRuntime: toolbarDictation)
+          #else
+            FleckPinnedNotesRoot(
           onboarding: onboarding,
           dictationRuntime: dictationRuntime
         )
+          #endif
+        }
           .environmentObject(appState)
+          .environment(\.appUpdateController, updateController)
           .fleckTheme(appState)
           .background(FloatingWindowConfigurator())
           .focusEffectDisabled()
       }
       .windowResizability(.contentSize)
       .commands {
+        #if !FLECK_APPLE_DICTATION_ONLY
         CommandMenu("Dictation") {
           Button(dictationRuntime.recoveryCommand.title) {
             Task { await dictationRuntime.performRecoveryAction() }
@@ -234,6 +256,7 @@
           .keyboardShortcut("r", modifiers: [.command, .shift])
           .disabled(!dictationRuntime.recoveryCommand.isEnabled)
         }
+        #endif
         CommandMenu("Editor") {
           Button("Link to Note…") {
             NSApp.sendAction(
@@ -261,9 +284,17 @@
       }
 
       Self.settingsScene {
-        Self.settingsSceneContent(runtime: dictationRuntime, appState: appState,
+        Self.settingsSceneContent(runtime: settingsRuntime, appState: appState,
           updateController: updateController)
       }
+    }
+
+    private var settingsRuntime: SettingsNavigationRuntime {
+      #if FLECK_APPLE_DICTATION_ONLY
+        settingsNavigation
+      #else
+        dictationRuntime
+      #endif
     }
 
     static func settingsScene<Content: View>(@ViewBuilder content: () -> Content) -> some Scene {
@@ -274,10 +305,10 @@
     }
 
     @ViewBuilder
-    static func settingsSceneContent(runtime dictationRuntime: DictationRuntime,
+    static func settingsSceneContent(runtime: SettingsNavigationRuntime,
       appState: AppState, updateController: AppUpdateController? = nil) -> some View
     {
-      let content = SettingsView(runtime: dictationRuntime, updateController: updateController)
+      let content = SettingsView(runtime: runtime, updateController: updateController)
         .environmentObject(appState)
         .fleckTheme(appState, snapshot: SettingsPaperStyle.snapshot(
           appState.themeSnapshot, preferences: appState.preferences
@@ -417,6 +448,7 @@
     }
   #endif
 
+  #if !FLECK_APPLE_DICTATION_ONLY
   struct DictationToolbarPresentation: Equatable {
     enum PrimaryAction: Equatable {
       case start
@@ -2361,6 +2393,7 @@
       }
     }
   }
+  #endif
 
   #if CLEAN_DICTATION_ENHANCED_CANDIDATE
     extension EnhancedModelVerifiedLoadState {
@@ -2371,16 +2404,42 @@
     }
   #endif
 
+  #if FLECK_APPLE_DICTATION_ONLY
+    @MainActor
+    final class SettingsNavigationRuntime: ObservableObject {
+      @Published private(set) var pendingSettingsSection: SettingsSection?
+      private var openSettings: (@MainActor () -> Void)?
+
+      func installOpenSettingsBridge(_ action: @escaping @MainActor () -> Void) {
+        openSettings = action
+        if pendingSettingsSection != nil { action() }
+      }
+
+      func requestSettings(_ section: SettingsSection) {
+        guard SettingsSection.allCases.contains(section) else { return }
+        pendingSettingsSection = section
+        openSettings?()
+      }
+
+      func consumePendingSettingsSection() -> SettingsSection? {
+        defer { pendingSettingsSection = nil }
+        return pendingSettingsSection
+      }
+    }
+  #else
+    typealias SettingsNavigationRuntime = DictationRuntime
+  #endif
+
   struct DictationSettingsEnvironmentBridge<Content: View>: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
-    @ObservedObject var runtime: DictationRuntime
+    @ObservedObject var runtime: SettingsNavigationRuntime
     let statusItemContextMenuController: StatusItemContextMenuController?
     let content: Content
     private let openSettingsAction: (@MainActor () -> Void)?
 
     init(
-      runtime: DictationRuntime,
+      runtime: SettingsNavigationRuntime,
       openSettingsAction: (@MainActor () -> Void)? = nil,
       statusItemContextMenuController: StatusItemContextMenuController? = nil,
       @ViewBuilder content: () -> Content

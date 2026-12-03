@@ -541,6 +541,9 @@ final class AppleSpeechCapture: SpeechEngine {
       throw DictationFailure.permissionDenied
     }
     attemptDiagnostics?.record(.permission, .success)
+    #if FLECK_APPLE_DICTATION_ONLY
+    try Task.checkCancellation()
+    #endif
     attemptDiagnostics?.record(.sessionConstruction, .begin)
     let session: any AppleSpeechSession
     do {
@@ -571,6 +574,9 @@ final class AppleSpeechCapture: SpeechEngine {
     terminalFailure = nil
     terminalCommandIssued = false
     do {
+      #if FLECK_APPLE_DICTATION_ONLY
+      try Task.checkCancellation()
+      #endif
       try await session.start(provisional: provisional, level: level)
       guard self.session === session, !terminalCommandIssued else {
         throw CancellationError()

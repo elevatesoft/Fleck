@@ -1,11 +1,12 @@
 name: Bug report
 description: Report a reproducible problem in Fleck
 title: "[Bug]: "
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. Use synthetic content and remove names, note text, usernames, paths, credentials, and unrelated logs. For a possible vulnerability, stop and read [SECURITY.md](https://github.com/exterminatorrat/fleck/blob/main/SECURITY.md) instead.
+        Thanks for the report. Use synthetic content and remove names, note text, usernames, paths, credentials, and unrelated logs. For a possible vulnerability, stop and read [SECURITY.md](https://github.com/elevatesoft/fleck/blob/main/SECURITY.md) instead.
   - type: textarea
     id: summary
     attributes:
@@ -19,7 +20,7 @@ body:
       label: Reproduction
       description: Give the smallest numbered steps using disposable test data.
       placeholder: |
-        1. Build commit …
+        1. Install the release or build commit …
         2. Open …
         3. Observe …
     validations:
@@ -27,15 +28,16 @@ body:
   - type: input
     id: version
     attributes:
-      label: Source commit or version
-      placeholder: Full Git commit, tag, or Developer Preview version
+      label: App version and build, or source commit
+      description: For a packaged app, use the version and build shown in Settings → About.
+      placeholder: Version and build number, release tag, or full source commit
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
       label: Environment
-      description: Include macOS version, Mac architecture, Xcode/Swift versions, and whether you used the packaged app.
+      description: Include the macOS version, Mac architecture, and whether this was a fresh install or an upgrade (include the previous version). For a source build, include Xcode and Swift versions.
     validations:
       required: true
   - type: textarea

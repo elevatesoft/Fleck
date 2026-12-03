@@ -36,6 +36,138 @@
       return preferences
     }
 
+    @Test func updateBannerUsesOneSessionAcrossNativeNotesAndSettings() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let (workspace, note) = try Self.graphiteWorkspace()
+      let store = LocalStore(rootURL: root)
+      try await store.save(workspace: workspace, preferences: Self.graphitePreferences)
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let suite = "FleckTests.UpdateSurfaces.\(UUID())"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      defaults.set("1.5.8", forKey: InstalledReleaseNotesHistory.key)
+      let info = stableUpdateFixtureInfo()
+      let identity = BuildIdentity(infoDictionary: info, bundleIdentifier: "com.harryjin.fleck")
+      let checker = MockUpdateChecker()
+      let updates = AppUpdateController(
+        infoDictionary: info, bundleIdentifier: "com.harryjin.fleck",
+        checkerFactory: { _, _ in checker },
+        releaseNotes: {
+          BundledReleaseNotes(version: $0, title: "A test release", bullets: [
+            "Review what changed from the installed app.",
+            "Release summaries are available offline.",
+            "Nothing here fetches a new update.",
+          ])
+        }, defaults: defaults
+      )
+      let commands = EditorCommands()
+      let notes = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+          .environment(\.appUpdateController, updates)
+      })
+      let settings = NSHostingView(rootView: SettingsView(
+        runtime: runtime, buildIdentity: identity, updateController: updates
+      )
+      .environmentObject(state)
+      .fleckTheme(state)
+      .environment(\.openURL, OpenURLAction { _ in .discarded }))
+      let notesWindow = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 686, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      let settingsWindow = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 900, height: 628),
+        styleMask: [.titled, .fullSizeContentView, .closable], backing: .buffered, defer: false
+      )
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      notesWindow.contentView = notes
+      settingsWindow.contentView = settings
+      for window in [notesWindow, settingsWindow] {
+        window.isReleasedWhenClosed = false
+        window.center()
+      }
+      defer {
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+        for window in [notesWindow, settingsWindow] {
+          window.contentView = nil
+          window.close()
+        }
+      }
+      func capture(_ view: NSView, _ name: String) throws {
+        guard let folder = try Self.evidenceDirectory() else { return }
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let image = try #require(bitmap.cgImage)
+        try Self.writeCapture(image, in: folder, name: name)
+      }
+
+      try await Self.awaitKeyWindow(notesWindow)
+      try await Self.settle(notes)
+      let whatsNew = try await Self.visiblePopover(
+        owning: notesWindow, previouslyVisible: [], contains: "What’s new in Fleck", includeOwner: false
+      )
+      let whatsNewView = try #require(whatsNew.contentView)
+      try capture(whatsNewView, "update-whats-new-offline")
+      #expect(defaults.string(forKey: InstalledReleaseNotesHistory.key) == "1.5.9")
+      #expect(checker.startCount == 0)
+      try Self.press("Done", in: whatsNewView)
+      try await Self.settle(notes)
+      let editor = try #require(commands.textView)
+      #expect(editor.string.contains(note.body))
+      try #require(notesWindow.makeFirstResponder(editor))
+      updates.checkForUpdates()
+      let summary = BundledReleaseNotes(version: "1.6.0", title: "A test release", bullets: ["This content is synthetic."])
+      var choices: [Bool] = []
+      checker.emit(.available(AppUpdateInformation(
+        productVersion: "1.6.0", bundleVersion: "2.2.4", notes: summary
+      )) { choices.append($0) })
+      try await Self.settle(notes)
+      #expect(notesWindow.firstResponder === editor)
+      #expect(!Self.accessibilityElements(in: notes, label: "Review update").isEmpty)
+      try capture(notes, "update-notes-dark-solid")
+      state.updatePreferences { $0.theme = .light }
+      try await Self.settle(notes)
+      try capture(notes, "update-notes-light-solid")
+      state.updatePreferences { $0.theme = .dark }
+
+      try await Self.awaitKeyWindow(settingsWindow)
+      try await Self.settle(settings)
+      #expect(settingsWindow.attachedSheet == nil)
+      #expect(!Self.accessibilityElements(in: settings, label: "Review update").isEmpty)
+      try capture(settings, "update-settings-footer")
+      settingsWindow.setContentSize(NSSize(width: 900, height: 760))
+      runtime.requestSettings(.about)
+      try await Self.settle(settings)
+      for label in ["Review update", "Contact Support", "Send Feedback"] {
+        #expect(!Self.accessibilityElements(in: settings, label: label).isEmpty, "\(label)")
+      }
+      try capture(settings, "update-settings-about")
+      try Self.press("Review update", in: settings)
+      let reviewWindow = try await Self.visiblePopover(
+        owning: settingsWindow, previouslyVisible: [], contains: "Install Update", includeOwner: false
+      )
+      let sheet = try #require(reviewWindow.contentView)
+      #expect(choices.isEmpty)
+      try capture(sheet, "update-review")
+      try #require(NSApp.keyWindow === reviewWindow)
+      try Self.postKey("\u{1b}", code: 53, in: reviewWindow)
+      try await Self.settle(settings)
+      try await Self.settle(notes)
+      #expect(choices == [false])
+      #expect(checker.startCount == 1)
+      #expect(Self.accessibilityElements(in: notes, label: "Review update").isEmpty)
+      #expect(Self.accessibilityElements(in: settings, label: "Review update").isEmpty)
+      #expect(settingsWindow.attachedSheet == nil)
+    }
+
+
     @Test func darkNotesTabCapsulesLeaveTheTabStripLayoutIntact() async throws {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: root) }
@@ -1697,6 +1829,13 @@
       throw CocoaError(.featureUnsupported)
     }
 
+    private static func settle(_ view: NSView) async throws {
+      for _ in 0..<20 {
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+      }
+    }
+
     private static func awaitKeyWindow(_ window: NSWindow) async throws {
       NSApp.activate()
       window.makeKeyAndOrderFront(nil)
@@ -1772,17 +1911,18 @@
     }
 
     private static func visiblePopover(
-      owning window: NSWindow, previouslyVisible: Set<ObjectIdentifier>, contains label: String
+      owning window: NSWindow, previouslyVisible: Set<ObjectIdentifier>, contains label: String,
+      includeOwner: Bool = true
     ) async throws -> NSWindow {
       func candidates() -> [NSWindow] {
         ((window.childWindows ?? []) + NSApp.windows).filter {
-          $0.isVisible && !previouslyVisible.contains(ObjectIdentifier($0))
+          $0 !== window && $0.isVisible && !previouslyVisible.contains(ObjectIdentifier($0))
         }
       }
       let clock = ContinuousClock()
       let deadline = clock.now.advanced(by: .seconds(2))
       repeat {
-        if let child = (candidates() + [window]).first(where: { child in
+        if let child = (candidates() + (includeOwner ? [window] : [])).first(where: { child in
           guard let view = child.contentView else { return false }
           return !accessibilityElements(in: view, label: label).isEmpty
         }) { return child }

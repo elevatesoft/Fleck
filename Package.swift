@@ -8,6 +8,10 @@ let infoPlistPath = packageRoot
     .appendingPathComponent("Sources/FleckApp/Info.plist").path
 let enhancedCandidateEnabled =
     ProcessInfo.processInfo.environment["FLECK_ENHANCED_CANDIDATE"] == "1"
+let appleDictationOnly =
+    ProcessInfo.processInfo.environment["FLECK_APPLE_DICTATION_ONLY"] == "1"
+precondition(!appleDictationOnly || !enhancedCandidateEnabled,
+    "Apple-only dictation cannot be combined with the enhanced candidate")
 let sparkleEnabled =
     ProcessInfo.processInfo.environment["FLECK_BUILD_WITHOUT_SPARKLE"] != "1"
 
@@ -32,6 +36,10 @@ var appResources: [Resource] = []
 var coreSwiftSettings: [SwiftSetting] = []
 var appSwiftSettings: [SwiftSetting] = []
 var appTestSwiftSettings: [SwiftSetting] = []
+
+if appleDictationOnly {
+    appSwiftSettings.append(.define("FLECK_APPLE_DICTATION_ONLY"))
+}
 
 if sparkleEnabled {
     packageDependencies.append(
@@ -83,6 +91,26 @@ if enhancedCandidateEnabled {
         )
     )
 }
+
+let editorTestTargets: [Target] = appleDictationOnly
+    ? [.testTarget(name: "FleckAppleDictationTests", dependencies: ["FleckApp", "FleckCore"])]
+    : [
+        .testTarget(
+            name: "FleckAppTests",
+            dependencies: [
+                "FleckApp",
+                "FleckAgentBridge",
+                "CFleckEventHTTPTestSupport",
+                "FleckMCPFixtureSupport",
+            ],
+            swiftSettings: appTestSwiftSettings
+        ),
+        .testTarget(
+            name: "FleckPerformanceTests",
+            dependencies: ["FleckApp", "FleckCore"],
+            swiftSettings: appTestSwiftSettings
+        ),
+    ]
 
 let package = Package(
     name: "Fleck",
@@ -176,21 +204,6 @@ let package = Package(
             name: "FleckModelEvaluationTests",
             dependencies: ["FleckModelEvaluation"]
         ),
-        .testTarget(
-            name: "FleckAppTests",
-            dependencies: [
-                "FleckApp",
-                "FleckAgentBridge",
-                "CFleckEventHTTPTestSupport",
-                "FleckMCPFixtureSupport",
-            ],
-            swiftSettings: appTestSwiftSettings
-        ),
-        .testTarget(
-            name: "FleckPerformanceTests",
-            dependencies: ["FleckApp", "FleckCore"],
-            swiftSettings: appTestSwiftSettings
-        ),
         .target(
             name: "CFleckEventHTTPTestSupport",
             path: "Tests/CFleckEventHTTPTestSupport",
@@ -210,6 +223,6 @@ let package = Package(
             name: "FleckCaptureLabTests",
             dependencies: ["FleckCaptureLab", "FleckCore"]
         ),
-    ],
+    ] + editorTestTargets,
     cLanguageStandard: .c11
 )

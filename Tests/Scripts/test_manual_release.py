@@ -1,0 +1,132 @@
+import copy
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / "Scripts/fleck-manual-release.py"
+MANUAL = runpy.run_path(str(SCRIPT))
+
+
+class ManualReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.commit = "a" * 40
+        self.ci_run = {
+            "repository": {"id": 1310071245, "private": False},
+            "head_sha": self.commit, "head_branch": "main", "workflow_id": 319343840,
+            "status": "completed", "conclusion": "success",
+        }
+        self.jobs = [
+            {"name": name, "status": "completed", "conclusion": "success"}
+            for name in MANUAL["CHECKS"]
+        ]
+        self.identity = {
+            "buildNumber": 358,
+            "buildID": "30c5dff0-22a4-401a-9702-fb0690b1f51b",
+            "buildDate": "2026-11-30T19:00:00Z",
+            "sourceCommit": self.commit, "sourceTree": "b" * 40,
+        }
+        self.plist = {
+            "CFBundleIdentifier": "com.harryjin.fleck",
+            "CFBundleExecutable": "Fleck",
+            "SUEnableAutomaticChecks": False,
+        }
+
+    def test_exact_main_requires_each_mac_lane_and_aggregate(self):
+        MANUAL["verify_ci"](self.commit, self.ci_run, self.jobs)
+        for job in range(len(self.jobs)):
+            without_check = copy.deepcopy(self.jobs)
+            without_check[job]["conclusion"] = "skipped"
+            with self.assertRaisesRegex(ValueError, "three macOS lanes"):
+                MANUAL["verify_ci"](self.commit, self.ci_run, without_check)
+
+    def test_foreign_or_other_head_ci_is_rejected(self):
+        for changes in (
+            {"head_sha": "b" * 40},
+            {"head_branch": "release"},
+            {"repository": {"id": 123, "private": False}},
+            {"repository": {"id": 1310071245, "private": True}},
+            {"workflow_id": 1},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                MANUAL["verify_ci"](self.commit, {**self.ci_run, **changes}, self.jobs)
+
+    def test_manual_plist_disables_updater_and_development_without_losing_identity(self):
+        plist = MANUAL["manual_plist"](self.plist, self.identity)
+        self.assertIs(plist["FleckAppleDictationOnly"], True)
+        self.assertIs(plist["FleckDevelopmentAccess"], False)
+        self.assertEqual(plist["CFBundleShortVersionString"], "1.13.0")
+        self.assertEqual(plist["CFBundleVersion"], "1.3.57")
+        self.assertEqual(plist["FleckSourceCommit"], self.commit)
+        self.assertFalse(any(key.startswith("SU") for key in plist))
+        for key in ("SUFeedURL", "SUPublicEDKey", "NSAppTransportSecurity"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "no updater configuration"):
+                MANUAL["manual_plist"]({**self.plist, key: "fixture"}, self.identity)
+
+    def test_link_map_requires_audited_library_set(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            build, sdk, toolchain = (root / leaf for leaf in ("build", "sdk", "toolchain"))
+            link_map = root / "helper.map"
+            entries = [
+                "linker synthesized", build / "MCP.build/MCP.o", build / "FleckAgentBridge.build/Main.o",
+                sdk / "usr/lib/libSystem.tbd",
+                str(toolchain / "usr/lib/swift/macosx/libswiftCompatibility56.a") + "(CompatibilityOverride.o)",
+            ]
+
+            def write_map(objects):
+                rows = "".join(f"[{i:3d}] {item}\n" for i, item in enumerate(objects))
+                link_map.write_text("# Arch: arm64\n# Object files:\n" + rows + "# Sections:\n")
+
+            write_map(entries)
+            MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+            with self.assertRaisesRegex(ValueError, "missing expected"):
+                MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP", "EventSource"))
+            write_map(entries + [build / "UnexpectedLibrary.build/Code.o"])
+            with self.assertRaisesRegex(ValueError, "unaudited module"):
+                MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+
+            for unknown in (
+                root / "injected/MCP.build/Code.o",
+                root / "loose.o",
+                str(root / "libUnreviewed.a") + "(Code.o)",
+                sdk / "System/Library/PrivateFrameworks/Private.tbd",
+            ):
+                with self.subTest(unknown=unknown):
+                    write_map(entries + [unknown])
+                    with self.assertRaisesRegex(ValueError, "unclassified link input"):
+                        MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+
+    def test_dynamic_library_and_rpaths_must_be_system_only(self):
+        def library(path):
+            return f"\t{path} (compatibility version 1.0.0, current version 1.0.0)\n"
+
+        def rpath(path):
+            return f"Load command 10\n          cmd LC_RPATH\n      cmdsize 32\n         path {path} (offset 12)\n"
+
+        with tempfile.TemporaryDirectory() as temp:
+            sdk = Path(temp).resolve()
+            for path in ("usr/lib/libSystem.B.tbd", "usr/lib/swift/libswift_Concurrency.tbd",
+                         "System/Library/Frameworks/Speech.framework/Versions/A/Speech.tbd"):
+                stub = sdk / path
+                stub.parent.mkdir(parents=True, exist_ok=True)
+                stub.touch()
+            base = "Fleck:\n" + library("/usr/lib/libSystem.B.dylib")
+            MANUAL["check_dynamic_links"](base, "", sdk)
+            swift = base + library("@rpath/libswift_Concurrency.dylib")
+            speech = library("/System/Library/Frameworks/Speech.framework/Versions/A/Speech")
+            MANUAL["check_dynamic_links"](swift + speech.replace("1.0.0)", "1.0.0, weak)"),
+                                          rpath("/usr/lib/swift"), sdk)
+            for path in ("/opt/local/lib/libCustom.dylib", "@loader_path/libExtra.dylib",
+                         "/usr/lib/../../tmp/libCustom.dylib", "@rpath/Sparkle.framework/Sparkle"):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "non-system dynamic library"):
+                    MANUAL["check_dynamic_links"](base + library(path), rpath("/usr/lib/swift"), sdk)
+            with self.assertRaisesRegex(ValueError, "not in the macOS SDK"):
+                MANUAL["check_dynamic_links"](base + library("/usr/lib/libCustom.dylib"), "", sdk)
+            with self.assertRaisesRegex(ValueError, "non-system runtime search path"):
+                MANUAL["check_dynamic_links"](swift, rpath("/usr/lib/swift") + rpath("@loader_path"), sdk)
+
+
+if __name__ == "__main__":
+    unittest.main()

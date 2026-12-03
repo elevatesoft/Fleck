@@ -1,13 +1,131 @@
 # Releases
 
-## First public Developer Preview: 1.1.2-beta.2
+## Release cadence
+
+Fleck can ship small, signed patch releases as soon as they're ready. The
+maintainer decides what to promote and when. Approval to test, retain, merge,
+or accept a candidate isn't approval to tag or publish it. Private candidates,
+including the full development edition, stay private.
+
+### Promotion checklist
+
+1. Project only the approved public edition onto the current public `main`.
+   Review the exact diff and newly reachable history for private content and
+   verify source and binary redistribution rights, including assets and
+   dependencies. Keep the dated `CHANGELOG.md` entry and
+   `docs/release-notes/<version>.md` with the release source. The notes cover
+   user-visible changes, requirements, upgrade steps, and limitations.
+2. Require the existing green CI gates on the exact final `main` commit.
+   Verify the public edition with synthetic native fixtures and cover the
+   relevant accessibility, privacy, failure recovery, and resource checks.
+   Test a fresh install and supported upgrades on clean Apple silicon Macs.
+   Don't claim compatibility on an untested OS or configuration.
+3. Build from that commit in Release configuration with an approved,
+   committed, versioned release packager. Verify the edition, bundle ID,
+   executable, encoded bundle version, build number, UUID, architecture and
+   deployment target. Verify no development access, held features, or model
+   weights are present. Sign nested code and the app with the intended
+   Developer ID and reviewed hardened-runtime entitlements. Require accepted
+   notarization and staple the app before creating the final archive.
+   Preserve framework symlinks; verify fresh extraction, strict signatures,
+   the staple, and Gatekeeper on the extracted app. Record the source
+   commit/tree, exact artifact, executable and final ZIP SHA-256, signer, and
+   notarization result. A local or CI candidate isn't a release artifact.
+4. With explicit publication approval, create an annotated `v<version>` tag
+   on that commit. Prepare the [GitHub Release](https://github.com/elevatesoft/Fleck/releases)
+   with the verified ZIP, SHA-256 checksum and reviewed notes, then publish.
+   Signed out, check the tag, release page, actual asset name, download,
+   checksum and feedback links. Don't overwrite an already published archive
+   or retarget its tag.
+5. Promote the approved stable feed only after the artifact is public and
+   verified. Recheck the signed-out feed and enclosure and the installed app's
+   update behavior before announcing. If a gate fails, stop. To withdraw a
+   bad live item, restore the last known-good signed feed or sign a corrected
+   feed that omits it. A replacement binary needs a new version and identity.
+
+## Version progression ladder
+
+`VERSION` is the product-version authority (see [build identity](build-identity.md)).
+Bump PATCH for small fixes and features; a substantial feature set needs an
+explicit MINOR decision. On a beta line, a product bump resets the suffix to
+`beta.1`; a prerelease-only iteration increments `beta.N` without changing the
+numeric version. Removing the suffix requires explicit owner approval. Stable
+releases have no prerelease suffix and aren't marked **Pre-release**.
+
+Update `VERSION` and its dated changelog entry together with the product
+change. Before promotion, check local version and build records and public
+tags and releases. The public version advances past internal versions already
+used; never reuse a version for different content. Rebuilding unchanged source
+allocates a new build number and UUID, not a new public release.
+
+## Update channel and preview upgrades
+
+- With approved distribution signing and a verified stable feed, use
+  **Check for Updates…** in the menu-bar menu or Settings → About. Fleck does
+  not contact the feed on a schedule. Nothing downloads until the user
+  chooses **Install Update**. Until discovery is verified and enabled in the
+  packaged app, direct users to GitHub Releases for manual downloads.
+- Before enabling discovery, verify the packaged feed URL and public key,
+  the appcast signature, and the final ZIP enclosure signature, URL and byte
+  length. Check the actual GitHub asset URL against the client's allowlists,
+  and the appcast identity, OS and architecture constraints against the
+  package receipt. Test an older stable client of the same edition, a
+  current client, an incompatible client and an invalid feed. Use a dedicated
+  stable feed and stable flavor; confirm private and preview clients can't
+  cross into it. GitHub's Pre-release flag alone doesn't isolate an appcast.
+- Rehearse feed promotion and withdrawal with test assets. Follow
+  [Sparkle's publishing guidance](https://sparkle-project.org/documentation/publishing/)
+  and keep signing credentials out of source, public receipts and logs.
+- Test manual migration from the actual published Developer Preview ZIP
+  using backed-up synthetic data. Check notes, attachments, settings and
+  permission prompts. Make sure the old app can't accidentally launch
+  alongside the new one against the same store. Rehearse restoring the
+  backup; don't assume an older app can read the upgraded store. Publish
+  manual steps and limitations only after verifying them.
+
+## Fleck 1.13.0: manual release exception
+
+For 1.13.0 only, the maintainer approved a manual GitHub release with an ad-hoc
+code signature and no Apple notarization. Build the approved public
+Apple Speech-only edition in Release mode from the exact green `main`
+commit. Do not reuse a private, development, or `ci-unverified` artifact.
+Verify the version, source, allocator identity, Apple silicon executable and
+helper, strict ad-hoc signatures, fresh ZIP extraction, and SHA-256. Verify
+fresh installation and migration with the quarantined download on a clean
+test Mac. Record what Gatekeeper actually did; do not claim notarization or
+instruct users to disable Gatekeeper globally.
+
+Keep in-app download and install disabled for this release. The ad-hoc
+signature and ZIP checksum are separate from Sparkle's Ed25519 verification;
+neither is a substitute for the trusted updater distribution and feed gates
+above. The package must omit the production feed and public key. The Developer
+ID and notarization requirements for the Sparkle path and later releases are
+unchanged. Disclose the exception in the published release notes.
+
+From a clean checkout of the approved final commit, the manual packager checks
+the exact GitHub CI run and public `main`, then builds and verifies the app and
+ZIP without publishing anything:
+
+```sh
+python3 Scripts/fleck-manual-release.py \
+  --source-commit "$RELEASE_COMMIT" --ci-run "$CI_RUN_ID" --output "$RELEASE_OUTPUT"
+```
+
+`RELEASE_OUTPUT` is an existing directory outside the checkout. Keep
+`release-receipt.json` with the local evidence. Publish only the approved
+versioned ZIP, its checksum, and release notes once the fresh-install and
+migration gates pass.
+
+## First public Developer Preview: 1.1.2-beta.2 (historical)
 
 On 2026-09-18 the owner decided to publish the first public **Developer Preview**
 as version `1.1.2-beta.2`, built from the newest reviewed source: the
 editor-toolbar integration, the stabilized Agent Activity scrollbar, and the CI
 verification fixes, together with the accumulated development history below.
-This decision supersedes the earlier 0.x public-preview series guidance in this
-file.
+This decision superseded the earlier 0.x public-preview series guidance.
+The [published preview](https://github.com/elevatesoft/Fleck/releases/tag/v1.1.2-beta.2)
+was locally signed and not notarized. The historical checklists below are
+records of the intended gates, not exceptions for a new release.
 
 - The release notes and first-launch onboarding (in-app onboarding is not
   packaged) live in
@@ -18,50 +136,6 @@ file.
   mistaken for an internal one or for a stable release.
 - A preview label stays visible until compatibility and support promises are
   ready for an official release.
-
-## Release cadence
-
-Every build the maintainer approves becomes a release. One approved candidate,
-one public prerelease:
-
-1. A development candidate is built and delivered, as described in
-   ["Builds are not releases"](../AGENTS.md).
-2. The maintainer tests it and approves its behaviour.
-3. That candidate's source is projected onto `main`, and its version advances
-   past the internal version so no published binary shares a version string
-   with a local candidate.
-4. CI is green at the projection commit, and the release package is built from
-   that commit in Release configuration by the committed packager.
-5. `docs/release-notes/<version>.md` is written, the artifact and checksums are
-   recorded, an annotated `v<version>` tag is created on that commit, and the
-   GitHub Pre-release is published with the archive, checksums, release notes
-   and limitations.
-6. The tag, release page, download and checksum are verified from outside,
-   signed out.
-
-Approval covers the candidate's behaviour, never the release gates. The
-Developer ID signature, notarization and stapling, package identity, archive
-extraction and green CI still have to pass before anything is published, and a
-withheld gate stops the release rather than lowering it.
-
-## Version progression ladder
-
-Every published build follows `VERSION` (see [`build-identity.md`](build-identity.md)),
-an annotated `v<version>` tag, and a GitHub **Pre-release** with artifacts,
-checksums, and release notes. One release-notes file lives per version at
-`docs/release-notes/<version>.md`.
-
-1. **Preview fixes and corrections** — increment the PATCH and keep the
-   prerelease suffix counting: `1.1.2-beta.2` → `1.1.2-beta.3` → `1.1.2-beta.4`.
-2. **Substantial new feature work** — a human MINOR decision bumps the MINOR
-   and resets the suffix: `1.1.2-beta.N` → `1.2.0-beta.1`. Small features stay
-   in the current PATCH line.
-3. **First official release** — an explicit owner decision removes the
-   prerelease suffix only when compatibility and support promises are ready:
-   `1.2.0-beta.N` → `1.2.0` (stable label, no Pre-release flag).
-
-Do not create retroactive release entries or imply that an untagged development
-bundle was publicly shipped.
 
 Do not create retroactive release entries or imply that an untagged development
 bundle was publicly shipped.
@@ -147,7 +221,7 @@ or downloadable binary.
 - [ ] Confirm the MPL-2.0 license, notices, third-party attributions, dependency
       pins, and reserved-brand language match the source-preview tree.
 
-## 1.1.2-beta.2 binary distribution
+## 1.1.2-beta.2 binary distribution checklist (historical)
 
 ### Candidate and verification
 
