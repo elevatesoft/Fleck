@@ -195,12 +195,85 @@ class ManualReleaseTests(unittest.TestCase):
                         audit()
                 framework.write_text(public_stub)
                 write_map((inputs[0], capture))
-                with self.assertRaisesRegex(ValueError, "public SDK re-export"):
-                    audit()
+                audit()
                 for bad_path in (alias, root / "intruder" / capture.name):
                     write_map((*inputs[:2], bad_path))
                     with self.assertRaisesRegex(ValueError, "unclassified link input"):
                         audit()
+
+    def test_release_map_can_list_multiple_reexports_without_listing_the_public_parent(self):
+        av = "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation"
+        appkit = "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"
+        private = "/System/Library/PrivateFrameworks/"
+        origins = {
+            av: (private + "AVFCapture.framework/Versions/A/AVFCapture",
+                 private + "AVFCore.framework/Versions/A/AVFCore"),
+            appkit: (private + "UIFoundation.framework/Versions/A/UIFoundation",),
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            build, sdk, toolchain = (root / leaf for leaf in ("build", "sdk", "toolchain"))
+            map_path = root / "Fleck.map"
+            inputs = [build / "FleckApp.build/Main.o"]
+            for parent, children in origins.items():
+                stub = sdk / (parent[1:] + ".tbd")
+                stub.parent.mkdir(parents=True)
+                stub.write_text(f"--- !tapi-tbd\ninstall-name: '{parent}'\n"
+                                "reexported-libraries:\n  - targets: [ arm64e-macos ]\n"
+                                f"    libraries: [ {', '.join(map(repr, children))} ]\n")
+                for child in children:
+                    stub = sdk / (child[1:] + ".tbd")
+                    stub.parent.mkdir(parents=True)
+                    stub.touch()
+                    inputs.append(stub)
+            map_path.write_text("# Arch: arm64\n# Object files:\n[  0] linker synthesized\n"
+                                + "".join(f"[{i:3d}] {path}\n" for i, path in enumerate(inputs, 1))
+                                + "# Sections:\n")
+            loads = list(origins)
+
+            def otool(*_):
+                return "Fleck:\n" + "".join(
+                    f"\t{path} (compatibility version 1.0.0, current version 1.0.0)\n" for path in loads
+                )
+
+            with patch.dict(MANUAL["check_link_maps"].__globals__, {"run": otool}):
+                MANUAL["check_link_maps"]([map_path], build, sdk, toolchain, ())
+                for children in origins.values():
+                    for child in children:
+                        loads.append(child)
+                        with self.subTest(child=child), self.assertRaisesRegex(ValueError, "direct private framework load"):
+                            MANUAL["check_link_maps"]([map_path], build, sdk, toolchain, ())
+                        loads.pop()
+                loads.remove(appkit)
+                with self.assertRaisesRegex(ValueError, "public SDK re-export"):
+                    MANUAL["check_link_maps"]([map_path], build, sdk, toolchain, ())
+
+    def test_linked_library_notices_must_match_the_locked_checkout_and_digest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            scratch = Path(temp).resolve()
+            checkout = scratch / "checkouts/swift-nio"
+            checkout.mkdir(parents=True)
+            notice = checkout / "NOTICE.txt"
+            notice.write_bytes(b"pinned notice")
+            metadata = {"swift-nio": (("NIOCore",), {"NOTICE.txt": MANUAL["digest"](notice)})}
+            state = {("rev-parse", "HEAD"): "pinned", ("status", "--porcelain"): ""}
+
+            def git(*args):
+                self.assertEqual(args[:3], ("git", "-C", checkout))
+                return state[args[3:]]
+
+            verify = MANUAL["verify_library_notices"]
+            with patch.dict(verify.__globals__, {"LIBRARIES": metadata, "run": git}):
+                self.assertEqual(verify(scratch, {"swift-nio": "pinned"}), {"swift-nio-NOTICE.txt": notice})
+                with self.assertRaisesRegex(ValueError, "locked revision"):
+                    verify(scratch, {"swift-nio": "wrong"})
+                state[("status", "--porcelain")] = " M linked-source"
+                with self.assertRaisesRegex(ValueError, "locked revision"):
+                    verify(scratch, {"swift-nio": "pinned"})
+                state[("status", "--porcelain")] = ""
+                notice.write_bytes(b"changed notice")
+                with self.assertRaisesRegex(ValueError, "does not match the pinned notice"):
+                    verify(scratch, {"swift-nio": "pinned"})
 
     def test_link_input_must_be_swiftpm_copy_of_pinned_artifact(self):
         with tempfile.TemporaryDirectory() as temp:
