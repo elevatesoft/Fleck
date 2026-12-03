@@ -19,9 +19,12 @@ import zipfile
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 IDENTITY = runpy.run_path(str(SCRIPTS / "fleck-build-identity.py"))
+STABLE = runpy.run_path(str(SCRIPTS / "fleck-stable-update-package.py"))
 REPOSITORY = "elevatesoft/Fleck"
 VERSION = "1.13.0"
 BUNDLE_ID = "com.harryjin.fleck"
+SPARKLE_LINK = "@rpath/Sparkle.framework/Versions/B/Sparkle"
+SPARKLE_LICENSE_SHA256 = "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
 CHECKS = {
     "macOS ordinary graph and package",
     "macOS ordinary repeat and bundle validation",
@@ -109,6 +112,29 @@ def manual_plist(base, identity):
     return info
 
 
+def sparkle_stage_plist(base):
+    info = {**base, "FleckAppleDictationOnly": True}
+    STABLE["validate_public_plist"](info)
+    require(not any(key.startswith("Fleck") or key in ("SUFeedURL", "SUPublicEDKey") for key in base),
+            "the unsigned Sparkle stage must not include any build or updater configuration")
+    require(all(type(info.get(key)) is type(value) and info[key] == value
+                for key, value in STABLE["POLICY"].items()),
+            "the Sparkle stage must preserve all signed-update policy defaults")
+    return info
+
+
+def verify_executables(app, sdk, sparkle=False):
+    contents = app / "Contents"
+    for path in ("MacOS/Fleck", "SharedSupport/fleck-agent"):
+        binary = contents / path
+        require(run("xcrun", "lipo", "-archs", binary) == "arm64", "expected arm64-only executables")
+        load_commands = run("xcrun", "vtool", "-show-build", binary)
+        require(re.search(r"platform\s+MACOS\b[\s\S]*?minos\s+14\.0\b", load_commands),
+                "unexpected deployment target")
+        check_dynamic_links(run("xcrun", "otool", "-L", binary), run("xcrun", "otool", "-l", binary), sdk,
+                            sparkle=sparkle and path == "MacOS/Fleck")
+
+
 def verify_bundle(app, info, files, sdk):
     contents = app / "Contents"
     require(plistlib.loads((contents / "Info.plist").read_bytes()) == info,
@@ -120,31 +146,34 @@ def verify_bundle(app, info, files, sdk):
     require(all(digest(contents / p) == value for p, value in files.items()),
             "bundle files do not match the signed originals")
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
-    for p in ("MacOS/Fleck", "SharedSupport/fleck-agent"):
-        binary = contents / p
-        require(run("xcrun", "lipo", "-archs", binary) == "arm64", "expected arm64-only executables")
-        load_commands = run("xcrun", "vtool", "-show-build", binary)
-        require(re.search(r"platform\s+MACOS\b[\s\S]*?minos\s+14\.0\b", load_commands),
-                "unexpected deployment target")
-        check_dynamic_links(run("xcrun", "otool", "-L", binary), run("xcrun", "otool", "-l", binary), sdk)
+    verify_executables(app, sdk)
     for item in (app, contents / "SharedSupport/fleck-agent"):
         require("Signature=adhoc" in run("/usr/bin/codesign", "--display", "--verbose=4", item).splitlines(),
                 "expected the explicitly approved ad-hoc signature")
     run(SCRIPTS / "check-release-size.sh", app)
 
 
-def check_dynamic_links(listing, load_commands, sdk):
+def runtime_search_paths(load_commands):
     rpaths = re.findall(r"^\s*cmd LC_RPATH\s*\n\s*cmdsize \d+\s*\n\s*path (.+) \(offset \d+\)$",
                         load_commands, re.MULTILINE)
     require(len(rpaths) == len(re.findall(r"^\s*cmd LC_RPATH\s*$", load_commands, re.MULTILINE)),
             "unrecognized LC_RPATH entry")
+    return rpaths
+
+
+def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
+    rpaths = runtime_search_paths(load_commands)
     require(all(path == "/usr/lib/swift" for path in rpaths), "non-system runtime search path")
     lines = listing.splitlines()
     require(len(lines) > 1 and lines[0].endswith(":"), "missing dynamic library listing")
+    if sparkle:
+        STABLE["validate_sparkle_linkage"](listing)
     for row in lines[1:]:
         match = re.fullmatch(r"\s*(.+) \(compatibility version [^,]+, current version [^,)]+(?:, weak)?\)", row)
         require(match is not None, "unrecognized dynamic library entry")
         path = match[1]
+        if sparkle and path == STABLE["SPARKLE_INSTALL_NAME"]:
+            continue
         if "/usr/lib/swift" in rpaths and re.fullmatch(r"@rpath/libswift\w*\.dylib", path):
             path = path.replace("@rpath/", "/usr/lib/swift/", 1)
         system = path.startswith(("/usr/lib/", "/System/Library/Frameworks/")) and ".." not in path.split("/")
@@ -154,10 +183,11 @@ def check_dynamic_links(listing, load_commands, sdk):
         require(stub.is_file() and stub.resolve().is_relative_to(sdk), f"library is not in the macOS SDK: {path}")
 
 
-def check_link_maps(maps, build_dir, sdk, toolchain, names):
+def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
     required = set(names)
     allowed = FIRST_PARTY_MODULES | required | {"CSystem"}
     linked = set()
+    sparkle_count = 0
     require(maps, "missing release link maps")
     for link_map in maps:
         text = link_map.read_text()
@@ -175,6 +205,9 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names):
                 continue
             require(item.startswith("/"), f"unclassified link input: {item}")
             path = Path(re.sub(r"(?<=\.a)\([^/]+\)$", "", item)).resolve()
+            if sparkle_link == (link_map, path):
+                sparkle_count += 1
+                continue
             if path.is_relative_to(build_dir):
                 parts = path.relative_to(build_dir).parts
                 require(len(parts) > 1 and parts[0].endswith(".build")
@@ -191,6 +224,42 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names):
             require(sdk_stub or swift_toolchain or clang_runtime, f"unclassified link input: {item}")
         require(len(indices) > 1, "release map is missing linked objects")
     require(required <= linked, "missing expected third-party modules in release link maps")
+    require(sparkle_link is None or sparkle_count == 1, "expected exactly one pinned Sparkle link input")
+
+
+def sparkle_build_inputs(scratch, bin_dir, pins):
+    checkout = scratch / "checkouts/Sparkle"
+    require(run("git", "-C", checkout, "rev-parse", "HEAD") == pins.get("sparkle")
+            and not run("git", "-C", checkout, "status", "--porcelain"),
+            "Sparkle checkout is not at the locked revision")
+    artifact = scratch / "artifacts/sparkle/Sparkle"
+    framework = artifact / "Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+    binary_path = "Versions/B/Sparkle"
+    info_path = "Versions/B/Resources/Info.plist"
+    binary = (framework / binary_path).resolve(strict=True)
+    require(binary.is_relative_to(scratch.resolve(strict=True)), "Sparkle artifact escaped its build directory")
+    info_bytes = (framework / info_path).read_bytes()
+    info = plistlib.loads(info_bytes)
+    require(info.get("CFBundleShortVersionString") == "2.10.0", "unexpected Sparkle framework version")
+    license_file = ROOT / "docs/licenses/Sparkle-2.10.0-LICENSE.txt"
+    require(digest(artifact / "LICENSE") == digest(license_file) == SPARKLE_LICENSE_SHA256,
+            "Sparkle artifact license does not match the preserved upstream license")
+    linked_framework = bin_dir / "Sparkle.framework"
+    linked_binary = (linked_framework / binary_path).resolve(strict=True)
+    require(linked_binary.is_relative_to(bin_dir) and digest(linked_binary) == digest(binary)
+            and (linked_framework / info_path).read_bytes() == info_bytes,
+            "SwiftPM's linked Sparkle framework does not match the pinned artifact")
+    return framework, linked_binary, license_file
+
+
+def set_stage_linkage(app, toolchain):
+    executable = app / "Contents/MacOS/Fleck"
+    run("xcrun", "install_name_tool", "-change", SPARKLE_LINK, STABLE["SPARKLE_INSTALL_NAME"], executable)
+    prefix = re.escape(str(toolchain / "usr/lib"))
+    for binary in (executable, app / "Contents/SharedSupport/fleck-agent"):
+        for path in runtime_search_paths(run("xcrun", "otool", "-l", binary)):
+            if re.fullmatch(prefix + r"/swift(?:-[0-9]+(?:\.[0-9]+)*)?/macosx", path):
+                run("xcrun", "install_name_tool", "-delete_rpath", path, binary)
 
 
 def archive(app, archive_path, info, files, sdk):
@@ -209,6 +278,8 @@ def archive(app, archive_path, info, files, sdk):
 def build(args, output, scratch):
     require(platform.system() == "Darwin" and platform.machine() == "arm64", "requires Apple silicon macOS")
     require("FLECK_ENHANCED_CANDIDATE" not in os.environ, "unset the Enhanced graph flag")
+    require(not args.stage_sparkle or os.environ.get("FLECK_BUILD_WITHOUT_SPARKLE") != "1",
+            "unset FLECK_BUILD_WITHOUT_SPARKLE for a Sparkle stage")
     require(IDENTITY["product_version"](ROOT) == (VERSION, VERSION),
             "the manual release exception applies only to the approved stable VERSION")
     commit, tree = IDENTITY["source_state"](ROOT)
@@ -219,21 +290,31 @@ def build(args, output, scratch):
     jobs = json.loads(run("gh", "api", route + "/jobs?per_page=100"))["jobs"]
     verify_ci(commit, run_info, jobs)
 
-    env = dict(os.environ, FLECK_APPLE_DICTATION_ONLY="1", FLECK_BUILD_WITHOUT_SPARKLE="1")
+    env = dict(os.environ, FLECK_APPLE_DICTATION_ONLY="1",
+               FLECK_BUILD_WITHOUT_SPARKLE="0" if args.stage_sparkle else "1")
     sdk = run("xcrun", "--sdk", "macosx", "--show-sdk-version")
     sdk_path = Path(run("xcrun", "--sdk", "macosx", "--show-sdk-path")).resolve(strict=True)
     toolchain = Path(run("xcrun", "--find", "swiftc")).resolve(strict=True).parents[2]
     products = "Fleck", "fleck-agent"
     maps = [scratch / (product + ".map") for product in products]
+    backend = ("--build-system", "native") if args.stage_sparkle else ()
     args_base = ("swift", "build", "-c", "release", "--arch", "arm64",
-                 "--scratch-path", scratch, "--disable-automatic-resolution", "--disable-local-rpath")
+                 "--scratch-path", scratch, *backend,
+                 "--disable-automatic-resolution", "--disable-local-rpath")
     for product, link_map in zip(products, maps):
+        header_pad = ("-Xlinker", "-headerpad_max_install_names") if args.stage_sparkle and product == "Fleck" else ()
         subprocess.run((*args_base, "--product", product, "-Xlinker", "-map", "-Xlinker", link_map,
                         "-Xlinker", "-platform_version", "-Xlinker", "macos",
-                        "-Xlinker", "14.0", "-Xlinker", sdk), cwd=ROOT, env=env, check=True)
-    bin_dir = Path(run(*args_base, "--show-bin-path", env=env)).resolve(strict=True)
+                        "-Xlinker", "14.0", "-Xlinker", sdk, *header_pad), cwd=ROOT, env=env, check=True)
+    bin_dir = Path(subprocess.check_output(
+        (*args_base, "--show-bin-path"), cwd=ROOT, env=env, text=True
+    ).strip()).resolve(strict=True)
     require(bin_dir.is_relative_to(scratch.resolve(strict=True)), "release build escaped its scratch directory")
-    check_link_maps(maps, bin_dir, sdk_path, toolchain, (module for module, _ in LIBRARIES.values()))
+    pins = {pin["identity"]: pin["state"]["revision"]
+            for pin in json.loads((ROOT / "Package.resolved").read_text())["pins"]}
+    sparkle_inputs = sparkle_build_inputs(scratch, bin_dir, pins) if args.stage_sparkle else None
+    check_link_maps(maps, bin_dir, sdk_path, toolchain, (module for module, _ in LIBRARIES.values()),
+                    sparkle_link=(maps[0], sparkle_inputs[1]) if sparkle_inputs else None)
 
     IDENTITY["source_state"](ROOT, {"sourceCommit": commit, "sourceTree": tree})
     verify_main(commit)
@@ -261,8 +342,6 @@ def build(args, output, scratch):
                  ROOT / "docs/licenses/Lucide-0.511.0-LICENSE.txt",
                  ROOT / "docs/licenses/Feather-4.29.2-LICENSE.txt"):
         shutil.copy2(file, resources / "Licenses" / file.name)
-    pins = {pin["identity"]: pin["state"]["revision"]
-            for pin in json.loads((ROOT / "Package.resolved").read_text())["pins"]}
     for package, (_, notices) in LIBRARIES.items():
         checkout = scratch / "checkouts" / package
         require(run("git", "-C", checkout, "rev-parse", "HEAD") == pins[package]
@@ -273,7 +352,26 @@ def build(args, output, scratch):
             require(digest(file) == sha, f"{package} {notice} does not match the pinned notice")
             shutil.copy2(file, resources / "Licenses" / (package + "-" + notice))
 
-    info = manual_plist(plistlib.loads((ROOT / "Sources/FleckApp/Info.plist").read_bytes()), identity)
+    base_info = plistlib.loads((ROOT / "Sources/FleckApp/Info.plist").read_bytes())
+    if sparkle_inputs:
+        framework, _, license_file = sparkle_inputs
+        frameworks = contents / "Frameworks"
+        frameworks.mkdir()
+        run("/usr/bin/ditto", framework, frameworks / framework.name)
+        shutil.copy2(license_file, resources / "Licenses" / license_file.name)
+        set_stage_linkage(app, toolchain)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(sparkle_stage_plist(base_info)))
+        verify_executables(app, sdk_path, sparkle=True)
+        STABLE["ad_hoc_bundle_manifest"](app)
+        run(SCRIPTS / "check-release-size.sh", app)
+        IDENTITY["source_state"](ROOT, identity)
+        verify_main(commit)
+        with (directory / "sparkle-stage-receipt.json").open("x") as stream:
+            json.dump({**identity, "ciRun": args.ci_run, "app": app.name, "stageStatus": "unsealed"}, stream, indent=2)
+            stream.write("\n")
+        return app
+
+    info = manual_plist(base_info, identity)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     run(sys.executable, SCRIPTS / "fleck-stable-update-package.py", "stamp-notes",
         "--app", app, "--source-commit", commit, "--build-number", str(identity["buildNumber"]))
@@ -305,10 +403,14 @@ def build(args, output, scratch):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build the approved manual 1.13.0 GitHub release from green public main.")
+    parser = argparse.ArgumentParser(
+        description="Build the manual 1.13.0 package or an unsealed Sparkle stage from green public main.",
+        allow_abbrev=False)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--ci-run", type=int, required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--stage-sparkle", action="store_true",
+                        help="build only an unsealed Sparkle-enabled app and its stage receipt")
     args = parser.parse_args()
     try:
         require(re.fullmatch(r"[0-9a-f]{40}", args.source_commit) and args.ci_run > 0,
