@@ -163,12 +163,23 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       try await Task.sleep(for: .milliseconds(20))
       await settleWorkspaceSearchHost(host)
       #expect(controller.resultsAreCurrent)
-      let queryField = try #require(
+      var queryField = try #require(
         hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
           .first { $0.placeholderString == "Search notes" }
       )
+      var queryFrame = queryField.convert(queryField.bounds, to: host)
+      var layoutAttempts = 0
+      while queryFrame.height < 16, layoutAttempts < 20 {
+        layoutAttempts += 1
+        try await Task.sleep(for: .milliseconds(50))
+        await settleWorkspaceSearchHost(host)
+        queryField = try #require(
+          hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
+            .first { $0.placeholderString == "Search notes" }
+        )
+        queryFrame = queryField.convert(queryField.bounds, to: host)
+      }
       #expect(queryField.stringValue == "Selected")
-      let queryFrame = queryField.convert(queryField.bounds, to: host)
       #expect(queryFrame.width > 100)
       #expect(queryFrame.height >= 16)
       #expect(queryFrame.maxX <= host.bounds.maxX - 10)
@@ -1499,10 +1510,10 @@ private final class DelayedWorkspaceSearchTitleFocusWindow: NSWindow {
   }
 }
 
-@Test @MainActor
-func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls()
-  async throws
-{
+@Test(arguments: [0, 30]) @MainActor
+func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls(
+  titleFocusRefusals: Int
+) async throws {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("workspace-search-title-" + UUID().uuidString, isDirectory: true)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -1520,7 +1531,7 @@ func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls
     )
     .environmentObject(state)
   )
-  let window = NSWindow(
+  let window = WorkspaceSearchSameNoteTitleFocusWindow(
     contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
     styleMask: [.titled],
     backing: .buffered,
@@ -1562,8 +1573,16 @@ func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls
   }
   #expect(searchController.isPresented)
 
+  window.delayedField = titleField
+  window.remainingRefusals = titleFocusRefusals
   searchController.dismiss()
-  await settleWorkspaceSearchHost(host)
+  try #require(
+    await waitForHostedNotesState(host, timeout: .seconds(3)) {
+      titleField.currentEditor() === originalFieldEditor && window.firstResponder === originalFieldEditor
+    },
+    "Closing search must return focus to the original title field editor"
+  )
+  #expect(window.remainingRefusals == 0)
   let restoredFieldEditor = try #require(window.firstResponder as? NSTextView)
   #expect(restoredFieldEditor === originalFieldEditor)
   #expect(titleField.currentEditor() === originalFieldEditor)
@@ -1574,6 +1593,21 @@ func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls
   window.contentView = nil
   window.orderOut(nil)
   await runtime.shutdown()
+}
+
+@MainActor
+private final class WorkspaceSearchSameNoteTitleFocusWindow: NSWindow {
+  weak var delayedField: NSTextField?
+  var remainingRefusals = 0
+
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    if let delayedField, responder === delayedField, remainingRefusals > 0 {
+      remainingRefusals -= 1
+      _ = super.makeFirstResponder(nil)
+      return false
+    }
+    return super.makeFirstResponder(responder)
+  }
 }
 
 @Test @MainActor
