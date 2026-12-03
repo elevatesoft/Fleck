@@ -25,6 +25,8 @@ VERSION = "1.13.0"
 BUNDLE_ID = "com.harryjin.fleck"
 SPARKLE_LINK = "@rpath/Sparkle.framework/Versions/B/Sparkle"
 SPARKLE_LICENSE_SHA256 = "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
+AVFOUNDATION = "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation"
+AVFCAPTURE = "/System/Library/PrivateFrameworks/AVFCapture.framework/Versions/A/AVFCapture"
 CHECKS = {
     "macOS ordinary graph and package",
     "macOS ordinary repeat and bundle validation",
@@ -161,17 +163,21 @@ def runtime_search_paths(load_commands):
     return rpaths
 
 
-def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
-    rpaths = runtime_search_paths(load_commands)
-    require(all(path == "/usr/lib/swift" for path in rpaths), "non-system runtime search path")
+def dynamic_library_paths(listing):
     lines = listing.splitlines()
     require(len(lines) > 1 and lines[0].endswith(":"), "missing dynamic library listing")
-    if sparkle:
-        STABLE["validate_sparkle_linkage"](listing)
     for row in lines[1:]:
         match = re.fullmatch(r"\s*(.+) \(compatibility version [^,]+, current version [^,)]+(?:, weak)?\)", row)
         require(match is not None, "unrecognized dynamic library entry")
-        path = match[1]
+        yield match[1]
+
+
+def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
+    rpaths = runtime_search_paths(load_commands)
+    require(all(path == "/usr/lib/swift" for path in rpaths), "non-system runtime search path")
+    if sparkle:
+        STABLE["validate_sparkle_linkage"](listing)
+    for path in dynamic_library_paths(listing):
         if sparkle and path == STABLE["SPARKLE_INSTALL_NAME"]:
             continue
         if "/usr/lib/swift" in rpaths and re.fullmatch(r"@rpath/libswift\w*\.dylib", path):
@@ -183,11 +189,32 @@ def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
         require(stub.is_file() and stub.resolve().is_relative_to(sdk), f"library is not in the macOS SDK: {path}")
 
 
+def verify_avfcapture_reexport(link_map, build_dir, sdk, sdk_inputs):
+    public_stub = sdk / (AVFOUNDATION.lstrip("/") + ".tbd")
+    require(public_stub in sdk_inputs and public_stub.is_file(), "missing public SDK re-export from AVFoundation")
+    header = public_stub.read_text().partition("\n---")[0]
+    install_name = re.search(r"^install-name:[ \t]*(.+)$", header, re.MULTILINE)
+    section = re.search(r"^reexported-libraries:[ \t]*\n((?:[ \t][^\n]*\n?)+)", header, re.MULTILINE)
+    groups = re.findall(
+        r"^[ \t]+-[ \t]+targets:[ \t]*\[([^\]]+)\][ \t]*\n[ \t]+libraries:[ \t]*\[([^\]]+)\]",
+        section[1], re.MULTILINE,
+    ) if section else []
+    require(install_name and install_name[1].strip().strip("'\"") == AVFOUNDATION
+            and any({"arm64-macos", "arm64e-macos"} & {target.strip() for target in targets.split(",")}
+                    and AVFCAPTURE in {item.strip().strip("'\"") for item in libraries.split(",")}
+                    for targets, libraries in groups),
+            "missing public SDK re-export from AVFoundation")
+    loads = set(dynamic_library_paths(run("xcrun", "otool", "-L", build_dir / link_map.stem)))
+    require(AVFCAPTURE not in loads, "direct private framework load of AVFCapture")
+    require(AVFOUNDATION in loads, "missing public SDK re-export from loaded AVFoundation")
+
+
 def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
     required = set(names)
     allowed = FIRST_PARTY_MODULES | required | {"CSystem"}
     linked = set()
     sparkle_count = 0
+    capture_stub = sdk / (AVFCAPTURE.lstrip("/") + ".tbd")
     require(maps, "missing release link maps")
     for link_map in maps:
         text = link_map.read_text()
@@ -196,6 +223,8 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
         objects, end, _ = remainder.partition("# Sections:")
         require(marker and end, "unrecognized release link map format")
         indices = set()
+        sdk_inputs = set()
+        captures_via_sdk = False
         for row in objects.strip("\n").splitlines():
             match = re.fullmatch(r"\[\s*(\d+)\]\s+(.+)", row)
             require(match and match[1] not in indices, "unrecognized release link map entry")
@@ -217,12 +246,21 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
                 continue
             sdk_stub = path.suffix == ".tbd" and any(path.is_relative_to(sdk / folder)
                 for folder in ("usr/lib", "System/Library/Frameworks"))
+            if sdk_stub:
+                sdk_inputs.add(path)
+                continue
+            if (path == capture_stub and path.is_file() and Path(item).name == path.name
+                    and Path(item).parent.resolve() == path.parent):
+                captures_via_sdk = True
+                continue
             swift_toolchain = path.is_relative_to(toolchain / "usr/lib/swift/macosx") and re.fullmatch(
                 r"libswift(?:Compatibility\w*\.a|\w*\.tbd)", path.name)
             clang_runtime = path.is_relative_to(toolchain / "usr/lib/clang") and re.fullmatch(
                 r"libclang_rt\.osx\.a", path.name)
-            require(sdk_stub or swift_toolchain or clang_runtime, f"unclassified link input: {item}")
+            require(swift_toolchain or clang_runtime, f"unclassified link input: {item}")
         require(len(indices) > 1, "release map is missing linked objects")
+        if captures_via_sdk:
+            verify_avfcapture_reexport(link_map, build_dir, sdk, sdk_inputs)
     require(required <= linked, "missing expected third-party modules in release link maps")
     require(sparkle_link is None or sparkle_count == 1, "expected exactly one pinned Sparkle link input")
 

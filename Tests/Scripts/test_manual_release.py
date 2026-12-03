@@ -129,6 +129,79 @@ class ManualReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unaudited module"):
                 MANUAL["check_link_maps"](*args, sparkle_link=(link_map, sparkle))
 
+    def test_private_sdk_stub_requires_a_public_reexport_and_no_direct_load(self):
+        public = "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation"
+        private = "/System/Library/PrivateFrameworks/AVFCapture.framework/Versions/A/AVFCapture"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            build, sdk, toolchain = (root / leaf for leaf in ("build", "sdk", "toolchain"))
+            framework, capture = (sdk / (name[1:] + ".tbd") for name in (public, private))
+            for stub in (framework, capture):
+                stub.parent.mkdir(parents=True)
+                stub.touch()
+            alias = root / capture.name
+            alias.symlink_to(capture)
+            public_stub = (
+                "--- !tapi-tbd\ntbd-version: 4\n"
+                f"install-name: '{public}'\n"
+                "reexported-libraries:\n"
+                "  - targets: [ arm64e-macos ]\n"
+                "    libraries: [ '/usr/lib/libSystem.B.dylib',\n"
+                f"                 '{private}' ]\n"
+                f"--- !tapi-tbd\ninstall-name: '{private}'\n"
+            )
+            link_map = root / "Fleck.map"
+            inputs = (build / "FleckApp.build/Main.o", framework, capture)
+
+            def write_map(objects):
+                rows = "".join(f"[{i:3d}] {item}\n" for i, item in enumerate(objects, 1))
+                link_map.write_text("# Arch: arm64\n# Object files:\n[  0] linker synthesized\n"
+                                    + rows + "# Sections:\n")
+
+            def listing(*names):
+                return "Fleck:\n" + "".join(
+                    f"\t{name} (compatibility version 1.0.0, current version 1.0.0)\n"
+                    for name in names
+                )
+
+            def audit():
+                MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ())
+
+            shipped_loads = listing(public)
+
+            def run(*args):
+                self.assertEqual(args, ("xcrun", "otool", "-L", build / "Fleck"))
+                return shipped_loads
+
+            framework.write_text(public_stub)
+            write_map(inputs)
+            with patch.dict(MANUAL["check_link_maps"].__globals__, {"run": run}):
+                audit()
+                shipped_loads = listing(public, private)
+                with self.assertRaisesRegex(ValueError, "direct private framework load"):
+                    audit()
+                shipped_loads = listing("/usr/lib/libSystem.B.dylib")
+                with self.assertRaisesRegex(ValueError, "public SDK re-export"):
+                    audit()
+                shipped_loads = listing(public)
+                for stub in (
+                    public_stub.replace(f"'{private}' ]", f"'{private}Extra' ]"),
+                    public_stub.replace("reexported-libraries:", "unrelated-field:"),
+                    public_stub.replace(f"install-name: '{public}'", "install-name: '/fake/AVFoundation'"),
+                    public_stub.replace("arm64e-macos", "arm64e-maccatalyst"),
+                ):
+                    framework.write_text(stub)
+                    with self.assertRaisesRegex(ValueError, "public SDK re-export"):
+                        audit()
+                framework.write_text(public_stub)
+                write_map((inputs[0], capture))
+                with self.assertRaisesRegex(ValueError, "public SDK re-export"):
+                    audit()
+                for bad_path in (alias, root / "intruder" / capture.name):
+                    write_map((*inputs[:2], bad_path))
+                    with self.assertRaisesRegex(ValueError, "unclassified link input"):
+                        audit()
+
     def test_link_input_must_be_swiftpm_copy_of_pinned_artifact(self):
         with tempfile.TemporaryDirectory() as temp:
             scratch = Path(temp).resolve()
@@ -177,7 +250,8 @@ class ManualReleaseTests(unittest.TestCase):
             MANUAL["check_dynamic_links"](swift + speech.replace("1.0.0)", "1.0.0, weak)"),
                                           rpath("/usr/lib/swift"), sdk)
             for path in ("/opt/local/lib/libCustom.dylib", "@loader_path/libExtra.dylib",
-                         "/usr/lib/../../tmp/libCustom.dylib", "@rpath/Sparkle.framework/Sparkle"):
+                         "/usr/lib/../../tmp/libCustom.dylib", "@rpath/Sparkle.framework/Sparkle",
+                         "/System/Library/PrivateFrameworks/AVFCapture.framework/Versions/A/AVFCapture"):
                 with self.subTest(path=path), self.assertRaisesRegex(ValueError, "non-system dynamic library"):
                     MANUAL["check_dynamic_links"](base + library(path), rpath("/usr/lib/swift"), sdk)
             with self.assertRaisesRegex(ValueError, "not in the macOS SDK"):
