@@ -58,11 +58,10 @@ and sidebar glyphs. The copied path geometry is not MPL-covered.
 
 The ordinary `Fleck` application is first-party Swift/AppKit code. The bundled
 `fleck-agent` links the Model Context Protocol Swift SDK's `MCP` library; that
-library in turn uses Swift System, SwiftLog, and EventSource. SwiftNIO, Swift
-Atomics, and Swift Collections are resolved in the root lockfile but are used
-by a different SDK executable target and have not been shown to link into the
-ordinary Fleck products. They must not be described as shipped without a final
-link-graph check.
+library in turn uses Swift System, SwiftLog, and EventSource. The Apple Speech
+Release helper's link map also records EventSource's SwiftNIO dependency and
+its Swift Atomics and Swift Collections dependencies. The release packager
+checks those linked modules and bundles the exact pinned notices below.
 
 | Component | Pin | Terms and exact evidence |
 | --- | --- | --- |
@@ -70,21 +69,12 @@ link-graph check.
 | EventSource | `a3a85a85214caf642abaa96ae664e4c772a59f6e` (`1.4.1`) | MIT. [Pinned LICENSE](https://github.com/mattt/EventSource/blob/a3a85a85214caf642abaa96ae664e4c772a59f6e/LICENSE.md), SHA-256 `2f9b695627d569a3ce452b2c03fdd34310df78c8ea94edfafd9ce38381e5b502`. Copyright 2025 Mattt. |
 | SwiftLog | `a878e7f8f46cfc0e1125e565b5c08e7d5272dc9a` (`1.14.0`) | Apache-2.0. [Pinned LICENSE](https://github.com/apple/swift-log/blob/a878e7f8f46cfc0e1125e565b5c08e7d5272dc9a/LICENSE.txt), SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`; [pinned NOTICE](https://github.com/apple/swift-log/blob/a878e7f8f46cfc0e1125e565b5c08e7d5272dc9a/NOTICE.txt), SHA-256 `879b241d49b407215a0ad8e1c6a71c358d7b29591b090cf379d37a5f50cff918`. Copyright 2018, 2019 The SwiftLog Project. The NOTICE records derivation of a lock implementation and scripts from SwiftNIO. |
 | Swift System | `50688cacbd41d547e9eb9f7a213542340b7c442b` (`1.7.5`) | Apache-2.0 with Runtime Library Exception. [Pinned LICENSE](https://github.com/apple/swift-system/blob/50688cacbd41d547e9eb9f7a213542340b7c442b/LICENSE.txt), SHA-256 `2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3`. |
-
-The root lockfile also resolves the following packages. The selected `MCP`
-library target does not use them, so they are recorded here without claiming
-that their code ships in the ordinary app:
-
-| Component | Pin | Terms and pinned evidence |
-| --- | --- | --- |
 | SwiftNIO | `0b18836bd8b0162e7e17a995a3fbee20ed8f3b2b` (`2.101.3`) | Apache-2.0. [LICENSE](https://github.com/apple/swift-nio/blob/0b18836bd8b0162e7e17a995a3fbee20ed8f3b2b/LICENSE.txt), SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`; [NOTICE](https://github.com/apple/swift-nio/blob/0b18836bd8b0162e7e17a995a3fbee20ed8f3b2b/NOTICE.txt), SHA-256 `d25ed2452b3476c342082d11e4e8bf5459174d2836124f842b499850bcebc50e`. |
 | Swift Atomics | `0442cb5a3f98ab802acb777929fdb446bda11a34` (`1.3.1`) | Apache-2.0 with Runtime Library Exception. [LICENSE](https://github.com/apple/swift-atomics/blob/0442cb5a3f98ab802acb777929fdb446bda11a34/LICENSE.txt), SHA-256 `770af8291f708538d8ff885a0bbc4e045cd700531741c4f99528d435c14d7f55`. |
 | Swift Collections | `a0cb0954ecb21e4e31b0070e6ed5674e8556685a` (`1.6.0`) | Apache-2.0 with Runtime Library Exception. [LICENSE](https://github.com/apple/swift-collections/blob/a0cb0954ecb21e4e31b0070e6ed5674e8556685a/LICENSE.txt), SHA-256 `770af8291f708538d8ff885a0bbc4e045cd700531741c4f99528d435c14d7f55`. |
 
-The current ordinary app packaging script does not copy this repository's
-license/notice set or the exact dependency licenses into the app bundle.
-Binary distribution therefore remains blocked until packaging and link-graph
-verification are completed.
+These checks apply to the release packager. A locally built ordinary app is
+not a verified distribution package.
 
 ## Stable update dependency
 

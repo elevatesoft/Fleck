@@ -25,6 +25,13 @@ VERSION = "1.13.0"
 BUNDLE_ID = "com.harryjin.fleck"
 SPARKLE_LINK = "@rpath/Sparkle.framework/Versions/B/Sparkle"
 SPARKLE_LICENSE_SHA256 = "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
+AVFOUNDATION = "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation"
+SDK_REEXPORTS = {
+    "/System/Library/PrivateFrameworks/AVFCapture.framework/Versions/A/AVFCapture": AVFOUNDATION,
+    "/System/Library/PrivateFrameworks/AVFCore.framework/Versions/A/AVFCore": AVFOUNDATION,
+    "/System/Library/PrivateFrameworks/UIFoundation.framework/Versions/A/UIFoundation":
+        "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+}
 CHECKS = {
     "macOS ordinary graph and package",
     "macOS ordinary repeat and bundle validation",
@@ -32,18 +39,31 @@ CHECKS = {
     "macOS build and tests",
 }
 LIBRARIES = {
-    "swift-sdk": ("MCP", {
+    "swift-sdk": (("MCP",), {
         "LICENSE": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a",
     }),
-    "eventsource": ("EventSource", {
+    "eventsource": (("EventSource",), {
         "LICENSE.md": "2f9b695627d569a3ce452b2c03fdd34310df78c8ea94edfafd9ce38381e5b502",
     }),
-    "swift-system": ("SystemPackage", {
+    "swift-system": (("SystemPackage", "CSystem"), {
         "LICENSE.txt": "2245a990b635558be210fb3eb4f8a6f7a49aebc0fefbf5859146a65ddc7ddcf3",
     }),
-    "swift-log": ("Logging", {
+    "swift-log": (("Logging",), {
         "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "NOTICE.txt": "879b241d49b407215a0ad8e1c6a71c358d7b29591b090cf379d37a5f50cff918",
+    }),
+    "swift-nio": ((
+        "CNIOAtomics", "CNIODarwin", "CNIOFreeBSD", "CNIOLinux", "CNIOOpenBSD", "CNIOWASI",
+        "CNIOWindows", "NIOConcurrencyHelpers", "NIOCore", "_NIOBase64", "_NIODataStructures",
+    ), {
+        "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "NOTICE.txt": "d25ed2452b3476c342082d11e4e8bf5459174d2836124f842b499850bcebc50e",
+    }),
+    "swift-atomics": (("Atomics", "_AtomicsShims"), {
+        "LICENSE.txt": "770af8291f708538d8ff885a0bbc4e045cd700531741c4f99528d435c14d7f55",
+    }),
+    "swift-collections": (("ContainersPreview", "DequeModule", "InternalCollectionsUtilities"), {
+        "LICENSE.txt": "770af8291f708538d8ff885a0bbc4e045cd700531741c4f99528d435c14d7f55",
     }),
 }
 FIRST_PARTY_MODULES = {
@@ -161,17 +181,21 @@ def runtime_search_paths(load_commands):
     return rpaths
 
 
-def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
-    rpaths = runtime_search_paths(load_commands)
-    require(all(path == "/usr/lib/swift" for path in rpaths), "non-system runtime search path")
+def dynamic_library_paths(listing):
     lines = listing.splitlines()
     require(len(lines) > 1 and lines[0].endswith(":"), "missing dynamic library listing")
-    if sparkle:
-        STABLE["validate_sparkle_linkage"](listing)
     for row in lines[1:]:
         match = re.fullmatch(r"\s*(.+) \(compatibility version [^,]+, current version [^,)]+(?:, weak)?\)", row)
         require(match is not None, "unrecognized dynamic library entry")
-        path = match[1]
+        yield match[1]
+
+
+def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
+    rpaths = runtime_search_paths(load_commands)
+    require(all(path == "/usr/lib/swift" for path in rpaths), "non-system runtime search path")
+    if sparkle:
+        STABLE["validate_sparkle_linkage"](listing)
+    for path in dynamic_library_paths(listing):
         if sparkle and path == STABLE["SPARKLE_INSTALL_NAME"]:
             continue
         if "/usr/lib/swift" in rpaths and re.fullmatch(r"@rpath/libswift\w*\.dylib", path):
@@ -183,11 +207,33 @@ def check_dynamic_links(listing, load_commands, sdk, sparkle=False):
         require(stub.is_file() and stub.resolve().is_relative_to(sdk), f"library is not in the macOS SDK: {path}")
 
 
+def verify_sdk_reexports(binary, sdk, private_names):
+    loads = set(dynamic_library_paths(run("xcrun", "otool", "-L", binary)))
+    for private_name in sorted(private_names):
+        public_name = SDK_REEXPORTS[private_name]
+        require(private_name not in loads, f"direct private framework load: {private_name}")
+        public_stub = sdk / (public_name.lstrip("/") + ".tbd")
+        missing = f"missing public SDK re-export of {private_name} from loaded {public_name}"
+        require(public_name in loads and public_stub.is_file() and public_stub.resolve() == public_stub, missing)
+        header = public_stub.read_text().partition("\n---")[0]
+        install_name = re.search(r"^install-name:[ \t]*(.+)$", header, re.MULTILINE)
+        section = re.search(r"^reexported-libraries:[ \t]*\n((?:[ \t][^\n]*\n?)+)", header, re.MULTILINE)
+        groups = re.findall(
+            r"^[ \t]+-[ \t]+targets:[ \t]*\[([^\]]+)\][ \t]*\n[ \t]+libraries:[ \t]*\[([^\]]+)\]",
+            section[1], re.MULTILINE,
+        ) if section else []
+        require(install_name and install_name[1].strip().strip("'\"") == public_name
+                and any({"arm64-macos", "arm64e-macos"} & {target.strip() for target in targets.split(",")}
+                        and private_name in {item.strip().strip("'\"") for item in libraries.split(",")}
+                        for targets, libraries in groups), missing)
+
+
 def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
     required = set(names)
-    allowed = FIRST_PARTY_MODULES | required | {"CSystem"}
+    allowed = FIRST_PARTY_MODULES | required
     linked = set()
     sparkle_count = 0
+    sdk_reexports = {sdk / (name.lstrip("/") + ".tbd"): name for name in SDK_REEXPORTS}
     require(maps, "missing release link maps")
     for link_map in maps:
         text = link_map.read_text()
@@ -196,6 +242,7 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
         objects, end, _ = remainder.partition("# Sections:")
         require(marker and end, "unrecognized release link map format")
         indices = set()
+        private_names = set()
         for row in objects.strip("\n").splitlines():
             match = re.fullmatch(r"\[\s*(\d+)\]\s+(.+)", row)
             require(match and match[1] not in indices, "unrecognized release link map entry")
@@ -217,12 +264,20 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
                 continue
             sdk_stub = path.suffix == ".tbd" and any(path.is_relative_to(sdk / folder)
                 for folder in ("usr/lib", "System/Library/Frameworks"))
+            if sdk_stub:
+                continue
+            if (path in sdk_reexports and path.is_file() and Path(item).name == path.name
+                    and Path(item).parent.resolve() == path.parent):
+                private_names.add(sdk_reexports[path])
+                continue
             swift_toolchain = path.is_relative_to(toolchain / "usr/lib/swift/macosx") and re.fullmatch(
                 r"libswift(?:Compatibility\w*\.a|\w*\.tbd)", path.name)
             clang_runtime = path.is_relative_to(toolchain / "usr/lib/clang") and re.fullmatch(
                 r"libclang_rt\.osx\.a", path.name)
-            require(sdk_stub or swift_toolchain or clang_runtime, f"unclassified link input: {item}")
+            require(swift_toolchain or clang_runtime, f"unclassified link input: {item}")
         require(len(indices) > 1, "release map is missing linked objects")
+        if private_names:
+            verify_sdk_reexports(build_dir / link_map.stem, sdk, private_names)
     require(required <= linked, "missing expected third-party modules in release link maps")
     require(sparkle_link is None or sparkle_count == 1, "expected exactly one pinned Sparkle link input")
 
@@ -250,6 +305,20 @@ def sparkle_build_inputs(scratch, bin_dir, pins):
             and (linked_framework / info_path).read_bytes() == info_bytes,
             "SwiftPM's linked Sparkle framework does not match the pinned artifact")
     return framework, linked_binary, license_file
+
+
+def verify_library_notices(scratch, pins):
+    files = {}
+    for package, (_, notices) in LIBRARIES.items():
+        checkout = scratch / "checkouts" / package
+        require(package in pins and run("git", "-C", checkout, "rev-parse", "HEAD") == pins[package]
+                and not run("git", "-C", checkout, "status", "--porcelain"),
+                f"{package} checkout is not at the locked revision")
+        for notice, sha in notices.items():
+            file = checkout / notice
+            require(digest(file) == sha, f"{package} {notice} does not match the pinned notice")
+            files[f"{package}-{notice}"] = file
+    return files
 
 
 def set_stage_linkage(app, toolchain):
@@ -313,8 +382,9 @@ def build(args, output, scratch):
     pins = {pin["identity"]: pin["state"]["revision"]
             for pin in json.loads((ROOT / "Package.resolved").read_text())["pins"]}
     sparkle_inputs = sparkle_build_inputs(scratch, bin_dir, pins) if args.stage_sparkle else None
-    check_link_maps(maps, bin_dir, sdk_path, toolchain, (module for module, _ in LIBRARIES.values()),
+    check_link_maps(maps, bin_dir, sdk_path, toolchain, (module for modules, _ in LIBRARIES.values() for module in modules),
                     sparkle_link=(maps[0], sparkle_inputs[1]) if sparkle_inputs else None)
+    library_notices = verify_library_notices(scratch, pins)
 
     IDENTITY["source_state"](ROOT, {"sourceCommit": commit, "sourceTree": tree})
     verify_main(commit)
@@ -342,15 +412,8 @@ def build(args, output, scratch):
                  ROOT / "docs/licenses/Lucide-0.511.0-LICENSE.txt",
                  ROOT / "docs/licenses/Feather-4.29.2-LICENSE.txt"):
         shutil.copy2(file, resources / "Licenses" / file.name)
-    for package, (_, notices) in LIBRARIES.items():
-        checkout = scratch / "checkouts" / package
-        require(run("git", "-C", checkout, "rev-parse", "HEAD") == pins[package]
-                and not run("git", "-C", checkout, "status", "--porcelain"),
-                f"{package} checkout is not at the locked revision")
-        for notice, sha in notices.items():
-            file = checkout / notice
-            require(digest(file) == sha, f"{package} {notice} does not match the pinned notice")
-            shutil.copy2(file, resources / "Licenses" / (package + "-" + notice))
+    for name, file in library_notices.items():
+        shutil.copy2(file, resources / "Licenses" / name)
 
     base_info = plistlib.loads((ROOT / "Sources/FleckApp/Info.plist").read_bytes())
     if sparkle_inputs:
