@@ -1520,7 +1520,7 @@ func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls
     )
     .environmentObject(state)
   )
-  let window = NSWindow(
+  let window = SameNoteTitleFocusProbeWindow(
     contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
     styleMask: [.titled],
     backing: .buffered,
@@ -1562,8 +1562,13 @@ func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls
   }
   #expect(searchController.isPresented)
 
+  window.delayedField = titleField
   searchController.dismiss()
-  await settleWorkspaceSearchHost(host)
+  let restoredInTime = try await waitForWorkspaceSearchActivationRestore(timeout: .seconds(3)) {
+    host.layoutSubtreeIfNeeded()
+    return titleField.currentEditor() === originalFieldEditor && window.firstResponder === originalFieldEditor
+  }
+  print("SAME_NOTE_TITLE_PROBE refused=\(window.refusals) enabled=\(titleField.isEnabled) restored=\(restoredInTime)")
   let restoredFieldEditor = try #require(window.firstResponder as? NSTextView)
   #expect(restoredFieldEditor === originalFieldEditor)
   #expect(titleField.currentEditor() === originalFieldEditor)
@@ -1574,6 +1579,21 @@ func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls
   window.contentView = nil
   window.orderOut(nil)
   await runtime.shutdown()
+}
+
+@MainActor
+private final class SameNoteTitleFocusProbeWindow: NSWindow {
+  weak var delayedField: NSTextField?
+  private(set) var refusals = 0
+
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    if let delayedField, responder === delayedField, refusals < 30 {
+      refusals += 1
+      _ = super.makeFirstResponder(nil)
+      return false
+    }
+    return super.makeFirstResponder(responder)
+  }
 }
 
 @Test @MainActor
