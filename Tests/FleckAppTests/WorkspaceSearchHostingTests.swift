@@ -163,12 +163,23 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       try await Task.sleep(for: .milliseconds(20))
       await settleWorkspaceSearchHost(host)
       #expect(controller.resultsAreCurrent)
-      let queryField = try #require(
+      var queryField = try #require(
         hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
           .first { $0.placeholderString == "Search notes" }
       )
+      var queryFrame = queryField.convert(queryField.bounds, to: host)
+      var layoutAttempts = 0
+      while queryFrame.height < 16, layoutAttempts < 20 {
+        layoutAttempts += 1
+        try await Task.sleep(for: .milliseconds(50))
+        await settleWorkspaceSearchHost(host)
+        queryField = try #require(
+          hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
+            .first { $0.placeholderString == "Search notes" }
+        )
+        queryFrame = queryField.convert(queryField.bounds, to: host)
+      }
       #expect(queryField.stringValue == "Selected")
-      let queryFrame = queryField.convert(queryField.bounds, to: host)
       #expect(queryFrame.width > 100)
       #expect(queryFrame.height >= 16)
       #expect(queryFrame.maxX <= host.bounds.maxX - 10)
