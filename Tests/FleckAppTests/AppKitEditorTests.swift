@@ -3146,12 +3146,13 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     let beforeWorkspaceSearch = sink.finderActionTags
     sink.usesFindBar = false
     #expect(try sendHostedKeyEquivalent("f", keyCode: 3, modifiers: [.command], to: window))
-    await settleHostedView(host)
+    let mounted = try await waitForHostedNotesState(host) {
+      hostedDescendants(in: host, as: NSTextField.self).contains { field in
+        (field.placeholderAttributedString?.string ?? field.placeholderString) == "Search notes"
+      }
+    }
     #expect(sink.finderActionTags == beforeWorkspaceSearch)
-    #expect(
-      hostedDescendants(in: host, as: NSTextField.self)
-        .contains { $0.placeholderString == "Search notes" }
-    )
+    #expect(mounted, "Command-F did not mount workspace search at width \(width)")
   }
 }
 

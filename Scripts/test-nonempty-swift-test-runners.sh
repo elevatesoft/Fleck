@@ -645,7 +645,7 @@ printf '%s\n' "${forwarded_environment_names[*]}" \
   printf '%s\n' 'error: fake open did not receive -n, -W, and -a' >&2
   exit 92
 }
-host_binary="$app_path/Contents/MacOS/AppKitTestHost"
+host_binary="$(cd -- "$app_path" && pwd -P)/Contents/MacOS/AppKitTestHost"
 [[ -x "$host_binary" && -f "$app_path/Contents/Info.plist" ]] || {
   printf '%s\n' 'error: fake open received an invalid AppKit test bundle' >&2
   exit 93
@@ -1864,6 +1864,7 @@ FAKE_LIST_OUTPUT='FleckCoreTests.known()' \
   FAKE_SIGNAL_RUNNER_PHASE=runningTests \
   FAKE_HOST_HANG_PHASE=runningTests \
   FAKE_OPEN_PID_FILE="$fixture_state/term-open-pid" \
+  GITHUB_ACTIONS=true \
   run_capture "$fixture_state/output" \
   run_ordinary '^FleckCoreTests\.known\(\)$'
 assert_status 143
@@ -1874,6 +1875,8 @@ sampled_pid="$(cat "$fixture_state/term-open-pid")"
 /usr/bin/grep -Fq \
   'error: interrupted while running the AppKit test host (status 143)' \
   "$fixture_state/output" || fail 'TERM interruption diagnostics were not caller-visible'
+/usr/bin/grep -Eq '^AppKit CI signal: utc=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z status=143 host_running=yes load_1m=([0-9.]+|unavailable) windowserver_pid=([0-9]+|none) loginwindow_pid=([0-9]+|none)$' \
+  "$fixture_state/output" || fail 'TERM interruption omitted the CI lifecycle snapshot'
 /usr/bin/grep -Fq \
   'error: AppKit test host was interrupted; last phase: runningTests; owned PID:' \
   "$fixture_state/output" || fail 'TERM cleanup omitted the runningTests host diagnostic'
@@ -1909,7 +1912,7 @@ FAKE_LIST_OUTPUT='FleckCoreTests.known()' \
     "$fixture_scripts/run-nonempty-swift-tests.sh" \
       '^FleckCoreTests\.known\(\)$'
 assert_status 124
-/usr/bin/grep -Eq '^AppKit CI progress: elapsed=[0-9]+s host_rss_kib=([0-9]+|unavailable) output_bytes=[0-9]+$' \
+/usr/bin/grep -Eq '^AppKit CI progress: elapsed=[0-9]+s host_rss_kib=([0-9]+|unavailable) output_bytes=[0-9]+ memory_free_percent=([0-9]+|unavailable) swap_used_mib=([0-9]+|unavailable) load_1m=([0-9.]+|unavailable) windowserver_pid=([0-9]+|none) loginwindow_pid=([0-9]+|none)$' \
   "$fixture_state/output" || fail 'CI watchdog did not emit live host progress'
 /usr/bin/grep -Fq 'error: AppKit test host watchdog terminated the owned host' \
   "$fixture_state/output" || fail 'AppKit host watchdog did not report its timeout'

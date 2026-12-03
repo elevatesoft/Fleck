@@ -21,6 +21,8 @@ public release log. Packaging unchanged source does not add a changelog entry.
 
 - Closing a pinned Notes window with Command-W leaves the note intact.
 - Search won't open a stale result while a new query is still updating.
+- Closing Notes search restores typing and selection in the original note title.
+- Pressing Escape in Vocabulary Sort returns typing to the open search field.
 
 See the [draft release notes](docs/release-notes/1.13.0.md) for scope and upgrade
 limitations.

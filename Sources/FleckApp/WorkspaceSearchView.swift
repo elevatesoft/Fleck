@@ -234,21 +234,24 @@
       let origin = focusOrigin
       focusOrigin = nil
       let dismissedPresentationID = presentationID
+      let restoresActivationFocus = activationRestore != nil || origin?.activatedAnotherNote == true
+      let waitsForTitleFocus = !restoresActivationFocus && origin?.restoresTitleField == true
+      let waitsForFocusReadiness = restoresActivationFocus || waitsForTitleFocus
       if let activationRestore {
         focusRestoreAction = activationRestore
       } else if let origin {
-        origin.restore()
+        if !waitsForFocusReadiness { origin.restore() }
         focusRestoreAction = { origin.restore() }
       }
       guard focusRestoreAction != nil else { return }
-      let restoresActivationFocus = activationRestore != nil
       focusRestoreTask = Task { @MainActor [weak self] in
         let deadline = ContinuousClock.now + .seconds(2)
         let attachmentDeadline = ContinuousClock.now + .milliseconds(750)
         var attempts = 0
+        var attemptedRestore = false
         var restoredFocus = false
         while true {
-          if restoresActivationFocus {
+          if waitsForFocusReadiness {
             if attempts > 0 {
               let now = ContinuousClock.now
               guard now < deadline else { break }
@@ -272,16 +275,18 @@
             return
           }
           attempts += 1
-          if restoresActivationFocus,
+          if waitsForFocusReadiness,
             self.attachedPresentationID == dismissedPresentationID,
             ContinuousClock.now < attachmentDeadline
           {
             continue
           }
-          if restoredFocus {
-            guard let window = self.hostingWindow else { continue }
+          if restoredFocus || (waitsForTitleFocus && attemptedRestore) {
+            let window = waitsForTitleFocus ? origin?.window : self.hostingWindow
+            guard let window else { continue }
             if let responder = window.firstResponder, !(responder is NSWindow) { continue }
           }
+          attemptedRestore = true
           if self.focusRestoreAction?() == true {
             guard restoresActivationFocus else {
               self.focusRestoreAction = nil
@@ -564,14 +569,18 @@
       activatedNoteID = noteID
     }
 
+    var activatedAnotherNote: Bool {
+      guard let noteID, let activatedNoteID else { return false }
+      return noteID != activatedNoteID
+    }
+
+    var restoresTitleField: Bool {
+      surface == .title
+    }
+
     @discardableResult
     func restore() -> Bool {
       guard let window else { return false }
-      let noteChanged = if let noteID, let activatedNoteID {
-        noteID != activatedNoteID
-      } else {
-        false
-      }
       let titleChanged = if surface == .title,
         let fieldEditorOwner = fieldEditorOwner as? NSTextField,
         let originalFieldEditorText
@@ -580,7 +589,7 @@
       } else {
         false
       }
-      if noteChanged || titleChanged {
+      if activatedAnotherNote || titleChanged {
         return restoreSemanticSurface(in: window)
       }
       if let fieldEditorOwner,

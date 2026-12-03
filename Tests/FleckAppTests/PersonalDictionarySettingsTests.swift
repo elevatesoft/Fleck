@@ -1647,7 +1647,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       personalDictionarySettingsViews(in: host)
         .compactMap { $0 as? NSTextField }
         .filter { field in
-          !(field is NSSearchField) && field.placeholderString == "Search vocabulary"
+          !(field is NSSearchField) && personalDictionarySearchPlaceholder(field) == "Search vocabulary"
         }
     }
     try clickPersonalDictionaryControlAtPaddedEdge(
@@ -1663,7 +1663,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       personalDictionaryLocalSearchTextField(in: host)
     )
     #expect(!(searchField is NSSearchField))
-    #expect(searchField.placeholderString == "Search vocabulary")
+    #expect(personalDictionarySearchPlaceholder(searchField) == "Search vocabulary")
     let editor = try #require(searchField.currentEditor() as? NSTextView)
     #expect(window.firstResponder === editor)
     #expect(editor.selectedRange().length == 0)
@@ -1731,7 +1731,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       personalDictionaryLocalSearchTextField(in: host)
     )
     #expect(!(reopenedSearchField is NSSearchField))
-    #expect(reopenedSearchField.placeholderString == "Search vocabulary")
+    #expect(personalDictionarySearchPlaceholder(reopenedSearchField) == "Search vocabulary")
     let diagnosticReopenedEditor = reopenedSearchField.currentEditor()
     if !(diagnosticReopenedEditor is NSTextView), !diagnosticReopenedRecorded {
       diagnosticReopenedRecorded = true
@@ -2987,12 +2987,17 @@ private func personalDictionarySettingsViews(in view: NSView) -> [NSView] {
 }
 
 @MainActor
+private func personalDictionarySearchPlaceholder(_ field: NSTextField) -> String? {
+  field.placeholderAttributedString?.string ?? field.placeholderString
+}
+
+@MainActor
 private func personalDictionaryLocalSearchTextField(in view: NSView) -> NSTextField? {
   personalDictionarySettingsViews(in: view)
     .compactMap { $0 as? NSTextField }
     .first { field in
       !(field is NSSearchField)
-        && (field.placeholderString == "Search vocabulary"
+        && (personalDictionarySearchPlaceholder(field) == "Search vocabulary"
           || field.accessibilityIdentifier() == "settings-search-target-vocabulary-search")
     }
 }
