@@ -6027,14 +6027,13 @@
         if let focus = sortFocusReturn {
           if case .tracking = focus.phase { return }
           if type == .leftMouseUp {
-            if case .pressed = focus.phase {
-              Task { @MainActor [weak self, weak focus] in
-                guard let self, let focus, sortFocusReturn === focus,
-                  case .pressed = focus.phase
-                else { return }
-                sortFocusReturn = nil
-              }
+            guard case .pressed = focus.phase else { return }
+            if let window, window.windowNumber == windowNumber,
+              let contentView = window.contentView, containsSortTarget(at: location, in: contentView)
+            {
+              return
             }
+            sortFocusReturn = nil
             return
           }
           if type == .keyDown, window?.windowNumber == windowNumber {

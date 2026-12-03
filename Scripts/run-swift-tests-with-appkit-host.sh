@@ -159,6 +159,7 @@ if [[ ! "$host_watchdog_seconds" =~ ^[1-9][0-9]{0,3}$ ]] ||
 fi
 
 state_dir="$(mktemp -d "${TMPDIR:-/tmp}/fleck-appkit-test-host.XXXXXX")"
+state_dir="$(cd -- "$state_dir" && pwd -P)"
 readonly state_dir
 readonly expected_host_app="$state_dir/AppKitTestHost.app"
 readonly expected_host_contents="$expected_host_app/Contents"
@@ -314,6 +315,25 @@ capture_and_terminate_owned_host() {
   fi
 }
 
+ci_owned_host_state() {
+  local pid
+  [[ -n "$active_host_pid_path" ]] || { printf '%s' none; return 0; }
+  pid="$(read_owned_host_pid 2>/dev/null)" || { printf '%s' unverified; return 0; }
+  if owned_host_is_running "$pid"; then printf '%s' yes; else printf '%s' no; fi
+}
+
+ci_lifecycle_fields() {
+  local load_1m windowserver_pid loginwindow_pid
+  load_1m="$(/usr/sbin/sysctl -n vm.loadavg 2>/dev/null | /usr/bin/awk '{ print $2 }')" ||
+    load_1m=''
+  windowserver_pid="$(/usr/bin/pgrep -x WindowServer 2>/dev/null | /usr/bin/head -n 1)" ||
+    windowserver_pid=''
+  loginwindow_pid="$(/usr/bin/pgrep -x loginwindow 2>/dev/null | /usr/bin/head -n 1)" ||
+    loginwindow_pid=''
+  printf 'load_1m=%s windowserver_pid=%s loginwindow_pid=%s' \
+    "${load_1m:-unavailable}" "${windowserver_pid:-none}" "${loginwindow_pid:-none}"
+}
+
 terminate_open_child() {
   local pid="$1"
   /bin/kill -0 "$pid" 2>/dev/null || return 0
@@ -330,7 +350,7 @@ watch_host() {
   local mode="$2"
   local started_seconds="$SECONDS"
   local next_report="$SECONDS"
-  local pid rss output_bytes
+  local pid rss output_bytes memory_free_percent swap_used_mib
   trap '' HUP INT TERM
   while (( SECONDS - started_seconds < host_watchdog_seconds )); do
     [[ -e "$active_completion_path" ]] && return 0
@@ -344,8 +364,15 @@ watch_host() {
       fi
       output_bytes="$(/usr/bin/stat -f '%z' "$active_host_log_path" 2>/dev/null)" ||
         output_bytes=unavailable
-      printf 'AppKit CI progress: elapsed=%ss host_rss_kib=%s output_bytes=%s\n' \
-        "$((SECONDS - started_seconds))" "${rss:-unavailable}" "$output_bytes" >&3 || true
+      memory_free_percent="$(/usr/bin/memory_pressure -Q 2>/dev/null |
+        /usr/bin/sed -nE 's/^System-wide memory free percentage: ([0-9]+)%$/\1/p')" ||
+        memory_free_percent=''
+      swap_used_mib="$(/usr/sbin/sysctl -n vm.swapusage 2>/dev/null |
+        /usr/bin/sed -nE 's/.*used = ([0-9]+)(\.[0-9]+)?M.*/\1/p')" || swap_used_mib=''
+      printf 'AppKit CI progress: elapsed=%ss host_rss_kib=%s output_bytes=%s memory_free_percent=%s swap_used_mib=%s %s\n' \
+        "$((SECONDS - started_seconds))" "${rss:-unavailable}" "$output_bytes" \
+        "${memory_free_percent:-unavailable}" "${swap_used_mib:-unavailable}" \
+        "$(ci_lifecycle_fields)" >&3 || true
       next_report=$((SECONDS + 60))
     fi
     /bin/sleep 1
@@ -394,6 +421,11 @@ handle_signal() {
   {
     printf 'error: interrupted while running the AppKit test host (status %s)\n' \
       "$status" >&2
+    if [[ "${GITHUB_ACTIONS:-}" = true ]]; then
+      printf 'AppKit CI signal: utc=%s status=%s host_running=%s %s\n' \
+        "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$status" "$(ci_owned_host_state)" \
+        "$(ci_lifecycle_fields)" >&2 || true
+    fi
     finish_active_run
   } 1>&8 2>&8
   exit "$status"
