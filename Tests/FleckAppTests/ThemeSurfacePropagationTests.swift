@@ -298,10 +298,25 @@
     ) async throws {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: root) }
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
       let note = Note(title: "Wallpaper fixture", body: "A short note.")
-      let state = try await isolatedNotesGlassState(
-        root: root, workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: [])
+      let store = LocalStore(rootURL: root)
+      try #require(store.rootURL.resolvingSymlinksInPath() == root.resolvingSymlinksInPath())
+      let state = AppState(
+        store: store,
+        saveOperation: { _, _, _, _ in .committed },
+        agentProfileStore: AgentProfileStore(
+          profilesURL: root.appendingPathComponent("AgentIntegrations/profiles.json"),
+          secretStore: EventIPCSecretStore()
+        )
       )
+      await state.waitUntilInitialLoad()
+      let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+      while state.isUpdatingNotesGlassBackground, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      try #require(!state.isUpdatingNotesGlassBackground)
+      state.workspace = Workspace(notes: [note], selectedNoteID: note.id, folders: [])
       let source = try #require(ImageRenderer(content:
         Color(.sRGB, red: 0.92, green: 0.24, blue: 0.66, opacity: 1).frame(width: 64, height: 64)
       ).cgImage)
@@ -320,10 +335,14 @@
         appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
       )
       let panel = NotesPanel(dictationRuntime: runtime, isPinned: pinned, sizing: .container)
+      let fixedTheme = snapshot(.monochrome, .dark)
       func panelRoot(_ reduceTransparency: Bool, _ contrast: ColorSchemeContrast) -> some View {
-        FleckThemeTestRoot(state: state) { panel }
-          .environment(\._accessibilityReduceTransparency, reduceTransparency)
-          .environment(\._colorSchemeContrast, contrast)
+        FleckThemeTestRoot(state: state) {
+          panel
+            .environment(\.fleckThemeSnapshot, fixedTheme)
+            .environment(\._accessibilityReduceTransparency, reduceTransparency)
+            .environment(\._colorSchemeContrast, contrast)
+        }
       }
       func editor(in view: NSView) -> NativeEditorDocumentView? {
         (view as? NativeEditorDocumentView) ?? view.subviews.lazy.compactMap(editor(in:)).first
@@ -369,8 +388,10 @@
         ] {
           state.updatePreferences { $0.notesGlassImageOpacity = opacity }
           host.rootView = panelRoot(reduceTransparency, contrast)
-          await Task.yield()
-          host.layoutSubtreeIfNeeded()
+          for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+          }
           let document = try #require(editor(in: host))
           let usesGlass = chrome == .glass && !reduceTransparency && contrast != .increased
           #expect(document.drawsCanvasBackground == (!usesGlass && !showsPhoto))
