@@ -87,15 +87,14 @@ allocates a new build number and UUID, not a new public release.
 
 ## First stable release: app-signing exception
 
-The unpublished 1.13.0 qualification build keeps its original identity. The
-first public stable release, 1.13.1, includes the updater and Settings UI fixes
-and uses ad-hoc app signing without Apple notarization, with user-confirmed,
-Ed25519-signed updates. Use the explicit ad-hoc
+The [first public stable release, 1.13.0](https://github.com/elevatesoft/Fleck/releases/tag/v1.13.0),
+uses the exact qualified Build 390 archive. It was ad-hoc signed without Apple
+notarization and supports user-confirmed, Ed25519-signed updates. For this
+release, use the explicit ad-hoc
 profile in [Stable updates](stable-updates.md), not the manual packager that
 omits Sparkle. Build the approved public Apple Speech-only edition in Release
 mode from exact green `main`. Don't reuse a private, development, or
-`ci-unverified` artifact. This exception doesn't approve publication or
-change the default Developer ID requirements for later releases.
+`ci-unverified` artifact. This exception doesn't extend to later releases.
 
 Before publication, verify the quarantined bootstrap and preview migration
 on a clean supported Mac. Record what Gatekeeper and the microphone and
