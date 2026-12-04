@@ -1,7 +1,8 @@
 # Changelog
 
-All notable Fleck development changes are recorded here. This is development history, not a
-public release log. Packaging unchanged source does not add a changelog entry.
+All notable Fleck development changes are recorded here. An entry does not
+necessarily correspond to a public release. Packaging unchanged source does not
+add a changelog entry.
 
 ## [1.13.1] - 2026-12-04
 
@@ -12,32 +13,41 @@ public release log. Packaging unchanged source does not add a changelog entry.
   row. The actionable failure message remains available.
 - The Settings sidebar no longer repeats the version shown in About.
 
-[Draft release notes](docs/release-notes/1.13.1.md) cover the complete first
-stable release. The 1.13.0 qualification build was not published.
+[Draft release notes](docs/release-notes/1.13.1.md) cover this follow-up to
+the first stable release.
 
 ## [1.13.0] - 2026-11-30
 
+Published on 2026-12-04 as [Fleck 1.13.0, Build 390](https://github.com/elevatesoft/Fleck/releases/tag/v1.13.0),
+the first stable Apple-silicon release.
+
 ### Changed
 
-- Notes has a more compact toolbar and clearer folder and tab navigation in
-  both the menu-bar and pinned windows.
-- Notes and Settings offer Solid and Liquid Glass appearances. Settings has
-  a collapsible sidebar, search, and back and forward navigation.
-- Start and stop Apple on-device dictation from the Notes toolbar. Dictation
-  in Settings shows English (US) as the recognition language and links to
-  macOS sound input and privacy settings.
-- Stable builds can check for signed updates on request. Nothing downloads
-  until you choose Install Update.
+- **Notes:** The menu-bar and pinned windows share a compact toolbar, clearer
+  folder and tab navigation, and native formatting and overflow menus. Notes
+  and Settings offer Solid and Liquid Glass appearances. [#180](https://github.com/elevatesoft/Fleck/pull/180)
+- **Settings:** Collapse the sidebar without moving search or the toolbar.
+  Use back and forward to revisit sections. Agents only access notes you
+  choose to share. [#181](https://github.com/elevatesoft/Fleck/pull/181)
+- **Dictation:** Start and stop on-device Apple Speech dictation in English
+  (US) from the Notes toolbar. [#182](https://github.com/elevatesoft/Fleck/pull/182)
+- **About and updates:** See the installed version and release summary in
+  About. Fleck checks for signed updates when you ask and downloads only after
+  you choose **Install Update**. [#183](https://github.com/elevatesoft/Fleck/pull/183),
+  [#184](https://github.com/elevatesoft/Fleck/pull/184)
 
 ### Fixed
 
-- Closing a pinned Notes window with Command-W leaves the note intact.
-- Search won't open a stale result while a new query is still updating.
-- Closing Notes search restores typing and selection in the original note title.
-- Pressing Escape in Vocabulary Sort returns typing to the open search field.
+- **Editing:** The caret stays visible near the edges of a note and on its
+  last empty line. Copying selections with inline images preserves editable
+  rich text without exposing local image paths. [#179](https://github.com/elevatesoft/Fleck/pull/179)
+- **Notes search and windows:** Search ignores stale results and restores
+  focus to the note title when it was active. **Command-W** closes a pinned
+  window without removing the note. [#180](https://github.com/elevatesoft/Fleck/pull/180),
+  [#183](https://github.com/elevatesoft/Fleck/pull/183)
 
-See the [draft release notes](docs/release-notes/1.13.0.md) for scope and upgrade
-limitations.
+Read the [release notes](docs/release-notes/1.13.0.md) for signing, first-launch,
+and Developer Preview migration guidance.
 
 ## [1.9.34-beta.1] - 2026-11-27
 
