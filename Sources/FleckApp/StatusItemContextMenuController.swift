@@ -148,6 +148,7 @@
         updateMenuItem?.action = nil
         updateMenuItem?.toolTip = Self.updateUnavailableExplanation
         updateExplanationItem?.title = Self.updateUnavailableExplanation
+        updateExplanationItem?.isHidden = false
         return
       }
       updateMenuItem?.isEnabled = updateController.canCheckForUpdates
@@ -156,6 +157,10 @@
       updateMenuItem?.target = self
       updateMenuItem?.toolTip = updateController.statusText
       updateExplanationItem?.title = updateController.statusText
+      updateExplanationItem?.isHidden = switch updateController.state {
+      case .error, .verificationFailure: true
+      default: false
+      }
     }
 
     private func handle(_ event: NSEvent) -> NSEvent? {

@@ -70,6 +70,8 @@ struct UpdateSurfacePalette {
 
 @MainActor
 struct AppUpdateBanner: View {
+  private static let spacing: CGFloat = 8
+
   @ObservedObject var controller: AppUpdateController
   var role: UpdateSurfacePalette.Role = .notesBanner
   @Environment(\.fleckThemeSnapshot) private var theme
@@ -91,7 +93,7 @@ struct AppUpdateBanner: View {
         let shape = RoundedRectangle(cornerRadius: 8)
         ViewThatFits(in: .horizontal) {
           if !typeSize.isAccessibilitySize {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: Self.spacing) {
               copy(notice)
               Spacer(minLength: 4)
               actions(notice)
@@ -110,6 +112,7 @@ struct AppUpdateBanner: View {
         .overlay { shape.strokeBorder(Color(nsColor: palette.border)).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("app-update-banner")
+        .padding(.top, role == .notesBanner ? Self.spacing : 0)
       }
     }
     .sheet(item: $review, onDismiss: { controller.endReview(owner: reviewOwner, install: false) }) { update in
@@ -176,7 +179,7 @@ struct AppUpdateBanner: View {
   }
 
   private func copy(_ notice: Notice) -> some View {
-    HStack(alignment: .center, spacing: 8) {
+    HStack(alignment: .center, spacing: Self.spacing) {
       Image(systemName: notice.isError ? "exclamationmark.circle" : "arrow.down.to.line")
         .font(.system(size: 13, weight: .medium))
         .frame(width: 16)
