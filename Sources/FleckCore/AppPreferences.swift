@@ -26,6 +26,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   public static let defaultScrollEdgeBlurAmount = 0.35
   public static let defaultUIFontSize: Double = 13
   public static let uiFontSizeRange: ClosedRange<Double> = 10...22
+  package static let defaultNotesGlassImageOpacity = 0.60
 
   public var fontFamily: String
   public var fontSize: Double
@@ -45,6 +46,9 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   package var notesSolidTheme: FleckNotesSolidTheme?
   public var chromeAppearance: FleckChromeAppearance
   package var monochromeGlassStyle: FleckMonochromeGlassStyle = .neutral
+  package var notesGlassImageOpacity = Self.defaultNotesGlassImageOpacity {
+    didSet { notesGlassImageOpacity = Self.clampedNotesGlassImageOpacity(notesGlassImageOpacity) }
+  }
   public var panelWidth: Double
   public var panelHeight: Double
   public var panelSizingVersion: Int
@@ -168,7 +172,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       dictationCapsuleDock, dictationHistoryEnabled, dictationCapsuleEnabled,
       showDictationShortcutGuide, dictationMicrophoneUID,
       pendingDictationModelID, pendingCleanupModelID, pinnedLocalModelKeys,
-      onboardingProgress, notesSolidTheme, monochromeGlassStyle
+      onboardingProgress, notesSolidTheme, monochromeGlassStyle, notesGlassImageOpacity
   }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -324,6 +328,14 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     notesSolidTheme = try? c.decodeIfPresent(FleckNotesSolidTheme.self, forKey: .notesSolidTheme)
     monochromeGlassStyle = (try? c.decodeIfPresent(FleckMonochromeGlassStyle.self,
       forKey: .monochromeGlassStyle)) ?? .neutral
+    notesGlassImageOpacity = Self.clampedNotesGlassImageOpacity(
+      (try? c.decodeIfPresent(Double.self, forKey: .notesGlassImageOpacity))
+        ?? Self.defaultNotesGlassImageOpacity
+    )
+  }
+
+  private static func clampedNotesGlassImageOpacity(_ value: Double) -> Double {
+    value.isFinite ? min(1, max(0, value)) : defaultNotesGlassImageOpacity
   }
 
   public static func clampedScrollEdgeBlurAmount(_ value: Double) -> Double {

@@ -16,6 +16,8 @@
     case appearanceColorTheme
     case appearanceChromeAppearance
     case appearanceGlassOpacity
+    case appearanceGlassBackground
+    case appearanceImageOpacity
     case appearanceScrollEdgeBlur
     case appearanceScrollEdgeBlurAmount
     case appearanceWidth
@@ -79,6 +81,8 @@
       case .appearanceColorTheme: "appearance-color-theme"
       case .appearanceChromeAppearance: "appearance-chrome-appearance"
       case .appearanceGlassOpacity: "appearance-glass-opacity"
+      case .appearanceGlassBackground: "appearance-glass-background"
+      case .appearanceImageOpacity: "appearance-image-opacity"
       case .appearanceScrollEdgeBlur: "appearance-scroll-edge-blur"
       case .appearanceScrollEdgeBlurAmount: "appearance-scroll-edge-blur-amount"
       case .appearanceWidth: "appearance-width"
@@ -331,6 +335,18 @@
         "Glass opacity",
         to: .appearance,
         aliases: ["transparency"]
+      )
+      add(
+        .appearanceGlassBackground,
+        "Background image",
+        to: .appearance,
+        aliases: ["glass background", "wallpaper", "photo"]
+      )
+      add(
+        .appearanceImageOpacity,
+        "Image opacity",
+        to: .appearance,
+        aliases: ["background opacity", "wallpaper opacity", "photo strength"]
       )
       add(
         .appearanceScrollEdgeBlur,

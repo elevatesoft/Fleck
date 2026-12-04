@@ -103,6 +103,8 @@
       reduceTransparency: false,
       increasedContrast: false
     )
+    @Published private(set) var notesGlassBackgroundImage: CGImage?
+    @Published private(set) var isUpdatingNotesGlassBackground = true
     @Published var saveError: String? {
       didSet {
         saveErrorGeneration = UUID()
@@ -146,6 +148,7 @@
     var isPersistenceBlocked: Bool { startupMigrationError != nil }
 
     private let store: LocalStore
+    private let notesGlassBackgroundStore: NotesGlassBackgroundStore
     let inlineNoteImageStore: InlineNoteImageStore
     private let noteFileReferenceStore: NoteFileReferenceStore?
     private let snapshotWriter: LocalStoreSnapshotWriter
@@ -257,6 +260,7 @@
       let store = store ?? LocalStore(rootURL: canonicalRoot)
       let agentRoot = store.rootURL
       self.store = store
+      notesGlassBackgroundStore = NotesGlassBackgroundStore(rootURL: agentRoot)
       inlineNoteImageStore = InlineNoteImageStore(
         rootURL: agentRoot.appendingPathComponent(
           InlineNoteImageStore.directoryName,
@@ -350,6 +354,13 @@
       }
       applyApplicationAppearance()
       workspace.ensureNoteExists()
+      Task { [weak self] in
+        guard let self else { return }
+        if startupMigrationError == nil {
+          notesGlassBackgroundImage = await notesGlassBackgroundStore.load()
+        }
+        isUpdatingNotesGlassBackground = false
+      }
       Task {
         if let startupMigrationError {
           isAgentWorkspaceAvailable = false
@@ -2166,6 +2177,21 @@
       update(&preferences)
       guard preferences != originalPreferences else { return }
       scheduleSave()
+    }
+
+    func replaceNotesGlassBackground(with url: URL) async throws {
+      guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
+      isUpdatingNotesGlassBackground = true
+      defer { isUpdatingNotesGlassBackground = false }
+      notesGlassBackgroundImage = try await notesGlassBackgroundStore.replace(with: url)
+    }
+
+    func removeNotesGlassBackground() async throws {
+      guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
+      isUpdatingNotesGlassBackground = true
+      defer { isUpdatingNotesGlassBackground = false }
+      try await notesGlassBackgroundStore.remove()
+      notesGlassBackgroundImage = nil
     }
 
     func persistOnboardingProgress(_ progress: OnboardingProgress) async throws {

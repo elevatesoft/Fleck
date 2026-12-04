@@ -1062,6 +1062,20 @@
       )
     }
 
+    private var backgroundPhoto: NotesBackgroundPhoto? {
+      let opacity = appState.preferences.notesGlassImageOpacity
+      guard !isEmbedded, opacity > 0,
+        !reduceTransparency, !appTheme.reduceTransparency,
+        colorSchemeContrast != .increased, !appTheme.increasedContrast,
+        let image = appState.notesGlassBackgroundImage
+      else { return nil }
+      return NotesBackgroundPhoto(image: image, opacity: opacity, cornerRadius: isPinned ? 0 : 16)
+    }
+
+    private var photoInkHalo: NSColor? {
+      backgroundPhoto.map { _ in theme.appearance == .dark ? .black : .white }
+    }
+
     private var solidChrome: NotesSolidChrome {
       NotesSolidChrome(theme: notesBaseTheme, appearance: appState.preferences.chromeAppearance)
     }
@@ -1095,7 +1109,7 @@
 
     var body: some View {
       ZStack {
-        if isPinned && glassSurface == nil {
+        if isPinned && glassSurface == nil && backgroundPhoto == nil {
           PinnedWritingSurface(color: theme.nsColor(.editorOpaque))
             .accessibilityHidden(true)
         }
@@ -1103,14 +1117,7 @@
           if let migrationError = appState.startupMigrationError {
             migrationFailure(migrationError)
           } else {
-            if isPinned {
-              pinnedNavigationChrome
-            } else {
-              header
-              folderNavigator
-              tabStrip
-              navigationDivider
-            }
+            navigationChrome
             if let updateController {
               AppUpdateBanner(controller: updateController)
                 .padding(solidChrome.windowEdgePadding(
@@ -1312,7 +1319,7 @@
         maxHeight: sizing == .container ? .infinity : storedPanelSize?.height
       )
       .background {
-        if !isPinned || glassSurface != nil {
+        if !isPinned || glassSurface != nil || backgroundPhoto != nil {
           Group {
             if let glassSurface {
               glassSurface.panel(
@@ -1331,10 +1338,11 @@
                   .fill(.ultraThinMaterial)
                   .opacity(appState.preferences.panelOpacity)
               case .opaque:
-                Rectangle().fill(theme.color(solidChrome.isActive ? .editorOpaque : .window))
+                Rectangle().fill(theme.color(isPinned || solidChrome.isActive ? .editorOpaque : .window))
               }
             }
           }
+          .overlay { backgroundPhoto }
           .opacity(menuPanelBodyIsPainted ? 1 : 0)
         }
       }
@@ -1532,14 +1540,20 @@
       }
     }
 
-    private var pinnedNavigationChrome: some View {
+    private var navigationChrome: some View {
       VStack(spacing: 0) {
         header
         folderNavigator
         tabStrip
         navigationDivider
       }
-      .modifier(PinnedNavigationChromeSurface(usesSharedGlass: glassSurface != nil))
+      .shadow(
+        color: photoInkHalo.map { Color(nsColor: $0) } ?? .clear,
+        radius: photoInkHalo == nil ? 0 : 1.2
+      )
+      .modifier(PinnedNavigationChromeSurface(
+        showsSeparateSurface: isPinned && glassSurface == nil && backgroundPhoto == nil
+      ))
     }
 
     #if !FLECK_APPLE_DICTATION_ONLY
@@ -2997,7 +3011,8 @@
             title: note.title,
             titleFontFamily: note.titleFontFamily ?? appState.preferences.fontFamily,
             isPinned: isPinned,
-            usesTranslucentCanvas: glassSurface != nil,
+            usesTranslucentCanvas: glassSurface != nil || backgroundPhoto != nil,
+            photoInkHalo: photoInkHalo,
             onTitleChange: { title in
               guard visibleSelectedNote?.id == note.id else { return }
               appState.updateSelected(title: title)
@@ -3075,7 +3090,9 @@
           .padding(.top, editorTopPadding)
           .padding(.bottom, solidChrome.isActive ? 8 : 10)
           .background {
-            glassSurface?.editorWash
+            if backgroundPhoto == nil {
+              glassSurface?.editorWash
+            }
           }
         }
       }
@@ -6254,11 +6271,11 @@
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
-    let usesSharedGlass: Bool
+    let showsSeparateSurface: Bool
 
     func body(content: Content) -> some View {
       content.background {
-        if !usesSharedGlass {
+        if showsSeparateSurface {
           switch materialPolicy {
           case .liquidGlass:
             if #available(macOS 26, *) {

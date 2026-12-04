@@ -20,15 +20,51 @@
       return color
     }
 
-    static func drawText(grayscale: Bool, _ draw: () -> Void) {
-      guard grayscale, let context = NSGraphicsContext.current?.cgContext else {
+    static func drawText(
+      grayscale: Bool,
+      inkHalo: NSColor? = nil,
+      _ draw: () -> Void
+    ) {
+      guard let context = NSGraphicsContext.current?.cgContext,
+        grayscale || inkHalo != nil
+      else {
         draw()
         return
       }
       context.saveGState()
       defer { context.restoreGState() }
-      context.setShouldSmoothFonts(false)
+      if grayscale { context.setShouldSmoothFonts(false) }
+      if let inkHalo {
+        context.setShadow(offset: .zero, blur: 2, color: inkHalo.cgColor)
+      }
       draw()
+    }
+  }
+
+  final class NoteEditorLayoutManager: NSLayoutManager {
+    var photoInkHalo: NSColor?
+
+    override func showCGGlyphs(
+      _ glyphs: UnsafePointer<CGGlyph>, positions: UnsafePointer<CGPoint>, count: Int, font: NSFont,
+      textMatrix: CGAffineTransform, attributes: [NSAttributedString.Key: Any],
+      in graphicsContext: CGContext
+    ) {
+      let strokeColor = photoInkHalo?.cgColor
+      if let strokeColor {
+        graphicsContext.saveGState()
+        graphicsContext.setShouldSmoothFonts(false)
+        graphicsContext.setAllowsFontSmoothing(false)
+        graphicsContext.setStrokeColor(strokeColor)
+        graphicsContext.setLineJoin(.round)
+        graphicsContext.setLineWidth(1.6)
+        graphicsContext.setTextDrawingMode(.stroke)
+        super.showCGGlyphs(glyphs, positions: positions, count: count, font: font,
+          textMatrix: textMatrix, attributes: attributes, in: graphicsContext)
+        graphicsContext.setTextDrawingMode(.fill)
+      }
+      defer { if strokeColor != nil { graphicsContext.restoreGState() } }
+      super.showCGGlyphs(glyphs, positions: positions, count: count, font: font,
+        textMatrix: textMatrix, attributes: attributes, in: graphicsContext)
     }
   }
 
@@ -899,9 +935,17 @@
 
   private final class NoteTitleFieldEditor: NSTextView {
     var usesGrayscaleTextAntialiasing = false
+    var photoInkHalo: NSColor? {
+      didSet {
+        if photoInkHalo != oldValue { needsDisplay = true }
+      }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-      EditorCanvasInk.drawText(grayscale: usesGrayscaleTextAntialiasing) {
+      EditorCanvasInk.drawText(
+        grayscale: usesGrayscaleTextAntialiasing,
+        inkHalo: photoInkHalo
+      ) {
         super.draw(dirtyRect)
       }
     }
@@ -950,6 +994,9 @@
     var titleTextColor: NSColor = .labelColor {
       didSet { fieldEditor?.textColor = titleTextColor }
     }
+    var photoInkHalo: NSColor? {
+      didSet { titleFieldEditor.photoInkHalo = photoInkHalo }
+    }
     let titleFieldEditor: NoteTitleFieldEditor = {
       let editor = NoteTitleFieldEditor(frame: .zero)
       editor.isFieldEditor = true
@@ -959,7 +1006,10 @@
     private var originalCaretColor: NSColor?
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-      EditorCanvasInk.drawText(grayscale: titleFieldEditor.usesGrayscaleTextAntialiasing) {
+      EditorCanvasInk.drawText(
+        grayscale: titleFieldEditor.usesGrayscaleTextAntialiasing,
+        inkHalo: photoInkHalo
+      ) {
         super.drawInterior(withFrame: cellFrame, in: controlView)
       }
     }
@@ -1011,9 +1061,17 @@
     let textView: ListAwareTextView
     fileprivate private(set) var canvasColor: NSColor?
     private var titleTextColor: NSColor
+    var photoInkHalo: NSColor? {
+      didSet {
+        if photoInkHalo != oldValue { applyPhotoInkHalo() }
+      }
+    }
     var drawsCanvasBackground = true {
       didSet {
-        if drawsCanvasBackground != oldValue { updateCanvasColor() }
+        if drawsCanvasBackground != oldValue {
+          updateCanvasColor()
+          applyPhotoInkHalo()
+        }
       }
     }
 
@@ -1092,6 +1150,13 @@
         titleCell.titleTextColor = resolvedTitleTextColor
         titleCell.canvasColor = resolvedCanvasColor
       }
+    }
+
+    private func applyPhotoInkHalo() {
+      let halo = drawsCanvasBackground ? nil : photoInkHalo
+      textView.photoInkHalo = halo
+      (titleField.cell as? NoteTitleCell)?.photoInkHalo = halo
+      invalidateTextDrawing()
     }
 
     func updateLayout(width: CGFloat, minimumHeight: CGFloat) {
@@ -1534,6 +1599,7 @@
     let titleFontFamily: String
     let isPinned: Bool
     let usesTranslucentCanvas: Bool
+    let photoInkHalo: NSColor?
     let onTitleChange: (String) -> Void
     let onTitleFocusChange: (Bool) -> Void
     let onChange: (String, Data?) -> Void
@@ -1652,6 +1718,7 @@
       titleFontFamily: String? = nil,
       isPinned: Bool = false,
       usesTranslucentCanvas: Bool = false,
+      photoInkHalo: NSColor? = nil,
       onTitleChange: @escaping (String) -> Void = { _ in },
       onTitleFocusChange: @escaping (Bool) -> Void = { _ in },
       onChange: @escaping (String, Data?) -> Void,
@@ -1681,6 +1748,7 @@
       self.titleFontFamily = titleFontFamily ?? fontFamily
       self.isPinned = isPinned
       self.usesTranslucentCanvas = usesTranslucentCanvas
+      self.photoInkHalo = photoInkHalo
       self.onTitleChange = onTitleChange
       self.onTitleFocusChange = onTitleFocusChange
       self.onChange = onChange
@@ -1824,6 +1892,7 @@
         canvasColor: theme.nsColor(.editorOpaque)
       )
       documentView.drawsCanvasBackground = !usesTranslucentCanvas
+      documentView.photoInkHalo = usesTranslucentCanvas ? photoInkHalo : nil
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
       scrollView.documentView = documentView
       documentView.autoresizingMask = [.width]
@@ -1879,6 +1948,7 @@
         let documentView = scrollView.documentView as? NativeEditorDocumentView
       else { return }
       documentView.drawsCanvasBackground = !usesTranslucentCanvas
+      documentView.photoInkHalo = usesTranslucentCanvas ? photoInkHalo : nil
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
       let textView = documentView.textView
       if textView.drawsBackground != drawsTextBackground {
@@ -2681,6 +2751,13 @@
 
     var automaticLists = true
     fileprivate var usesGrayscaleTextAntialiasing = false
+    fileprivate var photoInkHalo: NSColor? {
+      didSet {
+        guard photoInkHalo != oldValue else { return }
+        (layoutManager as? NoteEditorLayoutManager)?.photoInkHalo = photoInkHalo
+        needsDisplay = true
+      }
+    }
 
     var liveNoteIDs: Set<UUID> = []
     var onRequestNoteLink: ((NSRange) -> Void)?
@@ -2781,7 +2858,7 @@
 
     override convenience init(frame frameRect: NSRect) {
       let storage = NSTextStorage()
-      let layoutManager = NSLayoutManager()
+      let layoutManager = NoteEditorLayoutManager()
       let textContainer = ChecklistIndentTextContainer(
         size: NSSize(width: frameRect.width, height: 10_000_000)
       )

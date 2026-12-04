@@ -14,6 +14,23 @@ func monochromeGlassStyleRoundTripsAcrossChromeModes(_ style: FleckMonochromeGla
   #expect(decoded.chromeAppearance == .solid)
 }
 
+@Test func notesGlassImageOpacityClampsAndPersistsIndependentlyOfGlassOpacity() throws {
+  let decoder = JSONDecoder()
+  for (json, expected) in [
+    ("{}", 0.60), (#"{"notesGlassImageOpacity":"invalid"}"#, 0.60),
+    (#"{"notesGlassImageOpacity":-1}"#, 0.0), (#"{"notesGlassImageOpacity":2}"#, 1.0),
+  ] {
+    #expect(try decoder.decode(AppPreferences.self, from: Data(json.utf8)).notesGlassImageOpacity == expected)
+  }
+  var preferences = AppPreferences(panelOpacity: 0.87)
+  preferences.notesGlassImageOpacity = .nan
+  #expect(preferences.notesGlassImageOpacity == 0.60)
+  preferences.notesGlassImageOpacity = 0.92
+  let decoded = try decoder.decode(AppPreferences.self, from: JSONEncoder().encode(preferences))
+  #expect(decoded.notesGlassImageOpacity == 0.92)
+  #expect(decoded.panelOpacity == 0.87)
+}
+
 @Test(arguments: ["{}", #"{"monochromeGlassStyle":"future"}"#])
 func monochromeGlassStyleFallsBackToNeutral(_ json: String) throws {
   let decoded = try JSONDecoder().decode(AppPreferences.self, from: Data(json.utf8))
