@@ -3,6 +3,18 @@
 All notable Fleck development changes are recorded here. This is development history, not a
 public release log. Packaging unchanged source does not add a changelog entry.
 
+## [1.13.1] - 2026-12-04
+
+### Fixed
+
+- The update banner has space below the Notes toolbar divider when visible.
+- The Check for Updates menu no longer repeats a failed check as a disabled
+  row. The actionable failure message remains available.
+- The Settings sidebar no longer repeats the version shown in About.
+
+[Draft release notes](docs/release-notes/1.13.1.md) cover the complete first
+stable release. The 1.13.0 qualification build was not published.
+
 ## [1.13.0] - 2026-11-30
 
 ### Changed
