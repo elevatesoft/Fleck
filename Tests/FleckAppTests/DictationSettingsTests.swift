@@ -1022,8 +1022,8 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(agentSource.contains(
     "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
   ))
-  #expect(agentSource.contains("SettingsPreferenceRow(integration.displayName"))
-  #expect(agentSource.contains("SettingsPreferenceRow(profile.displayName"))
+  #expect(agentSource.contains("SettingsPreferenceRow(integration.settingsTitle"))
+  #expect(agentSource.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
 }
 
 @Test func DictationSettingsUsesFleckNeutralGlassContractWithAdaptiveFallback() throws {
