@@ -443,11 +443,16 @@
       add(.agentsCursor, "Cursor", to: .agents, aliases: ["open in cursor"])
       add(.agentsVisualStudioCode, "Visual Studio Code", to: .agents, aliases: ["vs code", "vscode"])
       for integration in AgentIntegrationKind.allCases {
+        let aliases = switch integration {
+        case .codex: [integration.description, "Codex CLI"]
+        case .genericCLI: [integration.description, integration.displayName, "local MCP", "stdio"]
+        default: [integration.description]
+        }
         add(
           .agentIntegration(integration),
-          integration.displayName,
+          integration.settingsTitle,
           to: .agents,
-          aliases: integration == .codex ? [integration.description, "Codex CLI"] : [integration.description]
+          aliases: aliases
         )
       }
       add(

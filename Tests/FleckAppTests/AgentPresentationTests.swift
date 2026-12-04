@@ -58,6 +58,7 @@ struct AgentPresentationTests {
     #expect(AgentIntegrationKind.allCases.map(\.displayName) == [
       "Codex", "Claude Code", "Kimi", "Generic CLI",
     ])
+    #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Other connections")
     #expect(AgentIntegrationKind.allCases.map(\.description) == [
       "Connect Codex to explicitly shared notes.",
       "Connect Claude Code to explicitly shared notes.",
@@ -156,8 +157,8 @@ struct AgentPresentationTests {
     #expect(settings.contains(
       "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
     ))
-    #expect(settings.contains("SettingsPreferenceRow(integration.displayName"))
-    #expect(settings.contains("SettingsPreferenceRow(profile.displayName"))
+    #expect(settings.contains("SettingsPreferenceRow(integration.settingsTitle"))
+    #expect(settings.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
     let setupStart = try #require(settings.range(of: "private var setupInstructions:"))
     let setupEnd = try #require(
       settings.range(of: "private func setupStep", range: setupStart.upperBound..<settings.endIndex)

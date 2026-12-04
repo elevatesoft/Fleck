@@ -11,6 +11,8 @@
 
     var displayName: String { rawValue }
 
+    var settingsTitle: String { self == .genericCLI ? "Other connections" : displayName }
+
     var description: String {
       switch self {
       case .codex:
@@ -24,7 +26,7 @@
       }
     }
 
-    var addButtonTitle: String { "Add \(displayName)" }
+    var addButtonTitle: String { self == .genericCLI ? "Add local profile" : "Add \(displayName)" }
   }
 
   enum AgentInstallClient: String {

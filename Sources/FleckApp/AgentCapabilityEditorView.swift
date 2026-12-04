@@ -516,6 +516,9 @@
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var chromeAppearance
+    @Environment(\.fleckUIFont) private var uiFont
+    @Environment(\.dynamicTypeSize) private var typeSize
     let profile: AgentIntegrationProfile
     let capabilities: AgentProfileCapabilities
     @State private var allowedCapabilities: Set<AgentCapability>
@@ -528,6 +531,7 @@
     @State private var selectedLegacyNoteIDs: Set<UUID> = []
     @State private var pendingFutureFolderID: UUID?
     @State private var errorMessage: String?
+    @State private var showsObservationHelp = false
 
     init(profile: AgentIntegrationProfile, capabilities: AgentProfileCapabilities) {
       self.profile = profile
@@ -538,7 +542,61 @@
       _expectedGrantRevision = State(initialValue: capabilities.grantRevision)
     }
 
+    private var darkSolid: Bool {
+      SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
+    }
+
     var body: some View {
+      Group {
+        if darkSolid {
+          paperEditor
+        } else {
+          standardEditor
+        }
+      }
+      .onAppear(perform: loadDraft)
+      .confirmationDialog(
+        futureFolderConfirmationTitle,
+        isPresented: Binding(
+          get: { pendingFutureFolderID != nil },
+          set: { if !$0 { pendingFutureFolderID = nil } }
+        ),
+        titleVisibility: darkSolid ? .visible : .automatic
+      ) {
+        Button("Allow Future Notes") {
+          if let folderID = pendingFutureFolderID {
+            let restored = AgentCapabilityPresentation.restoreMaterializedCurrentFolderNotes(
+              folderID: folderID,
+              workspace: appState.workspace,
+              directAccess: directAccess,
+              materializedAccess: materializedDirectAccess
+            )
+            directAccess = restored.directAccess
+            materializedDirectAccess = restored.materializedAccess
+            folderAccess[folderID] = .includingFutureNotes
+          }
+          pendingFutureFolderID = nil
+        }
+        Button("Cancel", role: .cancel) {
+          pendingFutureFolderID = nil
+        }
+      } message: {
+        if darkSolid {
+          Text(AgentCapabilityPresentation.futureFolderConfirmationMessage
+            + " Save applies Read & Write, including to future notes.")
+        }
+      }
+    }
+
+    private var futureFolderConfirmationTitle: String {
+      guard darkSolid else { return AgentCapabilityPresentation.futureFolderConfirmationMessage }
+      guard let id = pendingFutureFolderID,
+        let folder = appState.workspace.folders.first(where: { $0.id == id })
+      else { return "Include future notes?" }
+      return "Include future notes in \(folder.name)?"
+    }
+
+    private var standardEditor: some View {
       Form {
         Section("Tools") {
           capabilityToggle(.listNotes, title: "List and discover notes")
@@ -604,19 +662,7 @@
 
         if !appState.agentCapabilityState.unassignedLegacyNoteIDs.isEmpty {
           Section(AgentCapabilityPresentation.unassignedLegacySharesLabel) {
-            ForEach(
-              appState.agentCapabilityState.unassignedLegacyNoteIDs
-                .sorted { $0.uuidString < $1.uuidString },
-              id: \.self
-            ) { noteID in
-              if let note = appState.workspace.notes.first(where: { $0.id == noteID }) {
-                Toggle(note.displayTitle, isOn: legacyBinding(for: noteID))
-              }
-            }
-            Button("Assign Selected Shares") {
-              assignSelectedLegacyShares()
-            }
-            .disabled(selectedLegacyNoteIDs.isEmpty)
+            legacyControls
           }
         }
 
@@ -635,32 +681,292 @@
       }
       .formStyle(.grouped)
       .frame(minWidth: 520, minHeight: 520)
-      .onAppear(perform: loadDraft)
-      .confirmationDialog(
-        AgentCapabilityPresentation.futureFolderConfirmationMessage,
-        isPresented: Binding(
-          get: { pendingFutureFolderID != nil },
-          set: { if !$0 { pendingFutureFolderID = nil } }
-        )
-      ) {
-        Button("Allow Future Notes") {
-          if let folderID = pendingFutureFolderID {
-            let restored = AgentCapabilityPresentation.restoreMaterializedCurrentFolderNotes(
-              folderID: folderID,
-              workspace: appState.workspace,
-              directAccess: directAccess,
-              materializedAccess: materializedDirectAccess
-            )
-            directAccess = restored.directAccess
-            materializedDirectAccess = restored.materializedAccess
-            folderAccess[folderID] = .includingFutureNotes
-          }
-          pendingFutureFolderID = nil
+    }
+
+    private var paperEditor: some View {
+      VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 3) {
+          paperText("Edit Capabilities", size: 18, weight: .semibold)
+            .accessibilityAddTraits(.isHeader)
+          paperText("\(AgentProfilesPresentation.title(profile)) · Local profile", size: 12)
+            .foregroundStyle(SettingsPaperStyle.secondary(theme))
         }
-        Button("Cancel", role: .cancel) {
-          pendingFutureFolderID = nil
+        .frame(maxWidth: .infinity, minHeight: 77, alignment: .leading)
+        .padding(.horizontal, 23)
+        SettingsPaperRowSeparator()
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            paperDirectNotes
+            paperFolders
+            paperTools
+            paperObservation
+            if !appState.agentCapabilityState.unassignedLegacyNoteIDs.isEmpty {
+              paperSection(AgentCapabilityPresentation.unassignedLegacySharesLabel) {
+                VStack(alignment: .leading, spacing: 8) {
+                  legacyControls
+                }
+                .padding(12)
+              }
+            }
+          }
+          .padding(.horizontal, 23)
+          .padding(.vertical, 16)
+        }
+        SettingsPaperRowSeparator()
+        VStack(alignment: .leading, spacing: 8) {
+          if let errorMessage {
+            paperText(errorMessage, size: 12)
+              .foregroundStyle(theme.color(.error))
+          }
+          HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            Button("Cancel") { dismiss() }
+              .buttonStyle(AgentSettingsPaperButton(width: 72))
+              .keyboardShortcut(.cancelAction)
+            Button("Save") { save() }
+              .buttonStyle(AgentSettingsPaperButton(width: 72, primary: true))
+              .keyboardShortcut(.defaultAction)
+          }
+        }
+        .padding(.horizontal, 23)
+        .padding(.vertical, 12)
+        .background(AgentSettingsPaper.sheetFooter(theme))
+      }
+      .foregroundStyle(SettingsPaperStyle.title(theme))
+      .frame(width: 594)
+      .frame(minHeight: 420, idealHeight: 552, maxHeight: 552)
+      .background(AgentSettingsPaper.sheetFill(theme))
+    }
+
+    private var paperDirectNotes: some View {
+      paperSection("Direct notes") {
+        if appState.workspace.notes.isEmpty {
+          paperEmpty("No notes")
+        } else {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(appState.workspace.notes.enumerated()), id: \.element.id) { index, note in
+              if index > 0 { SettingsPaperRowSeparator() }
+              paperEditorRow(height: 49) {
+                VStack(alignment: .leading, spacing: 2) {
+                  paperText(note.displayTitle, size: 13)
+                  paperText(noteDetail(folderID: note.folderID, noteID: note.id), size: 11)
+                    .foregroundStyle(SettingsPaperStyle.secondary(theme))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                SettingsPaperSegmentPicker(
+                  title: note.displayTitle, selection: directBinding(for: note.id),
+                  options: AgentNoteAccessLevel.allCases.map { level in
+                    let width: CGFloat = switch level { case .off: 44; case .read: 53; case .write: 102 }
+                    return (level, level.title, width)
+                  }
+                )
+                .accessibilityValue(
+                  AgentCapabilityPresentation.noteAccessAccessibilityLabel(directAccess[note.id] ?? .off)
+                )
+              }
+            }
+          }
         }
       }
+    }
+
+    private var paperFolders: some View {
+      VStack(alignment: .leading, spacing: 6) {
+        paperSection("Folders") {
+          if appState.workspace.folders.isEmpty {
+            paperEmpty("No folders")
+          } else {
+            LazyVStack(alignment: .leading, spacing: 0) {
+              ForEach(Array(appState.workspace.folders.enumerated()), id: \.element.id) { index, folder in
+                if index > 0 { SettingsPaperRowSeparator() }
+                paperEditorRow(height: 47) {
+                  paperText(folder.name, size: 13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                  paperFolderPicker(name: folder.name, selection: folderBinding(for: folder.id))
+                }
+                if folderAccess[folder.id] == .includingFutureNotes {
+                  paperText(AgentCapabilityPresentation.futureFolderSummary(folderName: folder.name), size: 11)
+                    .foregroundStyle(SettingsPaperStyle.secondary(theme))
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 7)
+                }
+              }
+            }
+          }
+        }
+        if !appState.workspace.folders.isEmpty {
+          paperText(folderAccessDetail, size: 11)
+            .foregroundStyle(SettingsPaperStyle.secondary(theme))
+            .frame(minHeight: 16, alignment: .leading)
+        }
+      }
+    }
+
+    private func paperFolderPicker(name: String, selection: Binding<AgentFolderAccessLevel>) -> some View {
+      let picker = Picker(name, selection: selection) {
+        ForEach(AgentFolderAccessLevel.allCases, id: \.self) { level in
+          Text(level.title).tag(level)
+        }
+      }
+      .labelsHidden()
+      return Group {
+        if typeSize.isAccessibilitySize {
+          picker.pickerStyle(.menu)
+        } else {
+          SettingsPaperSegmentPicker(
+            title: name, selection: selection,
+            options: AgentFolderAccessLevel.allCases.map { level in
+              let width: CGFloat = switch level {
+              case .off: 38
+              case .currentNotes: 116
+              case .includingFutureNotes: 150
+              }
+              return (level, level.title, width)
+            }
+          )
+        }
+      }
+    }
+
+    private var folderAccessDetail: String {
+      if folderAccess.values.contains(.currentNotes) {
+        return "Adds Read & Write to current notes only."
+      }
+      return baselineCapabilities.grants.isEmpty
+        ? "Choose current notes or also include notes added later."
+        : "Current notes only saves individual grants, not ongoing folder access."
+    }
+
+    private var paperTools: some View {
+      let layout = typeSize.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        : AnyLayout(HStackLayout(spacing: 32))
+      return paperSection("Tools") {
+        VStack(spacing: 0) {
+          layout {
+            paperSwitch(.listNotes, title: "List and discover notes")
+            paperSwitch(.readNotes, title: "Read notes and tasks")
+          }
+          .padding(.horizontal, 12)
+          SettingsPaperRowSeparator()
+          layout {
+            paperSwitch(.writeNotes, title: "Edit notes and tasks")
+            paperSwitch(.undoChanges, title: "Undo changes")
+          }
+          .padding(.horizontal, 12)
+        }
+      }
+    }
+
+    private var paperObservation: some View {
+      let description = AgentEventOwnerPresentation.observationPermissionDescription
+      return HStack(spacing: 8) {
+        paperText("Allow event observation", size: 12)
+          .accessibilityHidden(true)
+        Button {
+          showsObservationHelp.toggle()
+        } label: {
+          Image(systemName: "info.circle")
+            .font(.system(size: 14))
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("About event observation")
+        .help(description)
+        .popover(isPresented: $showsObservationHelp, arrowEdge: .bottom) {
+          Text(description)
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 280, alignment: .leading)
+            .padding(12)
+            .onExitCommand { showsObservationHelp = false }
+        }
+        Spacer(minLength: 4)
+        Toggle("Allow event observation", isOn: $allowsEventObservation)
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .controlSize(.small)
+          .tint(AgentSettingsPaper.primary(theme))
+          .accessibilityHint(description)
+      }
+      .padding(.trailing, 12)
+      .frame(minHeight: 32, alignment: .leading)
+    }
+
+    private func paperSwitch(_ capability: AgentCapability, title: String) -> some View {
+      HStack(spacing: 8) {
+        paperText(title, size: 12)
+          .accessibilityHidden(true)
+        Spacer(minLength: 0)
+        capabilityToggle(capability, title: title)
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .tint(AgentSettingsPaper.primary(theme))
+          .controlSize(.small)
+          .accessibilityLabel(title)
+      }
+      .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+    }
+
+    private func paperSection<V: View>(_ title: String, @ViewBuilder content: () -> V) -> some View {
+      VStack(alignment: .leading, spacing: 6) {
+        paperText(title, size: 13, weight: .semibold)
+          .frame(minHeight: 18, alignment: .leading)
+          .accessibilityAddTraits(.isHeader)
+        content()
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .settingsPaperCard()
+      }
+    }
+
+    private func paperEditorRow<V: View>(height: CGFloat, @ViewBuilder content: () -> V) -> some View {
+      let layout = typeSize.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+        : AnyLayout(HStackLayout(spacing: 12))
+      return layout { content() }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(minHeight: height, alignment: .leading)
+    }
+
+    private func paperEmpty(_ title: String) -> some View {
+      paperText(title, size: 12)
+        .foregroundStyle(SettingsPaperStyle.secondary(theme))
+        .padding(12)
+    }
+
+    private func paperText(_ title: String, size: CGFloat, weight: Font.Weight = .regular) -> some View {
+      Text(title)
+        .font(uiFont.font(size: SettingsPaperStyle.scaled(size, for: typeSize), weight: weight))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func noteDetail(folderID: UUID?, noteID: UUID) -> String {
+      let location = folderID.flatMap { id in
+        appState.workspace.folders.first(where: { $0.id == id })
+      }.map { "In \($0.name)" } ?? "No folder"
+      let saved = AgentCapabilityPresentation.explicitNoteAccess(for: noteID, profile: baselineCapabilities)
+      if saved != .off && saved != (directAccess[noteID] ?? .off) {
+        return "\(location) · was \(saved.title)"
+      }
+      return location
+    }
+
+    @ViewBuilder
+    private var legacyControls: some View {
+      ForEach(
+        appState.agentCapabilityState.unassignedLegacyNoteIDs.sorted { $0.uuidString < $1.uuidString },
+        id: \.self
+      ) { noteID in
+        if let note = appState.workspace.notes.first(where: { $0.id == noteID }) {
+          Toggle(note.displayTitle, isOn: legacyBinding(for: noteID))
+        }
+      }
+      Button("Assign Selected Shares") {
+        assignSelectedLegacyShares()
+      }
+      .disabled(selectedLegacyNoteIDs.isEmpty)
     }
 
     private func capabilityToggle(

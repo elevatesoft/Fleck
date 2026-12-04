@@ -19,6 +19,12 @@
     static func codeEdge(_ theme: FleckThemeSnapshot) -> Color {
       SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#3C3C3C")!), fallback: .border, theme: theme)
     }
+    static func sheetFill(_ theme: FleckThemeSnapshot) -> Color {
+      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#252525")!), fallback: .card, theme: theme)
+    }
+    static func sheetFooter(_ theme: FleckThemeSnapshot) -> Color {
+      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#282828")!), fallback: .sidebar, theme: theme)
+    }
   }
 
   struct AgentSettingsPaperButton: ButtonStyle {

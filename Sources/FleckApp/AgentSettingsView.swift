@@ -8,6 +8,10 @@
     static func active(_ profiles: [AgentIntegrationProfile]) -> [AgentIntegrationProfile] {
       profiles.filter { !$0.isRevoked }
     }
+
+    static func title(_ profile: AgentIntegrationProfile) -> String {
+      AgentIntegrationKind(rawValue: profile.displayName)?.settingsTitle ?? profile.displayName
+    }
   }
 
   enum AgentConnectorPresentation {
@@ -278,10 +282,10 @@
           )
           .frame(minHeight: 55, alignment: .topLeading)
           paperConnectionProviders
+          paperManualSetup
           if showsProfilesBeforeManualSetup { connectedProfiles }
           if !showsPromptStatusInManualSetup { promptSetupStatus }
           agentCleanupFeedback
-          paperManualSetup
         } else {
           connectorStatus
           availableIntegrations
@@ -568,7 +572,7 @@
 
     private var paperConnectionProviders: some View {
       VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow("Cursor", glyph: .editorWindow) {
+        paperProviderRow("Cursor", client: .cursor) {
           Button("Open in Cursor") {
             manualSetupExpansion = false
             beginCursorSetup()
@@ -587,7 +591,7 @@
             .padding(.bottom, 14)
         }
         SettingsPaperRowSeparator()
-        paperProviderRow("Visual Studio Code", glyph: .editorWindow) {
+        paperProviderRow("Visual Studio Code", client: .visualStudioCode) {
           Button("Open in VS Code") {
             manualSetupExpansion = false
             beginVisualStudioCodeSetup()
@@ -695,14 +699,14 @@
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: SettingsPaperStyle.scaled(17, for: dynamicTypeSize), alignment: .leading)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
-          Text("Nothing opened? Use Manual setup below or retry from the local profile.")
+          Text("Nothing opened? Use Other connections below or retry from the local profile.")
             .font(SettingsPaperStyle.referenceFont(uiFont, size: SettingsPaperStyle.scaled(12, for: dynamicTypeSize)))
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: SettingsPaperStyle.scaled(17, for: dynamicTypeSize), alignment: .leading)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if let message = status.message, expiredCursorNotice != notice {
           Text(status == .manualFallback && appState.cursorApplicationUnavailable
-            ? "Fleck couldn’t find Cursor on this Mac. Use Manual setup or install Cursor and retry."
+            ? "Fleck couldn’t find Cursor on this Mac. Use Other connections or install Cursor and retry."
             : message)
             .font(.caption)
             .foregroundStyle(
@@ -861,7 +865,7 @@
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
             .lineSpacing(3)
             .frame(maxWidth: 500, alignment: .leading)
-          paperText("Nothing opened? Retry from its local profile or use Manual setup below.", size: 12)
+          paperText("Nothing opened? Retry from its local profile or use Other connections below.", size: 12)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if let message = status.message(for: .visualStudioCode) {
           paperText(message, size: 12)
@@ -879,7 +883,7 @@
     }
 
     private func integrationRow(_ integration: AgentIntegrationKind) -> some View {
-      SettingsPreferenceRow(integration.displayName, detail: integration.description) {
+      SettingsPreferenceRow(integration.settingsTitle, detail: integration.description) {
         integrationActions {
           connectionPromptButton(for: integration)
           addButton(for: integration)
@@ -1034,7 +1038,7 @@
 
     private func paperProviderRow<Accessory: View>(
       _ title: String,
-      glyph: SettingsPaperGlyph,
+      client: AgentInstallClient? = nil,
       @ViewBuilder accessory: () -> Accessory
     ) -> some View {
       let layout = dynamicTypeSize.isAccessibilitySize
@@ -1042,9 +1046,19 @@
         : AnyLayout(HStackLayout(spacing: 12))
       return layout {
         HStack(spacing: 12) {
-          glyph
-            .foregroundStyle(SettingsPaperStyle.glyph(theme))
+          Group {
+            if let client,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: client.bundleIdentifier)
+            {
+              Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                .resizable()
+                .scaledToFit()
+            } else {
+              Color.clear
+            }
+          }
             .frame(width: 32, height: 32)
+            .accessibilityHidden(true)
           paperText(title, size: 13)
             .foregroundStyle(SettingsPaperStyle.title(theme))
         }
@@ -1063,7 +1077,7 @@
     ) -> some View {
       let isExpanded = expandedProvider == integration
       return VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow(title, glyph: .terminalWindow) {
+        paperProviderRow(title) {
           Button(isExpanded ? "Hide setup" : "Show setup") {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
               expandedProvider = isExpanded ? nil : integration
@@ -1280,7 +1294,7 @@
     }
 
     private func connectedProfile(_ profile: AgentIntegrationProfile) -> some View {
-      SettingsPreferenceRow(profile.displayName, detail: lastConnection(profile)) {
+      SettingsPreferenceRow(AgentProfilesPresentation.title(profile), detail: lastConnection(profile)) {
         VStack(alignment: .trailing, spacing: 7) {
           revokeProfileButton(profile)
           if let capabilities = appState.capabilityProfile(profile.id) {
@@ -1371,7 +1385,7 @@
       let showsProfileActions = expandedProfileIDs.contains(profile.id)
       return VStack(alignment: .leading, spacing: 0) {
         layout {
-          paperText(profile.displayName, size: 13, weight: .semibold)
+          paperText(AgentProfilesPresentation.title(profile), size: 13, weight: .semibold)
           Image(systemName: profile.lastConnectedAt == nil ? "minus" : "checkmark")
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
@@ -1398,7 +1412,7 @@
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("Profile setup and revocation for \(profile.displayName)")
+          .accessibilityLabel("Profile setup and revocation for \(AgentProfilesPresentation.title(profile))")
           .accessibilityValue(showsProfileActions ? "Expanded" : "Collapsed")
           .help("Profile setup and revocation")
         }
@@ -1612,7 +1626,7 @@
     }
 
     private var paperManualSetup: some View {
-      DisclosureGroup("Manual setup", isExpanded: Binding(
+      DisclosureGroup(AgentIntegrationKind.genericCLI.settingsTitle, isExpanded: Binding(
         get: { isManualSetupExpanded },
         set: { manualSetupExpansion = $0 }
       )) {
@@ -1756,7 +1770,7 @@
             Picker("Local profile", selection: selection) {
               Text("Choose a profile").tag(nil as UUID?)
               ForEach(profiles) { profile in
-                Text("\(profile.displayName) · \(profile.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(profile.id.uuidString.prefix(8))")
+                Text("\(AgentProfilesPresentation.title(profile)) · \(profile.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(profile.id.uuidString.prefix(8))")
                   .tag(Optional(profile.id))
               }
             }
