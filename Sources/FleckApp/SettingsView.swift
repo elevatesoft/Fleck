@@ -4797,6 +4797,7 @@
             }
           }
           .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .smallBordered))
+          .fixedSize(horizontal: true, vertical: false)
           .accessibilityLabel(title)
           .accessibilityHint(
             viewModel.filter == .suggestions
@@ -4821,6 +4822,7 @@
         }
       }
       .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .largeProminent))
+      .fixedSize(horizontal: true, vertical: false)
       .accessibilityLabel("Add a new vocabulary word or phrase")
       .accessibilityHint("Opens the vocabulary word editor")
       .settingsSearchAnchor(.vocabularyAdd, request: visibleSearchRequest)
@@ -4858,6 +4860,7 @@
       } label: {
         if darkSolid {
           Text("Search")
+            .fixedSize(horizontal: true, vertical: false)
         } else {
           Image(systemName: "magnifyingglass")
             .frame(width: 28, height: 28)
@@ -5119,6 +5122,7 @@
             .contentShape(Rectangle())
         } else if darkSolid {
           Text("Reload")
+            .fixedSize(horizontal: true, vertical: false)
         } else {
           Image(systemName: "arrow.clockwise")
             .frame(width: 28, height: 28)
