@@ -2176,6 +2176,7 @@
       private var readinessReturnObservationSource: AnyObject?
     #endif
     @ObservedObject var runtime: SettingsNavigationRuntime
+    @ObservedObject private var usageAnalytics: UsageAnalytics
     #if !FLECK_APPLE_DICTATION_ONLY
     @ObservedObject private var personalDictionarySettingsViewModel:
       PersonalDictionarySettingsViewModel
@@ -2185,6 +2186,7 @@
     private let buildIdentity: BuildIdentity
     private let updateController: AppUpdateController?
     @State private var sectionHistory = SettingsSectionHistory()
+    @State private var consecutiveBackSteps = 0
     @State private var collapsedSidebarGroups: Set<SettingsSidebarGroup> = []
     @State private var showsHistoryClearConfirmation = false
     @State private var recoveryActions: [DictationSystemSettingsAction] = []
@@ -2214,18 +2216,23 @@
 
     private var selectedSection: SettingsSection {
       get { sectionHistory.current }
-      nonmutating set { sectionHistory.visit(newValue) }
+      nonmutating set {
+        if newValue != sectionHistory.current { consecutiveBackSteps = 0 }
+        sectionHistory.visit(newValue)
+      }
     }
 
     init(
       runtime: SettingsNavigationRuntime,
       buildIdentity: BuildIdentity = .current(),
       updateController: AppUpdateController? = nil,
+      usageAnalytics: UsageAnalytics = .shared,
       openSystemSettingsAction: (@MainActor (DictationSystemSettingsAction) -> Void)? = nil
     ) {
       self.runtime = runtime
       self.buildIdentity = buildIdentity
       self.updateController = updateController
+      self.usageAnalytics = usageAnalytics
       #if !FLECK_APPLE_DICTATION_ONLY
       self.openSystemSettingsAction = openSystemSettingsAction ?? { action in
         runtime.openSystemSettings(action)
@@ -2309,6 +2316,13 @@
       }
       .onAppear {
         consumePendingSettingsRoute()
+        usageAnalytics.record(.settingsViewed)
+      }
+      .onChange(of: usageAnalytics.isEnabled) {
+        consecutiveBackSteps = 0
+      }
+      .onChange(of: isReadinessPopoverPresented) { _, presented in
+        if presented { usageAnalytics.record(.dictationHelpViewed) }
       }
       .onChange(of: runtime.pendingSettingsSection) { _, _ in
         consumePendingSettingsRoute()
@@ -2447,6 +2461,12 @@
         width: 27, title: title, identifier: "settings-history-\(title.lowercased())"
       ) {
         guard let section = sectionHistory.move(direction) else { return }
+        if usageAnalytics.isEnabled, direction == .back {
+          consecutiveBackSteps += 1
+          if consecutiveBackSteps == 3 { usageAnalytics.record(.repeatedSettingsBack) }
+        } else {
+          consecutiveBackSteps = 0
+        }
         showSettingsSection(section)
       } label: {
         glyph
@@ -2734,7 +2754,10 @@
             .padding(.top, 16)
         }
       }
-      .onDisappear { recordingSelection.cancel() }
+      .onDisappear {
+        recordingSelection.cancel()
+        consecutiveBackSteps = 0
+      }
       .task {
         #if !FLECK_APPLE_DICTATION_ONLY
         await runtime.awaitStartupAssessment()
@@ -2848,6 +2871,7 @@
 
     private var searchResults: [SettingsSearchResult] {
       SettingsSearchIndex.results(for: searchQuery)
+        .filter { usageAnalytics.isAvailable || $0.target != .generalUsageAnalytics }
     }
 
     private var sectionSelection: Binding<SettingsSection> {
@@ -3306,6 +3330,21 @@
         }
         GeneralSettingsGroup("Editing", usesLightGlassPaint: usesLightGlassPaint) {
           trashConfirmation
+        }
+        if usageAnalytics.isAvailable {
+          GeneralSettingsGroup("Privacy", usesLightGlassPaint: usesLightGlassPaint) {
+            SettingsToggleRow(
+              title: "Help improve Fleck by sharing anonymous usage data",
+              detail: "Send feature counts, timing ranges, and counts of issues such as empty searches to PostHog. No notes, search text, personal identifiers, or recordings. You can turn this off at any time.",
+              isOn: Binding(
+                get: { usageAnalytics.isEnabled },
+                set: { usageAnalytics.setEnabled($0) }
+              ),
+              style: .general,
+              tint: accentPresentation.color
+            )
+            .settingsSearchAnchor(.generalUsageAnalytics, request: searchRequest)
+          }
         }
       }
     }
@@ -4354,6 +4393,7 @@
       }
       guard !Shortcut.conflicts(in: shortcuts).contains(shortcut.action) else {
         shortcutConflictAction = shortcut.action
+        usageAnalytics.record(.shortcutConflict)
         return
       }
       shortcutConflictAction = nil

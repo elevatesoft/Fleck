@@ -37,7 +37,7 @@ Fleck lives in your menu bar. Open it to jot a note, dictate from the Notes tool
 | **Platform** | macOS 14 declared deployment target; see the release notes for the app's compatibility |
 | **Stack** | Swift 6, SwiftUI shell, AppKit `NSTextView` editor, Apple on-device speech, [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) for the agent bridge |
 | **Storage** | Readable Markdown notes, optional RTF sidecars, and JSON settings in Application Support; atomic writes plus a recovery snapshot |
-| **Network** | No account or cloud sync for ordinary note-taking. Agent note requests use a private same-user Unix socket, not an inbound HTTP listener. Outbound event callbacks are separately opt-in |
+| **Network** | No account or cloud sync for ordinary note-taking. Agent note requests use a private same-user Unix socket, not an inbound HTTP listener. Anonymous usage data and outbound agent callbacks are separate opt-ins |
 | **License** | [MPL-2.0](LICENSE), with the boundaries in [NOTICE](NOTICE) and [Branding](BRANDING.md) |
 
 ## Download and launch Fleck
@@ -133,6 +133,16 @@ blur, and Agent Activity shows line diffs for eligible edits.
 
 See [Implementation status](IMPLEMENTATION_STATUS.md) for the short current
 roadmap and [Architecture](ARCHITECTURE.md) for the system boundaries.
+
+## Optional anonymous usage data
+
+Usage reporting is off by default. In a build configured for reporting, you
+can turn it on or off under Settings → Editing → Privacy. Fleck sends feature
+counts, timing ranges, and broad failure categories to PostHog, along with the
+app version, macOS major version, and UTC date. It doesn't send your notes,
+search text, file paths, recordings, or a persistent device or user identifier.
+The reports disable PostHog's location lookup and person profiles. Turning
+reporting off discards unsent counts, but doesn't remove reports already sent.
 
 ## How it works
 
@@ -449,6 +459,14 @@ Opening Fleck creates local Application Support data and may request macOS
 permissions. Use a disposable macOS test account and synthetic fixtures, never
 personal notes or recordings. The full commands and manual checks are in
 [Testing](TESTING.md).
+
+For a public stable build with usage reporting, provide the approved US
+PostHog project's ingestion-only token in `FLECK_POSTHOG_PROJECT_TOKEN` to
+both `stamp` and `package` in
+[`Scripts/fleck-stable-update-package.py`](Scripts/fleck-stable-update-package.py).
+The token is embedded in the signed app, so never use a personal API key.
+Leave the variable unset at both steps to produce an app with no usage
+reporting option.
 
 ## Repository map
 

@@ -1489,6 +1489,7 @@
         agentActivityContent
           .frame(minWidth: 520, minHeight: 380)
       }
+      .onAppear { UsageAnalytics.shared.record(.notesViewed) }
       #if !FLECK_APPLE_DICTATION_ONLY
       .onAppear {
         dictationRuntime.registerEditor(editorCommands)
@@ -1941,16 +1942,16 @@
       guard !visible.contains(where: { $0.id == appState.workspace.selectedNoteID }),
         let first = visible.first
       else { return }
-      _ = activateNoteAndScope(first.id)
+      _ = activateNoteAndScope(first.id, countsAsOpen: false)
     }
 
-    private func activateNoteAndScope(_ noteID: UUID) -> Bool {
+    private func activateNoteAndScope(_ noteID: UUID, countsAsOpen: Bool = true) -> Bool {
       guard appState.workspace.notes.contains(where: { $0.id == noteID }) else {
         return false
       }
       activeFolderID = appState.folderID(for: noteID)
       if appState.workspace.selectedNoteID != noteID {
-        appState.select(noteID)
+        appState.select(noteID, countsAsOpen: countsAsOpen)
       }
       return true
     }
@@ -2377,7 +2378,7 @@
     }
 
     private func commitTabColor(_ hex: String?, for noteID: UUID) {
-      guard isNoteVisible(noteID), activateNoteAndScope(noteID) else {
+      guard isNoteVisible(noteID), activateNoteAndScope(noteID, countsAsOpen: false) else {
         tabColorPickerNoteID = nil
         return
       }

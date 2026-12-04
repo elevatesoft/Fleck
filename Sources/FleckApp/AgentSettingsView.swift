@@ -403,7 +403,7 @@
             .sheet(isPresented: $showsAgentActivity) {
               AgentActivityView(
                 onOpenNote: { noteID in
-                  appState.select(noteID)
+                  appState.select(noteID, countsAsOpen: true)
                   showsAgentActivity = false
                 },
                 onDismiss: { showsAgentActivity = false }

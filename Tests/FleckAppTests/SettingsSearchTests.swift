@@ -135,6 +135,7 @@
             .generalLaunchAtLogin,
             .generalAutomaticLists,
             .generalConfirmTrash,
+            .generalUsageAnalytics,
             .appearanceTheme,
             .appearanceReduceMotion,
             .appearanceColorTheme,

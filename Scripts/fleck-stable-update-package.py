@@ -69,6 +69,7 @@ PRIVATE_FIELDS = {
     "FleckInputBuildID", "FleckInputManifestSHA256", "FleckInputReceiptID",
     "FleckInputReceiptSHA256", "SUPublicDSAKey", "SUPublicDSAKeyFile",
 }
+ANALYTICS_FIELDS = {"FleckPostHogProjectToken", "FleckPostHogRegion"}
 
 
 def require(condition, message):
@@ -150,7 +151,7 @@ def validate_summary(app, summary):
 
 
 def stable_stamp(version, source, tree, number, build_id, build_date, public_key, team_id,
-                 signing_profile="developer-id"):
+                 signing_profile="developer-id", *, analytics_token=None):
     signing_configuration(public_key, team_id, signing_profile)
     validate_stable_version(version)
     require(all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (source, tree)),
@@ -159,8 +160,14 @@ def stable_stamp(version, source, tree, number, build_id, build_date, public_key
     require(datetime.strptime(build_date, "%Y-%m-%dT%H:%M:%SZ").strftime("%Y-%m-%dT%H:%M:%SZ")
             == build_date, "build date must be canonical UTC")
     require(1 <= number <= 99_990_000, "build number must be allocated and encodable")
+    analytics = {}
+    if analytics_token is not None:
+        require(re.fullmatch(r"phc_[A-Za-z0-9_-]+", analytics_token) is not None,
+                "FLECK_POSTHOG_PROJECT_TOKEN must be a PostHog project ingestion token")
+        analytics = {"FleckPostHogProjectToken": analytics_token, "FleckPostHogRegion": "us"}
     return {
         **POLICY,
+        **analytics,
         "SUFeedURL": FEED_URL,
         "SUPublicEDKey": public_key,
         "CFBundleVersion": IDENTITY["bundle_version"](number),
@@ -178,7 +185,7 @@ def stable_stamp(version, source, tree, number, build_id, build_date, public_key
     }
 
 
-def validate_public_plist(info):
+def validate_public_plist(info, expected=None):
     require(info.get("CFBundleIdentifier") == BUNDLE_ID
             and info.get("CFBundleExecutable") == "Fleck"
             and info.get("FleckAppleDictationOnly") is True,
@@ -187,6 +194,9 @@ def validate_public_plist(info):
     require(info.get("FleckDevelopmentAccess", False) is False,
             "public stages must not enable development access")
     require("NSAppTransportSecurity" not in info, "the stable package must use default transport security")
+    require({k: info[k] for k in ANALYTICS_FIELDS.intersection(info)}
+            == {k: expected[k] for k in ANALYTICS_FIELDS.intersection(expected or {})},
+            "app telemetry configuration does not match the requested public stable stamp")
 
 
 def validate_sparkle_linkage(otool_output):
@@ -251,7 +261,7 @@ def validate_ad_hoc_signatures(app):
 
 def validate_signed_app(app, expected, team_id, signing_profile="developer-id"):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    validate_public_plist(info)
+    validate_public_plist(info, expected)
     require(all(type(info.get(k)) is type(v) and info[k] == v for k, v in expected.items()),
             "signed app does not match the requested public stable stamp")
     contents = app / "Contents"
@@ -396,6 +406,10 @@ def main():
     app = args.app
     require(app.is_dir() and not app.is_symlink() and app.name == name + ".app",
             "use a fresh, versioned stage app")
+    if args.mode != "stamp-notes":
+        expected = stable_stamp(version, head, tree, args.build_number, args.build_id,
+                                args.build_date, args.public_key, args.team_id, signing_profile,
+                                analytics_token=os.environ.get("FLECK_POSTHOG_PROJECT_TOKEN"))
     if args.mode in ("stamp", "stamp-notes"):
         plist = app / "Contents/Info.plist"
         require(not plist.is_symlink() and not (app / "Contents").is_symlink()
@@ -417,14 +431,10 @@ def main():
                 "refusing to restamp a development, private, or preconfigured app")
         require(all(type(info.get(k)) is type(v) and info[k] == v for k, v in POLICY.items()),
                 "staged app does not use the required Sparkle defaults")
-        expected = stable_stamp(version, head, tree, args.build_number, args.build_id,
-                                args.build_date, args.public_key, args.team_id, signing_profile)
         write_summary(app, summary)
         plist.write_bytes(plistlib.dumps({**info, **expected}))
     else:
         require(args.output is not None, "--output is required for packaging")
-        expected = stable_stamp(version, head, tree, args.build_number, args.build_id,
-                                args.build_date, args.public_key, args.team_id, signing_profile)
         print(json.dumps(package(app, args.output, expected, args.team_id, name, summary, signing_profile),
                          sort_keys=True))
 

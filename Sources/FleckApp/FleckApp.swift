@@ -190,6 +190,7 @@
       _dictationRuntime = StateObject(wrappedValue: dictationRuntime)
       _onboarding = StateObject(wrappedValue: onboarding)
       #endif
+      _ = UsageAnalytics.shared
     }
 
     var body: some Scene {

@@ -9,6 +9,36 @@ import Testing
 
 @testable import FleckApp
 
+@MainActor
+@Test func settingsRendersUsageConsentOnlyWhenConfigured() async throws {
+  _ = NSApplication.shared
+  let fixture = try await RuntimeFixture(finalText: nil)
+  await fixture.appState.waitUntilInitialLoad()
+  let suite = "FleckSettingsAnalyticsFixture-\(UUID())"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let target = SettingsSearchTarget.generalUsageAnalytics.accessibilityIdentifier
+  for configured in [false, true] {
+    let upload: UsageAnalytics.Upload? = configured ? { @Sendable _, _ in } : nil
+    let analytics = UsageAnalytics(defaults: defaults, upload: upload)
+    let host = NSHostingView(rootView: SettingsView(runtime: fixture.runtime, usageAnalytics: analytics)
+      .environmentObject(fixture.appState)
+      .fleckTheme(fixture.appState))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 840, height: 660),
+      styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false
+    )
+    window.contentView = host
+    defer { window.contentView = nil }
+    await settleSettingsHost(host)
+    #expect((settingsSearchProbe(target, in: host) != nil) == configured)
+    #expect(!analytics.isEnabled)
+    if configured, let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+      try settingsCapture(host, named: "fleck-analytics-consent.png", in: directory)
+    }
+  }
+}
+
 @Test func settingsSourceUsesCompactModelsRowsAndRemovesTechnicalMetadata() throws {
   let repository = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()

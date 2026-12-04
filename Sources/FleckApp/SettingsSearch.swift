@@ -10,6 +10,7 @@
     case generalLaunchAtLogin
     case generalAutomaticLists
     case generalConfirmTrash
+    case generalUsageAnalytics
 
     case appearanceTheme
     case appearanceReduceMotion
@@ -76,6 +77,7 @@
       case .generalLaunchAtLogin: "general-launch-at-login"
       case .generalAutomaticLists: "general-automatic-lists"
       case .generalConfirmTrash: "general-confirm-trash"
+      case .generalUsageAnalytics: "general-usage-analytics"
       case .appearanceTheme: "appearance-theme"
       case .appearanceReduceMotion: "appearance-reduce-motion"
       case .appearanceColorTheme: "appearance-color-theme"
@@ -313,6 +315,12 @@
         "Confirm before moving notes to Trash",
         to: .editing,
         aliases: ["delete confirmation", "confirm trash", "move note to trash"]
+      )
+      add(
+        .generalUsageAnalytics,
+        "Help improve Fleck by sharing anonymous usage data",
+        to: .editing,
+        aliases: ["privacy", "analytics", "telemetry", "opt in"]
       )
 
       addSection(.appearance)
