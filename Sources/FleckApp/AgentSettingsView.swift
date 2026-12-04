@@ -240,7 +240,6 @@
     @State private var isActivityExpanded = false
     @State private var isAccessExpanded = false
     @State private var isEventsExpanded = false
-    @State private var manualSetupExpansion: Bool?
     @State private var showsCursorManualSetup = false
     @State private var cursorManualProfileID: UUID?
     @State private var expandedProvider: AgentIntegrationKind?
@@ -282,10 +281,12 @@
           )
           .frame(minHeight: 55, alignment: .topLeading)
           paperConnectionProviders
-          paperManualSetup
-          if showsProfilesBeforeManualSetup { connectedProfiles }
+          if showsProfilesBeforeManualSetup || expandedProvider == .genericCLI { connectedProfiles }
           if !showsPromptStatusInManualSetup { promptSetupStatus }
           agentCleanupFeedback
+          integrationRow(.kimi)
+          connectorStatus
+          agentManagementControls
         } else {
           connectorStatus
           availableIntegrations
@@ -458,18 +459,16 @@
       switch searchRequest?.anchor {
       case .agentsActivity, .agentsUpdateBanners, .agentsOpenActivity, .agentsClearActivity:
         isActivityExpanded = true
-        if darkSolid { manualSetupExpansion = true }
       case .agentsAccess:
         isAccessExpanded = true
-        if darkSolid { manualSetupExpansion = true }
       case .agentIntegration(.claudeCode):
         if darkSolid { expandedProvider = .claudeCode }
       case .agentIntegration(.codex):
         if darkSolid { expandedProvider = .codex }
-      case .agentsSetup, .agentsConnector, .agentIntegration(.genericCLI), .agentIntegration(.kimi):
-        if darkSolid { manualSetupExpansion = true }
+      case .agentsSetup, .agentIntegration(.genericCLI):
+        if darkSolid { expandedProvider = .genericCLI }
       case .agentsConnectedProfiles:
-        if darkSolid && !showsProfilesBeforeManualSetup { manualSetupExpansion = true }
+        if darkSolid && !showsProfilesBeforeManualSetup { expandedProvider = .genericCLI }
       default:
         break
       }
@@ -574,7 +573,7 @@
       VStack(alignment: .leading, spacing: 0) {
         paperProviderRow("Cursor", client: .cursor) {
           Button("Open in Cursor") {
-            manualSetupExpansion = false
+            expandedProvider = nil
             beginCursorSetup()
           }
           .disabled(isCursorSetupBlocked)
@@ -593,7 +592,7 @@
         SettingsPaperRowSeparator()
         paperProviderRow("Visual Studio Code", client: .visualStudioCode) {
           Button("Open in VS Code") {
-            manualSetupExpansion = false
+            expandedProvider = nil
             beginVisualStudioCodeSetup()
           }
           .disabled(isCursorSetupBlocked)
@@ -610,9 +609,17 @@
             .padding(.bottom, 14)
         }
         SettingsPaperRowSeparator()
-        paperTerminalProvider(.claudeCode, title: "Claude Code")
+        paperSetupProvider(.claudeCode, title: "Claude Code") {
+          paperTerminalSetup(for: .claudeCode)
+        }
         SettingsPaperRowSeparator()
-        paperTerminalProvider(.codex, title: "Codex CLI")
+        paperSetupProvider(.codex, title: "Codex CLI") {
+          paperTerminalSetup(for: .codex)
+        }
+        SettingsPaperRowSeparator()
+        paperSetupProvider(.genericCLI, title: AgentIntegrationKind.genericCLI.settingsTitle) {
+          paperManualSetup
+        }
       }
       .padding(.vertical, 1)
       .settingsPaperCard()
@@ -903,7 +910,7 @@
       let copied = copiedSetup[action] != nil
       return Button {
         guard !isCursorSetupBlocked else { return }
-        if manual { manualSetupExpansion = true }
+        if manual { expandedProvider = .genericCLI }
         promptStartedInManualSetup = manual
         promptCopyFeedback = nil
         copiedSetup[action] = nil
@@ -938,7 +945,7 @@
     private func addButton(for integration: AgentIntegrationKind, selectForSetup: Bool = false) -> some View {
       Button(integration.addButtonTitle) {
         guard !isCursorSetupBlocked else { return }
-        if selectForSetup && integration == .genericCLI { manualSetupExpansion = true }
+        if selectForSetup && integration == .genericCLI { expandedProvider = .genericCLI }
         manualProfileTask = Task {
           defer { manualProfileTask = nil }
           let profile = await appState.addAgentProfile(named: integration.displayName)
@@ -1039,6 +1046,7 @@
     private func paperProviderRow<Accessory: View>(
       _ title: String,
       client: AgentInstallClient? = nil,
+      symbol: String? = nil,
       @ViewBuilder accessory: () -> Accessory
     ) -> some View {
       let layout = dynamicTypeSize.isAccessibilitySize
@@ -1053,6 +1061,9 @@
               Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                 .resizable()
                 .scaledToFit()
+            } else if let symbol {
+              Image(systemName: symbol)
+                .foregroundStyle(SettingsPaperStyle.glyph(theme))
             } else {
               Color.clear
             }
@@ -1071,26 +1082,24 @@
       .frame(minHeight: 55, alignment: .leading)
     }
 
-    private func paperTerminalProvider(
+    private func paperSetupProvider<Content: View>(
       _ integration: AgentIntegrationKind,
-      title: String
+      title: String,
+      @ViewBuilder content: () -> Content
     ) -> some View {
       let isExpanded = expandedProvider == integration
       return VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow(title) {
+        paperProviderRow(title, symbol: integration == .genericCLI ? "ellipsis" : nil) {
           Button(isExpanded ? "Hide setup" : "Show setup") {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
               expandedProvider = isExpanded ? nil : integration
-              if !isExpanded {
-                manualSetupExpansion = false
-              }
             }
           }
           .accessibilityLabel(isExpanded ? "Hide \(title) setup" : "Show \(title) setup")
           .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
         }
         if isExpanded {
-          paperTerminalSetup(for: integration)
+          content()
             .padding(.leading, 16)
             .padding(.trailing, 16)
             .padding(.top, 10)
@@ -1617,20 +1626,13 @@
       }
     }
 
-    private var isManualSetupExpanded: Bool {
-      manualSetupExpansion ?? activeProfiles.isEmpty
-    }
-
     private var showsPromptStatusInManualSetup: Bool {
-      promptStartedInManualSetup && isManualSetupExpanded
+      promptStartedInManualSetup && expandedProvider == .genericCLI
     }
 
     private var paperManualSetup: some View {
-      DisclosureGroup(AgentIntegrationKind.genericCLI.settingsTitle, isExpanded: Binding(
-        get: { isManualSetupExpanded },
-        set: { manualSetupExpansion = $0 }
-      )) {
-        let values = paperSetupValues(for: .genericCLI)
+      let values = paperSetupValues(for: .genericCLI)
+      return VStack(alignment: .leading, spacing: 8) {
         VStack(alignment: .leading, spacing: 8) {
           Text("Connect another local AI app")
             .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize), weight: .semibold))
@@ -1698,16 +1700,9 @@
         .settingsPaperCard()
         paperSetupProfilePicker(for: .genericCLI)
           .accessibilityElement(children: .contain)
-          .settingsSearchAnchor(.agentIntegration(.genericCLI), request: searchRequest)
-          .padding(.horizontal, 16)
           .padding(.vertical, 6)
-        integrationRow(.kimi)
-        connectorStatus
         if showsPromptStatusInManualSetup { promptSetupStatus }
-        if !showsProfilesBeforeManualSetup { connectedProfiles }
-        agentManagementControls
       }
-      .disclosureGroupStyle(AgentSettingsPaperDisclosure(minHeight: 36, contentSpacing: 11))
       .accessibilityElement(children: .contain)
       .settingsSearchAnchor(.agentsSetup, request: searchRequest)
     }
