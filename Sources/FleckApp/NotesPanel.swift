@@ -798,6 +798,17 @@
     }
   }
 
+  private extension View {
+    @ViewBuilder
+    func notesPhotoInkShadow(_ halo: NSColor?) -> some View {
+      if let halo {
+        shadow(color: Color(nsColor: halo), radius: 1.2)
+      } else {
+        self
+      }
+    }
+  }
+
   private struct NoteTabTitleLabel: View {
     let title: String
 
@@ -1120,7 +1131,10 @@
             if isPinned {
               pinnedNavigationChrome
             } else {
-              navigationChrome
+              header
+              folderNavigator
+              tabStrip
+              navigationDivider
             }
             if let updateController {
               AppUpdateBanner(controller: updateController)
@@ -1546,22 +1560,15 @@
     }
 
     private var pinnedNavigationChrome: some View {
-      navigationChrome.modifier(PinnedNavigationChromeSurface(
-        showsSeparateSurface: glassSurface == nil && backgroundPhoto == nil
-      ))
-    }
-
-    private var navigationChrome: some View {
       VStack(spacing: 0) {
         header
         folderNavigator
         tabStrip
         navigationDivider
       }
-      .shadow(
-        color: photoInkHalo.map { Color(nsColor: $0) } ?? .clear,
-        radius: photoInkHalo == nil ? 0 : 1.2
-      )
+      .modifier(PinnedNavigationChromeSurface(
+        showsSeparateSurface: glassSurface == nil && backgroundPhoto == nil
+      ))
     }
 
     #if !FLECK_APPLE_DICTATION_ONLY
@@ -1912,13 +1919,15 @@
       .padding(.bottom, solidChrome.isActive ? 5 : 11)
     }
 
-    @ViewBuilder
     private func notesHeaderIcon(systemName: String, paperGlyph: NotesPaperIcon.Glyph) -> some View {
-      if solidChrome.isActive {
-        NotesPaperIcon(glyph: paperGlyph)
-      } else {
-        Image(systemName: systemName)
+      Group {
+        if solidChrome.isActive {
+          NotesPaperIcon(glyph: paperGlyph)
+        } else {
+          Image(systemName: systemName)
+        }
       }
+      .notesPhotoInkShadow(photoInkHalo)
     }
 
     private var folderNavigator: some View {
@@ -1927,6 +1936,7 @@
         dragSession: $reorderDragSession,
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
         activeFolderID: activeFolderID,
+        photoInkHalo: photoInkHalo,
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
         onOpenTrash: { isShowingTrash = true }
@@ -2032,6 +2042,7 @@
               .foregroundStyle(note.id == appState.workspace.selectedNoteID
                 ? selectedTabLabelInk(for: note)
                 : theme.color(.textPrimary))
+              .notesPhotoInkShadow(photoInkHalo)
               .fleckUIFont(.body)
               .padding(.horizontal, 10)
               .padding(.vertical, 6)
@@ -3286,6 +3297,7 @@
 
     let menuWindowDrop: MenuWindowNoteDropCoordinator?
     let activeFolderID: UUID?
+    let photoInkHalo: NSColor?
     let onSelect: (UUID?) -> Void
     let onDelete: (Folder) -> Void
     let onOpenTrash: () -> Void
@@ -3295,6 +3307,7 @@
       dragSession: Binding<ReorderDropSession?>,
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
       activeFolderID: UUID?,
+      photoInkHalo: NSColor?,
       onSelect: @escaping (UUID?) -> Void,
       onDelete: @escaping (Folder) -> Void,
       onOpenTrash: @escaping () -> Void
@@ -3303,6 +3316,7 @@
       self._dragSession = dragSession
       self.menuWindowDrop = menuWindowDrop
       self.activeFolderID = activeFolderID
+      self.photoInkHalo = photoInkHalo
       self.onSelect = onSelect
       self.onDelete = onDelete
       self.onOpenTrash = onOpenTrash
@@ -4051,6 +4065,7 @@
           .font(uiFont.font(.caption).monospacedDigit())
           .foregroundStyle(theme.color(.caption))
       }
+      .notesPhotoInkShadow(photoInkHalo)
       .padding(.leading, isSolidTrash ? 7 : 8)
       .padding(.trailing, 8)
       .padding(.vertical, solidChrome.isActive ? 0 : 5)

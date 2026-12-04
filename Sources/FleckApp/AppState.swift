@@ -357,12 +357,12 @@
       }
       applyApplicationAppearance()
       workspace.ensureNoteExists()
-      Task { [weak self] in
-        guard let self else { return }
+      Task { [weak self, notesGlassBackgroundStore] in
         if startupMigrationError == nil {
-          notesGlassBackgroundImage = await notesGlassBackgroundStore.load()
+          let image = await notesGlassBackgroundStore.load()
+          self?.notesGlassBackgroundImage = image
         }
-        isUpdatingNotesGlassBackground = false
+        self?.isUpdatingNotesGlassBackground = false
       }
       Task {
         if let startupMigrationError {
