@@ -284,7 +284,6 @@
           if showsProfilesBeforeManualSetup || expandedProvider == .genericCLI { connectedProfiles }
           if !showsPromptStatusInManualSetup { promptSetupStatus }
           agentCleanupFeedback
-          integrationRow(.kimi)
           connectorStatus
           agentManagementControls
         } else {
@@ -465,7 +464,7 @@
         if darkSolid { expandedProvider = .claudeCode }
       case .agentIntegration(.codex):
         if darkSolid { expandedProvider = .codex }
-      case .agentsSetup, .agentIntegration(.genericCLI):
+      case .agentsSetup, .agentIntegration(.genericCLI), .agentIntegration(.kimi):
         if darkSolid { expandedProvider = .genericCLI }
       case .agentsConnectedProfiles:
         if darkSolid && !showsProfilesBeforeManualSetup { expandedProvider = .genericCLI }
@@ -1701,6 +1700,7 @@
         paperSetupProfilePicker(for: .genericCLI)
           .accessibilityElement(children: .contain)
           .padding(.vertical, 6)
+        integrationRow(.kimi)
         if showsPromptStatusInManualSetup { promptSetupStatus }
       }
       .accessibilityElement(children: .contain)
