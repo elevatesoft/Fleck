@@ -11,7 +11,7 @@
 
     var displayName: String { rawValue }
 
-    var settingsTitle: String { self == .genericCLI ? "Other connections" : displayName }
+    var settingsTitle: String { self == .genericCLI ? "Others" : displayName }
 
     var description: String {
       switch self {

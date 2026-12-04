@@ -58,7 +58,7 @@ struct AgentPresentationTests {
     #expect(AgentIntegrationKind.allCases.map(\.displayName) == [
       "Codex", "Claude Code", "Kimi", "Generic CLI",
     ])
-    #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Other connections")
+    #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Others")
     #expect(AgentIntegrationKind.allCases.map(\.description) == [
       "Connect Codex to explicitly shared notes.",
       "Connect Claude Code to explicitly shared notes.",

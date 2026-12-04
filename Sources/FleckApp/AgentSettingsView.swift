@@ -699,14 +699,14 @@
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: SettingsPaperStyle.scaled(17, for: dynamicTypeSize), alignment: .leading)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
-          Text("Nothing opened? Use Other connections below or retry from the local profile.")
+          Text("Nothing opened? Use \(AgentIntegrationKind.genericCLI.settingsTitle) below or retry from the local profile.")
             .font(SettingsPaperStyle.referenceFont(uiFont, size: SettingsPaperStyle.scaled(12, for: dynamicTypeSize)))
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: SettingsPaperStyle.scaled(17, for: dynamicTypeSize), alignment: .leading)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if let message = status.message, expiredCursorNotice != notice {
           Text(status == .manualFallback && appState.cursorApplicationUnavailable
-            ? "Fleck couldn’t find Cursor on this Mac. Use Other connections or install Cursor and retry."
+            ? "Fleck couldn’t find Cursor on this Mac. Use \(AgentIntegrationKind.genericCLI.settingsTitle) or install Cursor and retry."
             : message)
             .font(.caption)
             .foregroundStyle(
@@ -865,7 +865,7 @@
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
             .lineSpacing(3)
             .frame(maxWidth: 500, alignment: .leading)
-          paperText("Nothing opened? Retry from its local profile or use Other connections below.", size: 12)
+          paperText("Nothing opened? Retry from its local profile or use \(AgentIntegrationKind.genericCLI.settingsTitle) below.", size: 12)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if let message = status.message(for: .visualStudioCode) {
           paperText(message, size: 12)

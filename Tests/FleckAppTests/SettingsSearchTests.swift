@@ -265,7 +265,7 @@
       #expect(SettingsSearchIndex.results(for: "VS Code").first?.anchor == .agentsVisualStudioCode)
       #expect(SettingsSearchIndex.results(for: "Cursor").first?.anchor == .agentsCursor)
       #expect(SettingsSearchIndex.results(for: "Manual setup").first?.anchor == .agentsSetup)
-      #expect(SettingsSearchIndex.results(for: "Other connections").first?.anchor == .agentIntegration(.genericCLI))
+      #expect(SettingsSearchIndex.results(for: "Others").first?.anchor == .agentIntegration(.genericCLI))
       #expect(SettingsSearchIndex.results(for: "Generic CLI").first?.anchor == .agentIntegration(.genericCLI))
       #expect(SettingsSearchIndex.results(for: "Codex CLI").first?.anchor == .agentIntegration(.codex))
     }
