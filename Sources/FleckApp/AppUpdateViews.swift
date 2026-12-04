@@ -112,7 +112,7 @@ struct AppUpdateBanner: View {
         .overlay { shape.strokeBorder(Color(nsColor: palette.border)).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("app-update-banner")
-        .padding(.top, role == .notesBanner ? Self.spacing : 0)
+        .padding(.top, role == .settingsBanner ? Self.spacing : 0)
       }
     }
     .sheet(item: $review, onDismiss: { controller.endReview(owner: reviewOwner, install: false) }) { update in

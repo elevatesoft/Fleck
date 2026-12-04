@@ -7,7 +7,7 @@ public release log. Packaging unchanged source does not add a changelog entry.
 
 ### Fixed
 
-- The update banner has space below the Notes toolbar divider when visible.
+- The update banner has space below the Settings window’s top bar when visible.
 - The Check for Updates menu no longer repeats a failed check as a disabled
   row. The actionable failure message remains available.
 - The Settings sidebar no longer repeats the version shown in About.
