@@ -4000,7 +4000,9 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
 
   #expect(source.contains("private func isNoteVisible(_ noteID: UUID)"))
   #expect(source.contains("guard isNoteVisible(note.id) else { return }"))
-  #expect(source.contains("guard isNoteVisible(noteID), activateNoteAndScope(noteID) else"))
+  #expect(source.contains(
+    "guard isNoteVisible(noteID), activateNoteAndScope(noteID, countsAsOpen: false) else"
+  ))
   #expect(source.contains("if activateNoteAndScope(noteID)"))
   #expect(source.contains("appState.setSelectedTabColor(hex)"))
   #expect(source.contains("guard let note = visibleSelectedNote else { return }"))

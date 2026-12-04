@@ -572,6 +572,6 @@
     )
     #expect(settingsSource.contains("@State private var recordingSelection = SettingsShortcutRecordingState()"))
     #expect(settingsSource.contains("recordingSelection.transition(to: newSection)"))
-    #expect(settingsSource.contains(".onDisappear { recordingSelection.cancel() }"))
+    #expect(settingsSource.contains(".onDisappear {\n        recordingSelection.cancel()"))
   }
 #endif
