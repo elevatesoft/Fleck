@@ -8652,10 +8652,12 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   }
 
   try #require(state.isAgentWorkspaceAvailable)
-  let othersSetupHeading = "Connect another local AI app"
+  func othersSetupIsVisible() -> Bool {
+    settingsView(withAccessibilityIdentifier: SettingsSearchTarget.agentsSetup.accessibilityIdentifier, in: host) != nil
+  }
   try #require(state.agentProfiles.isEmpty)
   try #require(!elements("Show Others setup", attribute: "accessibilityLabel").isEmpty)
-  #expect(elements(othersSetupHeading, attribute: "accessibilityLabel").isEmpty)
+  #expect(!othersSetupIsVisible())
   try capture("default")
   try #require(settingsView(
     withAccessibilityIdentifier: SettingsSearchTarget.agentsVisualStudioCode.accessibilityIdentifier,
@@ -8668,11 +8670,11 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
     try #require(!elements("Hide \(client) setup", attribute: "accessibilityLabel").isEmpty)
     try capture(name)
   }
-  try #require(!elements(othersSetupHeading, attribute: "accessibilityLabel").isEmpty)
+  try #require(othersSetupIsVisible())
   #expect(elements("Hide Codex CLI setup", attribute: "accessibilityLabel").isEmpty)
   #expect(state.agentProfiles.isEmpty)
   try await press("Hide Others setup", attribute: "accessibilityLabel")
-  #expect(elements(othersSetupHeading, attribute: "accessibilityLabel").isEmpty)
+  #expect(!othersSetupIsVisible())
   try await press("settings-agents-open-vscode")
   try #require(await waitForSettingsAppKitState { state.visualStudioCodeSetupStatus == .requestSent })
   await settleSettingsHost(host)
@@ -8738,7 +8740,7 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   state.publishAuthenticatedAgentContact(generic.recordingContact(at: Date()))
   await settleSettingsHost(host)
   try await press("Show Others setup", attribute: "accessibilityLabel")
-  try #require(!elements(othersSetupHeading, attribute: "accessibilityLabel").isEmpty)
+  try #require(othersSetupIsVisible())
   #expect(state.agentProfiles.filter { $0.displayName == generic.displayName }.map(\.id) == [generic.id])
   #expect(state.agentProfiles.first { $0.id == generic.id }?.lastConnectedAt != nil)
   #expect(state.capabilityProfile(generic.id) == genericGrants)
