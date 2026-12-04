@@ -137,7 +137,7 @@ roadmap and [Architecture](ARCHITECTURE.md) for the system boundaries.
 ## Optional anonymous usage data
 
 Usage reporting is off by default. In a build configured for reporting, you
-can turn it on or off under Settings → Editing → Privacy. Fleck sends feature
+can turn it on or off under Settings → General → Privacy. Fleck sends feature
 counts, timing ranges, and broad failure categories to PostHog, along with the
 app version, macOS major version, and UTC date. It doesn't send your notes,
 search text, file paths, recordings, or a persistent device or user identifier.
