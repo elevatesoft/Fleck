@@ -335,10 +335,14 @@
         appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
       )
       let panel = NotesPanel(dictationRuntime: runtime, isPinned: pinned, sizing: .container)
+      let fixedTheme = snapshot(.monochrome, .dark)
       func panelRoot(_ reduceTransparency: Bool, _ contrast: ColorSchemeContrast) -> some View {
-        FleckThemeTestRoot(state: state) { panel }
-          .environment(\._accessibilityReduceTransparency, reduceTransparency)
-          .environment(\._colorSchemeContrast, contrast)
+        FleckThemeTestRoot(state: state) {
+          panel
+            .environment(\.fleckThemeSnapshot, fixedTheme)
+            .environment(\._accessibilityReduceTransparency, reduceTransparency)
+            .environment(\._colorSchemeContrast, contrast)
+        }
       }
       func editor(in view: NSView) -> NativeEditorDocumentView? {
         (view as? NativeEditorDocumentView) ?? view.subviews.lazy.compactMap(editor(in:)).first
@@ -384,8 +388,10 @@
         ] {
           state.updatePreferences { $0.notesGlassImageOpacity = opacity }
           host.rootView = panelRoot(reduceTransparency, contrast)
-          await Task.yield()
-          host.layoutSubtreeIfNeeded()
+          for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+          }
           let document = try #require(editor(in: host))
           let usesGlass = chrome == .glass && !reduceTransparency && contrast != .increased
           #expect(document.drawsCanvasBackground == (!usesGlass && !showsPhoto))
