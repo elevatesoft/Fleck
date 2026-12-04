@@ -59,7 +59,7 @@ class ManualReleaseTests(unittest.TestCase):
         plist = MANUAL["manual_plist"](self.plist, self.identity)
         self.assertIs(plist["FleckAppleDictationOnly"], True)
         self.assertIs(plist["FleckDevelopmentAccess"], False)
-        self.assertEqual(plist["CFBundleShortVersionString"], "1.13.0")
+        self.assertEqual(plist["CFBundleShortVersionString"], "1.13.1")
         self.assertEqual(plist["CFBundleVersion"], "1.3.57")
         self.assertEqual(plist["FleckSourceCommit"], self.commit)
         self.assertFalse(any(key.startswith("SU") for key in plist))

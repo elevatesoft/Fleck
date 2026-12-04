@@ -2322,7 +2322,6 @@
       let destinations = SettingsSectionSidebar.rowHeight(font: uiFont, size: typeSize, compact: compact)
       let headings = SettingsSectionSidebar.headingHeight(font: uiFont, size: typeSize, compact: compact)
       return sidebarHeight >= searchHeight + 40 + (compact ? 26 : 50) + destinations * 8 + headings * 3
-        + (buildIdentity.productVersion == nil ? 0 : 48)
     }
 
     private var sidebarRequiresRail: Bool { !sidebarFits(compact: true) }
@@ -2550,25 +2549,6 @@
               focusSearch: { searchFocusRequest = UUID() }
             )
           }
-          if let version = buildIdentity.productVersion {
-            Spacer(minLength: 5)
-            VStack(alignment: .leading, spacing: 0) {
-              Rectangle().fill(sidebarSeam).frame(height: 1).accessibilityHidden(true)
-              VStack(alignment: .leading, spacing: 3) {
-                Text("Installed version")
-                  .font(uiFont.font(size: 11))
-                Text(version)
-                  .font(uiFont.font(size: 12, weight: .medium))
-                  .foregroundStyle(theme.color(.textPrimary))
-              }
-              .padding(.horizontal, 4)
-              .padding(.top, 8)
-            }
-            .foregroundStyle(theme.color(.textSecondary))
-            .frame(maxWidth: 163, minHeight: 43, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("settings-installed-version")
-          }
         }
       }
     }
@@ -2601,24 +2581,13 @@
         }
         .overlay(alignment: .topLeading) {
           if isRailCollapsed {
-            VStack(spacing: 0) {
-              SettingsIconRail(selection: sectionSelection, focusedItem: $railFocus,
-                searchIsOpen: isRailSearchPresented) {
-                if isRailSearchPresented {
-                  dismissRailSearch(returnFocus: true)
-                } else {
-                  isRailSearchPresented = true
-                  searchFocusRequest = UUID()
-                }
-              }
-              if let version = buildIdentity.productVersion {
-                Image(systemName: "shippingbox")
-                  .foregroundStyle(theme.color(.textSecondary))
-                  .frame(width: SettingsPaperStyle.railWidth, height: 26)
-                  .padding(.bottom, 8)
-                  .help("Installed: Fleck \(version)")
-                  .accessibilityLabel("Installed: Fleck \(version)")
-                  .accessibilityIdentifier("settings-installed-version")
+            SettingsIconRail(selection: sectionSelection, focusedItem: $railFocus,
+              searchIsOpen: isRailSearchPresented) {
+              if isRailSearchPresented {
+                dismissRailSearch(returnFocus: true)
+              } else {
+                isRailSearchPresented = true
+                searchFocusRequest = UUID()
               }
             }
             .transition(.opacity)

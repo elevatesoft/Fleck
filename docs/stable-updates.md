@@ -46,7 +46,7 @@ Apple Speech-only arm64 stage. It must not contain a development stamp, model
 weights, or private provenance. Keep the established Fleck app identity and
 versioned filename.
 
-From the approved 1.13.0 release checkout, use the stage-only mode:
+From the approved first-stable release checkout, use the stage-only mode:
 
 ```sh
 python3 Scripts/fleck-manual-release.py --stage-sparkle \

@@ -85,10 +85,12 @@ allocates a new build number and UUID, not a new public release.
   backup; don't assume an older app can read the upgraded store. Publish
   manual steps and limitations only after verifying them.
 
-## Fleck 1.13.0: app-signing exception
+## First stable release: app-signing exception
 
-For 1.13.0, the owner approved ad-hoc app signing without Apple notarization
-and retained user-confirmed, Ed25519-signed updates. Use the explicit ad-hoc
+The unpublished 1.13.0 qualification build keeps its original identity. The
+first public stable release, 1.13.1, includes the updater and Settings UI fixes
+and uses ad-hoc app signing without Apple notarization, with user-confirmed,
+Ed25519-signed updates. Use the explicit ad-hoc
 profile in [Stable updates](stable-updates.md), not the manual packager that
 omits Sparkle. Build the approved public Apple Speech-only edition in Release
 mode from exact green `main`. Don't reuse a private, development, or
@@ -103,8 +105,8 @@ decline, and replaces and relaunches Fleck at the same installed path after
 consent, with user data intact. A local ZIP, strict ad-hoc signature, and
 SHA-256 don't replace these checks or Sparkle's feed and enclosure signatures.
 Stop if any gate fails rather than switching the release to manual downloads.
-Disclose the lack of Developer ID and notarization at the bottom of both the
-GitHub and website release notes. Don't instruct users to disable Gatekeeper.
+Disclose the lack of Developer ID and notarization before the download links
+in the GitHub and website release notes. Don't instruct users to disable Gatekeeper.
 
 ## First public Developer Preview: 1.1.2-beta.2 (historical)
 

@@ -21,7 +21,7 @@ ROOT = SCRIPTS.parent
 IDENTITY = runpy.run_path(str(SCRIPTS / "fleck-build-identity.py"))
 STABLE = runpy.run_path(str(SCRIPTS / "fleck-stable-update-package.py"))
 REPOSITORY = "elevatesoft/Fleck"
-VERSION = "1.13.0"
+VERSION = "1.13.1"
 BUNDLE_ID = "com.harryjin.fleck"
 SPARKLE_LINK = "@rpath/Sparkle.framework/Versions/B/Sparkle"
 SPARKLE_LICENSE_SHA256 = "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
@@ -467,7 +467,7 @@ def build(args, output, scratch):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build the manual 1.13.0 package or an unsealed Sparkle stage from green public main.",
+        description=f"Build the manual {VERSION} package or an unsealed Sparkle stage from green public main.",
         allow_abbrev=False)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--ci-run", type=int, required=True)
