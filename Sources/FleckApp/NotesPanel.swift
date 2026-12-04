@@ -1117,7 +1117,11 @@
           if let migrationError = appState.startupMigrationError {
             migrationFailure(migrationError)
           } else {
-            navigationChrome
+            if isPinned {
+              pinnedNavigationChrome
+            } else {
+              navigationChrome
+            }
             if let updateController {
               AppUpdateBanner(controller: updateController)
                 .padding(solidChrome.windowEdgePadding(
@@ -1540,6 +1544,12 @@
       }
     }
 
+    private var pinnedNavigationChrome: some View {
+      navigationChrome.modifier(PinnedNavigationChromeSurface(
+        showsSeparateSurface: glassSurface == nil && backgroundPhoto == nil
+      ))
+    }
+
     private var navigationChrome: some View {
       VStack(spacing: 0) {
         header
@@ -1551,9 +1561,6 @@
         color: photoInkHalo.map { Color(nsColor: $0) } ?? .clear,
         radius: photoInkHalo == nil ? 0 : 1.2
       )
-      .modifier(PinnedNavigationChromeSurface(
-        showsSeparateSurface: isPinned && glassSurface == nil && backgroundPhoto == nil
-      ))
     }
 
     #if !FLECK_APPLE_DICTATION_ONLY
