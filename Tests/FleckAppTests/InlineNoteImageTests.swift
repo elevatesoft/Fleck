@@ -2,6 +2,7 @@ import AppKit
 import FleckCore
 import ImageIO
 import Testing
+import UniformTypeIdentifiers
 
 @testable import FleckApp
 
@@ -215,6 +216,213 @@ import Testing
     #expect(abs(actual.greenComponent - expected.greenComponent) < 0.02)
     #expect(abs(actual.blueComponent - expected.blueComponent) < 0.02)
   }
+}
+
+@Test @MainActor func clipboardImagePasteKeepsBytesAndCapsTheDisplayPreview() async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "large-clipboard.png", width: 2_560, height: 12)
+  let bytes = try Data(contentsOf: source)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.setData(bytes, forType: .png))
+  let editor = fixture.editor(text: "before after")
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  editor.setSelectedRange(NSRange(location: 7, length: 0))
+  editor.undoManager?.removeAllActions()
+
+  try #require(editor.pasteClipboardImage(from: pasteboard))
+  await editor.imagePasteTask?.value
+
+  #expect(editor.string == "before \u{fffc}after")
+  let attachment = try #require(
+    editor.textStorage?.attribute(.attachment, at: 7, effectiveRange: nil)
+      as? InlineNoteImageAttachment
+  )
+  #expect(attachment.originalPixelSize.width == 2_560)
+  let preview = try #require(
+    attachment.originalImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+  )
+  #expect(preview.width == 2_048)
+  let file = try #require(attachment.reference?.url)
+  #expect(try Data(contentsOf: file) == bytes)
+  editor.undoManager?.undo()
+  #expect(editor.string == "before after")
+}
+
+@Test(arguments: [false, true], [NSPasteboard.PasteboardType.png.rawValue, NSPasteboard.PasteboardType.tiff.rawValue])
+@MainActor func fileClipboardPastesTheOriginalInsteadOfItsGenericIcon(
+  fileReference: Bool, format: String
+) async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "finder-original.png", width: 32, height: 16)
+  let url = fileReference ? try #require((source as NSURL).fileReferenceURL()) as URL : source
+  let type = NSPasteboard.PasteboardType(format)
+  let tiffIcon = try #require(NSWorkspace.shared.icon(for: .png).tiffRepresentation)
+  let icon = try #require(NSBitmapImageRep(data: tiffIcon))
+  let bytes = try #require(icon.representation(using: type == .png ? .png : .tiff, properties: [:]))
+  let item = NSPasteboardItem()
+  try #require(item.setString(url.absoluteString, forType: .fileURL))
+  try #require(item.setData(bytes, forType: type))
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.writeObjects([item]))
+  let editor = fixture.editor()
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+
+  editor.paste(from: pasteboard)
+  let task = try #require(editor.imagePasteTask)
+  await task.value
+
+  #expect(window.attachedSheet == nil)
+  #expect(editor.string == "\u{fffc}")
+  let attachment = try #require(
+    editor.textStorage?.attribute(.attachment, at: 0, effectiveRange: nil)
+      as? InlineNoteImageAttachment
+  )
+  #expect(attachment.originalPixelSize == NSSize(width: 32, height: 16))
+  let stored = try #require(attachment.reference?.url)
+  #expect(try Data(contentsOf: stored) == Data(contentsOf: source))
+}
+
+@Test @MainActor func clipboardImagePasteDiscardsAResultAfterSelectionMoves() async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "cancelled.png", width: 32, height: 16)
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.setData(try Data(contentsOf: source), forType: .png))
+  let editor = fixture.editor(text: "unchanged")
+  editor.setSelectedRange(NSRange(location: 0, length: 0))
+
+  try #require(editor.pasteClipboardImage(from: pasteboard))
+  editor.setSelectedRange(NSRange(location: 1, length: 0))
+  await editor.imagePasteTask?.value
+
+  #expect(editor.string == "unchanged")
+  let files = try FileManager.default.contentsOfDirectory(atPath: fixture.store.rootURL.path)
+  #expect(files.isEmpty)
+}
+
+@Test(arguments: [false, true])
+@MainActor func knownNonImageClipboardFileDoesNotEnterTheImageRoute(fileReference: Bool) throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = fixture.root.appendingPathComponent("not-an-image.txt")
+  try Data("synthetic clipboard file".utf8).write(to: source)
+  let url = fileReference ? try #require((source as NSURL).fileReferenceURL()) as URL : source
+  let pasteboard = fixture.pasteboard(urls: [url])
+  defer { pasteboard.releaseGlobally() }
+  let editor = fixture.editor()
+
+  #expect(!editor.pasteClipboardImage(from: pasteboard))
+  #expect(editor.imagePasteTask == nil)
+}
+
+@Test(arguments: [false, true])
+@MainActor func imageFileReferenceWithoutClipboardPixelsImportsTheSelectedFile(
+  fileReference: Bool
+) async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "chosen-original.png", width: 2_560, height: 12)
+  let url = fileReference ? try #require((source as NSURL).fileReferenceURL()) as URL : source
+  let pasteboard = fixture.pasteboard(urls: [url])
+  defer { pasteboard.releaseGlobally() }
+  let editor = fixture.editor(text: "unchanged")
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  editor.paste(from: pasteboard)
+  let task = try #require(editor.imagePasteTask)
+  await task.value
+
+  #expect(window.attachedSheet == nil)
+  let canonical = InlineNoteImageProjection.expanded(try #require(editor.textStorage))
+  let stored = try #require(managedReferenceURLs(in: canonical.string).first)
+  #expect(try Data(contentsOf: stored) == Data(contentsOf: source))
+}
+
+@Test(arguments: [false, true])
+@MainActor func unreadableImageFilePasteNeverInsertsTheGenericIcon(
+  missing: Bool
+) async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "not-readable.png", width: 32, height: 16)
+  if missing {
+    try FileManager.default.removeItem(at: source)
+  } else {
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: source.path)
+  }
+  let item = NSPasteboardItem()
+  try #require(item.setString(source.absoluteString, forType: .fileURL))
+  let icon = try #require(NSWorkspace.shared.icon(for: .png).tiffRepresentation)
+  try #require(item.setData(icon, forType: .tiff))
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.writeObjects([item]))
+  let editor = fixture.editor(text: "unchanged")
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+  var error: String?
+  editor.onInlineImageError = { error = $0 }
+
+  editor.paste(from: pasteboard)
+  let task = try #require(editor.imagePasteTask)
+  await task.value
+
+  #expect(editor.string == "unchanged")
+  #expect(window.attachedSheet == nil)
+  #expect(error?.contains("couldn’t read the copied image file") == true)
+}
+
+@Test @MainActor func directJPEGClipboardPasteKeepsOriginalBytes() async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let source = try fixture.makeImage(name: "clipboard.png", width: 32, height: 16)
+  let bitmap = try #require(NSBitmapImageRep(data: Data(contentsOf: source)))
+  let bytes = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  try #require(pasteboard.setData(bytes, forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier)))
+  let editor = fixture.editor()
+  #expect(editor.canPasteClipboardImage(from: pasteboard))
+  #expect(!editor.acceptableDragTypes.contains(NSPasteboard.PasteboardType(UTType.jpeg.identifier)))
+
+  editor.paste(from: pasteboard)
+  let task = try #require(editor.imagePasteTask)
+  await task.value
+
+  let canonical = InlineNoteImageProjection.expanded(try #require(editor.textStorage))
+  let stored = try #require(managedReferenceURLs(in: canonical.string).first)
+  #expect(try Data(contentsOf: stored) == bytes)
+}
+
+@Test @MainActor func imageFileClipboardPastesMultipleOriginalsInOneUndo() async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let first = try fixture.makeImage(name: "first.png", width: 32, height: 16)
+  let second = try fixture.makeImage(name: "second.png", width: 11, height: 19)
+  let pasteboard = fixture.pasteboard(urls: [first, second])
+  defer { pasteboard.releaseGlobally() }
+  let editor = fixture.editor()
+  let window = offscreenWindow(containing: editor)
+  defer { window.orderOut(nil) }
+
+  editor.paste(from: pasteboard)
+  let task = try #require(editor.imagePasteTask)
+  await task.value
+
+  #expect(editor.string == "\u{fffc}\n\u{fffc}")
+  let canonical = InlineNoteImageProjection.expanded(try #require(editor.textStorage))
+  let files = try managedReferenceURLs(in: canonical.string)
+  let expectedBytes = try [first, second].map { try Data(contentsOf: $0) }
+  #expect(try files.map { try Data(contentsOf: $0) } == expectedBytes)
+  editor.undoManager?.undo()
+  #expect(editor.string.isEmpty)
 }
 
 @Test @MainActor func unrelatedFileURLDoesNotDisplaceAvailableRasterClipboard() throws {

@@ -5,6 +5,7 @@
   import CoreText
   import FleckCore
   import SwiftUI
+  import UniformTypeIdentifiers
 
   @MainActor
   enum EditorCanvasInk {
@@ -2012,6 +2013,7 @@
       else {
         return false
       }
+      (textView as? ListAwareTextView)?.imagePasteTask?.cancel()
       let scrollView = textView.enclosingScrollView as? NativeEditorScrollView
       let scrollOffset = scrollView?.contentView.bounds.origin.y
       let caretWasVisible = scrollView?.isCaretVisible(in: textView) ?? false
@@ -2659,6 +2661,8 @@
       "com.harryjin.fleck.managed-image-reference"
     )
     private static let publicImagePasteboardTypes: [NSPasteboard.PasteboardType] = [.tiff, .png]
+    private static let clipboardBitmapTypes: [NSPasteboard.PasteboardType] = [.png, .tiff]
+      + [UTType.jpeg, .heic, .webP, .gif, .bmp].map { NSPasteboard.PasteboardType($0.identifier) }
     private static let managedImagePasteboardTypes: [NSPasteboard.PasteboardType] =
       publicImagePasteboardTypes + [managedImageReferenceType]
       + [.rtf, .string]
@@ -2765,6 +2769,7 @@
     }
 
     private var pendingPaste: PendingPaste?
+    private(set) var imagePasteTask: Task<Void, Never>?
     private var pasteOptionsButton: NSButton?
     private var isApplyingPasteOption = false
     private var textChangeGeneration = 0
@@ -5382,13 +5387,17 @@
     }
 
     override func paste(_ sender: Any?) {
+      paste(from: .general, sender: sender)
+    }
+
+    func paste(from pasteboard: NSPasteboard, sender: Any? = nil) {
       cancelPasteOptions()
+      if pasteClipboardImage(from: pasteboard) { return }
       guard let context = pasteContext() else {
         super.paste(sender)
         return
       }
 
-      let pasteboard = NSPasteboard.general
       let plainText = pasteboard.string(forType: .string)
       let hasRichFormatting = pasteboard.data(forType: .rtf) != nil
         || pasteboard.data(forType: .rtfd) != nil
@@ -5399,10 +5408,124 @@
         plainText: plainText,
         hasRichFormatting: hasRichFormatting
       ) {
-        if inlineImageStore != nil, pasteboard.availableType(from: [.png, .tiff]) != nil {
+        if pasteboard.name != .general
+          || (inlineImageStore != nil && pasteboard.availableType(from: [.png, .tiff]) != nil)
+        {
           _ = readSelection(from: pasteboard)
         } else {
           super.paste(sender)
+        }
+      }
+    }
+
+    @discardableResult
+    func pasteClipboardImage(from pasteboard: NSPasteboard) -> Bool {
+      guard isEditable, let store = inlineImageStore else { return false }
+      let types = pasteboard.types ?? []
+      let hasFileReference = types.contains(.fileURL)
+      if !hasFileReference {
+        guard !hasMarkedText(),
+          Self.clipboardBitmapTypes.contains(where: types.contains),
+          !types.contains(where: {
+            $0 == Self.managedImageReferenceType || $0 == Self.projectedSelectionType
+              || $0 == .rtf || $0 == .rtfd || $0 == .html
+          })
+        else { return false }
+      }
+      guard let context = pasteContext() else { return false }
+      if hasFileReference {
+        guard !hasMarkedText() else { return true }
+        if let urls = declaredImageFileURLs(from: pasteboard, store: store) {
+          startImagePaste(context: context, store: store) {
+            try await store.prepareFilePaste(urls)
+          }
+          return true
+        }
+        let fileItems = (pasteboard.pasteboardItems ?? []).filter { $0.types.contains(.fileURL) }
+        if fileItems.isEmpty || fileItems.contains(where: { item in
+          guard let value = item.string(forType: .fileURL), let url = URL(string: value),
+            url.isFileURL
+          else { return true }
+          let fileURL = url.path.hasPrefix("/.file/id=") ? (url as NSURL).filePathURL : url
+          return fileURL.map(store.isDeclaredImageFile) ?? true
+        }) {
+          imagePasteTask?.cancel()
+          onInlineImageError?(InlineNoteImageError.unreadableClipboardFile.message)
+          return true
+        }
+      }
+
+      let declaredTypes = Set((pasteboard.pasteboardItems ?? []).flatMap(\.types))
+      let bitmapTypes = Self.clipboardBitmapTypes.filter { declaredTypes.contains($0) }
+        + Self.clipboardBitmapTypes.filter { !declaredTypes.contains($0) && types.contains($0) }
+      guard !bitmapTypes.isEmpty else { return false }
+
+      let changeCount = pasteboard.changeCount
+      startImagePaste(context: context, store: store) {
+        var failure: Error = InlineNoteImageError.unsupportedImage
+        for type in bitmapTypes {
+          try Task.checkCancellation()
+          guard pasteboard.changeCount == changeCount else { return nil }
+          guard let bytes = pasteboard.data(forType: type) else { continue }
+          do {
+            return [try await store.prepareClipboardPaste(bytes)]
+          } catch let error as InlineNoteImageError {
+            failure = error
+          }
+        }
+        throw failure
+      }
+      return true
+    }
+
+    private func isCurrentImagePasteDestination(
+      _ context: PasteContext, noteID: UUID?, store: InlineNoteImageStore
+    ) -> Bool {
+      isEditable && !hasMarkedText() && inlineImageStore === store
+        && textChangeGeneration == context.changeGeneration
+        && selectedRange() == context.replacementRange
+        && (enclosingScrollView as? NativeEditorScrollView)?.noteID == noteID
+    }
+
+    private func startImagePaste(
+      context: PasteContext,
+      store: InlineNoteImageStore,
+      prepare: @escaping @MainActor () async throws -> [InlineNoteImageStore.PreparedPaste]?
+    ) {
+      imagePasteTask?.cancel()
+      let noteID = (enclosingScrollView as? NativeEditorScrollView)?.noteID
+      imagePasteTask = Task { [weak self] in
+        do {
+          guard let images = try await prepare() else { return }
+          guard !Task.isCancelled, let self,
+            self.isCurrentImagePasteDestination(context, noteID: noteID, store: store)
+          else {
+            for image in images { image.discard() }
+            return
+          }
+          var attributes = context.destinationAttributes
+          attributes.removeValue(forKey: .attachment)
+          attributes.removeValue(forKey: .link)
+          let insertion = NSMutableAttributedString()
+          for image in images {
+            let imported = image.imported
+            if insertion.length > 0 { insertion.append(NSAttributedString(string: "\n")) }
+            insertion.append(NSAttributedString(attachment: InlineNoteImageAttachment(
+              sourceReference: imported.reference,
+              image: NSImage(cgImage: image.preview, size: imported.pixelSize),
+              originalPixelSize: imported.pixelSize,
+              accessibilityLabel: "Image file \(imported.url.lastPathComponent)"
+            )))
+          }
+          insertion.addAttributes(attributes, range: NSRange(location: 0, length: insertion.length))
+          if !self.insertProjectedPaste(insertion) {
+            for image in images { image.discard() }
+          }
+        } catch {
+          guard !Task.isCancelled, let self,
+            self.isCurrentImagePasteDestination(context, noteID: noteID, store: store)
+          else { return }
+          self.onInlineImageError?((error as? InlineNoteImageError ?? .importFailed).message)
         }
       }
     }
@@ -6105,6 +6228,8 @@
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
       switch menuItem.action {
+      case #selector(paste(_:)) where canPasteClipboardImage(from: .general):
+        return true
       case #selector(requestNoteLinkFromMenu(_:)):
         return isEditable
       case #selector(copyImageFromMenu(_:)):
@@ -6121,6 +6246,8 @@
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
       switch item.action {
+      case #selector(paste(_:)) where canPasteClipboardImage(from: .general):
+        return true
       case #selector(requestNoteLinkFromMenu(_:)):
         return isEditable
       case #selector(openNoteLinkFromMenu(_:)):
@@ -6131,6 +6258,11 @@
       default:
         return super.validateUserInterfaceItem(item)
       }
+    }
+
+    func canPasteClipboardImage(from pasteboard: NSPasteboard) -> Bool {
+      isEditable && inlineImageStore != nil
+        && pasteboard.availableType(from: Self.clipboardBitmapTypes) != nil
     }
 
     private func noteLinkAtSelection() -> NoteLink? {
