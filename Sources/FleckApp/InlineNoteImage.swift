@@ -8,6 +8,7 @@
     case fileTooLarge
     case unsupportedImage
     case importFailed
+    case unreadableClipboardFile
 
     var message: String {
       switch self {
@@ -19,12 +20,16 @@
         "That image format is not supported."
       case .importFailed:
         "Fleck could not copy that image into the note library."
+      case .unreadableClipboardFile:
+        "Fleck couldn’t read the copied image file. Copy the image itself and paste again."
       }
     }
   }
 
-  struct InlineNoteImageImport {
+  struct InlineNoteImageImport: Sendable {
     let reference: String
+    let url: URL
+    let pixelSize: NSSize
   }
 
   struct InlineNoteImageReference: Equatable, Sendable {
@@ -192,27 +197,25 @@
   @MainActor
   final class InlineNoteImageStore {
     static let directoryName = "InlineNoteImages"
-    static let maximumFileSize = 100 * 1_024 * 1_024
-    static let maximumPixelCount = 100_000_000
+    nonisolated static let maximumFileSize = 100 * 1_024 * 1_024
+    nonisolated static let maximumPixelCount = 100_000_000
     static let clipboardAttachmentLink = URL(string: "fleck-image:attachment")!
 
     let rootURL: URL
-    private let fileManager: FileManager
 
-    init(rootURL: URL, fileManager: FileManager = .default) {
+    init(rootURL: URL) {
       self.rootURL = rootURL.standardizedFileURL
-      self.fileManager = fileManager
     }
 
-    func importImage(at sourceURL: URL) throws -> InlineNoteImageImport {
+    nonisolated func importImage(at sourceURL: URL) throws -> InlineNoteImageImport {
       let source = sourceURL.standardizedFileURL
       let metadata = try imageMetadata(at: source)
       return try importImage(sourceExtension: source.pathExtension, metadata: metadata) {
-        try fileManager.copyItem(at: source, to: $0)
+        try FileManager.default.copyItem(at: source, to: $0)
       }
     }
 
-    func importImage(data: Data) throws -> InlineNoteImageImport {
+    nonisolated func importImage(data: Data) throws -> InlineNoteImageImport {
       guard data.count <= Self.maximumFileSize else { throw InlineNoteImageError.fileTooLarge }
       let source = CGImageSourceCreateWithData(
         data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
@@ -223,11 +226,12 @@
       }
     }
 
-    private func importImage(
+    nonisolated private func importImage(
       sourceExtension: String,
       metadata: ImageMetadata,
       stage: (URL) throws -> Void
     ) throws -> InlineNoteImageImport {
+      let fileManager = FileManager.default
       let fileExtension = preferredExtension(
         sourceExtension: sourceExtension,
         typeIdentifier: metadata.typeIdentifier
@@ -240,13 +244,14 @@
         ".\(UUID().uuidString.lowercased()).importing",
         isDirectory: false
       )
+      let pixelSize: NSSize
       do {
         try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
         guard !fileManager.fileExists(atPath: destination.path) else {
           throw InlineNoteImageError.importFailed
         }
         try stage(temporary)
-        _ = try imageMetadata(at: temporary)
+        pixelSize = try imageMetadata(at: temporary).pixelSize
         try fileManager.moveItem(at: temporary, to: destination)
       } catch let error as InlineNoteImageError {
         try? fileManager.removeItem(at: temporary)
@@ -258,14 +263,65 @@
       let target = destination.absoluteString
         .replacingOccurrences(of: "(", with: "%28")
         .replacingOccurrences(of: ")", with: "%29")
-      return InlineNoteImageImport(reference: "![Image](\(target))")
+      return InlineNoteImageImport(reference: "![Image](\(target))", url: destination, pixelSize: pixelSize)
     }
 
-    func isDeclaredImageFile(_ url: URL) -> Bool {
+    nonisolated func isDeclaredImageFile(_ url: URL) -> Bool {
       guard url.isFileURL, !url.pathExtension.isEmpty,
         let type = UTType(filenameExtension: url.pathExtension)
       else { return false }
       return type.conforms(to: .image)
+    }
+
+    struct PreparedPaste: Sendable {
+      let imported: InlineNoteImageImport
+      let preview: CGImage
+
+      nonisolated func discard() {
+        try? FileManager.default.removeItem(at: imported.url)
+      }
+    }
+
+    @concurrent nonisolated func prepareClipboardPaste(_ data: Data) async throws -> PreparedPaste {
+      try Task.checkCancellation()
+      return try preparePaste(importImage(data: data))
+    }
+
+    @concurrent nonisolated func prepareFilePaste(_ urls: [URL]) async throws -> [PreparedPaste] {
+      var prepared: [PreparedPaste] = []
+      do {
+        for url in urls {
+          try Task.checkCancellation()
+          let hasScope = url.startAccessingSecurityScopedResource()
+          defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
+          guard FileManager.default.isReadableFile(atPath: url.path)
+          else { throw InlineNoteImageError.unreadableClipboardFile }
+          prepared.append(try preparePaste(importImage(at: url)))
+        }
+        return prepared
+      } catch {
+        for image in prepared { image.discard() }
+        if let error = error as? InlineNoteImageError,
+          error == .invalidFile || error == .importFailed
+        {
+          throw InlineNoteImageError.unreadableClipboardFile
+        }
+        throw error
+      }
+    }
+
+    nonisolated private func preparePaste(_ imported: InlineNoteImageImport) throws -> PreparedPaste {
+      do {
+        try Task.checkCancellation()
+        guard let preview = thumbnailCGImage(
+          at: imported.url, maximumEdge: Int(InlineNoteImageAttachment.maximumRenderedEdge)
+        )
+        else { throw InlineNoteImageError.unsupportedImage }
+        return PreparedPaste(imported: imported, preview: preview)
+      } catch {
+        try? FileManager.default.removeItem(at: imported.url)
+        throw error
+      }
     }
 
     func projectedContent(from source: NSAttributedString) -> NSAttributedString {
@@ -397,7 +453,7 @@
       let pixelSize: NSSize
     }
 
-    private func imageMetadata(at url: URL) throws -> ImageMetadata {
+    nonisolated private func imageMetadata(at url: URL) throws -> ImageMetadata {
       guard url.isFileURL else { throw InlineNoteImageError.invalidFile }
       let values: URLResourceValues
       do {
@@ -421,7 +477,7 @@
       ))
     }
 
-    private func imageMetadata(from candidate: CGImageSource?) throws -> ImageMetadata {
+    nonisolated private func imageMetadata(from candidate: CGImageSource?) throws -> ImageMetadata {
       guard let source = candidate,
         CGImageSourceGetCount(source) > 0,
         let typeIdentifier = CGImageSourceGetType(source) as String?,
@@ -452,25 +508,27 @@
       maximumEdge: Int? = 2_048
     ) -> NSImage? {
       let edge = maximumEdge ?? Int(max(originalSize.width, originalSize.height))
-      guard let source = CGImageSourceCreateWithURL(
-        url as CFURL,
-        [kCGImageSourceShouldCache: false] as CFDictionary
-      ),
-        let cgImage = CGImageSourceCreateThumbnailAtIndex(
-          source,
-          0,
-          [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: edge,
-          ] as CFDictionary
-        )
-      else { return nil }
+      guard let cgImage = thumbnailCGImage(at: url, maximumEdge: edge) else { return nil }
       return NSImage(cgImage: cgImage, size: originalSize)
     }
 
-    private func preferredExtension(
+    nonisolated private func thumbnailCGImage(at url: URL, maximumEdge: Int) -> CGImage? {
+      guard let source = CGImageSourceCreateWithURL(
+        url as CFURL,
+        [kCGImageSourceShouldCache: false] as CFDictionary
+      ) else { return nil }
+      return CGImageSourceCreateThumbnailAtIndex(
+        source, 0,
+        [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceShouldCacheImmediately: true,
+          kCGImageSourceThumbnailMaxPixelSize: maximumEdge,
+        ] as CFDictionary
+      )
+    }
+
+    nonisolated private func preferredExtension(
       sourceExtension: String,
       typeIdentifier: String
     ) -> String {
