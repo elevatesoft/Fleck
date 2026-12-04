@@ -19,6 +19,8 @@ add a changelog entry.
 
 - **Notes:** Pasting a supported Finder image file uses the original image
   instead of its Finder icon, with a bounded preview and one-step undo.
+- **Agents:** Find local MCP setup under **Other connections** and use the
+  restored Edit Capabilities sheet without changing existing grants.
 - The update banner has space below the Settings window’s top bar when visible.
 - The Check for Updates menu no longer repeats a failed check as a disabled
   row. The actionable failure message remains available.

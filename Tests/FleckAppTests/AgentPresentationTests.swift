@@ -727,7 +727,8 @@ struct AgentPresentationTests {
         profile: profile,
         capabilities: capabilities
       )
-      .environmentObject(state),
+      .environmentObject(state)
+      .environment(\.fleckChromeAppearance, .glass),
       size: NSSize(width: 640, height: 560)
     )
     defer { window.orderOut(nil) }

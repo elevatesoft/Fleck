@@ -326,7 +326,7 @@
         }
         Button("Cancel", role: .cancel) { profilePendingRevocation = nil }
       } message: { profile in
-        Text("Revoke \(profile.displayName)’s local access to Fleck. This does not delete your notes.")
+        Text("Revoke local access for \(AgentProfilesPresentation.title(profile)). This does not delete your notes.")
       }
       .sheet(item: $profileForCapabilities) { profile in
         if let capabilities = appState.capabilityProfile(profile.id) {
