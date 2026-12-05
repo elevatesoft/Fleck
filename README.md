@@ -76,9 +76,10 @@ information, and the checksum. Earlier downloads are in
    those only if you want to dictate. Stable dictation uses Apple Speech on
    device in English (US). Settings → Dictation links to macOS sound input and
    privacy settings.
-4. To connect an AI tool, set up the optional [Agent Connector](#agent-connector)
-   in Settings. It gets no note access until you grant capabilities and choose
-   which notes or folders to share.
+4. To connect an AI tool, open **Settings → Agents**. The packaged app prepares
+   the local [Agent Connector](#agent-connector) automatically. Connecting an
+   app grants no note access; choose its capabilities and which notes or
+   folders to share.
 
 A prebuilt app doesn't require Xcode, Swift, or Terminal build commands.
 Developers can instead [get the source](#get-the-source) and
@@ -292,7 +293,13 @@ flowchart TB
 
 ### Agent Connector
 
-The connector is **off until you create a profile and grant capabilities**. A profile can receive four capabilities, plus explicit note grants or an explicitly confirmed folder grant that may include future notes in that folder. See the [agent workspace boundary](ARCHITECTURE.md#agent-workspace-boundary) for the local authorization rules.
+The local connector is prepared automatically, but **no agent can access a
+note until you explicitly grant access**. A profile can receive four
+capabilities, plus explicit note grants or an explicitly confirmed folder
+grant that may include future notes in that folder. To manage exclusions
+across all profiles or stop an event subscription, use **Settings → General →
+Agent privacy**. See the [agent workspace boundary](ARCHITECTURE.md#agent-workspace-boundary)
+for the local authorization rules.
 
 ```mermaid
 sequenceDiagram

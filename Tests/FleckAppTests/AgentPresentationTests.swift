@@ -8,34 +8,6 @@ import Testing
 
 @Suite("AgentPresentation")
 struct AgentPresentationTests {
-  @Test func agentConnectorExplainsScopeAndGatesIntegrationSetup() {
-    #expect(AgentConnectorPresentation.sectionTitle == "Agent Connector")
-    #expect(
-      AgentConnectorPresentation.installTitle == "Install Agent Connector"
-    )
-    #expect(AgentConnectorPresentation.explanation.contains("local helper"))
-    #expect(AgentConnectorPresentation.explanation.contains("explicitly shared"))
-    #expect(AgentConnectorPresentation.explanation.contains("no network listener"))
-    #expect(
-      !AgentConnectorPresentation.canAddIntegration(
-        workspaceAvailable: true,
-        connectorInstalled: false
-      )
-    )
-    #expect(
-      !AgentConnectorPresentation.canAddIntegration(
-        workspaceAvailable: false,
-        connectorInstalled: true
-      )
-    )
-    #expect(
-      AgentConnectorPresentation.canAddIntegration(
-        workspaceAvailable: true,
-        connectorInstalled: true
-      )
-    )
-  }
-
   @Test func agentSettingsUsesDirectIntegrationsAndHonestPrimaryStatusAction() throws {
     let testFile = URL(fileURLWithPath: #filePath)
     let sourceRoot = testFile.deletingLastPathComponent()
@@ -47,40 +19,26 @@ struct AgentPresentationTests {
       encoding: .utf8
     )
 
-    #expect(
-      AgentConnectorPresentation.primaryActionTitle(installed: false)
-        == "Install Agent Connector"
-    )
-    #expect(
-      AgentConnectorPresentation.primaryActionTitle(installed: true)
-        == "Refresh Status"
-    )
+    #expect(!settings.contains("Install Agent Connector"))
+    #expect(!settings.contains("installAgentBridge()"))
+    #expect(settings.contains("!appState.isAgentWorkspaceAvailable || !appState.isAgentConnectorInstalled"))
     #expect(AgentIntegrationKind.allCases.map(\.displayName) == [
       "Codex", "Claude Code", "Kimi", "Generic CLI",
     ])
+    #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Other agents")
+    #expect(AgentIntegrationKind.settingsOptions == [.codex, .claudeCode, .genericCLI])
     #expect(AgentIntegrationKind.allCases.map(\.description) == [
       "Connect Codex to explicitly shared notes.",
       "Connect Claude Code to explicitly shared notes.",
       "Connect Kimi to explicitly shared notes.",
       "Connect another local CLI to explicitly shared notes.",
     ])
-    #expect(settings.contains("ForEach(AgentIntegrationKind.allCases)"))
+    #expect(settings.contains("ForEach(AgentIntegrationKind.settingsOptions)"))
     #expect(settings.contains("appState.addAgentProfile(named: integration.displayName)"))
     #expect(settings.contains("Connected Profiles"))
     #expect(settings.contains("Set up a local integration"))
-    #expect(
-      settings.contains(
-        "DisclosureGroup(\"Activity\", isExpanded: $isActivityExpanded)"
-      ))
-    #expect(settings.contains("Show agent update banners"))
-    #expect(settings.contains("appState.preferences.showAgentUpdateBanners"))
-    #expect(settings.contains("banners for future agent changes"))
-    #expect(settings.contains("does not replay earlier changes"))
-    #expect(settings.contains("Agent Activity remains available"))
-    #expect(
-      settings.contains(
-        "DisclosureGroup(\"Access\", isExpanded: $isAccessExpanded)"
-      ))
+    #expect(settings.contains("AgentUpdateBannerPreference()"))
+    #expect(!settings.contains("DisclosureGroup("))
     #expect(!settings.contains("HStack {\n            addButton(\"Add Codex\""))
   }
 
@@ -153,11 +111,8 @@ struct AgentPresentationTests {
     )
 
     #expect(settings.contains("SettingsPreferenceRow("))
-    #expect(settings.contains(
-      "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
-    ))
-    #expect(settings.contains("SettingsPreferenceRow(integration.displayName"))
-    #expect(settings.contains("SettingsPreferenceRow(profile.displayName"))
+    #expect(settings.contains("SettingsPreferenceRow(integration.settingsTitle"))
+    #expect(settings.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
     let setupStart = try #require(settings.range(of: "private var setupInstructions:"))
     let setupEnd = try #require(
       settings.range(of: "private func setupStep", range: setupStart.upperBound..<settings.endIndex)
@@ -173,36 +128,11 @@ struct AgentPresentationTests {
     #expect(setup.contains(".fixedSize(horizontal: false, vertical: true)"))
     #expect(setup.contains(".frame(maxWidth: .infinity, alignment: .leading)"))
     #expect(setup.contains(".settingsSearchAnchor(.agentsSetup, request: searchRequest)"))
-    #expect(setup.components(separatedBy: "setupStep(").count - 1 == 3)
-    #expect(setup.contains("title: \"Install the local connector\""))
-    #expect(setup.contains("The connector stays on this Mac and opens no network listener."))
+    #expect(setup.components(separatedBy: "setupStep(").count - 1 == 2)
     #expect(setup.contains("title: \"Add an integration\""))
     #expect(setup.contains("Choose one of the available integrations above."))
     #expect(setup.contains("title: \"Use the generated local snippet\""))
     #expect(setup.contains("Copy the snippet and grant only the note capabilities you need."))
-  }
-
-  @Test func agentConnectorActionDecisionMatchesInstalledStateAndIsDispatched() throws {
-    #expect(AgentConnectorPresentation.action(installed: false) == .install)
-    #expect(AgentConnectorPresentation.action(installed: true) == .refresh)
-
-    let testFile = URL(fileURLWithPath: #filePath)
-    let sourceRoot = testFile.deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent("Sources/FleckApp")
-    let settings = try String(
-      contentsOf: sourceRoot.appendingPathComponent("AgentSettingsView.swift"),
-      encoding: .utf8
-    )
-
-    #expect(settings.contains(
-      "switch AgentConnectorPresentation.action(installed: appState.isAgentConnectorInstalled)"
-    ))
-    #expect(settings.contains("case .install:"))
-    #expect(settings.contains("await appState.installAgentBridge()"))
-    #expect(settings.contains("case .refresh:"))
-    #expect(settings.contains("await appState.refreshAgentConnectorStatus()"))
   }
 
   @Test func agentConnectorInstallStatusIsCachedAndRefreshedAsynchronously() throws {
@@ -227,7 +157,7 @@ struct AgentPresentationTests {
     )
     #expect(!appState.contains("var isAgentConnectorInstalled: Bool {"))
     #expect(appState.contains("Task.detached(priority: .utility)"))
-    #expect(settings.contains("await appState.refreshAgentConnectorStatus()"))
+    #expect(!settings.contains("await appState.refreshAgentConnectorStatus()"))
     #expect(
       appState.components(
         separatedBy: "await refreshAgentConnectorStatus()"
@@ -726,7 +656,8 @@ struct AgentPresentationTests {
         profile: profile,
         capabilities: capabilities
       )
-      .environmentObject(state),
+      .environmentObject(state)
+      .environment(\.fleckChromeAppearance, .glass),
       size: NSSize(width: 640, height: 560)
     )
     defer { window.orderOut(nil) }

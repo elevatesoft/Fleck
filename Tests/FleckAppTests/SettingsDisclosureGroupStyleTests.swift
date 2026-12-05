@@ -59,7 +59,7 @@ struct SettingsDisclosureGroupStyleTests {
     #expect(!style.contains("background("))
   }
 
-  @Test func settingsRoutesTheSharedStyleOnceAcrossAllFourCurrentDisclosures() throws {
+  @Test func settingsRoutesTheSharedStyleOnceAcrossTheRemainingDisclosures() throws {
     let settings = try source(named: "SettingsView.swift")
     let agents = try source(named: "AgentSettingsView.swift")
     let agentControls = try source(named: "AgentSettingsPaperControls.swift")
@@ -72,37 +72,13 @@ struct SettingsDisclosureGroupStyleTests {
     }
     #expect(agentControls.contains("disclosureGroupStyle(SettingsDisclosureGroupStyle())"))
     #expect(agentControls.contains("disclosureGroupStyle(AgentSettingsPaperDisclosure())"))
-    #expect(agents.components(separatedBy: agentModifier).count - 1 == 2)
-    let agentGroupStart = try #require(
-      agents.range(
-        of: "      VStack(alignment: .leading, spacing: darkSolid ? 11 : 4) {\n"
-          + "        DisclosureGroup(\"Activity\", isExpanded: $isActivityExpanded)"
-      )
-    )
-    let agentGroupEnd = try #require(
-      agents.range(
-        of: "\n      }\n      if darkSolid {",
-        range: agentGroupStart.upperBound..<agents.endIndex
-      )
-    )
-    let agentGroup = agents[agentGroupStart.lowerBound..<agentGroupEnd.lowerBound]
-    #expect(agentGroup.components(separatedBy: "DisclosureGroup(").count - 1 == 2)
-    #expect(agentGroup.components(separatedBy: agentModifier).count - 1 == 2)
-    #expect(agentGroup.contains(".settingsSearchAnchor(.agentsActivity, request: searchRequest)"))
-    #expect(agentGroup.contains(".settingsSearchAnchor(.agentsAccess, request: searchRequest)"))
+    #expect(!agents.contains(agentModifier))
+    #expect(!agents.contains("DisclosureGroup("))
 
     for (text, start, end, expectedModifier) in [
       (
         settings, "        DisclosureGroup(isExpanded: $isDictationPrivacyExpanded)",
         "\n    private var dictationReadinessButton:", modifier
-      ),
-      (
-        agents, "        DisclosureGroup(\"Activity\", isExpanded: $isActivityExpanded)",
-        "        DisclosureGroup(\"Access\", isExpanded: $isAccessExpanded)", agentModifier
-      ),
-      (
-        agents, "        DisclosureGroup(\"Access\", isExpanded: $isAccessExpanded)",
-        "\n    private func revealSearchTarget()", agentModifier
       ),
       (
         about, "    private var metadata: some View {",

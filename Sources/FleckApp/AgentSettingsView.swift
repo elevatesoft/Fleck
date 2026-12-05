@@ -8,33 +8,9 @@
     static func active(_ profiles: [AgentIntegrationProfile]) -> [AgentIntegrationProfile] {
       profiles.filter { !$0.isRevoked }
     }
-  }
 
-  enum AgentConnectorPresentation {
-    enum Action: Equatable {
-      case install
-      case refresh
-    }
-
-    static let sectionTitle = "Agent Connector"
-    static let installTitle = "Install Agent Connector"
-    static let refreshTitle = "Refresh Status"
-    static let explanation =
-      "A local helper lets authorized tools use only explicitly shared notes. It opens no network listener."
-
-    static func primaryActionTitle(installed: Bool) -> String {
-      installed ? refreshTitle : installTitle
-    }
-
-    static func action(installed: Bool) -> Action {
-      installed ? .refresh : .install
-    }
-
-    static func canAddIntegration(
-      workspaceAvailable: Bool,
-      connectorInstalled: Bool
-    ) -> Bool {
-      workspaceAvailable && connectorInstalled
+    static func title(_ profile: AgentIntegrationProfile) -> String {
+      AgentIntegrationKind(rawValue: profile.displayName)?.settingsTitle ?? profile.displayName
     }
   }
 
@@ -222,8 +198,6 @@
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckUIFont) private var uiFont
-    @State private var showsClearConfirmation = false
-    @State private var showsAgentActivity = false
     @State private var cursorSetupTask: Task<Void, Never>?
     @State private var cursorAttemptID = UUID()
     @State private var expiredCursorNotice: CursorSetupNotice?
@@ -233,10 +207,6 @@
     @State private var promptCopyFeedback: String?
     @State private var promptStartedInManualSetup = false
     @State private var profileForCapabilities: AgentIntegrationProfile?
-    @State private var isActivityExpanded = false
-    @State private var isAccessExpanded = false
-    @State private var isEventsExpanded = false
-    @State private var manualSetupExpansion: Bool?
     @State private var showsCursorManualSetup = false
     @State private var cursorManualProfileID: UUID?
     @State private var expandedProvider: AgentIntegrationKind?
@@ -246,8 +216,6 @@
     @State private var copiedSetup: [AgentSetupCopy: UUID] = [:]
     @State private var failedCopy: AgentSetupCopy?
     @State private var profilePendingRevocation: AgentIntegrationProfile?
-    @State private var subscriptionPendingRemoval: AgentEventOwnerSummary?
-    @State private var ownerConsentSelection = AgentEventOwnerConsentSelection()
     private let copyText: @MainActor (String) -> Bool
 
     init(copyText: @escaping @MainActor (String) -> Bool = { value in
@@ -278,17 +246,17 @@
           )
           .frame(minHeight: 55, alignment: .topLeading)
           paperConnectionProviders
-          if showsProfilesBeforeManualSetup { connectedProfiles }
+          if showsProfilesBeforeManualSetup || expandedProvider == .genericCLI { connectedProfiles }
           if !showsPromptStatusInManualSetup { promptSetupStatus }
           agentCleanupFeedback
-          paperManualSetup
         } else {
-          connectorStatus
           availableIntegrations
           connectedProfiles
           setupInstructions
-          agentManagementControls
+          agentCleanupFeedback
         }
+        AgentUpdateBannerPreference()
+          .settingsPaperCard()
       }
       .onChange(of: searchRequest?.id, initial: true) { _, _ in
         revealSearchTarget()
@@ -322,7 +290,7 @@
         }
         Button("Cancel", role: .cancel) { profilePendingRevocation = nil }
       } message: { profile in
-        Text("Revoke \(profile.displayName)’s local access to Fleck. This does not delete your notes.")
+        Text("Revoke local access for \(AgentProfilesPresentation.title(profile)). This does not delete your notes.")
       }
       .sheet(item: $profileForCapabilities) { profile in
         if let capabilities = appState.capabilityProfile(profile.id) {
@@ -335,209 +303,35 @@
           .environment(\.fleckChromeAppearance, chromeAppearance)
         }
       }
-      .confirmationDialog(
-        "Remove event subscription?",
-        isPresented: Binding(
-          get: { subscriptionPendingRemoval != nil },
-          set: { if !$0 { subscriptionPendingRemoval = nil } }
-        )
-      ) {
-        Button("Remove", role: .destructive) {
-          guard let subscription = subscriptionPendingRemoval else { return }
-          subscriptionPendingRemoval = nil
-          ownerConsentSelection.setAutomaticRenewal(false, for: subscription)
-          Task {
-            await appState.removeAgentEventMonitoringSubscription(
-              subscriptionID: subscription.id
-            )
-          }
-        }
-        Button("Cancel", role: .cancel) {
-          subscriptionPendingRemoval = nil
-        }
-      } message: {
-        Text(AgentEventOwnerPresentation.removalConfirmationDescription)
-      }
-    }
-
-    @ViewBuilder
-    private var agentManagementControls: some View {
-      if darkSolid {
-        DisclosureGroup("Event subscriptions", isExpanded: $isEventsExpanded) {
-          eventSubscriptions.padding(.vertical, 4)
-        }
-        .disclosureGroupStyle(AgentSettingsPaperDisclosure())
-      } else {
-        eventSubscriptions
-      }
-      globalPrivacyControls
-      VStack(alignment: .leading, spacing: darkSolid ? 11 : 4) {
-        DisclosureGroup("Activity", isExpanded: $isActivityExpanded) {
-          VStack(alignment: .leading, spacing: 8) {
-            SettingsPreferenceRow(
-              "Show agent update banners",
-              detail: "Show banners for future agent changes. Turning this on does not replay earlier changes; Agent Activity remains available."
-            ) {
-              Toggle(
-                isOn: Binding(
-                  get: { appState.preferences.showAgentUpdateBanners },
-                  set: { enabled in
-                    appState.updatePreferences { $0.showAgentUpdateBanners = enabled }
-                  }
-                )
-              ) { EmptyView() }
-              .labelsHidden()
-              .toggleStyle(.switch)
-              .controlSize(.small)
-              .tint(SettingsPaperStyle.switchTint(theme))
-              .accessibilityLabel("Show agent update banners")
-            }
-            .settingsSearchAnchor(.agentsUpdateBanners, request: searchRequest)
-            Text("Review changes made by authorized local integrations.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            Button("Open Agent Activity") {
-              showsAgentActivity = true
-            }
-            .settingsSearchAnchor(.agentsOpenActivity, request: searchRequest)
-            .sheet(isPresented: $showsAgentActivity) {
-              AgentActivityView(
-                onOpenNote: { noteID in
-                  appState.select(noteID, countsAsOpen: true)
-                  showsAgentActivity = false
-                },
-                onDismiss: { showsAgentActivity = false }
-              )
-              .environmentObject(appState)
-              .frame(minWidth: 520, minHeight: 380)
-            }
-            Button("Clear Activity", role: .destructive) {
-              showsClearConfirmation = true
-            }
-            .settingsSearchAnchor(.agentsClearActivity, request: searchRequest)
-            .confirmationDialog("Clear Agent Activity?", isPresented: $showsClearConfirmation) {
-              Button("Clear Activity", role: .destructive) {
-                appState.clearAgentActivity()
-              }
-              Button("Cancel", role: .cancel) {}
-            }
-          }
-          .padding(.top, 4)
-          .accessibilityIdentifier("settings-agents-activity-content")
-          .background(SettingsSearchProbe(identifier: "settings-agents-activity-content"))
-        }
-        .agentPaperDisclosure(darkSolid)
-        .settingsSearchAnchor(.agentsActivity, request: searchRequest)
-        DisclosureGroup("Access", isExpanded: $isAccessExpanded) {
-          Text(
-            "Only notes with explicit capability grants can be read or edited by authorized integrations. This protects against cooperative tools, not malicious software already running as your macOS user."
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .padding(.top, 4)
-          .accessibilityIdentifier("settings-agents-access-content")
-          .background(SettingsSearchProbe(identifier: "settings-agents-access-content"))
-        }
-        .agentPaperDisclosure(darkSolid)
-        .settingsSearchAnchor(.agentsAccess, request: searchRequest)
-      }
-      if darkSolid {
-        paperText("New profiles have no note access until you grant it.", size: 11)
-          .foregroundStyle(SettingsPaperStyle.groupLabel(theme))
-          .frame(minHeight: 16, alignment: .leading)
-        paperText(AgentEventOwnerPresentation.chatGPTConnectionDescription, size: 12)
-          .foregroundStyle(SettingsPaperStyle.secondary(theme))
-      }
     }
 
     private func revealSearchTarget() {
       switch searchRequest?.anchor {
-      case .agentsActivity, .agentsUpdateBanners, .agentsOpenActivity, .agentsClearActivity:
-        isActivityExpanded = true
-        if darkSolid { manualSetupExpansion = true }
-      case .agentsAccess:
-        isAccessExpanded = true
-        if darkSolid { manualSetupExpansion = true }
       case .agentIntegration(.claudeCode):
         if darkSolid { expandedProvider = .claudeCode }
       case .agentIntegration(.codex):
         if darkSolid { expandedProvider = .codex }
-      case .agentsSetup, .agentsConnector, .agentIntegration(.genericCLI), .agentIntegration(.kimi):
-        if darkSolid { manualSetupExpansion = true }
+      case .agentsSetup, .agentIntegration(.genericCLI):
+        if darkSolid { expandedProvider = .genericCLI }
       case .agentsConnectedProfiles:
-        if darkSolid && !showsProfilesBeforeManualSetup { manualSetupExpansion = true }
+        if darkSolid && !showsProfilesBeforeManualSetup { expandedProvider = .genericCLI }
       default:
         break
       }
     }
 
-    private var connectorStatus: some View {
-      VStack(alignment: .leading, spacing: darkSolid ? 9 : 6) {
-        if darkSolid {
-          paperGroupLabel("Local connector")
-          paperRow(height: 61, title: AgentConnectorPresentation.sectionTitle,
-            detail: "Connect authorized integrations to Fleck.") {
-            HStack(spacing: 10) {
-              paperText(connectorStatusTitle, size: 11)
-                .foregroundStyle(SettingsPaperStyle.secondary(theme))
-              connectorButton.buttonStyle(AgentSettingsPaperButton(height: 27))
-            }
-          }
-          .settingsPaperCard()
-          .help(AgentConnectorPresentation.explanation)
-        } else {
-          SettingsPreferenceRow(
-            AgentConnectorPresentation.sectionTitle,
-            detail: AgentConnectorPresentation.explanation
-          ) {
-            integrationActions {
-              Text(connectorStatusTitle).font(.caption.weight(.medium))
-              connectorButton.buttonStyle(.borderedProminent)
-            }
-          }
-          .settingsPaperCard()
-        }
-        if !darkSolid { agentCleanupFeedback }
-      }
-      .task {
-        await appState.refreshAgentConnectorStatus()
-      }
-      .accessibilityElement(children: .contain)
-      .settingsSearchAnchor(.agentsConnector, request: searchRequest)
-    }
-
     @ViewBuilder
     private var agentCleanupFeedback: some View {
+      if let message = appState.agentConnectorLifecycleMessage {
+        Text("The local connector couldn’t get ready. \(message)")
+          .font(.caption)
+          .foregroundStyle(theme.color(.error))
+      }
       if let error = appState.agentCleanupError {
         Text(error)
           .font(.caption)
           .foregroundStyle(theme.color(.error))
       }
-    }
-
-    private var connectorStatusTitle: String {
-      appState.isAgentConnectorInstalled ? "Installed" : "Not Installed"
-    }
-
-    private var connectorButton: some View {
-      let title = AgentConnectorPresentation.primaryActionTitle(
-        installed: appState.isAgentConnectorInstalled
-      )
-      return Button(title) {
-        Task {
-          switch AgentConnectorPresentation.action(installed: appState.isAgentConnectorInstalled) {
-          case .install:
-            await appState.installAgentBridge()
-          case .refresh:
-            await appState.refreshAgentConnectorStatus()
-          }
-        }
-      }
-      .accessibilityHint(
-        appState.isAgentConnectorInstalled
-          ? "Checks the local connector installation status"
-          : "Installs the local connector used by authorized integrations"
-      )
     }
 
     private var availableIntegrations: some View {
@@ -557,7 +351,7 @@
           .accessibilityElement(children: .contain)
           .settingsSearchAnchor(.agentsVisualStudioCode, request: searchRequest)
           visualStudioCodeSetupFeedback
-          ForEach(AgentIntegrationKind.allCases) { integration in
+          ForEach(AgentIntegrationKind.settingsOptions) { integration in
             SettingsPaperRowSeparator()
             integrationRow(integration)
           }
@@ -568,9 +362,9 @@
 
     private var paperConnectionProviders: some View {
       VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow("Cursor", glyph: .editorWindow) {
+        paperProviderRow("Cursor", client: .cursor) {
           Button("Open in Cursor") {
-            manualSetupExpansion = false
+            expandedProvider = nil
             beginCursorSetup()
           }
           .disabled(isCursorSetupBlocked)
@@ -587,9 +381,9 @@
             .padding(.bottom, 14)
         }
         SettingsPaperRowSeparator()
-        paperProviderRow("Visual Studio Code", glyph: .editorWindow) {
+        paperProviderRow("Visual Studio Code", client: .visualStudioCode) {
           Button("Open in VS Code") {
-            manualSetupExpansion = false
+            expandedProvider = nil
             beginVisualStudioCodeSetup()
           }
           .disabled(isCursorSetupBlocked)
@@ -606,9 +400,17 @@
             .padding(.bottom, 14)
         }
         SettingsPaperRowSeparator()
-        paperTerminalProvider(.claudeCode, title: "Claude Code")
+        paperSetupProvider(.claudeCode, title: "Claude Code") {
+          paperTerminalSetup(for: .claudeCode)
+        }
         SettingsPaperRowSeparator()
-        paperTerminalProvider(.codex, title: "Codex CLI")
+        paperSetupProvider(.codex, title: "Codex CLI") {
+          paperTerminalSetup(for: .codex)
+        }
+        SettingsPaperRowSeparator()
+        paperSetupProvider(.genericCLI, title: AgentIntegrationKind.genericCLI.settingsTitle) {
+          paperManualSetup
+        }
       }
       .padding(.vertical, 1)
       .settingsPaperCard()
@@ -695,14 +497,14 @@
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: SettingsPaperStyle.scaled(17, for: dynamicTypeSize), alignment: .leading)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
-          Text("Nothing opened? Use Manual setup below or retry from the local profile.")
+          Text("Nothing opened? Use \(AgentIntegrationKind.genericCLI.settingsTitle) below or retry from the local profile.")
             .font(SettingsPaperStyle.referenceFont(uiFont, size: SettingsPaperStyle.scaled(12, for: dynamicTypeSize)))
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: SettingsPaperStyle.scaled(17, for: dynamicTypeSize), alignment: .leading)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if let message = status.message, expiredCursorNotice != notice {
           Text(status == .manualFallback && appState.cursorApplicationUnavailable
-            ? "Fleck couldn’t find Cursor on this Mac. Use Manual setup or install Cursor and retry."
+            ? "Fleck couldn’t find Cursor on this Mac. Use \(AgentIntegrationKind.genericCLI.settingsTitle) or install Cursor and retry."
             : message)
             .font(.caption)
             .foregroundStyle(
@@ -750,9 +552,9 @@
         if !appState.isAgentWorkspaceAvailable {
           paperText("The workspace is unavailable. Local setup can’t be prepared right now.", size: 12)
         } else if !appState.isAgentConnectorInstalled {
-          paperSetupActionRow("Install the Agent Connector to get a runnable configuration.") {
-            connectorButton.buttonStyle(AgentSettingsPaperButton())
-          }
+          paperText(appState.isAgentConnectorPreparing
+            ? "Preparing the local connector…"
+            : "The local connector isn’t ready. Try Open in Cursor again.", size: 12)
         } else if profiles.isEmpty {
           paperSetupActionRow("Create a local Cursor profile with no note access.") {
             Button("Add Cursor profile") {
@@ -787,7 +589,7 @@
             cursorConfiguration(selectedProfile.id, value: configuration)
             paperText("This uses the profile’s existing note access. Opening or copying these instructions changes no grants.", size: 12)
           } else if selectedProfile != nil {
-            paperText("The configuration is unavailable. Refresh the Agent Connector and check the selected local profile.", size: 12)
+            paperText("The configuration is unavailable. Check the selected local profile.", size: 12)
           } else {
             paperText("Choose an available Cursor profile to copy its configuration.", size: 12)
           }
@@ -861,7 +663,7 @@
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
             .lineSpacing(3)
             .frame(maxWidth: 500, alignment: .leading)
-          paperText("Nothing opened? Retry from its local profile or use Manual setup below.", size: 12)
+          paperText("Nothing opened? Retry from its local profile or use \(AgentIntegrationKind.genericCLI.settingsTitle) below.", size: 12)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if let message = status.message(for: .visualStudioCode) {
           paperText(message, size: 12)
@@ -879,10 +681,10 @@
     }
 
     private func integrationRow(_ integration: AgentIntegrationKind) -> some View {
-      SettingsPreferenceRow(integration.displayName, detail: integration.description) {
+      SettingsPreferenceRow(integration.settingsTitle, detail: integration.description) {
         integrationActions {
           connectionPromptButton(for: integration)
-          addButton(for: integration)
+          if integration != .genericCLI { addButton(for: integration) }
         }
       }
       .accessibilityElement(children: .contain)
@@ -899,7 +701,7 @@
       let copied = copiedSetup[action] != nil
       return Button {
         guard !isCursorSetupBlocked else { return }
-        if manual { manualSetupExpansion = true }
+        if manual { expandedProvider = .genericCLI }
         promptStartedInManualSetup = manual
         promptCopyFeedback = nil
         copiedSetup[action] = nil
@@ -934,7 +736,6 @@
     private func addButton(for integration: AgentIntegrationKind, selectForSetup: Bool = false) -> some View {
       Button(integration.addButtonTitle) {
         guard !isCursorSetupBlocked else { return }
-        if selectForSetup && integration == .genericCLI { manualSetupExpansion = true }
         manualProfileTask = Task {
           defer { manualProfileTask = nil }
           let profile = await appState.addAgentProfile(named: integration.displayName)
@@ -943,12 +744,7 @@
           }
         }
       }
-      .disabled(
-        isCursorSetupBlocked || !AgentConnectorPresentation.canAddIntegration(
-          workspaceAvailable: appState.isAgentWorkspaceAvailable,
-          connectorInstalled: appState.isAgentConnectorInstalled
-        )
-      )
+      .disabled(isCursorSetupBlocked || !appState.isAgentWorkspaceAvailable || !appState.isAgentConnectorInstalled)
     }
 
     private var activeProfiles: [AgentIntegrationProfile] {
@@ -1008,33 +804,10 @@
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func paperRow<Accessory: View>(
-      height: CGFloat,
-      title: String,
-      detail: String? = nil,
-      @ViewBuilder accessory: () -> Accessory
-    ) -> some View {
-      let layout = dynamicTypeSize.isAccessibilitySize
-        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-        : AnyLayout(HStackLayout(spacing: 12))
-      return layout {
-        VStack(alignment: .leading, spacing: 2) {
-          paperText(title, size: 13).foregroundStyle(SettingsPaperStyle.title(theme))
-          if let detail {
-            paperText(detail, size: 12).foregroundStyle(SettingsPaperStyle.secondary(theme))
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        accessory()
-      }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 6)
-      .frame(minHeight: height, alignment: .leading)
-    }
-
     private func paperProviderRow<Accessory: View>(
       _ title: String,
-      glyph: SettingsPaperGlyph,
+      client: AgentInstallClient? = nil,
+      symbol: String? = nil,
       @ViewBuilder accessory: () -> Accessory
     ) -> some View {
       let layout = dynamicTypeSize.isAccessibilitySize
@@ -1042,9 +815,22 @@
         : AnyLayout(HStackLayout(spacing: 12))
       return layout {
         HStack(spacing: 12) {
-          glyph
-            .foregroundStyle(SettingsPaperStyle.glyph(theme))
+          Group {
+            if let client,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: client.bundleIdentifier)
+            {
+              Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                .resizable()
+                .scaledToFit()
+            } else if let symbol {
+              Image(systemName: symbol)
+                .foregroundStyle(SettingsPaperStyle.glyph(theme))
+            } else {
+              Color.clear
+            }
+          }
             .frame(width: 32, height: 32)
+            .accessibilityHidden(true)
           paperText(title, size: 13)
             .foregroundStyle(SettingsPaperStyle.title(theme))
         }
@@ -1057,26 +843,24 @@
       .frame(minHeight: 55, alignment: .leading)
     }
 
-    private func paperTerminalProvider(
+    private func paperSetupProvider<Content: View>(
       _ integration: AgentIntegrationKind,
-      title: String
+      title: String,
+      @ViewBuilder content: () -> Content
     ) -> some View {
       let isExpanded = expandedProvider == integration
       return VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow(title, glyph: .terminalWindow) {
+        paperProviderRow(title, symbol: integration == .genericCLI ? "link" : nil) {
           Button(isExpanded ? "Hide setup" : "Show setup") {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
               expandedProvider = isExpanded ? nil : integration
-              if !isExpanded {
-                manualSetupExpansion = false
-              }
             }
           }
           .accessibilityLabel(isExpanded ? "Hide \(title) setup" : "Show \(title) setup")
           .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
         }
         if isExpanded {
-          paperTerminalSetup(for: integration)
+          content()
             .padding(.leading, 16)
             .padding(.trailing, 16)
             .padding(.top, 10)
@@ -1088,199 +872,8 @@
       .settingsSearchAnchor(.agentIntegration(integration), request: searchRequest)
     }
 
-    private var eventSubscriptions: some View {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack {
-          Text("Event subscriptions")
-            .font(.headline)
-          Spacer()
-          Button("Refresh Status") {
-            Task { await appState.refreshAgentEventMonitoring() }
-          }
-          .controlSize(.small)
-          .accessibilityLabel("Refresh event subscription status")
-        }
-        Text(AgentEventOwnerPresentation.renewalConsentDescription)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        Text(AgentEventOwnerPresentation.receiptDescription)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        if let error = appState.agentEventMonitoringError {
-          Text(AgentEventOwnerPresentation.operationErrorDescription(error))
-            .font(.caption)
-            .foregroundStyle(.orange)
-        }
-        if appState.agentEventSubscriptions.isEmpty {
-          Text(
-            appState.agentEventMonitoringError == nil
-              ? "No subscriptions are listed. Refresh status to check this Mac."
-              : "No saved subscription details are available."
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        } else {
-          ForEach(appState.agentEventSubscriptions) { subscription in
-            eventSubscriptionRow(subscription)
-          }
-        }
-      }
-    }
-
-    private func eventSubscriptionRow(
-      _ subscription: AgentEventOwnerSummary
-    ) -> some View {
-      let eventTitle = AgentEventOwnerPresentation.eventTitle(subscription.event)
-      let statusTitle = AgentEventOwnerPresentation.statusTitle(for: subscription.state)
-      let statusDetail = AgentEventOwnerPresentation.statusDetail(for: subscription.state)
-      let profileName =
-        appState.agentProfiles.first {
-          $0.id == subscription.profileID
-        }?.displayName ?? "Unavailable"
-      let scopeSummary = AgentEventOwnerPresentation.scopeSummary(
-        for: subscription.scope,
-        in: appState.workspace
-      )
-      let callbackHost = AgentEventOwnerPresentation.callbackHost(from: subscription.callbackHost)
-      let approvalTitle = AgentEventOwnerPresentation.approvalActionTitle(
-        for: subscription.state,
-        allowsAutomaticRenewal: subscription.allowsAutomaticRenewal
-      )
-
-      return VStack(alignment: .leading, spacing: 6) {
-        HStack(alignment: .firstTextBaseline) {
-          Text(eventTitle)
-            .font(.callout.weight(.medium))
-          Spacer()
-          Text(statusTitle)
-            .font(.caption.weight(.semibold))
-            .accessibilityLabel("Subscription status: \(statusTitle)")
-        }
-        Text("Profile: \(profileName)")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Text("Scope: \(scopeSummary)")
-          .font(.caption)
-        Text("Callback host: \(callbackHost)")
-          .font(.caption)
-        Text(statusDetail)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        if approvalTitle != nil {
-          Toggle(
-            "Allow automatic renewal",
-            isOn: Binding(
-              get: { ownerConsentSelection.allowsAutomaticRenewal(for: subscription) },
-              set: { enabled in
-                ownerConsentSelection.setAutomaticRenewal(enabled, for: subscription)
-              }
-            )
-          )
-          .accessibilityHint(AgentEventOwnerPresentation.renewalConsentDescription)
-        }
-        Text(
-          subscription.allowsAutomaticRenewal
-            ? "Automatic renewal approved for this same scope and host"
-            : "Automatic renewal not approved"
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        Text(
-          "Expires \(subscription.expiresAt.formatted(date: .abbreviated, time: .shortened))"
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        if let lastReceiptAt = subscription.lastReceiptAt {
-          Text(
-            "Last callback receipt: \(lastReceiptAt.formatted(date: .abbreviated, time: .shortened))"
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        }
-        HStack(spacing: 8) {
-          if let title = approvalTitle {
-            Button(title) {
-              let options = ownerConsentSelection.consumeApprovalOptions(for: subscription)
-              Task {
-                await appState.setAgentEventMonitoring(
-                  subscriptionID: subscription.id,
-                  enabled: options.enabled,
-                  allowsAutomaticRenewal: options.allowsAutomaticRenewal,
-                  expectedConsentGenerationID: subscription.consentGenerationID
-                )
-              }
-            }
-            .disabled(!ownerConsentSelection.canApplyApproval(for: subscription))
-            .accessibilityHint(AgentEventOwnerPresentation.renewalConsentDescription)
-          }
-          Button("Pause") {
-            ownerConsentSelection.setAutomaticRenewal(false, for: subscription)
-            Task {
-              await appState.setAgentEventMonitoring(
-                subscriptionID: subscription.id,
-                enabled: false,
-                allowsAutomaticRenewal: false
-              )
-            }
-          }
-          .disabled(!AgentEventOwnerPresentation.canPause(subscription.state))
-          Button("Remove…", role: .destructive) {
-            subscriptionPendingRemoval = subscription
-          }
-        }
-        .controlSize(.small)
-      }
-      .padding(.vertical, 8)
-    }
-
-    private var globalPrivacyControls: some View {
-      DisclosureGroup("Global privacy") {
-        VStack(alignment: .leading, spacing: 8) {
-          Text(AgentEventOwnerPresentation.globalPrivacyDescription)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-          DisclosureGroup("Private notes") {
-            if appState.workspace.notes.isEmpty {
-              Text("No notes")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            } else {
-              ForEach(appState.workspace.notes) { note in
-                Toggle(
-                  "Exclude \(note.displayTitle) from all agents",
-                  isOn: privateNoteBinding(for: note.id)
-                )
-                .accessibilityHint("Overrides note grants for every agent profile")
-              }
-            }
-          }
-          DisclosureGroup("Private folders") {
-            if appState.workspace.folders.isEmpty {
-              Text("No folders")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            } else {
-              ForEach(appState.workspace.folders, id: \.id) { folder in
-                Toggle(
-                  "Exclude folder “\(folder.name)” from all agents",
-                  isOn: privateFolderBinding(for: folder.id)
-                )
-                .accessibilityHint(
-                  "Overrides folder grants for every agent profile and excludes notes in this folder"
-                )
-              }
-            }
-          }
-        }
-        .padding(.top, 4)
-      }
-    }
-
     private func connectedProfile(_ profile: AgentIntegrationProfile) -> some View {
-      SettingsPreferenceRow(profile.displayName, detail: lastConnection(profile)) {
+      SettingsPreferenceRow(AgentProfilesPresentation.title(profile), detail: lastConnection(profile)) {
         VStack(alignment: .trailing, spacing: 7) {
           revokeProfileButton(profile)
           if let capabilities = appState.capabilityProfile(profile.id) {
@@ -1322,16 +915,11 @@
           .fixedSize(horizontal: false, vertical: true)
         setupStep(
           number: 1,
-          title: "Install the local connector",
-          detail: "The connector stays on this Mac and opens no network listener."
-        )
-        setupStep(
-          number: 2,
           title: "Add an integration",
           detail: "Choose one of the available integrations above."
         )
         setupStep(
-          number: 3,
+          number: 2,
           title: "Use the generated local snippet",
           detail: "Copy the snippet and grant only the note capabilities you need."
         )
@@ -1371,7 +959,7 @@
       let showsProfileActions = expandedProfileIDs.contains(profile.id)
       return VStack(alignment: .leading, spacing: 0) {
         layout {
-          paperText(profile.displayName, size: 13, weight: .semibold)
+          paperText(AgentProfilesPresentation.title(profile), size: 13, weight: .semibold)
           Image(systemName: profile.lastConnectedAt == nil ? "minus" : "checkmark")
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
@@ -1398,7 +986,7 @@
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("Profile setup and revocation for \(profile.displayName)")
+          .accessibilityLabel("Profile setup and revocation for \(AgentProfilesPresentation.title(profile))")
           .accessibilityValue(showsProfileActions ? "Expanded" : "Collapsed")
           .help("Profile setup and revocation")
         }
@@ -1575,6 +1163,17 @@
           }
           paperSetupCode(snippet)
           copyError(for: [action])
+          if profile.displayName == AgentIntegrationKind.genericCLI.rawValue,
+            let configuration = paperSetupValues(for: .genericCLI, profileID: profile.id)?.configuration
+          {
+            let configurationAction = AgentSetupCopy.configuration(profile.id)
+            paperSetupActionRow("JSON for this local profile") {
+              setupCopyButton(configurationAction, value: configuration, width: 132) {
+                paperSetupValues(for: .genericCLI, profileID: profile.id)?.configuration
+              }
+            }
+            copyError(for: [configurationAction])
+          }
         }
       }
     }
@@ -1603,20 +1202,12 @@
       }
     }
 
-    private var isManualSetupExpanded: Bool {
-      manualSetupExpansion ?? activeProfiles.isEmpty
-    }
-
     private var showsPromptStatusInManualSetup: Bool {
-      promptStartedInManualSetup && isManualSetupExpanded
+      promptStartedInManualSetup && expandedProvider == .genericCLI
     }
 
     private var paperManualSetup: some View {
-      DisclosureGroup("Manual setup", isExpanded: Binding(
-        get: { isManualSetupExpanded },
-        set: { manualSetupExpansion = $0 }
-      )) {
-        let values = paperSetupValues(for: .genericCLI)
+      VStack(alignment: .leading, spacing: 8) {
         VStack(alignment: .leading, spacing: 8) {
           Text("Connect another local AI app")
             .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize), weight: .semibold))
@@ -1632,24 +1223,20 @@
             failedCopy = nil
           }
           if setupFormat == .command {
-            let commandAction: AgentSetupCopy = values == nil ? .exampleCommand : .command
-            let argumentsAction: AgentSetupCopy = values == nil ? .exampleArguments : .arguments
+            let commandAction = AgentSetupCopy.exampleCommand
+            let argumentsAction = AgentSetupCopy.exampleArguments
             let command = "/path/to/fleck"
             let arguments = ["mcp", "--profile", "<profile-id>"].joined(separator: "\n")
             VStack(alignment: .leading, spacing: 8) {
-              paperText(values == nil
-                ? "Example only. Install the connector and choose a local profile to use these fields."
-                : "Paste the executable into Command. Add each argument separately, in order.", size: 12)
+              paperText("Example only. Copy a setup prompt for the command and arguments for your profile.", size: 12)
                 .foregroundStyle(SettingsPaperStyle.secondary(theme))
-              paperSetupValueRow("Command", content: paperSetupCode(values?.command ?? command),
-                copyValue: values?.command ?? command, action: commandAction) {
-                let current = paperSetupValues(for: .genericCLI)?.command
-                return values == nil && current == nil ? command : current
+              paperSetupValueRow("Command", content: paperSetupCode(command),
+                copyValue: command, action: commandAction) {
+                command
               }
-              paperSetupValueRow("Arguments", content: paperSetupArguments(values?.arguments),
-                copyValue: values?.arguments.joined(separator: "\n") ?? arguments, action: argumentsAction) {
-                let current = paperSetupValues(for: .genericCLI)?.arguments.joined(separator: "\n")
-                return values == nil && current == nil ? arguments : current
+              paperSetupValueRow("Arguments", content: paperSetupArguments(nil),
+                copyValue: arguments, action: argumentsAction) {
+                arguments
               }
               copyError(for: [commandAction, argumentsAction])
             }
@@ -1660,56 +1247,30 @@
               RoundedRectangle(cornerRadius: 6).strokeBorder(AgentSettingsPaper.codeEdge(theme))
             }
           } else {
-            let action: AgentSetupCopy = values == nil ? .exampleConfiguration : .configuration
+            let action = AgentSetupCopy.exampleConfiguration
             let example = AgentPaperSetupValues.exampleConfiguration
             paperSetupActionRow(
-              values == nil
-                ? "Example JSON only. Configure a local profile before using it in another app."
-                : "Paste into your AI app’s MCP JSON, or merge the Fleck entry without replacing other servers."
+              "Example JSON only. The setup prompt includes your profile’s configuration."
             ) {
-              setupCopyButton(action, value: values?.configuration ?? example, width: 132) {
-                let current = paperSetupValues(for: .genericCLI)?.configuration
-                return values == nil && current == nil ? example : current
+              setupCopyButton(action, value: example, width: 132) {
+                example
               }
             }
-            paperSetupCode(values?.configuration ?? example)
+            paperSetupCode(example)
             copyError(for: [action])
           }
-          paperSetupActionRow("For guided setup, paste the prompt into your AI app’s chat.") {
-            paperManualPromptButton
+          paperSetupActionRow("Copy a setup prompt to connect. For an existing profile, copy setup from that profile.") {
+            connectionPromptButton(for: .genericCLI, manual: true)
+              .buttonStyle(AgentSettingsPaperButton(width: 132))
           }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         .settingsPaperCard()
-        paperSetupProfilePicker(for: .genericCLI)
-          .accessibilityElement(children: .contain)
-          .settingsSearchAnchor(.agentIntegration(.genericCLI), request: searchRequest)
-          .padding(.horizontal, 16)
-          .padding(.vertical, 6)
-        integrationRow(.kimi)
-        connectorStatus
         if showsPromptStatusInManualSetup { promptSetupStatus }
-        if !showsProfilesBeforeManualSetup { connectedProfiles }
-        agentManagementControls
       }
-      .disclosureGroupStyle(AgentSettingsPaperDisclosure(minHeight: 36, contentSpacing: 11))
       .accessibilityElement(children: .contain)
       .settingsSearchAnchor(.agentsSetup, request: searchRequest)
-    }
-
-    private var paperManualPromptButton: some View {
-      Group {
-        if let profile = setupProfiles(for: .genericCLI).first(where: { $0.id == setupProfileIDs[.genericCLI] }),
-          let capabilities = appState.capabilityProfile(profile.id)
-        {
-          connectionPromptButton(for: .genericCLI, profileID: profile.id, expectedCapabilities: capabilities,
-            manual: true)
-        } else {
-          connectionPromptButton(for: .genericCLI, manual: true)
-        }
-      }
-      .buttonStyle(AgentSettingsPaperButton(width: 132))
     }
 
     private func paperTerminalSetup(for integration: AgentIntegrationKind) -> some View {
@@ -1722,7 +1283,7 @@
         : "\(AgentClientSetup.claudeCodeCommandPrefix) fleck-example -- /path/to/fleck mcp --profile PROFILE_ID"
       return VStack(alignment: .leading, spacing: 8) {
         paperSetupActionRow(command == nil
-          ? "Example only. Install the connector and choose a local profile for a runnable command."
+          ? "Example only. Choose a local profile for a runnable command."
           : isCodex
           ? "Paste and run the copied command in Terminal on this Mac."
           : "Run the command in Terminal from the intended project directory. It applies only to that project.") {
@@ -1756,7 +1317,7 @@
             Picker("Local profile", selection: selection) {
               Text("Choose a profile").tag(nil as UUID?)
               ForEach(profiles) { profile in
-                Text("\(profile.displayName) · \(profile.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(profile.id.uuidString.prefix(8))")
+                Text("\(AgentProfilesPresentation.title(profile)) · \(profile.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(profile.id.uuidString.prefix(8))")
                   .tag(Optional(profile.id))
               }
             }
@@ -1764,16 +1325,16 @@
           }
           addButton(for: integration, selectForSetup: true)
             .buttonStyle(AgentSettingsPaperButton())
-          if integration != .genericCLI {
-            connectionPromptButton(for: integration)
-              .buttonStyle(AgentSettingsPaperButton(width: 132))
-          }
+          connectionPromptButton(for: integration)
+            .buttonStyle(AgentSettingsPaperButton(width: 132))
         }
         if !appState.isAgentWorkspaceAvailable {
           paperText("The workspace is unavailable. Local setup can’t be prepared right now.", size: 12)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if !appState.isAgentConnectorInstalled {
-          paperText("Install the Agent Connector below to copy a local configuration.", size: 12)
+          paperText(appState.isAgentConnectorPreparing
+            ? "Preparing the local connector…"
+            : "The local connector isn’t ready. Try copying a setup prompt.", size: 12)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if selection.wrappedValue == nil {
           paperText("Choose or add a local profile. New profiles start with no note access.", size: 12)
@@ -1794,18 +1355,15 @@
     private func selectSetupProfile(_ id: UUID?, for integration: AgentIntegrationKind) {
       setupProfileIDs[integration] = id
       copiedSetup[.terminal(integration)] = nil
-      if integration == .genericCLI {
-        copiedSetup[.command] = nil
-        copiedSetup[.arguments] = nil
-        copiedSetup[.configuration] = nil
-      }
       failedCopy = nil
     }
 
-    private func paperSetupValues(for integration: AgentIntegrationKind) -> AgentPaperSetupValues? {
+    private func paperSetupValues(
+      for integration: AgentIntegrationKind, profileID: UUID? = nil
+    ) -> AgentPaperSetupValues? {
       guard
         appState.isAgentConnectorInstalled, appState.isAgentWorkspaceAvailable,
-        let id = setupProfileIDs[integration],
+        let id = profileID ?? setupProfileIDs[integration],
         setupProfiles(for: integration).contains(where: { $0.id == id }),
         let helper = try? AgentBridgeInstaller.live().installedHelperURL
       else { return nil }
@@ -1937,24 +1495,6 @@
     private func lastConnection(_ profile: AgentIntegrationProfile) -> String {
       guard let date = profile.lastConnectedAt else { return "Never connected" }
       return "Last connected \(date.formatted(date: .abbreviated, time: .shortened))"
-    }
-
-    private func privateNoteBinding(for noteID: UUID) -> Binding<Bool> {
-      Binding(
-        get: { appState.agentPrivateNoteIDs.contains(noteID) },
-        set: { isPrivate in
-          Task { await appState.setAgentNotePrivate(noteID: noteID, isPrivate: isPrivate) }
-        }
-      )
-    }
-
-    private func privateFolderBinding(for folderID: UUID) -> Binding<Bool> {
-      Binding(
-        get: { appState.agentPrivateFolderIDs.contains(folderID) },
-        set: { isPrivate in
-          Task { await appState.setAgentFolderPrivate(folderID: folderID, isPrivate: isPrivate) }
-        }
-      )
     }
   }
 #endif

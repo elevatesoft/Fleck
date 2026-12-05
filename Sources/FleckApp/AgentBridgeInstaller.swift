@@ -170,90 +170,126 @@
     func install() throws -> URL {
       transactionAttemptObserver()
       return try Self.transactionLock.withLock {
+        try installLocked()
+      }
+    }
+
+    @discardableResult
+    func prepare() throws -> URL {
+      transactionAttemptObserver()
+      return try Self.transactionLock.withLock {
         guard fileSystem.fileExists(at: bundledHelperURL) else {
           throw AgentBridgeInstallerError.bundledHelperMissing
         }
-        let bundledData = try fileSystem.data(at: bundledHelperURL)
         let previous = try previousInstall()
-
-        let canonicalDirectory = installedHelperURL.deletingLastPathComponent()
-        let legacyDirectory = legacyLauncherURL.deletingLastPathComponent()
-        try fileSystem.createDirectory(at: canonicalDirectory)
-        try fileSystem.createDirectory(at: legacyDirectory)
-        let canonicalStaging = canonicalDirectory.appendingPathComponent(
-          ".fleck-\(UUID().uuidString).staging"
-        )
-        let launcherStaging = legacyDirectory.appendingPathComponent(
-          ".motes-\(UUID().uuidString).staging" // Compatibility launcher.
-        )
-        let launcherData = compatibilityLauncherData()
-        try fileSystem.write(bundledData, to: canonicalStaging)
-        try fileSystem.makeExecutable(at: canonicalStaging)
-        try fileSystem.write(launcherData, to: launcherStaging)
-        try fileSystem.makeExecutable(at: launcherStaging)
-        defer {
-          try? fileSystem.removeItem(at: canonicalStaging)
-          try? fileSystem.removeItem(at: launcherStaging)
-        }
-        var didMutate = false
-        do {
-          try fileSystem.replaceItem(
-            at: installedHelperURL,
-            with: canonicalStaging
-          )
-          didMutate = true
-          try fileSystem.replaceItem(
-            at: legacyLauncherURL,
-            with: launcherStaging
-          )
-          let installedHash = sha256(try fileSystem.data(at: installedHelperURL))
-          let launcherHash = sha256(try fileSystem.data(at: legacyLauncherURL))
-          guard
-            installedHash == sha256(bundledData),
-            launcherHash == sha256(launcherData)
-          else {
-            throw AgentBridgeInstallerError.verificationFailed
-          }
-          let receipt = AgentBridgeInstallationReceipt(
-            destination: installedHelperURL.path,
-            sha256: installedHash,
-            installedVersion: installedVersion,
-            bundleIdentifier: Self.ownerBundleIdentifier
-          )
-          try fileSystem.write(
-            try JSONEncoder().encode(receipt),
-            to: installationReceiptURL
-          )
-          let compatibility = AgentBridgeCompatibilityReceipt(
-            schemaVersion: 1,
-            canonicalDestination: installedHelperURL.path,
-            canonicalSHA256: installedHash,
-            launcherDestination: legacyLauncherURL.path,
-            launcherSHA256: launcherHash,
-            installedVersion: installedVersion,
-            bundleIdentifier: Self.ownerBundleIdentifier
-          )
-          let compatibilityEncoder = JSONEncoder()
-          compatibilityEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-          try fileSystem.write(
-            try compatibilityEncoder.encode(compatibility),
-            to: compatibilityReceiptURL
-          )
-          try fileSystem.removeItem(at: migratedLegacyHelperURL)
-          guard
-            verifiedInstalledHelperURL() == installedHelperURL,
-            verifiedLegacyLauncherURL() == legacyLauncherURL
-          else {
-            throw AgentBridgeInstallerError.verificationFailed
-          }
+        if previous.migratedLegacyHelper == nil, isInstalledHelperCurrent() {
           return installedHelperURL
-        } catch {
-          if didMutate {
-            try restore(previous)
-          }
-          throw error
         }
+        return try installLocked()
       }
+    }
+
+    func prepareAsync() async throws -> URL {
+      try await Task.detached(priority: .utility) {
+        try prepare()
+      }.value
+    }
+
+    private func installLocked() throws -> URL {
+      guard fileSystem.fileExists(at: bundledHelperURL) else {
+        throw AgentBridgeInstallerError.bundledHelperMissing
+      }
+      let bundledData = try fileSystem.data(at: bundledHelperURL)
+      let previous = try previousInstall()
+
+      let canonicalDirectory = installedHelperURL.deletingLastPathComponent()
+      let legacyDirectory = legacyLauncherURL.deletingLastPathComponent()
+      try fileSystem.createDirectory(at: canonicalDirectory)
+      try fileSystem.createDirectory(at: legacyDirectory)
+      let canonicalStaging = canonicalDirectory.appendingPathComponent(
+        ".fleck-\(UUID().uuidString).staging"
+      )
+      let launcherStaging = legacyDirectory.appendingPathComponent(
+        ".motes-\(UUID().uuidString).staging" // Compatibility launcher.
+      )
+      let launcherData = compatibilityLauncherData()
+      try fileSystem.write(bundledData, to: canonicalStaging)
+      try fileSystem.makeExecutable(at: canonicalStaging)
+      try fileSystem.write(launcherData, to: launcherStaging)
+      try fileSystem.makeExecutable(at: launcherStaging)
+      defer {
+        try? fileSystem.removeItem(at: canonicalStaging)
+        try? fileSystem.removeItem(at: launcherStaging)
+      }
+      var didMutate = false
+      do {
+        try fileSystem.replaceItem(
+          at: installedHelperURL,
+          with: canonicalStaging
+        )
+        didMutate = true
+        try fileSystem.replaceItem(
+          at: legacyLauncherURL,
+          with: launcherStaging
+        )
+        let installedHash = sha256(try fileSystem.data(at: installedHelperURL))
+        let launcherHash = sha256(try fileSystem.data(at: legacyLauncherURL))
+        guard
+          installedHash == sha256(bundledData),
+          launcherHash == sha256(launcherData)
+        else {
+          throw AgentBridgeInstallerError.verificationFailed
+        }
+        let receipt = AgentBridgeInstallationReceipt(
+          destination: installedHelperURL.path,
+          sha256: installedHash,
+          installedVersion: installedVersion,
+          bundleIdentifier: Self.ownerBundleIdentifier
+        )
+        try fileSystem.write(
+          try JSONEncoder().encode(receipt),
+          to: installationReceiptURL
+        )
+        let compatibility = AgentBridgeCompatibilityReceipt(
+          schemaVersion: 1,
+          canonicalDestination: installedHelperURL.path,
+          canonicalSHA256: installedHash,
+          launcherDestination: legacyLauncherURL.path,
+          launcherSHA256: launcherHash,
+          installedVersion: installedVersion,
+          bundleIdentifier: Self.ownerBundleIdentifier
+        )
+        let compatibilityEncoder = JSONEncoder()
+        compatibilityEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try fileSystem.write(
+          try compatibilityEncoder.encode(compatibility),
+          to: compatibilityReceiptURL
+        )
+        try fileSystem.removeItem(at: migratedLegacyHelperURL)
+        guard
+          verifiedInstalledHelperURL() == installedHelperURL,
+          verifiedLegacyLauncherURL() == legacyLauncherURL
+        else {
+          throw AgentBridgeInstallerError.verificationFailed
+        }
+        return installedHelperURL
+      } catch {
+        if didMutate {
+          try restore(previous)
+        }
+        throw error
+      }
+    }
+
+    private func isInstalledHelperCurrent() -> Bool {
+      guard
+        verifiedInstalledHelperURL() == installedHelperURL,
+        verifiedLegacyLauncherURL() == legacyLauncherURL,
+        let bundledData = try? fileSystem.data(at: bundledHelperURL),
+        let installedData = try? fileSystem.data(at: installedHelperURL),
+        sha256(bundledData) == sha256(installedData)
+      else { return false }
+      return true
     }
 
     func installAsync() async throws -> URL {

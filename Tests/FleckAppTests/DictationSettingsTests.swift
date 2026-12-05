@@ -1021,11 +1021,8 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(!settingsSource.contains("SettingsSectionCard(\"Behavior\")"))
   #expect(!settingsSource.contains("JSON workspace manifest"))
   #expect(agentSource.contains("SettingsPreferenceRow("))
-  #expect(agentSource.contains(
-    "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
-  ))
-  #expect(agentSource.contains("SettingsPreferenceRow(integration.displayName"))
-  #expect(agentSource.contains("SettingsPreferenceRow(profile.displayName"))
+  #expect(agentSource.contains("SettingsPreferenceRow(integration.settingsTitle"))
+  #expect(agentSource.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
 }
 
 @Test func DictationSettingsUsesFleckNeutralGlassContractWithAdaptiveFallback() throws {
@@ -2785,7 +2782,7 @@ private func restoreSettingsAccessibility(_ value: Any?) {
 }
 
 @MainActor
-private func performSettingsAccessibilityPress(_ element: NSObject) -> Bool {
+func performSettingsAccessibilityPress(_ element: NSObject) -> Bool {
   let selector = NSSelectorFromString("accessibilityPerformPress")
   guard let method = class_getInstanceMethod(type(of: element), selector),
     let typeEncoding = method_getTypeEncoding(method)
@@ -3146,10 +3143,10 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(settings.contains("settingsSearchAnchor(.vocabularyTransfer, request: optionsSearchRequest)"))
   #expect(settings.contains("searchRequest: $searchRequest"))
   #expect(settings.contains("pageScrollReadyRequestID: vocabularyPageScrollRequestID"))
-  #expect(agents.contains(".settingsSearchAnchor(.agentsActivity, request: searchRequest)"))
-  #expect(agents.contains(".settingsSearchAnchor(.agentsAccess, request: searchRequest)"))
-  #expect(agents.contains("isActivityExpanded = true"))
-  #expect(agents.contains("isAccessExpanded = true"))
+  #expect(settings.contains(".settingsSearchAnchor(.generalAgentUpdateBanners, request: searchRequest)"))
+  #expect(settings.contains(".settingsSearchAnchor(.generalAgentPrivacy, request: searchRequest)"))
+  #expect(!agents.contains(".agentsActivity"))
+  #expect(!agents.contains(".agentsAccess"))
   #expect(about.contains(".settingsSearchAnchor(.aboutMetadata, request: searchRequest)"))
   #expect(about.contains("isMetadataExpanded = true"))
 }
@@ -8652,6 +8649,20 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   }
 
   try #require(state.isAgentWorkspaceAvailable)
+  func othersSetupIsVisible() -> Bool {
+    settingsView(withAccessibilityIdentifier: SettingsSearchTarget.agentsSetup.accessibilityIdentifier, in: host) != nil
+  }
+  try #require(state.agentProfiles.isEmpty)
+  try #require(!elements("Show Other agents setup", attribute: "accessibilityLabel").isEmpty)
+  #expect(elements("Install Agent Connector", attribute: "accessibilityLabel").isEmpty)
+  for removedMenu in ["Event subscriptions", "Global privacy", "Activity", "Access"] {
+    #expect(elements(removedMenu, attribute: "accessibilityLabel").isEmpty)
+  }
+  let bannerTitle = "Show agent update banners"
+  let initialBannerPreference = state.preferences.showAgentUpdateBanners
+  try await press(bannerTitle)
+  #expect(state.preferences.showAgentUpdateBanners == !initialBannerPreference)
+  #expect(!othersSetupIsVisible())
   try capture("default")
   try #require(settingsView(
     withAccessibilityIdentifier: SettingsSearchTarget.agentsVisualStudioCode.accessibilityIdentifier,
@@ -8659,12 +8670,16 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   ) != nil)
   try #require(!elements("settings-agents-open-vscode").isEmpty)
   #expect(opens.isEmpty)
-  for (client, name) in [("Claude Code", "claude"), ("Codex CLI", "codex")] {
+  for (client, name) in [("Claude Code", "claude"), ("Codex CLI", "codex"), ("Other agents", "other-agents")] {
     try await press("Show \(client) setup", attribute: "accessibilityLabel")
     try #require(!elements("Hide \(client) setup", attribute: "accessibilityLabel").isEmpty)
     try capture(name)
   }
-  try await press("Hide Codex CLI setup", attribute: "accessibilityLabel")
+  try #require(othersSetupIsVisible())
+  #expect(elements("Hide Codex CLI setup", attribute: "accessibilityLabel").isEmpty)
+  #expect(state.agentProfiles.isEmpty)
+  try await press("Hide Other agents setup", attribute: "accessibilityLabel")
+  #expect(!othersSetupIsVisible())
   try await press("settings-agents-open-vscode")
   try #require(await waitForSettingsAppKitState { state.visualStudioCodeSetupStatus == .requestSent })
   await settleSettingsHost(host)
@@ -8703,6 +8718,7 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   #expect(afterPrivacy.grants == granted.grants)
   #expect(afterPrivacy.allowedCapabilities == granted.allowedCapabilities)
   #expect(afterPrivacy.grantRevision > granted.grantRevision)
+  try #require(!elements("Show Other agents setup", attribute: "accessibilityLabel").isEmpty)
   try capture("profile-scope")
 
   await state.setUpVisualStudioCode(profileID: visualStudioCode.id, expectedCapabilities: granted)
@@ -8724,12 +8740,55 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   try #require(await waitForSettingsAppKitState { window.attachedSheet == nil })
   #expect(state.capabilityProfile(visualStudioCode.id) == afterPrivacy)
 
+  let generic = try #require(await state.addAgentProfile(named: AgentIntegrationKind.genericCLI.rawValue))
+  let genericGrants = try #require(state.capabilityProfile(generic.id))
+  state.publishAuthenticatedAgentContact(generic.recordingContact(at: Date()))
+  await settleSettingsHost(host)
+  try await press("Show Other agents setup", attribute: "accessibilityLabel")
+  try #require(othersSetupIsVisible())
+  #expect(state.agentProfiles.filter { $0.displayName == generic.displayName }.map(\.id) == [generic.id])
+  #expect(state.agentProfiles.first { $0.id == generic.id }?.lastConnectedAt != nil)
+  #expect(state.capabilityProfile(generic.id) == genericGrants)
+  try capture("others-connected")
+  try await press("Hide Other agents setup", attribute: "accessibilityLabel")
+
   host.rootView = FleckApp.settingsSceneContent(runtime: fixture.runtime, appState: state)
     .environment(\.dynamicTypeSize, .accessibility1)
   window.setContentSize(NSSize(width: 840, height: 600))
   await settleSettingsHost(host)
   try #require(!elements("settings-agents-edit-capabilities").isEmpty)
   try capture("accessibility")
+
+  host.rootView = FleckApp.settingsSceneContent(runtime: fixture.runtime, appState: state)
+    .environment(\.dynamicTypeSize, .large)
+  window.setContentSize(size)
+  fixture.runtime.requestSettings(.editing)
+  await settleSettingsHost(host)
+  let generalBannerID = SettingsSearchTarget.generalAgentUpdateBanners.accessibilityIdentifier
+  try #require(await waitForSettingsAppKitState {
+    settingsView(withAccessibilityIdentifier: generalBannerID, in: host) != nil
+  })
+  try await press(bannerTitle, attribute: "accessibilityLabel")
+  #expect(state.preferences.showAgentUpdateBanners == initialBannerPreference)
+  try capture("general-banners")
+  let managePrivacyID = SettingsSearchTarget.generalAgentPrivacy.accessibilityIdentifier
+  try #require(await waitForSettingsAppKitState {
+    !elements(managePrivacyID).isEmpty
+  })
+  try await press(managePrivacyID)
+  try #require(await waitForSettingsAppKitState { window.attachedSheet != nil })
+  let privacySheet = try #require(window.attachedSheet)
+  try #require(await waitForSettingsAppKitState {
+    !settingsAccessibilityElements(in: privacySheet, identifier: "settings-agent-refresh-subscriptions").isEmpty
+  })
+  #expect(!settingsAccessibilityElements(in: privacySheet,
+    identifier: "settings-agent-exclude-note-\(editable.id.uuidString)").isEmpty)
+  #expect(state.agentPrivateNoteIDs.contains(editable.id))
+  if let dir = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"],
+    let content = privacySheet.contentView
+  {
+    try settingsCapture(content, named: "settings-agent-privacy.png", in: dir)
+  }
 }
 
 @Test @MainActor func DictationRuntimeDeletedChoiceShowsActionableFailureWithOnlyValidChoices()

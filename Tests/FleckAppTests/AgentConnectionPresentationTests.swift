@@ -55,22 +55,32 @@ struct AgentConnectionPresentationTests {
       window.orderOut(nil)
       window.contentView = nil
     }
-    let expectedLabels = [
-      "Open in Cursor", "Open in VS Code", "Show Claude Code setup", "Show Codex CLI setup",
-      "Copy Kimi setup prompt", "Copy other agent setup prompt",
-    ]
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: .seconds(2))
-    var buttons: [String: Bool] = [:]
-    repeat {
-      host.layoutSubtreeIfNeeded()
-      buttons = try agentSetupButtons(in: host)
-      if expectedLabels.allSatisfy({ buttons[$0] == true }) { break }
-      try await Task.sleep(for: .milliseconds(25))
-    } while clock.now < deadline
-    for label in expectedLabels {
-      #expect(buttons[label] == true, "Expected enabled setup action: \(label); observed \(buttons)")
+    func waitForButtons(_ labels: [String]) async throws -> [String: AgentSetupButton] {
+      let clock = ContinuousClock()
+      let deadline = clock.now.advanced(by: .seconds(2))
+      var buttons: [String: AgentSetupButton] = [:]
+      repeat {
+        host.layoutSubtreeIfNeeded()
+        buttons = try agentSetupButtons(in: host)
+        if labels.allSatisfy({ buttons[$0]?.enabled == true }) { break }
+        try await Task.sleep(for: .milliseconds(25))
+      } while clock.now < deadline
+      for label in labels {
+        #expect(buttons[label]?.enabled == true,
+          "Expected enabled setup action: \(label); observed \(buttons.mapValues { $0.enabled })")
+      }
+      return buttons
     }
+    let showOthers = "Show Other agents setup"
+    let collapsed = try await waitForButtons([
+      "Open in Cursor", "Open in VS Code", "Show Claude Code setup", "Show Codex CLI setup", showOthers,
+    ])
+    #expect(collapsed["Copy other agent setup prompt"] == nil)
+    let showButton = try #require(collapsed[showOthers])
+    try #require(performSettingsAccessibilityPress(showButton.element))
+    let expanded = try await waitForButtons(["Hide Other agents setup", "Copy other agent setup prompt"])
+    #expect(expanded["Copy Kimi setup prompt"] == nil)
+    #expect(expanded["Add local profile"] == nil)
     #expect(state.agentProfiles.isEmpty)
     #expect(state.agentCapabilityState.profiles.isEmpty)
     #expect(state.agentConnectionPromptStatus == .idle)
@@ -88,11 +98,13 @@ struct AgentConnectionPresentationTests {
   }
 }
 
+private typealias AgentSetupButton = (element: NSObject, enabled: Bool)
+
 @MainActor
-private func agentSetupButtons(in root: NSObject) throws -> [String: Bool] {
+private func agentSetupButtons(in root: NSObject) throws -> [String: AgentSetupButton] {
   var pending = [root]
   var visited: Set<ObjectIdentifier> = []
-  var buttons: [String: Bool] = [:]
+  var buttons: [String: AgentSetupButton] = [:]
   while let object = pending.popLast() {
     guard visited.insert(ObjectIdentifier(object)).inserted else { continue }
     try #require(visited.count < 1024)
@@ -105,9 +117,11 @@ private func agentSetupButtons(in root: NSObject) throws -> [String: Bool] {
       let label = value("accessibilityLabel") as? String
     {
       if let accessibility = object as? NSAccessibilityProtocol {
-        buttons[label] = accessibility.isAccessibilityEnabled()
-      } else if object.responds(to: NSSelectorFromString("isAccessibilityEnabled")) {
-        buttons[label] = (object.value(forKey: "accessibilityEnabled") as? NSNumber)?.boolValue
+        buttons[label] = (object, accessibility.isAccessibilityEnabled())
+      } else if object.responds(to: NSSelectorFromString("isAccessibilityEnabled")),
+        let enabled = object.value(forKey: "accessibilityEnabled") as? NSNumber
+      {
+        buttons[label] = (object, enabled.boolValue)
       }
     }
     if let children = value("accessibilityChildren") as? [Any] {

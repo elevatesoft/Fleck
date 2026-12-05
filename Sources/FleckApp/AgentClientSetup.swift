@@ -11,6 +11,10 @@
 
     var displayName: String { rawValue }
 
+    static let settingsOptions: [Self] = [.codex, .claudeCode, .genericCLI]
+
+    var settingsTitle: String { self == .genericCLI ? "Other agents" : displayName }
+
     var description: String {
       switch self {
       case .codex:

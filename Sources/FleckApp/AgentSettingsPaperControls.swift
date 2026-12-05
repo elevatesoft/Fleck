@@ -19,6 +19,12 @@
     static func codeEdge(_ theme: FleckThemeSnapshot) -> Color {
       SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#3C3C3C")!), fallback: .border, theme: theme)
     }
+    static func sheetFill(_ theme: FleckThemeSnapshot) -> Color {
+      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#252525")!), fallback: .card, theme: theme)
+    }
+    static func sheetFooter(_ theme: FleckThemeSnapshot) -> Color {
+      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#282828")!), fallback: .sidebar, theme: theme)
+    }
   }
 
   struct AgentSettingsPaperButton: ButtonStyle {
@@ -217,7 +223,7 @@
   }
 
   enum AgentSetupCopy: Hashable {
-    case configuration, command, arguments, terminal(AgentIntegrationKind)
+    case configuration(UUID), terminal(AgentIntegrationKind)
     case terminalExample(AgentIntegrationKind)
     case exampleCommand, exampleArguments, exampleConfiguration
     case cursorConfiguration(UUID), visualStudioCodeConfiguration(UUID)
@@ -227,11 +233,10 @@
     var title: String {
       switch self {
       case .configuration: "Copy configuration"
-      case .command, .terminal: "Copy command"
+      case .terminal: "Copy command"
       case .terminalExample, .exampleCommand: "Copy example"
       case .exampleArguments: "Copy example arguments"
       case .exampleConfiguration: "Copy example JSON"
-      case .arguments: "Copy arguments"
       case .cursorConfiguration: "Copy Cursor JSON"
       case .visualStudioCodeConfiguration: "Copy VS Code JSON"
       case .profileSnippet: "Copy local setup"
