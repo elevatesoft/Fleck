@@ -1,16 +1,14 @@
 # Implementation status
 
-Fleck is a **Developer Preview**: the first public preview, `1.1.2-beta.2`, is
-prepared and published as a preview. The repository has substantial native
-implementation and automated coverage, but the preview carries no support
-promise and the community-facing gates (signing/notarization where applicable,
-release screenshots, announcement) are completed as part of that release. This
-file is the current lightweight roadmap; architecture and test detail live
-elsewhere.
+Fleck has a public stable app. This page describes the public source, which
+can be ahead of the latest download or include features that aren't packaged
+in it. See [Architecture](ARCHITECTURE.md) and [Testing](TESTING.md) for
+implementation and verification details.
 
 ## Ordinary graph
 
-Implemented in the default Swift package graph:
+Implemented in the default Swift package graph, not necessarily in the
+downloadable stable edition:
 
 - native menu-bar and pinned-window note surfaces;
 - local notes, tabs, folders, search, backlinks, file references, transfer,
@@ -40,25 +38,20 @@ artifact integrity, resource use, and device coverage remain release gates.
 
 ## Release status
 
-- First public Developer Preview: `1.1.2-beta.2`. Release notes and first-launch
-  onboarding:
-  [`docs/release-notes/1.1.2-beta.2.md`](docs/release-notes/1.1.2-beta.2.md).
-- Completed: verified private reporting routes, public repository, clean CI at
-  the release source (2,543 ordinary tests in 37 suites plus the 2,754-test
-  Enhanced Local graph and the packaging/audit chain).
-- Pending as of preparation: signing identity, notarization, and Gatekeeper
-  verification where the release asset applies them; release-candidate
-  screenshots; the annotated tag and GitHub Release with checksums.
-- The release is titled 1.1.2-beta.2 Developer Preview and does not imply
-  production support; see the progression ladder in
-  [`docs/RELEASES.md`](docs/RELEASES.md) for how versions advance.
+- Fleck [1.13.0](docs/release-notes/1.13.0.md) was the first public stable
+  release. Its Apple Speech edition dictates from the Notes toolbar; it doesn't
+  ship the full dictation pipeline of the default source graph.
+- Get the current stable download, compatibility details, and checksum from
+  [GitHub Releases](https://github.com/elevatesoft/Fleck/releases/latest).
+- The first public Developer Preview, [1.1.2-beta.2](docs/release-notes/1.1.2-beta.2.md),
+  remains a historical release. Its notes record the original verification;
+  the [release policy](docs/RELEASES.md#first-public-developer-preview-112-beta2-historical)
+  preserves the preview checklist.
 
 See [Releases](docs/RELEASES.md) for the maintainer checklist.
 
 ## Not promised
 
-There is no supported (non-preview) binary, cloud sync, account service,
-real-time collaboration, plug-in marketplace, or distribution-ready Enhanced
-Local model in this preview. Release history begins with the 1.1.2-beta.2
-Developer Preview; those other promises are not implied by source experiments
-or tests.
+Neither the stable app nor source experiments imply a commitment to cloud
+sync, an account service, real-time collaboration, a plug-in marketplace, or
+distribution of Enhanced Local models.
