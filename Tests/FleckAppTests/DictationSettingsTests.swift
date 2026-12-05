@@ -2785,7 +2785,7 @@ private func restoreSettingsAccessibility(_ value: Any?) {
 }
 
 @MainActor
-private func performSettingsAccessibilityPress(_ element: NSObject) -> Bool {
+func performSettingsAccessibilityPress(_ element: NSObject) -> Bool {
   let selector = NSSelectorFromString("accessibilityPerformPress")
   guard let method = class_getInstanceMethod(type(of: element), selector),
     let typeEncoding = method_getTypeEncoding(method)
