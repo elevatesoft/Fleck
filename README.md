@@ -108,7 +108,7 @@ The stable app contains:
 | File shortcuts | A native single-file chooser adds local file references; compact rows can open, reveal, relink, or remove them. Shortcuts stay on this Mac and are not included in note exports. |
 | Native editor | An AppKit `NSTextView` editor with native undo, formatting, lists, checklists, and inline display of image files pasted or dropped from Finder. |
 | On-device dictation | Start and stop from the Notes toolbar. Apple Speech recognizes English (US) locally and inserts into the active note. There is no global dictation shortcut, status capsule, or model or cloud fallback. |
-| Updates | Check the current release notes for update availability. When in-app updates aren't enabled, download and install the release manually. |
+| Updates | In the stable app, choose **Check for Updates…** in Settings → About. Fleck downloads an update only if you choose **Install Update**. Preview builds must upgrade [manually](#installing-the-app-release). |
 | Agent Connector | A separately packaged local helper with profile-scoped capabilities, explicit note or folder grants, visible activity, revision checks, and Undo. |
 | Local persistence | Readable local storage with atomic replacement and a previous-generation recovery snapshot. |
 
@@ -131,8 +131,9 @@ managed images and formatting through a private pasteboard payload.
 Selected-text drags retain AppKit formatting. The editor has optional scroll-edge
 blur, and Agent Activity shows line diffs for eligible edits.
 
-See [Implementation status](IMPLEMENTATION_STATUS.md) for the short current
-roadmap and [Architecture](ARCHITECTURE.md) for the system boundaries.
+See [Implementation status](IMPLEMENTATION_STATUS.md) for the differences
+between the public source and the stable app, and [Architecture](ARCHITECTURE.md)
+for the system boundaries.
 
 ## How it works
 
@@ -470,9 +471,10 @@ personal notes or recordings. The full commands and manual checks are in
 
 | Topic | Reference |
 | --- | --- |
-| What Fleck is for | [Product](PRODUCT.md) · [Product plan](PRODUCT_PLAN.md) |
+| What Fleck is for | [Product](PRODUCT.md) |
 | System boundaries | [Architecture](ARCHITECTURE.md) |
-| Current roadmap | [Implementation status](IMPLEMENTATION_STATUS.md) |
+| Public source and release status | [Implementation status](IMPLEMENTATION_STATUS.md) |
+| Historical plans and design records | [Documentation archive](docs/archive/README.md) |
 | Tests and evidence | [Testing](TESTING.md) |
 | Releases and distribution | [Release policy](docs/RELEASES.md) · [Build identity](docs/build-identity.md) · [Changelog](CHANGELOG.md) |
 | Security reporting | [Security](SECURITY.md) |
