@@ -464,7 +464,7 @@
         if darkSolid { expandedProvider = .claudeCode }
       case .agentIntegration(.codex):
         if darkSolid { expandedProvider = .codex }
-      case .agentsSetup, .agentIntegration(.genericCLI), .agentIntegration(.kimi):
+      case .agentsSetup, .agentIntegration(.genericCLI):
         if darkSolid { expandedProvider = .genericCLI }
       case .agentsConnectedProfiles:
         if darkSolid && !showsProfilesBeforeManualSetup { expandedProvider = .genericCLI }
@@ -559,7 +559,7 @@
           .accessibilityElement(children: .contain)
           .settingsSearchAnchor(.agentsVisualStudioCode, request: searchRequest)
           visualStudioCodeSetupFeedback
-          ForEach(AgentIntegrationKind.allCases) { integration in
+          ForEach(AgentIntegrationKind.settingsOptions) { integration in
             SettingsPaperRowSeparator()
             integrationRow(integration)
           }
@@ -892,7 +892,7 @@
       SettingsPreferenceRow(integration.settingsTitle, detail: integration.description) {
         integrationActions {
           connectionPromptButton(for: integration)
-          addButton(for: integration)
+          if integration != .genericCLI { addButton(for: integration) }
         }
       }
       .accessibilityElement(children: .contain)
@@ -944,7 +944,6 @@
     private func addButton(for integration: AgentIntegrationKind, selectForSetup: Bool = false) -> some View {
       Button(integration.addButtonTitle) {
         guard !isCursorSetupBlocked else { return }
-        if selectForSetup && integration == .genericCLI { expandedProvider = .genericCLI }
         manualProfileTask = Task {
           defer { manualProfileTask = nil }
           let profile = await appState.addAgentProfile(named: integration.displayName)
@@ -1088,7 +1087,7 @@
     ) -> some View {
       let isExpanded = expandedProvider == integration
       return VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow(title, symbol: integration == .genericCLI ? "ellipsis" : nil) {
+        paperProviderRow(title, symbol: integration == .genericCLI ? "link" : nil) {
           Button(isExpanded ? "Hide setup" : "Show setup") {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
               expandedProvider = isExpanded ? nil : integration
@@ -1597,6 +1596,17 @@
           }
           paperSetupCode(snippet)
           copyError(for: [action])
+          if profile.displayName == AgentIntegrationKind.genericCLI.rawValue,
+            let configuration = paperSetupValues(for: .genericCLI, profileID: profile.id)?.configuration
+          {
+            let configurationAction = AgentSetupCopy.configuration(profile.id)
+            paperSetupActionRow("JSON for this local profile") {
+              setupCopyButton(configurationAction, value: configuration, width: 132) {
+                paperSetupValues(for: .genericCLI, profileID: profile.id)?.configuration
+              }
+            }
+            copyError(for: [configurationAction])
+          }
         }
       }
     }
@@ -1630,8 +1640,7 @@
     }
 
     private var paperManualSetup: some View {
-      let values = paperSetupValues(for: .genericCLI)
-      return VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: 8) {
         VStack(alignment: .leading, spacing: 8) {
           Text("Connect another local AI app")
             .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize), weight: .semibold))
@@ -1647,24 +1656,20 @@
             failedCopy = nil
           }
           if setupFormat == .command {
-            let commandAction: AgentSetupCopy = values == nil ? .exampleCommand : .command
-            let argumentsAction: AgentSetupCopy = values == nil ? .exampleArguments : .arguments
+            let commandAction = AgentSetupCopy.exampleCommand
+            let argumentsAction = AgentSetupCopy.exampleArguments
             let command = "/path/to/fleck"
             let arguments = ["mcp", "--profile", "<profile-id>"].joined(separator: "\n")
             VStack(alignment: .leading, spacing: 8) {
-              paperText(values == nil
-                ? "Example only. Install the connector and choose a local profile to use these fields."
-                : "Paste the executable into Command. Add each argument separately, in order.", size: 12)
+              paperText("Example only. Copy a setup prompt for the command and arguments for your profile.", size: 12)
                 .foregroundStyle(SettingsPaperStyle.secondary(theme))
-              paperSetupValueRow("Command", content: paperSetupCode(values?.command ?? command),
-                copyValue: values?.command ?? command, action: commandAction) {
-                let current = paperSetupValues(for: .genericCLI)?.command
-                return values == nil && current == nil ? command : current
+              paperSetupValueRow("Command", content: paperSetupCode(command),
+                copyValue: command, action: commandAction) {
+                command
               }
-              paperSetupValueRow("Arguments", content: paperSetupArguments(values?.arguments),
-                copyValue: values?.arguments.joined(separator: "\n") ?? arguments, action: argumentsAction) {
-                let current = paperSetupValues(for: .genericCLI)?.arguments.joined(separator: "\n")
-                return values == nil && current == nil ? arguments : current
+              paperSetupValueRow("Arguments", content: paperSetupArguments(nil),
+                copyValue: arguments, action: argumentsAction) {
+                arguments
               }
               copyError(for: [commandAction, argumentsAction])
             }
@@ -1675,50 +1680,30 @@
               RoundedRectangle(cornerRadius: 6).strokeBorder(AgentSettingsPaper.codeEdge(theme))
             }
           } else {
-            let action: AgentSetupCopy = values == nil ? .exampleConfiguration : .configuration
+            let action = AgentSetupCopy.exampleConfiguration
             let example = AgentPaperSetupValues.exampleConfiguration
             paperSetupActionRow(
-              values == nil
-                ? "Example JSON only. Configure a local profile before using it in another app."
-                : "Paste into your AI app’s MCP JSON, or merge the Fleck entry without replacing other servers."
+              "Example JSON only. The setup prompt includes your profile’s configuration."
             ) {
-              setupCopyButton(action, value: values?.configuration ?? example, width: 132) {
-                let current = paperSetupValues(for: .genericCLI)?.configuration
-                return values == nil && current == nil ? example : current
+              setupCopyButton(action, value: example, width: 132) {
+                example
               }
             }
-            paperSetupCode(values?.configuration ?? example)
+            paperSetupCode(example)
             copyError(for: [action])
           }
-          paperSetupActionRow("For guided setup, paste the prompt into your AI app’s chat.") {
-            paperManualPromptButton
+          paperSetupActionRow("Copy a setup prompt to connect. For an existing profile, copy setup from that profile.") {
+            connectionPromptButton(for: .genericCLI, manual: true)
+              .buttonStyle(AgentSettingsPaperButton(width: 132))
           }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         .settingsPaperCard()
-        paperSetupProfilePicker(for: .genericCLI)
-          .accessibilityElement(children: .contain)
-          .padding(.vertical, 6)
-        integrationRow(.kimi)
         if showsPromptStatusInManualSetup { promptSetupStatus }
       }
       .accessibilityElement(children: .contain)
       .settingsSearchAnchor(.agentsSetup, request: searchRequest)
-    }
-
-    private var paperManualPromptButton: some View {
-      Group {
-        if let profile = setupProfiles(for: .genericCLI).first(where: { $0.id == setupProfileIDs[.genericCLI] }),
-          let capabilities = appState.capabilityProfile(profile.id)
-        {
-          connectionPromptButton(for: .genericCLI, profileID: profile.id, expectedCapabilities: capabilities,
-            manual: true)
-        } else {
-          connectionPromptButton(for: .genericCLI, manual: true)
-        }
-      }
-      .buttonStyle(AgentSettingsPaperButton(width: 132))
     }
 
     private func paperTerminalSetup(for integration: AgentIntegrationKind) -> some View {
@@ -1773,10 +1758,8 @@
           }
           addButton(for: integration, selectForSetup: true)
             .buttonStyle(AgentSettingsPaperButton())
-          if integration != .genericCLI {
-            connectionPromptButton(for: integration)
-              .buttonStyle(AgentSettingsPaperButton(width: 132))
-          }
+          connectionPromptButton(for: integration)
+            .buttonStyle(AgentSettingsPaperButton(width: 132))
         }
         if !appState.isAgentWorkspaceAvailable {
           paperText("The workspace is unavailable. Local setup can’t be prepared right now.", size: 12)
@@ -1803,18 +1786,15 @@
     private func selectSetupProfile(_ id: UUID?, for integration: AgentIntegrationKind) {
       setupProfileIDs[integration] = id
       copiedSetup[.terminal(integration)] = nil
-      if integration == .genericCLI {
-        copiedSetup[.command] = nil
-        copiedSetup[.arguments] = nil
-        copiedSetup[.configuration] = nil
-      }
       failedCopy = nil
     }
 
-    private func paperSetupValues(for integration: AgentIntegrationKind) -> AgentPaperSetupValues? {
+    private func paperSetupValues(
+      for integration: AgentIntegrationKind, profileID: UUID? = nil
+    ) -> AgentPaperSetupValues? {
       guard
         appState.isAgentConnectorInstalled, appState.isAgentWorkspaceAvailable,
-        let id = setupProfileIDs[integration],
+        let id = profileID ?? setupProfileIDs[integration],
         setupProfiles(for: integration).contains(where: { $0.id == id }),
         let helper = try? AgentBridgeInstaller.live().installedHelperURL
       else { return nil }

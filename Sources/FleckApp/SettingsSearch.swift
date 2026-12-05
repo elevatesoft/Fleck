@@ -442,10 +442,10 @@
       )
       add(.agentsCursor, "Cursor", to: .agents, aliases: ["open in cursor"])
       add(.agentsVisualStudioCode, "Visual Studio Code", to: .agents, aliases: ["vs code", "vscode"])
-      for integration in AgentIntegrationKind.allCases {
+      for integration in AgentIntegrationKind.settingsOptions {
         let aliases = switch integration {
         case .codex: [integration.description, "Codex CLI"]
-        case .genericCLI: [integration.description, integration.displayName, "local MCP", "stdio"]
+        case .genericCLI: [integration.description, integration.displayName, "Kimi", "local MCP", "stdio"]
         default: [integration.description]
         }
         add(

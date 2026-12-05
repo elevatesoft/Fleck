@@ -8656,7 +8656,7 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
     settingsView(withAccessibilityIdentifier: SettingsSearchTarget.agentsSetup.accessibilityIdentifier, in: host) != nil
   }
   try #require(state.agentProfiles.isEmpty)
-  try #require(!elements("Show Others setup", attribute: "accessibilityLabel").isEmpty)
+  try #require(!elements("Show Other agents setup", attribute: "accessibilityLabel").isEmpty)
   #expect(!othersSetupIsVisible())
   try capture("default")
   try #require(settingsView(
@@ -8665,7 +8665,7 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   ) != nil)
   try #require(!elements("settings-agents-open-vscode").isEmpty)
   #expect(opens.isEmpty)
-  for (client, name) in [("Claude Code", "claude"), ("Codex CLI", "codex"), ("Others", "others")] {
+  for (client, name) in [("Claude Code", "claude"), ("Codex CLI", "codex"), ("Other agents", "other-agents")] {
     try await press("Show \(client) setup", attribute: "accessibilityLabel")
     try #require(!elements("Hide \(client) setup", attribute: "accessibilityLabel").isEmpty)
     try capture(name)
@@ -8673,7 +8673,7 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   try #require(othersSetupIsVisible())
   #expect(elements("Hide Codex CLI setup", attribute: "accessibilityLabel").isEmpty)
   #expect(state.agentProfiles.isEmpty)
-  try await press("Hide Others setup", attribute: "accessibilityLabel")
+  try await press("Hide Other agents setup", attribute: "accessibilityLabel")
   #expect(!othersSetupIsVisible())
   try await press("settings-agents-open-vscode")
   try #require(await waitForSettingsAppKitState { state.visualStudioCodeSetupStatus == .requestSent })
@@ -8713,7 +8713,7 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   #expect(afterPrivacy.grants == granted.grants)
   #expect(afterPrivacy.allowedCapabilities == granted.allowedCapabilities)
   #expect(afterPrivacy.grantRevision > granted.grantRevision)
-  try #require(!elements("Show Others setup", attribute: "accessibilityLabel").isEmpty)
+  try #require(!elements("Show Other agents setup", attribute: "accessibilityLabel").isEmpty)
   try capture("profile-scope")
 
   await state.setUpVisualStudioCode(profileID: visualStudioCode.id, expectedCapabilities: granted)
@@ -8739,13 +8739,13 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   let genericGrants = try #require(state.capabilityProfile(generic.id))
   state.publishAuthenticatedAgentContact(generic.recordingContact(at: Date()))
   await settleSettingsHost(host)
-  try await press("Show Others setup", attribute: "accessibilityLabel")
+  try await press("Show Other agents setup", attribute: "accessibilityLabel")
   try #require(othersSetupIsVisible())
   #expect(state.agentProfiles.filter { $0.displayName == generic.displayName }.map(\.id) == [generic.id])
   #expect(state.agentProfiles.first { $0.id == generic.id }?.lastConnectedAt != nil)
   #expect(state.capabilityProfile(generic.id) == genericGrants)
   try capture("others-connected")
-  try await press("Hide Others setup", attribute: "accessibilityLabel")
+  try await press("Hide Other agents setup", attribute: "accessibilityLabel")
 
   host.rootView = FleckApp.settingsSceneContent(runtime: fixture.runtime, appState: state)
     .environment(\.dynamicTypeSize, .accessibility1)

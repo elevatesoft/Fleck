@@ -175,7 +175,7 @@
             .agentsCursor,
             .agentsVisualStudioCode,
           ]
-          + AgentIntegrationKind.allCases.map(SettingsSearchTarget.agentIntegration)
+          + AgentIntegrationKind.settingsOptions.map(SettingsSearchTarget.agentIntegration)
           + [
             .agentsConnectedProfiles,
             .agentsSetup,
@@ -253,7 +253,7 @@
           SettingsSearchIndex.catalog.first { $0.target == .shortcut(action) })
         #expect(result.title == action.title)
       }
-      for integration in AgentIntegrationKind.allCases {
+      for integration in AgentIntegrationKind.settingsOptions {
         let result = try #require(
           SettingsSearchIndex.catalog.first { $0.target == .agentIntegration(integration) }
         )
@@ -265,7 +265,8 @@
       #expect(SettingsSearchIndex.results(for: "VS Code").first?.anchor == .agentsVisualStudioCode)
       #expect(SettingsSearchIndex.results(for: "Cursor").first?.anchor == .agentsCursor)
       #expect(SettingsSearchIndex.results(for: "Manual setup").first?.anchor == .agentsSetup)
-      #expect(SettingsSearchIndex.results(for: "Others").first?.anchor == .agentIntegration(.genericCLI))
+      #expect(SettingsSearchIndex.results(for: "Other agents").first?.anchor == .agentIntegration(.genericCLI))
+      #expect(SettingsSearchIndex.results(for: "Kimi").first?.anchor == .agentIntegration(.genericCLI))
       #expect(SettingsSearchIndex.results(for: "Generic CLI").first?.anchor == .agentIntegration(.genericCLI))
       #expect(SettingsSearchIndex.results(for: "Codex CLI").first?.anchor == .agentIntegration(.codex))
     }

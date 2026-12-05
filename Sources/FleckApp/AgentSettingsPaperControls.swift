@@ -223,7 +223,7 @@
   }
 
   enum AgentSetupCopy: Hashable {
-    case configuration, command, arguments, terminal(AgentIntegrationKind)
+    case configuration(UUID), terminal(AgentIntegrationKind)
     case terminalExample(AgentIntegrationKind)
     case exampleCommand, exampleArguments, exampleConfiguration
     case cursorConfiguration(UUID), visualStudioCodeConfiguration(UUID)
@@ -233,11 +233,10 @@
     var title: String {
       switch self {
       case .configuration: "Copy configuration"
-      case .command, .terminal: "Copy command"
+      case .terminal: "Copy command"
       case .terminalExample, .exampleCommand: "Copy example"
       case .exampleArguments: "Copy example arguments"
       case .exampleConfiguration: "Copy example JSON"
-      case .arguments: "Copy arguments"
       case .cursorConfiguration: "Copy Cursor JSON"
       case .visualStudioCodeConfiguration: "Copy VS Code JSON"
       case .profileSnippet: "Copy local setup"

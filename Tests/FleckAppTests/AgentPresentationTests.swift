@@ -58,14 +58,15 @@ struct AgentPresentationTests {
     #expect(AgentIntegrationKind.allCases.map(\.displayName) == [
       "Codex", "Claude Code", "Kimi", "Generic CLI",
     ])
-    #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Others")
+    #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Other agents")
+    #expect(AgentIntegrationKind.settingsOptions == [.codex, .claudeCode, .genericCLI])
     #expect(AgentIntegrationKind.allCases.map(\.description) == [
       "Connect Codex to explicitly shared notes.",
       "Connect Claude Code to explicitly shared notes.",
       "Connect Kimi to explicitly shared notes.",
       "Connect another local CLI to explicitly shared notes.",
     ])
-    #expect(settings.contains("ForEach(AgentIntegrationKind.allCases)"))
+    #expect(settings.contains("ForEach(AgentIntegrationKind.settingsOptions)"))
     #expect(settings.contains("appState.addAgentProfile(named: integration.displayName)"))
     #expect(settings.contains("Connected Profiles"))
     #expect(settings.contains("Set up a local integration"))

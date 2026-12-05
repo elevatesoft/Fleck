@@ -11,7 +11,9 @@
 
     var displayName: String { rawValue }
 
-    var settingsTitle: String { self == .genericCLI ? "Others" : displayName }
+    static let settingsOptions: [Self] = [.codex, .claudeCode, .genericCLI]
+
+    var settingsTitle: String { self == .genericCLI ? "Other agents" : displayName }
 
     var description: String {
       switch self {
@@ -26,7 +28,7 @@
       }
     }
 
-    var addButtonTitle: String { self == .genericCLI ? "Add local profile" : "Add \(displayName)" }
+    var addButtonTitle: String { "Add \(displayName)" }
   }
 
   enum AgentInstallClient: String {
