@@ -1564,6 +1564,31 @@ func personalDictionaryCommandFRoutesFromSidebarAndContentWithoutBreakingSearchO
 }
 
 @Test @MainActor
+func personalDictionaryToolbarKeepsLabelsOnOneLineAtLargerTextSizes() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let viewModel = PersonalDictionarySettingsViewModel(store: PersonalDictionaryStore(rootURL: root))
+  await viewModel.load()
+
+  for width: CGFloat in [360, 580] {
+    let (window, host) = await hostedPersonalDictionarySettingsSection(
+      viewModel: viewModel, size: NSSize(width: width, height: 440),
+      dynamicTypeSize: .accessibility1, appearance: .dark, reduceMotion: true
+    )
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    for id in ["settings-vocabulary-search-trigger", "settings-search-target-vocabulary-reload"] {
+      let accessibleFrame = try personalDictionarySettingsAccessibilityFrame(id, in: host)
+      let frame = personalDictionaryHostFrame(fromScreenFrame: accessibleFrame, in: host)
+      #expect((39.5...40.5).contains(frame.height))
+      #expect(frame.minX >= host.bounds.minX && frame.maxX <= host.bounds.maxX)
+    }
+  }
+}
+
+@Test @MainActor
 func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal() async throws {
   var diagnosticReopenedRecorded = false
   let layouts: [(

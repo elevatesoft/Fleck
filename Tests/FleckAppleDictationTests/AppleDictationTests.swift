@@ -163,6 +163,55 @@ struct AppleDictationTests {
   }
 
   @Test
+  func dictationReportsOutcomesOnlyForAttemptsUnderTheCurrentConsent() async throws {
+    let suite = "FleckAppleDictationAnalytics-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let (reports, sink) = AsyncStream.makeStream(of: [UsageAnalytics.Event].self)
+    let analytics = UsageAnalytics(defaults: defaults, upload: { _, events in sink.yield(events) })
+    defer { analytics.setEnabled(false) }
+    let editor = NSTextView()
+    let commands = EditorCommands()
+    commands.textView = editor
+    let speech = SyntheticSpeech()
+    let dictation = AppleToolbarDictation(engine: speech, usageAnalytics: analytics, activeEditor: { _ in true })
+
+    #expect(await dictation.toggle(in: commands) == nil)
+    #expect(await dictation.toggle(in: commands) == nil)
+    #expect(analytics.flush() == nil)
+
+    #expect(await dictation.toggle(in: commands) == nil)
+    analytics.setEnabled(true)
+    #expect(await dictation.toggle(in: commands) == nil)
+    #expect(analytics.flush() == nil)
+
+    #expect(await dictation.toggle(in: commands) == nil)
+    analytics.setEnabled(false)
+    analytics.setEnabled(true)
+    #expect(await dictation.toggle(in: commands) == nil)
+    #expect(analytics.flush() == nil)
+
+    #expect(await dictation.toggle(in: commands) == nil)
+    #expect(await dictation.toggle(in: commands) == nil)
+    speech.finalText = nil
+    #expect(await dictation.toggle(in: commands) == nil)
+    #expect(await dictation.toggle(in: commands) != nil)
+    let upload = try #require(analytics.flush())
+    await upload.value
+    sink.finish()
+    var iterator = reports.makeAsyncIterator()
+    let events = try #require(await iterator.next())
+    #expect(events.count == 3)
+    #expect(events.contains(.feature(.dictationCompleted, count: 1)))
+    #expect(events.contains(.feature(.dictationNoSpeech, count: 1)))
+    #expect(events.contains { event in
+      if case .performance(.dictationFinalization, let buckets) = event { return buckets.count == 1 }
+      return false
+    })
+    #expect(await iterator.next() == nil)
+  }
+
+  @Test
   func settingsNavigationAndSearchShareTheSameAllowlist() {
     let visible: [SettingsSection] = [.editing, .appearance, .shortcuts, .dictation, .agents, .about]
     #expect(SettingsSection.allCases == visible)
@@ -352,6 +401,7 @@ private final class MemorySecrets: AgentSecretStoring, @unchecked Sendable {
 private final class SyntheticSpeech: SpeechEngine {
   let kind: DictationSpeechEngine = .standard
   var startError: DictationFailure?
+  var finalText: String? = "synthetic"
   private(set) var starts = 0
   private(set) var finishes = 0
 
@@ -365,7 +415,7 @@ private final class SyntheticSpeech: SpeechEngine {
 
   func finish() async throws -> String? {
     finishes += 1
-    return "synthetic"
+    return finalText
   }
 
   func cancel() async {}

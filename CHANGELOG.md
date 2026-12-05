@@ -6,15 +6,25 @@ add a changelog entry.
 
 ## [1.13.1] - 2026-12-04
 
+### Added
+
+- **Notes:** Choose a local background image and adjust its opacity in Solid
+  and Liquid Glass. Both Notes window modes hide the image when Reduce
+  Transparency or Increase Contrast is enabled.
+- **Privacy:** Usage reporting is off by default. The opt-in sends only
+  bounded counts, timing ranges, and version metadata, not note content,
+  recordings, or persistent user or device identifiers.
+
 ### Fixed
 
+- **Notes:** Pasting a supported Finder image file uses the original image
+  instead of its Finder icon, with a bounded preview and one-step undo.
 - The update banner has space below the Settings window’s top bar when visible.
 - The Check for Updates menu no longer repeats a failed check as a disabled
   row. The actionable failure message remains available.
 - The Settings sidebar no longer repeats the version shown in About.
 
-[Draft release notes](docs/release-notes/1.13.1.md) cover this follow-up to
-the first stable release.
+See the [1.13.1 release notes](docs/release-notes/1.13.1.md).
 
 ## [1.13.0] - 2026-11-30
 

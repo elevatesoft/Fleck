@@ -32,7 +32,8 @@ private func folder(named name: String) throws -> Folder {
 @MainActor
 private func folderedState(
   workspace: Workspace,
-  recorder: SaveRecorder? = nil
+  recorder: SaveRecorder? = nil,
+  usageAnalytics: UsageAnalytics? = nil
 ) async -> AppState {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -41,7 +42,8 @@ private func folderedState(
     saveOperation: { _, _, _, generation in
       recorder?.record(generation: generation)
       return .committed
-    }
+    },
+    usageAnalytics: usageAnalytics
   )
   await state.waitUntilInitialLoad()
   state.workspace = workspace
@@ -1019,6 +1021,41 @@ private func appStateProfileStore(root: URL) -> AgentProfileStore {
   state.selectAdjacentNote(forward: false, inFolderID: work.id)
   #expect(state.workspace.selectedNoteID == second.id)
   #expect(state.workspace.notes(inFolderID: work.id).map(\.id) == [first.id, second.id])
+}
+
+@Test @MainActor func appStateCountsOnlyDeliberateNoteSwitchesAfterOptIn() async throws {
+  let suite = "FleckNoteOpenTests-\(UUID())"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let (batches, continuation) = AsyncStream.makeStream(of: [UsageAnalytics.Event].self)
+  let analytics = UsageAnalytics(defaults: defaults, upload: { _, events in
+    continuation.yield(events)
+  })
+  defer { analytics.setEnabled(false) }
+  let work = try folder(named: "Work")
+  let first = Note(title: "First", folderID: work.id)
+  let second = Note(title: "Second", folderID: work.id)
+  let state = await folderedState(
+    workspace: Workspace(notes: [first, second], selectedNoteID: first.id, folders: [work]),
+    usageAnalytics: analytics
+  )
+
+  state.select(second.id, countsAsOpen: true)
+  #expect(analytics.flush() == nil)
+
+  analytics.setEnabled(true)
+  state.select(first.id)
+  state.select(first.id, countsAsOpen: true)
+  state.select(UUID(), countsAsOpen: true)
+  #expect(analytics.flush() == nil)
+
+  state.select(first.id, countsAsOpen: true)
+  state.selectAdjacentNote(forward: true, inFolderID: work.id)
+  #expect(state.workspace.selectedNoteID == second.id)
+  await (try #require(analytics.flush())).value
+  continuation.finish()
+  var iterator = batches.makeAsyncIterator()
+  #expect(await iterator.next() == [.feature(.noteOpened, count: 2)])
 }
 
 @Test @MainActor func AppStateFolderSmartCaptureKeepsTitleFallbackAndDoesNotCreateFolder() async throws {

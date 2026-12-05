@@ -217,6 +217,57 @@ func WorkspaceSearchPresentationGuardsRacesAndPreservesUUIDAcrossReordering() as
   #expect(controller.highlightedNoteID == third.id)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func WorkspaceSearchAnalyticsCountsResultOpenAndItsSearchExactlyOnce(
+  settlesBeforeOpening: Bool
+) async throws {
+  let suite = "FleckWorkspaceSearchAnalytics-\(UUID())"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let (batches, continuation) = AsyncStream.makeStream(of: [UsageAnalytics.Event].self)
+  let analytics = UsageAnalytics(defaults: defaults, upload: { _, events in
+    continuation.yield(events)
+  })
+  defer { analytics.setEnabled(false) }
+  analytics.setEnabled(true)
+  let note = workspaceSearchTestNote("00000000-0000-0000-0000-000000000001", title: "Synthetic")
+  let controller = WorkspaceSearchController(
+    searchOperation: { _, notes, _ in notes.map(workspaceSearchTestResult) },
+    usageAnalytics: analytics
+  )
+  controller.present()
+  controller.setQuery("synthetic", in: [note])
+  #expect(controller.isUpdatingResults)
+  for _ in 0..<4 {
+    #expect(controller.handleKey(.return, isInitialPress: false))
+  }
+  #expect(analytics.flush() == nil)
+  await settleWorkspaceSearch()
+  if settlesBeforeOpening {
+    let deadline = ContinuousClock.now + .seconds(2)
+    var pending = analytics.flush()
+    while pending == nil && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+      pending = analytics.flush()
+    }
+    await (try #require(pending)).value
+  }
+  #expect(controller.activateResult(note.id, currentNoteIDs: [note.id], activate: { _ in }))
+  #expect(!controller.activateResult(note.id, currentNoteIDs: [note.id], activate: { _ in }))
+
+  await (try #require(analytics.flush())).value
+  continuation.finish()
+  var events: [UsageAnalytics.Event] = []
+  for await batch in batches { events.append(contentsOf: batch) }
+  #expect(events.count == 3)
+  #expect(events.contains(.feature(.noteSearched, count: 1)))
+  #expect(events.contains(.feature(.searchResultOpened, count: 1)))
+  #expect(events.contains { event in
+    if case .performance(.searchLatency, let buckets) = event { return buckets.count == 1 }
+    return false
+  })
+}
+
 @Test @MainActor
 func WorkspaceSearchPresentationInvalidatesResultsDuringRefresh() async throws {
   let first = workspaceSearchTestNote("00000000-0000-0000-0000-000000000001", title: "First")

@@ -1,0 +1,194 @@
+import Foundation
+
+struct PostHogAnalyticsTransport: Sendable {
+  enum Event: Equatable, Sendable {
+    enum Feature: String, Sendable {
+      case noteCreated = "note_created"
+      case noteOpened = "note_opened"
+      case noteEdited = "note_edited"
+      case noteSearched = "note_searched"
+      case dictationCompleted = "dictation_completed"
+      case notesViewed = "notes_viewed"
+      case settingsViewed = "settings_viewed"
+      case repeatedSettingsBack = "confusion_repeated_back_nav"
+      case shortcutConflict = "confusion_form_error"
+      case foregroundIdle = "confusion_long_idle"
+      case dictationHelpViewed = "help_content_viewed"
+      case searchNoResults = "search_no_results"
+      case searchResultOpened = "search_result_opened"
+      case searchRepeatedWhilePending = "search_repeated_while_pending"
+      case dictationAbandoned = "feature_abandoned"
+      case dictationNoSpeech = "dictation_no_speech"
+    }
+
+    enum FailureCategory: String, Sendable {
+      case capture, save
+    }
+
+    enum Metric: String, Sendable {
+      case activeSession = "active_session"
+      case searchLatency = "search_latency"
+      case dictationFinalization = "dictation_finalization"
+    }
+
+    enum Bucket: Hashable, Sendable {
+      case atMost(Double)
+      case above(Double)
+    }
+
+    case feature(Feature, count: Int)
+    case dictationFailure(FailureCategory, count: Int)
+    case performance(Metric, buckets: [Bucket])
+  }
+
+  typealias SessionFactory = @Sendable (URLSessionConfiguration, any URLSessionTaskDelegate) -> URLSession
+
+  private let token: String
+  private let endpoint: URL
+  private let appVersion: String?
+  private let osMajorVersion: Int
+  private let makeSession: SessionFactory
+
+  init?(
+    token: String?,
+    region: String?,
+    appVersion: String?,
+    osMajorVersion: Int,
+    makeSession: @escaping SessionFactory = { configuration, delegate in
+      URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+  ) {
+    guard let token, token.hasPrefix("phc_"), token.count > 4,
+      token.dropFirst(4).allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }),
+      let region, ["eu", "us"].contains(region),
+      let endpoint = URL(string: "https://\(region).i.posthog.com/batch/")
+    else { return nil }
+    self.token = token
+    self.endpoint = endpoint
+    self.appVersion = appVersion
+    self.osMajorVersion = osMajorVersion
+    self.makeSession = makeSession
+  }
+
+  func request(date: String, events: [Event]) -> URLRequest? {
+    guard !events.isEmpty else { return nil }
+    let batch = events.flatMap { event -> [Report] in
+      switch event {
+      case .feature(let feature, let count):
+        return [report("fleck_\(feature.rawValue)", date: date, count: count)]
+      case .dictationFailure(let category, let count):
+        return [report("fleck_app_error", date: date, count: count, failureCategory: category)]
+      case .performance(let metric, let buckets):
+        return Dictionary(grouping: buckets, by: { $0 }).map { bucket, samples in
+          report("fleck_\(metric.rawValue)", date: date, count: samples.count, bucket: bucket)
+        }
+      }
+    }
+    guard !batch.isEmpty, let body = try? JSONEncoder().encode(Payload(apiKey: token, batch: batch))
+    else { return nil }
+
+    var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    request.httpMethod = "POST"
+    request.httpBody = body
+    request.httpShouldHandleCookies = false
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("FleckAnalytics", forHTTPHeaderField: "User-Agent")
+    return request
+  }
+
+  func send(date: String, events: [Event]) async {
+    guard !Task.isCancelled, let request = request(date: date, events: events) else { return }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.httpCookieAcceptPolicy = .never
+    configuration.httpShouldSetCookies = false
+    configuration.urlCache = nil
+    configuration.urlCredentialStorage = nil
+    configuration.timeoutIntervalForRequest = 10
+    configuration.waitsForConnectivity = false
+
+    let session = makeSession(configuration, RedirectBlocker())
+    defer { session.invalidateAndCancel() }
+    guard !Task.isCancelled else { return }
+    _ = try? await session.data(for: request)
+  }
+
+  private func report(
+    _ name: String, date: String, count: Int, bucket: Event.Bucket? = nil,
+    failureCategory: Event.FailureCategory? = nil
+  ) -> Report {
+    var lowerBound: Double?
+    var upperBound: Double?
+    switch bucket {
+    case .atMost(let seconds): upperBound = seconds
+    case .above(let seconds): lowerBound = seconds
+    case nil: break
+    }
+    return Report(
+      event: name,
+      timestamp: "\(date)T00:00:00Z",
+      properties: Properties(
+        distinctID: UUID().uuidString.lowercased(),
+        appVersion: appVersion,
+        osMajorVersion: osMajorVersion,
+        count: count,
+        lowerBoundSeconds: lowerBound,
+        upperBoundSeconds: upperBound,
+        failureCategory: failureCategory?.rawValue
+      )
+    )
+  }
+
+  private struct Payload: Encodable {
+    let apiKey: String
+    let batch: [Report]
+
+    enum CodingKeys: String, CodingKey {
+      case apiKey = "api_key"
+      case batch
+    }
+  }
+
+  private struct Report: Encodable {
+    let event: String
+    let timestamp: String
+    let properties: Properties
+  }
+
+  private struct Properties: Encodable {
+    let distinctID: String
+    let appVersion: String?
+    let osMajorVersion: Int
+    let count: Int
+    let lowerBoundSeconds: Double?
+    let upperBoundSeconds: Double?
+    let failureCategory: String?
+    let processPersonProfile = false
+    let disableGeoIP = true
+
+    enum CodingKeys: String, CodingKey {
+      case distinctID = "distinct_id"
+      case appVersion = "app_version"
+      case osMajorVersion = "macos_major_version"
+      case count
+      case lowerBoundSeconds = "lower_bound_seconds"
+      case upperBoundSeconds = "upper_bound_seconds"
+      case failureCategory = "failure_category"
+      case processPersonProfile = "$process_person_profile"
+      case disableGeoIP = "$geoip_disable"
+    }
+  }
+}
+
+private final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+    task.cancel()
+  }
+}

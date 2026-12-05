@@ -149,6 +149,7 @@
 
     private let store: LocalStore
     private let notesGlassBackgroundStore: NotesGlassBackgroundStore
+    private let usageAnalytics: UsageAnalytics?
     let inlineNoteImageStore: InlineNoteImageStore
     private let noteFileReferenceStore: NoteFileReferenceStore?
     private let snapshotWriter: LocalStoreSnapshotWriter
@@ -247,8 +248,10 @@
       disconnectAgentProfile: AgentProfileDisconnectOperation? = nil,
       prepareAgentInstallConnector: (@MainActor () async throws -> URL)? = nil,
       openAgentInstallPrompt: (@MainActor (AgentInstallClient, URL) async -> Bool)? = nil,
-      startupMigrationError: FleckProductMigrationError? = nil
+      startupMigrationError: FleckProductMigrationError? = nil,
+      usageAnalytics: UsageAnalytics? = nil
     ) {
+      self.usageAnalytics = usageAnalytics
       let appSupport = FileManager.default.urls(
         for: .applicationSupportDirectory,
         in: .userDomainMask
@@ -1802,7 +1805,7 @@
       }
     }
 
-    func select(_ id: UUID) {
+    func select(_ id: UUID, countsAsOpen: Bool = false) {
       let signpostState = FleckPerformanceSignposts.signposter.beginInterval(
         FleckPerformanceSignposts.noteSwitchState
       )
@@ -1813,8 +1816,16 @@
         )
       }
 
+      updateNoteSelection(id, countsAsOpen: countsAsOpen)
+    }
+
+    private func updateNoteSelection(_ id: UUID, countsAsOpen: Bool) {
+      let analytics = countsAsOpen ? (usageAnalytics ?? UsageAnalytics.shared) : nil
+      let opened = analytics?.isEnabled == true && id != workspace.selectedNoteID
+        && workspace.notes.contains { $0.id == id }
       workspace.selectedNoteID = id
       scheduleSave()
+      if opened { analytics?.record(.noteOpened) }
     }
 
     func addNote() {
@@ -1827,6 +1838,7 @@
       let note = Note(folderID: folderID)
       workspace.addNote(note)
       scheduleSave()
+      UsageAnalytics.shared.record(.noteCreated)
       return note.id
     }
 
@@ -2076,8 +2088,7 @@
       }
       let targetID = visible[targetIndex].id
       guard workspace.selectedNoteID != targetID else { return }
-      workspace.selectedNoteID = targetID
-      scheduleSave()
+      updateNoteSelection(targetID, countsAsOpen: true)
     }
 
     func moveNote(_ id: UUID, to destination: Int) {
@@ -2117,6 +2128,7 @@
       }
       guard changed else { return }
       scheduleSave()
+      UsageAnalytics.shared.record(.noteEdited)
     }
 
     func updateSelected(body: String, richTextRTF: Data?) {
@@ -2129,6 +2141,7 @@
       else { return }
       workspace = updatedWorkspace
       scheduleSave()
+      UsageAnalytics.shared.record(.noteEdited)
     }
 
     func updateSelectedRichTextRTF(_ rtf: Data?) {

@@ -8,24 +8,32 @@
       case idle, starting, listening, finishing, cancelling
     }
 
+    @MainActor
     private final class Session {
       weak var editor: EditorCommands?
       let activeContext: @MainActor () -> Bool
+      let analyticsStart: UsageAnalytics.Measurement?
 
-      init(editor: EditorCommands, activeContext: @escaping @MainActor () -> Bool) {
+      init(
+        editor: EditorCommands, analyticsStart: UsageAnalytics.Measurement?,
+        activeContext: @escaping @MainActor () -> Bool
+      ) {
         self.editor = editor
+        self.analyticsStart = analyticsStart
         self.activeContext = activeContext
       }
     }
 
     @Published private(set) var phase = Phase.idle
     private let engine: any SpeechEngine
+    private let usageAnalytics: UsageAnalytics
     private let activeEditor: @MainActor (EditorCommands) -> Bool
     private var session: Session?
     private var startTask: Task<Void, Error>?
 
     init(
       engine: any SpeechEngine = AppleSpeechCapture(diagnosticsEnabled: false),
+      usageAnalytics: UsageAnalytics = .shared,
       activeEditor: @escaping @MainActor (EditorCommands) -> Bool = { editor in
         guard let textView = editor.textView,
           let window = textView.window, window.isKeyWindow,
@@ -37,6 +45,7 @@
       }
     ) {
       self.engine = engine
+      self.usageAnalytics = usageAnalytics
       self.activeEditor = activeEditor
     }
 
@@ -53,7 +62,9 @@
           return "Place the cursor in the note body before starting dictation."
         }
         let generation = editor.editorSessionGeneration
-        let attempt = Session(editor: editor) { [weak self, weak editor] in
+        let attempt = Session(
+          editor: editor, analyticsStart: usageAnalytics.beginMeasurement()
+        ) { [weak self, weak editor] in
           guard let self, let editor else { return false }
           return editor.editorSessionGeneration == generation && isCurrentNote()
             && self.activeEditor(editor)
@@ -79,11 +90,15 @@
           await engine.releaseResources()
           let cancelled = phase == .cancelling
           reset()
-          if !cancelled { return Self.message(for: error) }
+          if !cancelled {
+            usageAnalytics.recordDictationFailure(.capture, during: attempt.analyticsStart)
+            return Self.message(for: error)
+          }
         }
       case .listening:
         guard let attempt = session, attempt.editor === editor else { return nil }
         phase = .finishing
+        let measurement = usageAnalytics.beginMeasurement(during: attempt.analyticsStart)
         do {
           let text = try await engine.finish()
           guard phase == .finishing, attempt.activeContext() else {
@@ -96,13 +111,26 @@
             throw DictationFailure.saveFailed
           }
           editor.finalizeCommittedFocusedDictation(receipt)
+          usageAnalytics.complete(
+            measurement, feature: .dictationCompleted, metric: .dictationFinalization
+          )
           reset()
         } catch {
           editor.cancelFocusedDictation()
           await engine.releaseResources()
           let cancelled = phase == .cancelling
           reset()
-          if !cancelled { return Self.message(for: error) }
+          if !cancelled {
+            switch error as? DictationFailure {
+            case .noSpeech:
+              usageAnalytics.record(.dictationNoSpeech, during: attempt.analyticsStart)
+            case .saveFailed:
+              usageAnalytics.recordDictationFailure(.save, during: attempt.analyticsStart)
+            default:
+              usageAnalytics.recordDictationFailure(.capture, during: attempt.analyticsStart)
+            }
+            return Self.message(for: error)
+          }
         }
       case .starting, .finishing, .cancelling:
         break
@@ -111,8 +139,11 @@
     }
 
     func cancel(for editor: EditorCommands) async {
-      guard owns(editor), phase != .cancelling else { return }
+      guard let session, session.editor === editor, phase != .cancelling else { return }
       let wasListening = phase == .listening
+      if wasListening || phase == .finishing {
+        usageAnalytics.record(.dictationAbandoned, during: session.analyticsStart)
+      }
       phase = .cancelling
       editor.cancelFocusedDictation()
       startTask?.cancel()

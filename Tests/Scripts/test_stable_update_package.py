@@ -19,6 +19,7 @@ MODULE = runpy.run_path(str(SCRIPT))
 KEY = base64.b64encode(bytes.fromhex(
     "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
 )).decode()
+SYNTHETIC_INGESTION_TOKEN = "phc_" + "synthetic-fixture"
 
 
 class StableUpdatePackagingTests(unittest.TestCase):
@@ -71,6 +72,38 @@ class StableUpdatePackagingTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 self.stamp(**({"team_id": None, "signing_profile": "ad-hoc"} | overrides))
+
+    def test_telemetry_stamp_accepts_only_a_project_ingestion_token(self):
+        self.assertFalse(MODULE["ANALYTICS_FIELDS"].intersection(self.stamp()))
+        self.assertEqual(
+            self.stamp() | {"FleckPostHogProjectToken": SYNTHETIC_INGESTION_TOKEN, "FleckPostHogRegion": "us"},
+            self.stamp(analytics_token=SYNTHETIC_INGESTION_TOKEN),
+        )
+        for token in ("", "phx_" + "personal-fixture", "phc_", "phc_invalid token", "phc_nönascii"):
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "project ingestion token") as raised:
+                self.stamp(analytics_token=token)
+            if token:
+                self.assertNotIn(token, str(raised.exception))
+
+    def test_public_plist_telemetry_must_exactly_match_the_expected_stamp(self):
+        check = MODULE["validate_public_plist"]
+        base = dict(CFBundleIdentifier="com.harryjin.fleck", CFBundleExecutable="Fleck",
+                    FleckAppleDictationOnly=True)
+        expected = self.stamp(analytics_token=SYNTHETIC_INGESTION_TOKEN)
+        configured = base | expected
+        check(base)
+        check(configured, expected)
+        with self.assertRaisesRegex(ValueError, "telemetry configuration"):
+            check(configured)
+        for info in (
+            base,
+            base | {"FleckPostHogProjectToken": SYNTHETIC_INGESTION_TOKEN},
+            base | {"FleckPostHogRegion": "us"},
+            configured | {"FleckPostHogRegion": "eu"},
+            configured | {"FleckPostHogProjectToken": "phc_" + "another-fixture"},
+        ):
+            with self.subTest(info=info), self.assertRaisesRegex(ValueError, "telemetry configuration"):
+                check(info, expected)
 
     def test_invalid_profile_arguments_do_not_read_the_checkout_or_stage(self):
         main = MODULE["main"]
@@ -130,6 +163,7 @@ class StableUpdatePackagingTests(unittest.TestCase):
         info = plistlib.loads((REPO / "Sources/FleckApp/Info.plist").read_bytes())
         self.assertNotIn("SUFeedURL", info)
         self.assertNotIn("SUPublicEDKey", info)
+        self.assertFalse(MODULE["ANALYTICS_FIELDS"].intersection(info))
         for key, value in MODULE["POLICY"].items():
             self.assertIs(type(info[key]), type(value))
             self.assertEqual(info[key], value)
@@ -270,7 +304,7 @@ class StableUpdatePackagingTests(unittest.TestCase):
     def test_ad_hoc_package_checks_real_mach_o_signatures_and_extracted_bytes(self):
         package = MODULE["package"]
         run = MODULE["run"]
-        stamp = self.stamp(team_id=None, signing_profile="ad-hoc")
+        stamp = self.stamp(team_id=None, signing_profile="ad-hoc", analytics_token=SYNTHETIC_INGESTION_TOKEN)
         summary = self.summary()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -349,11 +383,15 @@ class StableUpdatePackagingTests(unittest.TestCase):
             with patch.dict(package.__globals__, {
                 "run": lambda *args: "" if args[0] == REPO / "Scripts/check-release-size.sh" else run(*args),
             }):
+                without_telemetry = self.stamp(team_id=None, signing_profile="ad-hoc")
+                with self.assertRaisesRegex(ValueError, "telemetry configuration"):
+                    package(app, output, without_telemetry, None, output.name, summary, "ad-hoc")
                 with self.assertRaises(subprocess.CalledProcessError) as developer_id_failure:
                     package(app, output, stamp, "AB12CD34EF", output.name, summary)
                 self.assertIn("certificate leaf", " ".join(map(str, developer_id_failure.exception.cmd)))
                 self.assertFalse(archive.exists())
                 receipt = create_package()
+                self.assertNotIn(SYNTHETIC_INGESTION_TOKEN, str(receipt))
                 self.assertEqual("ad-hoc", receipt["appCodeSigning"])
                 self.assertIs(receipt["appNotarized"], False)
                 self.assertEqual(archive.stat().st_size, receipt["length"])

@@ -149,6 +149,16 @@
     private var focusRestoreAction: (@MainActor () -> Bool)?
     private var activationFocusRestore: (@MainActor () -> Bool)?
     private var hasActivatedCurrentPresentation = false
+    private let usageAnalytics: UsageAnalytics?
+    private var searchReport: SearchReport?
+    private var retryBurst = UsageAnalytics.RetryBurst()
+
+    private struct SearchReport {
+      let measurement: UsageAnalytics.Measurement
+      let endedAt: SuspendingClock.Instant
+      let hasResults: Bool
+      var recorded = false
+    }
 
     func setActivationFocusRestore(_ restore: (@MainActor () -> Bool)?) {
       activationFocusRestore = restore
@@ -157,9 +167,11 @@
     init(
       searchOperation: @escaping SearchOperation = { query, notes, limit in
         await WorkspaceSearchEngine().search(query: query, in: notes, limit: limit)
-      }
+      },
+      usageAnalytics: UsageAnalytics? = nil
     ) {
       self.searchOperation = searchOperation
+      self.usageAnalytics = usageAnalytics
     }
 
     var resultCountAccessibilityValue: String {
@@ -313,10 +325,10 @@
 
     func setQuery(_ query: String, in notes: [Note]) {
       self.query = query
-      refresh(in: notes)
+      refresh(in: notes, recordsUsage: true)
     }
 
-    func refresh(in notes: [Note]) {
+    func refresh(in notes: [Note], recordsUsage: Bool = false) {
       cancelSearch()
       searchGeneration &+= 1
       let generation = searchGeneration
@@ -332,7 +344,10 @@
 
       let operation = searchOperation
       searchTask = Task { @MainActor [weak self] in
+        let measurement = recordsUsage
+          ? (self?.usageAnalytics ?? UsageAnalytics.shared).beginMeasurement() : nil
         let results = await operation(requestQuery, notes, 50)
+        let endedAt = SuspendingClock.now
         guard let self,
           !Task.isCancelled,
           self.isPresented,
@@ -341,7 +356,34 @@
         else {
           return
         }
+        self.retryBurst = .init()
+        self.searchReport = measurement.map {
+          SearchReport(measurement: $0, endedAt: endedAt, hasResults: !results.isEmpty)
+        }
         self.apply(results, generation: generation, query: requestQuery)
+        guard measurement != nil else { return }
+        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+        guard self.isPresented, self.searchGeneration == generation, self.query == requestQuery else { return }
+        self.recordSearchResult()
+      }
+    }
+
+    private func recordSearchResult(opened: Bool = false) {
+      guard var report = searchReport else { return }
+      let analytics = usageAnalytics ?? UsageAnalytics.shared
+      if !report.recorded {
+        report.recorded = true
+        searchReport = report
+        analytics.complete(
+          report.measurement, feature: .noteSearched, metric: .searchLatency,
+          endedAt: report.endedAt
+        )
+        if !report.hasResults {
+          analytics.record(.searchNoResults, during: report.measurement)
+        }
+      }
+      if opened {
+        analytics.record(.searchResultOpened, during: report.measurement)
       }
     }
 
@@ -412,6 +454,7 @@
       }
 
       hasActivatedCurrentPresentation = true
+      recordSearchResult(opened: true)
       focusOrigin?.markActivated(noteID)
       activate(noteID)
       if let onDismiss {
@@ -425,6 +468,7 @@
     @discardableResult
     func handleKey(
       _ key: KeyEquivalent,
+      isInitialPress: Bool = true,
       currentNoteIDs: Set<UUID> = [],
       activate: (UUID) -> Void = { _ in },
       onDismiss: (() -> Void)? = nil
@@ -437,6 +481,10 @@
         moveHighlight(.down)
         return true
       case .return:
+        if isInitialPress && isUpdatingResults {
+          let analytics = usageAnalytics ?? UsageAnalytics.shared
+          analytics.recordUnacknowledgedSearchAction(burst: &retryBurst)
+        }
         _ = activateHighlighted(
           currentNoteIDs: currentNoteIDs,
           activate: activate,
@@ -473,6 +521,8 @@
     private func cancelSearch() {
       searchTask?.cancel()
       searchTask = nil
+      searchReport = nil
+      retryBurst = .init()
     }
 
     private func cancelFocusRestore() {
@@ -842,9 +892,10 @@
                   )
                   return .handled
                 }
-                .onKeyPress(.return) {
+                .onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in
                   _ = controller.handleKey(
                     .return,
+                    isInitialPress: press.phase == .down,
                     currentNoteIDs: currentNoteIDs(),
                     activate: onActivate,
                     onDismiss: onDismiss
@@ -1075,7 +1126,7 @@
         isQueryFocused = true
       }
       .onChange(of: controller.query) {
-        controller.refresh(in: notes)
+        controller.refresh(in: notes, recordsUsage: true)
       }
       .onChange(of: notes) { _, newNotes in
         controller.refresh(in: newNotes)
