@@ -1021,9 +1021,6 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(!settingsSource.contains("SettingsSectionCard(\"Behavior\")"))
   #expect(!settingsSource.contains("JSON workspace manifest"))
   #expect(agentSource.contains("SettingsPreferenceRow("))
-  #expect(agentSource.contains(
-    "SettingsPreferenceRow(\n            AgentConnectorPresentation.sectionTitle"
-  ))
   #expect(agentSource.contains("SettingsPreferenceRow(integration.settingsTitle"))
   #expect(agentSource.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
 }
@@ -3146,10 +3143,10 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(settings.contains("settingsSearchAnchor(.vocabularyTransfer, request: optionsSearchRequest)"))
   #expect(settings.contains("searchRequest: $searchRequest"))
   #expect(settings.contains("pageScrollReadyRequestID: vocabularyPageScrollRequestID"))
-  #expect(agents.contains(".settingsSearchAnchor(.agentsActivity, request: searchRequest)"))
-  #expect(agents.contains(".settingsSearchAnchor(.agentsAccess, request: searchRequest)"))
-  #expect(agents.contains("isActivityExpanded = true"))
-  #expect(agents.contains("isAccessExpanded = true"))
+  #expect(settings.contains(".settingsSearchAnchor(.generalAgentUpdateBanners, request: searchRequest)"))
+  #expect(settings.contains(".settingsSearchAnchor(.generalAgentPrivacy, request: searchRequest)"))
+  #expect(!agents.contains(".agentsActivity"))
+  #expect(!agents.contains(".agentsAccess"))
   #expect(about.contains(".settingsSearchAnchor(.aboutMetadata, request: searchRequest)"))
   #expect(about.contains("isMetadataExpanded = true"))
 }
@@ -8657,6 +8654,14 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   }
   try #require(state.agentProfiles.isEmpty)
   try #require(!elements("Show Other agents setup", attribute: "accessibilityLabel").isEmpty)
+  #expect(elements("Install Agent Connector", attribute: "accessibilityLabel").isEmpty)
+  for removedMenu in ["Event subscriptions", "Global privacy", "Activity", "Access"] {
+    #expect(elements(removedMenu, attribute: "accessibilityLabel").isEmpty)
+  }
+  let bannerTitle = "Show agent update banners"
+  let initialBannerPreference = state.preferences.showAgentUpdateBanners
+  try await press(bannerTitle)
+  #expect(state.preferences.showAgentUpdateBanners == !initialBannerPreference)
   #expect(!othersSetupIsVisible())
   try capture("default")
   try #require(settingsView(
@@ -8753,6 +8758,25 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   await settleSettingsHost(host)
   try #require(!elements("settings-agents-edit-capabilities").isEmpty)
   try capture("accessibility")
+
+  host.rootView = FleckApp.settingsSceneContent(runtime: fixture.runtime, appState: state)
+    .environment(\.dynamicTypeSize, .large)
+  window.setContentSize(size)
+  fixture.runtime.requestSettings(.editing)
+  await settleSettingsHost(host)
+  try await press(bannerTitle)
+  #expect(state.preferences.showAgentUpdateBanners == initialBannerPreference)
+  try capture("general-banners")
+  try await press("Manage agent privacy", attribute: "accessibilityLabel")
+  try #require(await waitForSettingsAppKitState { window.attachedSheet != nil })
+  let privacySheet = try #require(window.attachedSheet)
+  try #require(await waitForSettingsAppKitState {
+    !settingsAccessibilityElements(in: privacySheet, identifier: "Refresh event subscription status",
+      attribute: "accessibilityLabel").isEmpty
+  })
+  #expect(!settingsAccessibilityElements(in: privacySheet,
+    identifier: "Exclude \(editable.displayTitle) from all agents", attribute: "accessibilityLabel").isEmpty)
+  #expect(state.agentPrivateNoteIDs.contains(editable.id))
 }
 
 @Test @MainActor func DictationRuntimeDeletedChoiceShowsActionableFailureWithOnlyValidChoices()

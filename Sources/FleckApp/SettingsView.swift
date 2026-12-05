@@ -1592,6 +1592,25 @@
     }
   }
 
+  struct AgentUpdateBannerPreference: View {
+    @EnvironmentObject private var appState: AppState
+    var inGeneral = false
+    var tint: Color?
+
+    var body: some View {
+      SettingsToggleRow(
+        title: "Show agent update banners",
+        detail: "Show banners for future agent changes. Agent Activity stays available when banners are off.",
+        isOn: Binding(
+          get: { appState.preferences.showAgentUpdateBanners },
+          set: { enabled in appState.updatePreferences { $0.showAgentUpdateBanners = enabled } }
+        ),
+        style: inGeneral ? .general : .standard,
+        tint: tint
+      )
+    }
+  }
+
   struct GeneralSettingsGroup<Content: View>: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var chromeAppearance
@@ -2196,6 +2215,7 @@
     @State private var searchQuery = ""
     @State private var isReadinessPopoverPresented = false
     @State private var isDictationPrivacyExpanded = false
+    @State private var showsAgentPrivacy = false
     @State private var readinessKeyboardReturnRequest: SettingsKeyboardFocusReturnRequest?
     @StateObject private var readinessReturnAttachment = SettingsKeyboardFocusReturnAttachment()
     @State private var searchFocusRequest: UUID?
@@ -3331,21 +3351,40 @@
         GeneralSettingsGroup("Editing", usesLightGlassPaint: usesLightGlassPaint) {
           trashConfirmation
         }
-        if usageAnalytics.isAvailable {
-          GeneralSettingsGroup("Privacy", usesLightGlassPaint: usesLightGlassPaint) {
-            SettingsToggleRow(
-              title: "Help improve Fleck by sharing anonymous usage data",
-              detail: "Send feature counts, timing ranges, and counts of issues such as empty searches to PostHog. No notes, search text, personal identifiers, or recordings. You can turn this off at any time.",
-              isOn: Binding(
-                get: { usageAnalytics.isEnabled },
-                set: { usageAnalytics.setEnabled($0) }
-              ),
-              style: .general,
-              tint: accentPresentation.color
-            )
-            .settingsSearchAnchor(.generalUsageAnalytics, request: searchRequest)
+        GeneralSettingsGroup("Notifications", usesLightGlassPaint: usesLightGlassPaint) {
+          AgentUpdateBannerPreference(inGeneral: true, tint: accentPresentation.color)
+            .settingsSearchAnchor(.generalAgentUpdateBanners, request: searchRequest)
+        }
+        GeneralSettingsGroup("Privacy", usesLightGlassPaint: usesLightGlassPaint) {
+          VStack(spacing: 0) {
+            SettingsPreferenceRow(
+              "Agent privacy",
+              detail: "Exclude notes or folders from all agents and manage event subscriptions."
+            ) {
+              Button("Manage…") { showsAgentPrivacy = true }
+                .accessibilityLabel("Manage agent privacy")
+            }
+            .settingsSearchAnchor(.generalAgentPrivacy, request: searchRequest)
+            if usageAnalytics.isAvailable {
+              SettingsPaperRowSeparator()
+              SettingsToggleRow(
+                title: "Help improve Fleck by sharing anonymous usage data",
+                detail: "Send feature counts, timing ranges, and counts of issues such as empty searches to PostHog. No notes, search text, personal identifiers, or recordings. You can turn this off at any time.",
+                isOn: Binding(
+                  get: { usageAnalytics.isEnabled },
+                  set: { usageAnalytics.setEnabled($0) }
+                ),
+                style: .general,
+                tint: accentPresentation.color
+              )
+              .settingsSearchAnchor(.generalUsageAnalytics, request: searchRequest)
+            }
           }
         }
+      }
+      .sheet(isPresented: $showsAgentPrivacy) {
+        AgentAccessSettingsView()
+          .environmentObject(appState)
       }
     }
 

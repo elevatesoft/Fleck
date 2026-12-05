@@ -135,6 +135,8 @@
             .generalLaunchAtLogin,
             .generalAutomaticLists,
             .generalConfirmTrash,
+            .generalAgentUpdateBanners,
+            .generalAgentPrivacy,
             .generalUsageAnalytics,
             .appearanceTheme,
             .appearanceReduceMotion,
@@ -171,7 +173,6 @@
             .vocabularyExportDictionary,
             .vocabularyExportCSV,
             .vocabularyImportDictionary,
-            .agentsConnector,
             .agentsCursor,
             .agentsVisualStudioCode,
           ]
@@ -179,11 +180,6 @@
           + [
             .agentsConnectedProfiles,
             .agentsSetup,
-            .agentsActivity,
-            .agentsUpdateBanners,
-            .agentsOpenActivity,
-            .agentsClearActivity,
-            .agentsAccess,
             .aboutProductVersion,
             .aboutBuild,
             .aboutSource,
@@ -269,6 +265,9 @@
       #expect(SettingsSearchIndex.results(for: "Kimi").first?.anchor == .agentIntegration(.genericCLI))
       #expect(SettingsSearchIndex.results(for: "Generic CLI").first?.anchor == .agentIntegration(.genericCLI))
       #expect(SettingsSearchIndex.results(for: "Codex CLI").first?.anchor == .agentIntegration(.codex))
+      #expect(SettingsSearchIndex.results(for: "Show agent update banners").first?.anchor == .generalAgentUpdateBanners)
+      #expect(SettingsSearchIndex.results(for: "Global privacy").first?.anchor == .generalAgentPrivacy)
+      #expect(SettingsSearchIndex.results(for: "Event subscriptions").first?.anchor == .generalAgentPrivacy)
     }
 
     @Test func highlightMovementIsBoundedAndDoesNotCommitAResult() throws {

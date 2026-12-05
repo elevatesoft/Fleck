@@ -10,6 +10,8 @@
     case generalLaunchAtLogin
     case generalAutomaticLists
     case generalConfirmTrash
+    case generalAgentUpdateBanners
+    case generalAgentPrivacy
     case generalUsageAnalytics
 
     case appearanceTheme
@@ -52,17 +54,11 @@
     case vocabularyExportCSV
     case vocabularyImportDictionary
 
-    case agentsConnector
     case agentsCursor
     case agentsVisualStudioCode
     case agentIntegration(AgentIntegrationKind)
     case agentsConnectedProfiles
     case agentsSetup
-    case agentsActivity
-    case agentsUpdateBanners
-    case agentsOpenActivity
-    case agentsClearActivity
-    case agentsAccess
 
     case aboutProductVersion
     case aboutBuild
@@ -77,6 +73,8 @@
       case .generalLaunchAtLogin: "general-launch-at-login"
       case .generalAutomaticLists: "general-automatic-lists"
       case .generalConfirmTrash: "general-confirm-trash"
+      case .generalAgentUpdateBanners: "general-agent-update-banners"
+      case .generalAgentPrivacy: "general-agent-privacy"
       case .generalUsageAnalytics: "general-usage-analytics"
       case .appearanceTheme: "appearance-theme"
       case .appearanceReduceMotion: "appearance-reduce-motion"
@@ -114,17 +112,11 @@
       case .vocabularyExportDictionary: "vocabulary-export-dictionary"
       case .vocabularyExportCSV: "vocabulary-export-csv"
       case .vocabularyImportDictionary: "vocabulary-import-dictionary"
-      case .agentsConnector: "agents-connector"
       case .agentsCursor: "agents-cursor"
       case .agentsVisualStudioCode: "agents-visual-studio-code"
       case .agentIntegration(let integration): "agents-integration-\(integration.rawValue)"
       case .agentsConnectedProfiles: "agents-connected-profiles"
       case .agentsSetup: "agents-setup"
-      case .agentsActivity: "agents-activity"
-      case .agentsUpdateBanners: "agents-update-banners"
-      case .agentsOpenActivity: "agents-open-activity"
-      case .agentsClearActivity: "agents-clear-activity"
-      case .agentsAccess: "agents-access"
       case .aboutProductVersion: "about-product-version"
       case .aboutBuild: "about-build"
       case .aboutSource: "about-source"
@@ -316,6 +308,8 @@
         to: .editing,
         aliases: ["delete confirmation", "confirm trash", "move note to trash"]
       )
+      add(.generalAgentUpdateBanners, "Show agent update banners", to: .editing, aliases: ["agent notifications"])
+      add(.generalAgentPrivacy, "Agent privacy", to: .editing, aliases: ["global privacy", "private notes", "private folders", "event subscriptions"])
       add(
         .generalUsageAnalytics,
         "Help improve Fleck by sharing anonymous usage data",
@@ -434,12 +428,6 @@
       #endif
 
       addSection(.agents)
-      add(
-        .agentsConnector,
-        "Local connector",
-        to: .agents,
-        aliases: [AgentConnectorPresentation.sectionTitle, "install refresh status"]
-      )
       add(.agentsCursor, "Cursor", to: .agents, aliases: ["open in cursor"])
       add(.agentsVisualStudioCode, "Visual Studio Code", to: .agents, aliases: ["vs code", "vscode"])
       for integration in AgentIntegrationKind.settingsOptions {
@@ -459,14 +447,9 @@
         .agentsConnectedProfiles,
         "Connected Profiles",
         to: .agents,
-        aliases: ["capabilities revoke snippets route"]
+        aliases: ["access grants permissions capabilities revoke snippets route"]
       )
       add(.agentsSetup, "Manual setup", to: .agents, aliases: ["set up a local integration"])
-      add(.agentsActivity, "Activity", to: .agents)
-      add(.agentsUpdateBanners, "Show agent update banners", to: .agents)
-      add(.agentsOpenActivity, "Open Agent Activity", to: .agents)
-      add(.agentsClearActivity, "Clear Activity", to: .agents)
-      add(.agentsAccess, "Access", to: .agents, aliases: ["capability grants permissions"])
 
       addSection(.about)
       add(.aboutProductVersion, "Product version", to: .about)
