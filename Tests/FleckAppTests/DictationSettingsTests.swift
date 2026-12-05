@@ -8771,10 +8771,11 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   try await press(bannerTitle, attribute: "accessibilityLabel")
   #expect(state.preferences.showAgentUpdateBanners == initialBannerPreference)
   try capture("general-banners")
+  let managePrivacyID = SettingsSearchTarget.generalAgentPrivacy.accessibilityIdentifier
   try #require(await waitForSettingsAppKitState {
-    !elements("settings-manage-agent-privacy").isEmpty
+    !elements(managePrivacyID).isEmpty
   })
-  try await press("settings-manage-agent-privacy")
+  try await press(managePrivacyID)
   try #require(await waitForSettingsAppKitState { window.attachedSheet != nil })
   let privacySheet = try #require(window.attachedSheet)
   try #require(await waitForSettingsAppKitState {

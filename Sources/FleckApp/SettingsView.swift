@@ -3362,10 +3362,9 @@
               detail: "Exclude notes or folders from all agents and manage event subscriptions."
             ) {
               Button("Manage…") { showsAgentPrivacy = true }
-                .accessibilityLabel("Manage agent privacy")
-                .accessibilityIdentifier("settings-manage-agent-privacy")
+                .buttonStyle(AgentSettingsPaperButton())
+                .settingsSearchAnchor(.generalAgentPrivacy, request: searchRequest)
             }
-            .settingsSearchAnchor(.generalAgentPrivacy, request: searchRequest)
             if usageAnalytics.isAvailable {
               SettingsPaperRowSeparator()
               SettingsToggleRow(
