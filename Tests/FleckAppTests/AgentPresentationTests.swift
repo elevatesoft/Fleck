@@ -42,6 +42,32 @@ struct AgentPresentationTests {
     #expect(!settings.contains("HStack {\n            addButton(\"Add Codex\""))
   }
 
+  @Test func providerRowsUseReviewedMarksAndAnExplicitEllipsis() throws {
+    let testFile = URL(fileURLWithPath: #filePath)
+    let sourceRoot = testFile.deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("Sources/FleckApp")
+    let settings = try String(
+      contentsOf: sourceRoot.appendingPathComponent("AgentSettingsView.swift"),
+      encoding: .utf8
+    )
+    let controls = try String(
+      contentsOf: sourceRoot.appendingPathComponent("AgentSettingsPaperControls.swift"),
+      encoding: .utf8
+    )
+
+    #expect(AgentIntegrationKind.codex.settingsTitle == "Codex")
+    #expect(controls.contains("case cursor, visualStudioCode, claude, codex"))
+    #expect(settings.contains("paperProviderRow(\"Cursor\", mark: .cursor)"))
+    #expect(settings.contains("paperProviderRow(\"Visual Studio Code\", mark: .visualStudioCode)"))
+    #expect(settings.contains("paperSetupProvider(.claudeCode, title: \"Claude Code\", mark: .claude)"))
+    #expect(settings.contains("paperSetupProvider(.codex, title: AgentIntegrationKind.codex.settingsTitle, mark: .codex)"))
+    #expect(settings.contains("Image(systemName: \"ellipsis\")"))
+    #expect(settings.contains(".font(.system(size: 20))"))
+    #expect(!settings.contains("symbol: \"link\""))
+  }
+
   @Test @MainActor
   func agentSettingsDisclosureButtonsHaveSeparateHitboxesAndToggleIndependently() async throws {
     let previousAXEnhancedUserInterface = enableAgentPresentationAccessibility()

@@ -362,7 +362,7 @@
 
     private var paperConnectionProviders: some View {
       VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow("Cursor", client: .cursor) {
+        paperProviderRow("Cursor", mark: .cursor) {
           Button("Open in Cursor") {
             expandedProvider = nil
             beginCursorSetup()
@@ -381,7 +381,7 @@
             .padding(.bottom, 14)
         }
         SettingsPaperRowSeparator()
-        paperProviderRow("Visual Studio Code", client: .visualStudioCode) {
+        paperProviderRow("Visual Studio Code", mark: .visualStudioCode) {
           Button("Open in VS Code") {
             expandedProvider = nil
             beginVisualStudioCodeSetup()
@@ -400,11 +400,11 @@
             .padding(.bottom, 14)
         }
         SettingsPaperRowSeparator()
-        paperSetupProvider(.claudeCode, title: "Claude Code") {
+        paperSetupProvider(.claudeCode, title: "Claude Code", mark: .claude) {
           paperTerminalSetup(for: .claudeCode)
         }
         SettingsPaperRowSeparator()
-        paperSetupProvider(.codex, title: "Codex CLI") {
+        paperSetupProvider(.codex, title: AgentIntegrationKind.codex.settingsTitle, mark: .codex) {
           paperTerminalSetup(for: .codex)
         }
         SettingsPaperRowSeparator()
@@ -806,8 +806,7 @@
 
     private func paperProviderRow<Accessory: View>(
       _ title: String,
-      client: AgentInstallClient? = nil,
-      symbol: String? = nil,
+      mark: AgentSettingsPaperProviderMark? = nil,
       @ViewBuilder accessory: () -> Accessory
     ) -> some View {
       let layout = dynamicTypeSize.isAccessibilitySize
@@ -816,17 +815,12 @@
       return layout {
         HStack(spacing: 12) {
           Group {
-            if let client,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: client.bundleIdentifier)
-            {
-              Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                .resizable()
-                .scaledToFit()
-            } else if let symbol {
-              Image(systemName: symbol)
-                .foregroundStyle(SettingsPaperStyle.glyph(theme))
+            if let mark {
+              mark
             } else {
-              Color.clear
+              Image(systemName: "ellipsis")
+                .font(.system(size: 20))
+                .foregroundStyle(SettingsPaperStyle.glyph(theme))
             }
           }
             .frame(width: 32, height: 32)
@@ -846,11 +840,12 @@
     private func paperSetupProvider<Content: View>(
       _ integration: AgentIntegrationKind,
       title: String,
+      mark: AgentSettingsPaperProviderMark? = nil,
       @ViewBuilder content: () -> Content
     ) -> some View {
       let isExpanded = expandedProvider == integration
       return VStack(alignment: .leading, spacing: 0) {
-        paperProviderRow(title, symbol: integration == .genericCLI ? "link" : nil) {
+        paperProviderRow(title, mark: mark) {
           Button(isExpanded ? "Hide setup" : "Show setup") {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
               expandedProvider = isExpanded ? nil : integration
