@@ -3344,16 +3344,16 @@
           }
           .padding(1)
         }
+        GeneralSettingsGroup("Notifications", usesLightGlassPaint: usesLightGlassPaint) {
+          AgentUpdateBannerPreference(inGeneral: true, tint: accentPresentation.color)
+            .settingsSearchAnchor(.generalAgentUpdateBanners, request: searchRequest)
+        }
         GeneralSettingsGroup("Your workspace", usesLightGlassPaint: usesLightGlassPaint) {
           generalWorkspaceRow
             .padding(1)
         }
         GeneralSettingsGroup("Editing", usesLightGlassPaint: usesLightGlassPaint) {
           trashConfirmation
-        }
-        GeneralSettingsGroup("Notifications", usesLightGlassPaint: usesLightGlassPaint) {
-          AgentUpdateBannerPreference(inGeneral: true, tint: accentPresentation.color)
-            .settingsSearchAnchor(.generalAgentUpdateBanners, request: searchRequest)
         }
         GeneralSettingsGroup("Privacy", usesLightGlassPaint: usesLightGlassPaint) {
           VStack(spacing: 0) {

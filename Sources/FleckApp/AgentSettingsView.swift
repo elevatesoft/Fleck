@@ -322,6 +322,11 @@
 
     @ViewBuilder
     private var agentCleanupFeedback: some View {
+      if let message = appState.agentConnectorLifecycleMessage {
+        Text("The local connector couldn’t get ready. \(message)")
+          .font(.caption)
+          .foregroundStyle(theme.color(.error))
+      }
       if let error = appState.agentCleanupError {
         Text(error)
           .font(.caption)
@@ -547,7 +552,9 @@
         if !appState.isAgentWorkspaceAvailable {
           paperText("The workspace is unavailable. Local setup can’t be prepared right now.", size: 12)
         } else if !appState.isAgentConnectorInstalled {
-          paperText("The local connector isn’t ready. Try Open in Cursor again.", size: 12)
+          paperText(appState.isAgentConnectorPreparing
+            ? "Preparing the local connector…"
+            : "The local connector isn’t ready. Try Open in Cursor again.", size: 12)
         } else if profiles.isEmpty {
           paperSetupActionRow("Create a local Cursor profile with no note access.") {
             Button("Add Cursor profile") {
@@ -1325,7 +1332,9 @@
           paperText("The workspace is unavailable. Local setup can’t be prepared right now.", size: 12)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if !appState.isAgentConnectorInstalled {
-          paperText("The local connector isn’t ready. Try copying a setup prompt.", size: 12)
+          paperText(appState.isAgentConnectorPreparing
+            ? "Preparing the local connector…"
+            : "The local connector isn’t ready. Try copying a setup prompt.", size: 12)
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         } else if selection.wrappedValue == nil {
           paperText("Choose or add a local profile. New profiles start with no note access.", size: 12)

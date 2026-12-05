@@ -8764,9 +8764,18 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   window.setContentSize(size)
   fixture.runtime.requestSettings(.editing)
   await settleSettingsHost(host)
-  try await press(bannerTitle)
+  let generalBannerID = SettingsSearchTarget.generalAgentUpdateBanners.accessibilityIdentifier
+  try #require(await waitForSettingsAppKitState {
+    settingsView(withAccessibilityIdentifier: generalBannerID, in: host) != nil
+  })
+  try await press(bannerTitle, attribute: "accessibilityLabel")
   #expect(state.preferences.showAgentUpdateBanners == initialBannerPreference)
   try capture("general-banners")
+  let privacyAnchor = try #require(settingsView(
+    withAccessibilityIdentifier: SettingsSearchTarget.generalAgentPrivacy.accessibilityIdentifier, in: host
+  ))
+  _ = privacyAnchor.scrollToVisible(privacyAnchor.bounds)
+  await settleSettingsHost(host)
   try await press("Manage agent privacy", attribute: "accessibilityLabel")
   try #require(await waitForSettingsAppKitState { window.attachedSheet != nil })
   let privacySheet = try #require(window.attachedSheet)
