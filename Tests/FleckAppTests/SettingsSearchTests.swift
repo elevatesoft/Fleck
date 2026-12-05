@@ -64,6 +64,20 @@
       )
     }
 
+    @Test func backgroundImageIsSearchableInAppearance() throws {
+      for query in ["Background image", "glass background", "wallpaper"] {
+        let result = try #require(SettingsSearchIndex.results(for: query).first)
+        #expect(result.target == .appearanceGlassBackground)
+        #expect(result.destination == .appearance)
+        #expect(result.anchor == .appearanceGlassBackground)
+      }
+      for query in ["Image opacity", "wallpaper opacity"] {
+        let result = try #require(SettingsSearchIndex.results(for: query).first)
+        #expect(result.target == .appearanceImageOpacity)
+        #expect(result.anchor == .appearanceImageOpacity)
+      }
+    }
+
     @Test func noMatchReturnsAnEmptyDeterministicResultList() {
       #expect(SettingsSearchIndex.results(for: "definitely-not-a-setting").isEmpty)
       #expect(
@@ -126,6 +140,8 @@
             .appearanceColorTheme,
             .appearanceChromeAppearance,
             .appearanceGlassOpacity,
+            .appearanceGlassBackground,
+            .appearanceImageOpacity,
             .appearanceScrollEdgeBlur,
             .appearanceScrollEdgeBlurAmount,
             .appearanceWidth,

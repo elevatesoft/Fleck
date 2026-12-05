@@ -2202,6 +2202,8 @@
     @State private var vocabularyPageScrollRequestID: UUID?
     @State private var isUIFontPickerPresented = false
     @State private var uiFontPickerIsSearching = false
+    @State private var isNotesGlassBackgroundImporterPresented = false
+    @State private var notesGlassBackgroundError: String?
     @State private var shortcutConflictAction: Shortcut.Action?
     @State private var prefersIconRail = false
     @State private var sidebarHeight: CGFloat?
@@ -2264,6 +2266,30 @@
       .environment(\.fleckChromeAppearance, shellAppearance)
       .modifier(AppWhatsNewPresenter(controller: updateController))
       .tint(theme.color(.accent))
+      .fileImporter(
+        isPresented: $isNotesGlassBackgroundImporterPresented,
+        allowedContentTypes: [.image]
+      ) { result in
+        Task {
+          do {
+            try await appState.replaceNotesGlassBackground(with: result.get())
+          } catch NotesGlassBackgroundStoreError.imageTooLarge {
+            notesGlassBackgroundError = "Choose an image file under 100 MB."
+          } catch NotesGlassBackgroundStoreError.importFailed {
+            notesGlassBackgroundError = "Fleck couldn’t save the background image on this Mac."
+          } catch {
+            notesGlassBackgroundError = "Fleck couldn’t use that image. Try another image file."
+          }
+        }
+      }
+      .alert("Background image", isPresented: Binding(
+        get: { notesGlassBackgroundError != nil },
+        set: { if !$0 { notesGlassBackgroundError = nil } }
+      )) {
+        Button("OK", role: .cancel) { notesGlassBackgroundError = nil }
+      } message: {
+        Text(notesGlassBackgroundError ?? "")
+      }
       .onChange(of: selectedSection) { _, newSection in
         recordingSelection.transition(to: newSection)
         if newSection != .appearance { isUIFontPickerPresented = false }
@@ -3142,6 +3168,60 @@
       }
       .frame(minHeight: 66)
       .settingsSearchAnchor(.appearanceGlassOpacity, request: searchRequest)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      appearanceNotesGlassBackground
+      SettingsPaperRowSeparator(preservesLayout: true)
+      SettingsPreferenceRow(
+        "Image opacity",
+        detail: "Higher values make the photo brighter and clearer.",
+        preservesLayout: true
+      ) {
+        let value = SettingsGlassOpacitySlider.steppedBinding(preferenceBinding(\.notesGlassImageOpacity))
+        HStack(spacing: 5) {
+          Slider(value: value, in: 0...1, step: 0.01) { Text("Image opacity") }
+            .modifier(SettingsAppearanceSliderTrack(value: value, range: 0...1, usesPaperStyle: true))
+          SettingsNumericValue(label: "Image opacity", value: value,
+            range: 0...1, percent: true, wholePercent: true)
+        }
+        .disabled(hidesBackgroundImageForAccessibility || appState.notesGlassBackgroundImage == nil
+          || appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked)
+      }
+      .frame(minHeight: 66)
+      .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
+    }
+
+    private var hidesBackgroundImageForAccessibility: Bool {
+      reduceTransparency || theme.reduceTransparency
+        || colorSchemeContrast == .increased || theme.increasedContrast
+    }
+
+    private var appearanceNotesGlassBackground: some View {
+      let hasImage = appState.notesGlassBackgroundImage != nil
+      let detail = hidesBackgroundImageForAccessibility
+        ? "The image is hidden while macOS uses opaque surfaces."
+        : "Use a local image in Solid or Liquid Glass."
+      return SettingsPreferenceRow("Background image", detail: detail, preservesLayout: true) {
+        HStack(spacing: 6) {
+          if hasImage {
+            Button("Remove") {
+              Task {
+                do {
+                  try await appState.removeNotesGlassBackground()
+                } catch {
+                  notesGlassBackgroundError = "Fleck couldn’t remove the background image."
+                }
+              }
+            }
+            .accessibilityLabel("Remove background image")
+          }
+          Button(hasImage ? "Change…" : "Choose…") {
+            isNotesGlassBackgroundImporterPresented = true
+          }
+          .accessibilityLabel(hasImage ? "Change background image" : "Choose background image")
+        }
+        .disabled(appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked)
+      }
+      .settingsSearchAnchor(.appearanceGlassBackground, request: searchRequest)
     }
 
     @ViewBuilder
