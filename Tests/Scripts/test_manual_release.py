@@ -55,11 +55,16 @@ class ManualReleaseTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 MANUAL["verify_ci"](self.commit, {**self.ci_run, **changes}, self.jobs)
 
+    def test_release_guard_matches_the_approved_stable_source_version(self):
+        self.assertEqual(MANUAL["VERSION"], "1.13.2")
+        self.assertEqual(MANUAL["IDENTITY"]["product_version"](MANUAL["ROOT"]),
+                         (MANUAL["VERSION"], MANUAL["VERSION"]))
+
     def test_manual_plist_disables_updater_and_development_without_losing_identity(self):
         plist = MANUAL["manual_plist"](self.plist, self.identity)
         self.assertIs(plist["FleckAppleDictationOnly"], True)
         self.assertIs(plist["FleckDevelopmentAccess"], False)
-        self.assertEqual(plist["CFBundleShortVersionString"], "1.13.1")
+        self.assertEqual(plist["CFBundleShortVersionString"], "1.13.2")
         self.assertEqual(plist["CFBundleVersion"], "1.3.57")
         self.assertEqual(plist["FleckSourceCommit"], self.commit)
         self.assertFalse(any(key.startswith("SU") for key in plist))
