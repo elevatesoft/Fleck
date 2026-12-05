@@ -2996,7 +2996,7 @@
       guard isAgentConnectorInstalled else {
         throw CursorSetupFlowError.unavailable
       }
-      return AgentBridgeInstaller.live().installedHelperURL
+      return try AgentBridgeInstaller.live().installedHelperURL
     }
 
     func cursorManualConfiguration(profileID: UUID) -> String? {
