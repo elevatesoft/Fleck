@@ -302,15 +302,45 @@ struct AppUpdateReviewSheet: View {
 @MainActor
 struct AppWhatsNewSheet: View {
   let notes: BundledReleaseNotes
-  @Environment(\.dismiss) private var dismiss
+  var width: CGFloat? = 500
+  let onDone: () -> Void
 
   var body: some View {
     UpdateSummarySheet(eyebrow: "Installed · \(notes.version)", title: "What’s new in Fleck",
-      version: notes.version, notes: notes, width: 500) {
+      version: notes.version, notes: notes, width: width) {
       EmptyView()
     } actions: {
-      Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+      Button("Done", action: onDone).keyboardShortcut(.defaultAction)
         .buttonStyle(UpdateSurfaceButtonStyle(prominent: true))
+    }
+  }
+}
+
+@MainActor
+struct AppWhatsNewPanelOverlay: View {
+  let notes: BundledReleaseNotes
+  let onDone: () -> Void
+
+  var body: some View {
+    ZStack {
+      Color.black.opacity(0.28)
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+      ViewThatFits(in: .vertical) {
+        AppWhatsNewSheet(notes: notes, width: nil, onDone: onDone)
+          .fixedSize(horizontal: false, vertical: true)
+        AppWhatsNewSheet(notes: notes, width: nil, onDone: onDone)
+      }
+      .frame(maxWidth: 500)
+      .clipShape(RoundedRectangle(cornerRadius: 14))
+      .shadow(radius: 20, y: 8)
+      .accessibilityElement(children: .contain)
+      .padding(8)
+      Button("Close What’s New", action: onDone)
+        .keyboardShortcut(.cancelAction)
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
   }
 }
@@ -321,7 +351,7 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
   let title: String
   let version: String
   let notes: BundledReleaseNotes?
-  let width: CGFloat
+  let width: CGFloat?
   @ViewBuilder let detail: () -> Detail
   @ViewBuilder let actions: () -> Actions
   @Environment(\.fleckThemeSnapshot) private var theme
@@ -336,10 +366,11 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
       Text(eyebrow).font(font.font(size: bodySize))
         .foregroundStyle(Color(nsColor: palette.detail))
       Text(title).font(font.font(size: titleSize, weight: .semibold))
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
       ViewThatFits(in: .vertical) {
         summary.fixedSize(horizontal: false, vertical: true)
-        ScrollView { summary }.frame(minHeight: 110)
+        ScrollView { summary }.frame(minHeight: width == nil ? 0 : 110)
       }
       .frame(maxHeight: 270)
       Divider().accessibilityHidden(true)
@@ -388,21 +419,34 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
 }
 
 @MainActor
+struct AppWhatsNewTrigger: ViewModifier {
+  let controller: AppUpdateController?
+  var canPresent = true
+  let present: (BundledReleaseNotes) -> Void
+
+  func body(content: Content) -> some View {
+    content.background {
+      if canPresent, controller?.installedNotes != nil {
+        UpdateKeyWindowProbe {
+          if let pending = controller?.claimWhatsNew() { present(pending) }
+        }
+        .frame(width: 0, height: 0)
+      }
+    }
+  }
+}
+
+@MainActor
 struct AppWhatsNewPresenter: ViewModifier {
   let controller: AppUpdateController?
   @State private var notes: BundledReleaseNotes?
 
   func body(content: Content) -> some View {
     content
-      .background {
-        if controller?.installedNotes != nil {
-          UpdateKeyWindowProbe {
-            if let pending = controller?.claimWhatsNew() { notes = pending }
-          }
-            .frame(width: 0, height: 0)
-        }
+      .modifier(AppWhatsNewTrigger(controller: controller) { notes = $0 })
+      .sheet(item: $notes) { notes in
+        AppWhatsNewSheet(notes: notes) { self.notes = nil }
       }
-      .sheet(item: $notes) { AppWhatsNewSheet(notes: $0) }
   }
 }
 

@@ -8670,13 +8670,13 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   ) != nil)
   try #require(!elements("settings-agents-open-vscode").isEmpty)
   #expect(opens.isEmpty)
-  for (client, name) in [("Claude Code", "claude"), ("Codex CLI", "codex"), ("Other agents", "other-agents")] {
+  for (client, name) in [("Claude Code", "claude"), ("Codex", "codex"), ("Other agents", "other-agents")] {
     try await press("Show \(client) setup", attribute: "accessibilityLabel")
     try #require(!elements("Hide \(client) setup", attribute: "accessibilityLabel").isEmpty)
     try capture(name)
   }
   try #require(othersSetupIsVisible())
-  #expect(elements("Hide Codex CLI setup", attribute: "accessibilityLabel").isEmpty)
+  #expect(elements("Hide Codex setup", attribute: "accessibilityLabel").isEmpty)
   #expect(state.agentProfiles.isEmpty)
   try await press("Hide Other agents setup", attribute: "accessibilityLabel")
   #expect(!othersSetupIsVisible())

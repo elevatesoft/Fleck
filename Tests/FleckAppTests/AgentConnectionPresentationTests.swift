@@ -73,7 +73,7 @@ struct AgentConnectionPresentationTests {
     }
     let showOthers = "Show Other agents setup"
     let collapsed = try await waitForButtons([
-      "Open in Cursor", "Open in VS Code", "Show Claude Code setup", "Show Codex CLI setup", showOthers,
+      "Open in Cursor", "Open in VS Code", "Show Claude Code setup", "Show Codex setup", showOthers,
     ])
     #expect(collapsed["Copy other agent setup prompt"] == nil)
     let showButton = try #require(collapsed[showOthers])

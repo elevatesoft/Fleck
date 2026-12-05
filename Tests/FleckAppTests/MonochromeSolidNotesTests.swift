@@ -111,14 +111,24 @@
       try await Self.awaitKeyWindow(notesWindow)
       try await Self.settle(notes)
       let whatsNew = try await Self.visiblePopover(
-        owning: notesWindow, previouslyVisible: [], contains: "What’s new in Fleck", includeOwner: false
+        owning: notesWindow, previouslyVisible: [], contains: "What’s new in Fleck"
       )
+      #expect(whatsNew === notesWindow)
+      #expect(notesWindow.attachedSheet == nil)
       let whatsNewView = try #require(whatsNew.contentView)
       try capture(whatsNewView, "update-whats-new-offline")
       #expect(defaults.string(forKey: InstalledReleaseNotesHistory.key) == "1.5.9")
       #expect(checker.startCount == 0)
       try Self.press("Done", in: whatsNewView)
       try await Self.settle(notes)
+      #expect(notesWindow.isVisible)
+      #expect(notesWindow.attachedSheet == nil)
+      #expect(Self.accessibilityElements(in: notes, label: "What’s new in Fleck").isEmpty)
+      notesWindow.orderOut(nil)
+      try await Self.awaitKeyWindow(notesWindow)
+      try await Self.settle(notes)
+      #expect(notesWindow.attachedSheet == nil)
+      #expect(Self.accessibilityElements(in: notes, label: "What’s new in Fleck").isEmpty)
       let editor = try #require(commands.textView)
       #expect(editor.string.contains(note.body))
       try #require(notesWindow.makeFirstResponder(editor))
@@ -149,6 +159,14 @@
         #expect(!Self.accessibilityElements(in: settings, label: label).isEmpty, "\(label)")
       }
       try capture(settings, "update-settings-about")
+      try Self.press("Read What’s New", in: settings)
+      let aboutNotes = try await Self.visiblePopover(
+        owning: settingsWindow, previouslyVisible: [], contains: "What’s new in Fleck", includeOwner: false
+      )
+      try Self.press("Done", in: try #require(aboutNotes.contentView))
+      try await Self.settle(settings)
+      #expect(settingsWindow.isVisible)
+      #expect(settingsWindow.attachedSheet == nil)
       try Self.press("Review update", in: settings)
       let reviewWindow = try await Self.visiblePopover(
         owning: settingsWindow, previouslyVisible: [], contains: "Install Update", includeOwner: false
@@ -165,6 +183,47 @@
       #expect(Self.accessibilityElements(in: notes, label: "Review update").isEmpty)
       #expect(Self.accessibilityElements(in: settings, label: "Review update").isEmpty)
       #expect(settingsWindow.attachedSheet == nil)
+    }
+
+    @Test func whatsNewKeepsDoneReachableAtMinimumNotesSize() async throws {
+      let size = MenuPanelResizeGeometry.minimumContentSize
+      let summary = try #require(BundledReleaseNotes(version: "1.13.2", title: "Make Notes your own", bullets: [
+        "Choose a local background for Notes and set its opacity independently of the window style.",
+        "Paste a copied image from Finder into a note instead of getting its file icon.",
+        "Usage reporting is optional and off by default. Find the toggle in Settings → General → Privacy.",
+      ]))
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      defer { NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX) }
+      for pointSize in [AppPreferences.defaultUIFontSize, AppPreferences.uiFontSizeRange.upperBound] {
+        var dismissals = 0
+        let host = NSHostingView(rootView: AppWhatsNewPanelOverlay(notes: summary) {
+          dismissals += 1
+        }
+        .frame(width: size.width, height: size.height)
+        .fleckUIFontFamily(nil, size: pointSize))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.center()
+        defer { window.close() }
+        try await Self.awaitKeyWindow(window)
+        try await Self.settle(host)
+        if let folder = try Self.evidenceDirectory() {
+          let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+          host.cacheDisplay(in: host.bounds, to: bitmap)
+          let image = try #require(bitmap.cgImage)
+          try Self.writeCapture(image, in: folder, name: "update-whats-new-minimum-\(Int(pointSize))pt")
+        }
+        let button = try #require(Self.accessibilityElements(in: host, label: "Done").first)
+        let frame = try #require((button.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+        let visible = window.convertToScreen(host.convert(host.bounds, to: nil)).insetBy(dx: -1, dy: -1)
+        #expect(!frame.isEmpty && visible.contains(frame), "\(pointSize) pt: Done \(frame) in \(visible)")
+        try Self.press("Done", in: host)
+        #expect(dismissals == 1)
+      }
     }
 
 

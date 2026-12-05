@@ -72,7 +72,9 @@
           review = nil
         }
       }
-      .sheet(item: $whatsNew) { AppWhatsNewSheet(notes: $0) }
+      .sheet(item: $whatsNew) { notes in
+        AppWhatsNewSheet(notes: notes) { whatsNew = nil }
+      }
       .onChange(of: updateController.state) { _, state in
         if case .available = state { return }
         review = nil
