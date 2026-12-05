@@ -185,6 +185,47 @@
       #expect(settingsWindow.attachedSheet == nil)
     }
 
+    @Test func whatsNewKeepsDoneReachableAtMinimumNotesSize() async throws {
+      let size = MenuPanelResizeGeometry.minimumContentSize
+      let summary = try #require(BundledReleaseNotes(version: "1.13.2", title: "Make Notes your own", bullets: [
+        "Choose a local background for Notes and set its opacity independently of the window style.",
+        "Paste a copied image from Finder into a note instead of getting its file icon.",
+        "Usage reporting is optional and off by default. Find the toggle in Settings → General → Privacy.",
+      ]))
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      defer { NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX) }
+      for pointSize in [AppPreferences.defaultUIFontSize, AppPreferences.uiFontSizeRange.upperBound] {
+        var dismissals = 0
+        let host = NSHostingView(rootView: AppWhatsNewPanelOverlay(notes: summary) {
+          dismissals += 1
+        }
+        .frame(width: size.width, height: size.height)
+        .fleckUIFontFamily(nil, size: pointSize))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.center()
+        defer { window.close() }
+        try await Self.awaitKeyWindow(window)
+        try await Self.settle(host)
+        if let folder = try Self.evidenceDirectory() {
+          let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+          host.cacheDisplay(in: host.bounds, to: bitmap)
+          let image = try #require(bitmap.cgImage)
+          try Self.writeCapture(image, in: folder, name: "update-whats-new-minimum-\(Int(pointSize))pt")
+        }
+        let button = try #require(Self.accessibilityElements(in: host, label: "Done").first)
+        let frame = try #require((button.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+        let visible = window.convertToScreen(host.convert(host.bounds, to: nil)).insetBy(dx: -1, dy: -1)
+        #expect(!frame.isEmpty && visible.contains(frame), "\(pointSize) pt: Done \(frame) in \(visible)")
+        try Self.press("Done", in: host)
+        #expect(dismissals == 1)
+      }
+    }
+
 
     @Test func darkNotesTabCapsulesLeaveTheTabStripLayoutIntact() async throws {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

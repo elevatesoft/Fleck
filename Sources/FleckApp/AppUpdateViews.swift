@@ -366,10 +366,11 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
       Text(eyebrow).font(font.font(size: bodySize))
         .foregroundStyle(Color(nsColor: palette.detail))
       Text(title).font(font.font(size: titleSize, weight: .semibold))
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
       ViewThatFits(in: .vertical) {
         summary.fixedSize(horizontal: false, vertical: true)
-        ScrollView { summary }.frame(minHeight: 110)
+        ScrollView { summary }.frame(minHeight: width == nil ? 0 : 110)
       }
       .frame(maxHeight: 270)
       Divider().accessibilityHidden(true)
