@@ -151,6 +151,7 @@
         agentCapabilityStore: agentCapabilityStore,
         agentCapabilityAuthority: agentCapabilityAuthority,
         agentEventMonitoringRuntime: agentEventMonitoringRuntime,
+        automaticallyPreparesAgentConnector: true,
         startupMigrationError: startup.migrationError
       )
       let agentService = AgentCommandService(

@@ -134,6 +134,8 @@
     @Published private(set) var agentBannerPresentation: AgentBannerPresentation?
     let agentActivityIndicator = AgentActivityIndicatorPresentation()
     @Published private(set) var isAgentConnectorInstalled = false
+    @Published private(set) var agentConnectorLifecycleStatus =
+      AgentConnectorLifecycleStatus.pending
     @Published private(set) var agentCapabilityState = AgentCapabilityState(
       profiles: [:],
       unassignedLegacyNoteIDs: []
@@ -167,6 +169,8 @@
     private let replaceAgentCapabilitiesOperation:
       AgentCapabilityBatchReplaceOperation
     private let prepareAgentInstallConnector: (@MainActor () async throws -> URL)?
+    private let prepareAgentConnectorOperation: (@MainActor () async throws -> URL)?
+    private let automaticallyPreparesAgentConnector: Bool
     private let openAgentInstallPrompt: (@MainActor (AgentInstallClient, URL) async -> Bool)?
     private lazy var cursorSetupFlow = makeAgentInstallFlow(for: .cursor)
     private lazy var visualStudioCodeSetupFlow = makeAgentInstallFlow(for: .visualStudioCode)
@@ -223,6 +227,9 @@
     private var saveErrorOwnerGeneration: UUID?
     private var themeSystemObserver: FleckThemeSystemObserver?
     private var agentConnectorStatusGeneration: UInt64 = 0
+    private var agentConnectorPreparationTask: Task<URL?, Never>?
+    private var agentConnectorPreparationToken = UUID()
+    private var agentConnectorPreparationRevision: UInt64 = 0
     private var pendingTrashNotes: [UUID: Note] = [:] {
       didSet {
         if pendingTrashNotes != oldValue {
@@ -247,6 +254,8 @@
       provisionAgentProfile: AgentProfileProvisionOperation? = nil,
       disconnectAgentProfile: AgentProfileDisconnectOperation? = nil,
       prepareAgentInstallConnector: (@MainActor () async throws -> URL)? = nil,
+      prepareAgentConnector: (@MainActor () async throws -> URL)? = nil,
+      automaticallyPreparesAgentConnector: Bool = false,
       openAgentInstallPrompt: (@MainActor (AgentInstallClient, URL) async -> Bool)? = nil,
       startupMigrationError: FleckProductMigrationError? = nil,
       usageAnalytics: UsageAnalytics? = nil
@@ -344,6 +353,8 @@
           )
         }
       self.prepareAgentInstallConnector = prepareAgentInstallConnector
+      self.prepareAgentConnectorOperation = prepareAgentConnector
+      self.automaticallyPreparesAgentConnector = automaticallyPreparesAgentConnector
       self.openAgentInstallPrompt = openAgentInstallPrompt
       self.agentProfileDisconnectOperation =
         disconnectAgentProfile ?? { profileID in
@@ -357,6 +368,11 @@
       }
       applyApplicationAppearance()
       workspace.ensureNoteExists()
+      if automaticallyPreparesAgentConnector, startupMigrationError == nil {
+        Task { [weak self] in
+          await self?.prepareAgentConnector()
+        }
+      }
       Task { [weak self, notesGlassBackgroundStore] in
         if startupMigrationError == nil {
           let image = await notesGlassBackgroundStore.load()
@@ -2737,28 +2753,95 @@
       NSWorkspace.shared.activateFileViewerSelecting([store.rootURL])
     }
 
+    var isAgentConnectorReady: Bool {
+      agentConnectorLifecycleStatus == .ready
+    }
+
+    var isAgentConnectorPreparing: Bool {
+      agentConnectorLifecycleStatus == .preparing
+    }
+
+    var agentConnectorLifecycleMessage: String? {
+      agentConnectorLifecycleStatus.failureMessage
+    }
+
     func refreshAgentConnectorStatus() async {
       agentConnectorStatusGeneration &+= 1
       let generation = agentConnectorStatusGeneration
+      let preparationRevision = agentConnectorPreparationRevision
       let installed = await Task.detached(priority: .utility) {
         (try? AgentBridgeInstaller.live().verifiedInstalledHelperURL()) != nil
       }.value
-      guard generation == agentConnectorStatusGeneration else { return }
+      guard generation == agentConnectorStatusGeneration,
+        preparationRevision == agentConnectorPreparationRevision,
+        agentConnectorPreparationTask == nil
+      else { return }
       isAgentConnectorInstalled = installed
+      if !installed, agentConnectorLifecycleStatus == .ready {
+        agentConnectorLifecycleStatus = .pending
+      }
+    }
+
+    func prepareAgentConnector(force: Bool = false) async {
+      if !force, agentConnectorLifecycleStatus == .ready {
+        return
+      }
+      if let preparation = agentConnectorPreparationTask {
+        _ = await preparation.value
+        return
+      }
+      agentConnectorStatusGeneration &+= 1
+      agentConnectorPreparationRevision &+= 1
+      let revision = agentConnectorPreparationRevision
+      let token = UUID()
+      agentConnectorPreparationToken = token
+      let preparation = Task { @MainActor [weak self] () -> URL? in
+        guard let self,
+          self.agentConnectorPreparationRevision == revision
+        else { return nil }
+        self.agentConnectorLifecycleStatus = .preparing
+        do {
+          let helper = try await self.runAgentConnectorPreparation()
+          guard self.agentConnectorPreparationRevision == revision else {
+            return nil
+          }
+          self.agentConnectorStatusGeneration &+= 1
+          self.isAgentConnectorInstalled = true
+          self.agentConnectorLifecycleStatus = .ready
+          return helper
+        } catch is CancellationError {
+          guard self.agentConnectorPreparationRevision == revision else {
+            return nil
+          }
+          self.agentConnectorStatusGeneration &+= 1
+          self.agentConnectorLifecycleStatus = .pending
+          return nil
+        } catch {
+          guard self.agentConnectorPreparationRevision == revision else {
+            return nil
+          }
+          self.agentConnectorStatusGeneration &+= 1
+          self.isAgentConnectorInstalled = false
+          self.agentConnectorLifecycleStatus = .failed(error.localizedDescription)
+          return nil
+        }
+      }
+      agentConnectorPreparationTask = preparation
+      _ = await preparation.value
+      if agentConnectorPreparationToken == token {
+        agentConnectorPreparationTask = nil
+      }
     }
 
     func installAgentBridge() async {
-      agentConnectorStatusGeneration &+= 1
-      do {
-        _ = try await AgentBridgeInstaller.live().installAsync()
-        agentConnectorStatusGeneration &+= 1
-        isAgentConnectorInstalled = true
-        agentCleanupError = nil
-      } catch {
-        await refreshAgentConnectorStatus()
-        agentCleanupError =
-          "Could not install the Agent Connector: \(error.localizedDescription)"
+      await prepareAgentConnector(force: true)
+    }
+
+    private func runAgentConnectorPreparation() async throws -> URL {
+      if let prepareAgentConnectorOperation {
+        return try await prepareAgentConnectorOperation()
       }
+      return try await AgentBridgeInstaller.live().prepareAsync()
     }
 
     var cursorInstallRequest: AgentInstallRequest? { cursorSetupFlow.sentRequest }
@@ -2908,22 +2991,12 @@
     private func prepareCursorHelper() async throws -> URL {
       await refreshAgentConnectorStatus()
       guard !Task.isCancelled else { throw CancellationError() }
-      if !isAgentConnectorInstalled {
-        await installAgentBridge()
-      }
+      await installAgentBridge()
       guard !Task.isCancelled else { throw CancellationError() }
       guard isAgentConnectorInstalled else {
-        agentCleanupError =
-          "Could not prepare the local Agent Connector. Use the manual setup below."
         throw CursorSetupFlowError.unavailable
       }
-      do {
-        return try AgentBridgeInstaller.live().installedHelperURL
-      } catch {
-        agentCleanupError =
-          "Could not prepare the local Agent Connector. Use the manual setup below."
-        throw CursorSetupFlowError.unavailable
-      }
+      return AgentBridgeInstaller.live().installedHelperURL
     }
 
     func cursorManualConfiguration(profileID: UUID) -> String? {
