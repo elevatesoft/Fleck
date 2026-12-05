@@ -1,5 +1,11 @@
 # Fleck — Product Plan
 
+> This is the historical plan for Fleck's initial release, not the current
+> roadmap or contributor workflow. See [Product](PRODUCT.md) for the current
+> design principles, [Implementation status](IMPLEMENTATION_STATUS.md) for
+> what exists today, and [Contributing](CONTRIBUTING.md) for the current
+> contribution workflow.
+
 ## Product vision
 
 Fleck is an extremely lightweight, native macOS notes app that stays one click or keyboard shortcut away in the menu bar. It is designed for quickly capturing and organizing short notes without the memory use, interface complexity, or setup required by a full document editor.
