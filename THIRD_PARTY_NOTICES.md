@@ -54,6 +54,12 @@ original Monochrome Settings artboards. Those paths retain the same Lucide
 and Feather license notices, including the Feather-derived search, info,
 and sidebar glyphs. The copied path geometry is not MPL-covered.
 
+`AgentSettingsPaperProviderMark` in `Sources/FleckApp/AgentSettingsPaperControls.swift`
+draws the Cursor (Anysphere), Visual Studio Code (Microsoft), Claude Code
+(Anthropic), and Codex (OpenAI) marks to identify those integrations. The
+marks and their path artwork are not MPL-covered. They belong to their
+respective owners and do not imply sponsorship or endorsement of Fleck.
+
 ## Ordinary application and agent link graph
 
 The ordinary `Fleck` application is first-party Swift/AppKit code. The bundled
