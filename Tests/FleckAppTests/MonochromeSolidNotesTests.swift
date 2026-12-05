@@ -159,6 +159,14 @@
         #expect(!Self.accessibilityElements(in: settings, label: label).isEmpty, "\(label)")
       }
       try capture(settings, "update-settings-about")
+      try Self.press("Read What’s New", in: settings)
+      let aboutNotes = try await Self.visiblePopover(
+        owning: settingsWindow, previouslyVisible: [], contains: "What’s new in Fleck", includeOwner: false
+      )
+      try Self.press("Done", in: try #require(aboutNotes.contentView))
+      try await Self.settle(settings)
+      #expect(settingsWindow.isVisible)
+      #expect(settingsWindow.attachedSheet == nil)
       try Self.press("Review update", in: settings)
       let reviewWindow = try await Self.visiblePopover(
         owning: settingsWindow, previouslyVisible: [], contains: "Install Update", includeOwner: false

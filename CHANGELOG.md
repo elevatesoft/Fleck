@@ -4,6 +4,18 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.13.2] - 2026-12-05
+
+Includes the changes staged for 1.13.1, which was not published.
+
+### Fixed
+
+- **What’s New:** Done dismisses the changelog without closing Notes or
+  making the changelog reappear when Notes reopens.
+- **Agents:** Show the provider marks without requiring the apps to be
+  installed. The Codex row uses its product name, and Other agents has a
+  larger ellipsis icon.
+
 ## [1.13.1] - 2026-12-04
 
 ### Added

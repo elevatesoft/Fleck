@@ -1008,6 +1008,7 @@
     @State private var isExporting = false
     @State private var isShowingTrash = false
     @State private var isShowingDictationHistory = false
+    @State private var whatsNewNotes: BundledReleaseNotes?
     @State private var isShowingAgentActivity = false
     @State private var isShowingActivityInbox = false
     @State private var notePendingDeletion: Note?
@@ -1283,6 +1284,10 @@
               )
             )
           }
+
+          if let whatsNewNotes {
+            AppWhatsNewPanelOverlay(notes: whatsNewNotes, onDone: { self.whatsNewNotes = nil })
+          }
         }
         .animation(motion.standard, value: isShowingTrash)
         .animation(motion.standard, value: folderPendingDeletion?.id)
@@ -1410,7 +1415,9 @@
       )
       .tint(theme.color(.accent))
       .foregroundStyle(theme.color(.textPrimary))
-      .modifier(AppWhatsNewPresenter(controller: updateController))
+      .modifier(AppWhatsNewTrigger(controller: updateController, canPresent: !isBlockingOverlayPresented) {
+        whatsNewNotes = $0
+      })
       .environment(\.fleckThemeSnapshot, theme)
       .environment(\.fleckChromeAppearance, appState.preferences.chromeAppearance)
       .background(
@@ -2658,6 +2665,7 @@
       searchController.isPresented
         || notePendingDeletion != nil || folderPendingDeletion != nil || isShowingTrash
         || isShowingAgentActivity
+        || whatsNewNotes != nil
     }
 
     private var allowsMenuPanelResize: Bool {
