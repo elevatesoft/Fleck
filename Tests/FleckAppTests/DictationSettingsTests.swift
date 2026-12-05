@@ -8771,21 +8771,23 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   try await press(bannerTitle, attribute: "accessibilityLabel")
   #expect(state.preferences.showAgentUpdateBanners == initialBannerPreference)
   try capture("general-banners")
-  let privacyAnchor = try #require(settingsView(
-    withAccessibilityIdentifier: SettingsSearchTarget.generalAgentPrivacy.accessibilityIdentifier, in: host
-  ))
-  _ = privacyAnchor.scrollToVisible(privacyAnchor.bounds)
-  await settleSettingsHost(host)
-  try await press("Manage agent privacy", attribute: "accessibilityLabel")
+  try #require(await waitForSettingsAppKitState {
+    !elements("settings-manage-agent-privacy").isEmpty
+  })
+  try await press("settings-manage-agent-privacy")
   try #require(await waitForSettingsAppKitState { window.attachedSheet != nil })
   let privacySheet = try #require(window.attachedSheet)
   try #require(await waitForSettingsAppKitState {
-    !settingsAccessibilityElements(in: privacySheet, identifier: "Refresh event subscription status",
-      attribute: "accessibilityLabel").isEmpty
+    !settingsAccessibilityElements(in: privacySheet, identifier: "settings-agent-refresh-subscriptions").isEmpty
   })
   #expect(!settingsAccessibilityElements(in: privacySheet,
-    identifier: "Exclude \(editable.displayTitle) from all agents", attribute: "accessibilityLabel").isEmpty)
+    identifier: "settings-agent-exclude-note-\(editable.id.uuidString)").isEmpty)
   #expect(state.agentPrivateNoteIDs.contains(editable.id))
+  if let dir = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"],
+    let content = privacySheet.contentView
+  {
+    try settingsCapture(content, named: "settings-agent-privacy.png", in: dir)
+  }
 }
 
 @Test @MainActor func DictationRuntimeDeletedChoiceShowsActionableFailureWithOnlyValidChoices()

@@ -70,6 +70,7 @@
           ForEach(appState.workspace.notes) { note in
             Toggle("Exclude \(note.displayTitle) from all agents", isOn: privateNoteBinding(for: note.id))
               .accessibilityHint("Overrides note grants for every agent profile")
+              .accessibilityIdentifier("settings-agent-exclude-note-\(note.id.uuidString)")
           }
         }
         Text("Private folders")
@@ -96,6 +97,7 @@
           }
           .controlSize(.small)
           .accessibilityLabel("Refresh event subscription status")
+          .accessibilityIdentifier("settings-agent-refresh-subscriptions")
         }
         Text(AgentEventOwnerPresentation.renewalConsentDescription)
           .font(.caption)

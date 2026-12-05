@@ -3363,6 +3363,7 @@
             ) {
               Button("Manage…") { showsAgentPrivacy = true }
                 .accessibilityLabel("Manage agent privacy")
+                .accessibilityIdentifier("settings-manage-agent-privacy")
             }
             .settingsSearchAnchor(.generalAgentPrivacy, request: searchRequest)
             if usageAnalytics.isAvailable {
