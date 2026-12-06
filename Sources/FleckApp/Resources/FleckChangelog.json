@@ -4,26 +4,39 @@
     {
       "version": "1.13.3",
       "date": "2026-12-06",
-      "title": "",
-      "intro": "",
+      "title": "Connect more AI apps and browse the changelog",
+      "intro": "Connect OpenCode, GitHub Copilot CLI, and Antigravity from Settings, and set up every app in three numbered steps. A new Changelog window shows every release, with its notes and artwork bundled in the app.",
       "sections": [
+        {
+          "heading": "",
+          "items": [
+            {
+              "type": "image",
+              "file": "71bae8d75d1daa91.jpg",
+              "alt": "Settings → Agents with Claude Code's three setup steps open",
+              "width": 1400,
+              "height": 1300,
+              "sha256": "71bae8d75d1daa91640939541d21d882a8d0ee294530b2389f755f978eda156d"
+            }
+          ]
+        },
         {
           "heading": "Added",
           "items": [
             {
               "type": "text",
-              "lead": "Agents:",
-              "text": "Set up OpenCode, GitHub Copilot CLI, and Antigravity from Settings, with each app's own configuration format and setup prompt."
+              "lead": "More AI apps.",
+              "text": "Settings → Agents sets up **OpenCode**, **GitHub Copilot CLI**, and **Antigravity**, each with its own configuration format and setup prompt."
             },
             {
               "type": "text",
-              "lead": "Changelog:",
-              "text": "Browse every release from About or What's New. The window shows the GitHub release notes and artwork bundled with the app, so it works offline."
+              "lead": "Changelog.",
+              "text": "Open it from **About** or **What’s New** to read each release's notes and artwork. Everything ships inside the app, so it works offline."
             },
             {
               "type": "text",
-              "lead": "Agents:",
-              "text": "Rename a connection profile from its Manage panel. The name is saved with the profile and appears in pickers, Agent Activity, and confirmation messages."
+              "lead": "Rename profiles.",
+              "text": "Give a connection profile a name from its **Manage** panel. The name appears in pickers, Agent Activity, and confirmation messages."
             }
           ]
         },
@@ -32,28 +45,26 @@
           "items": [
             {
               "type": "text",
-              "lead": "Agents:",
-              "text": "Every app's setup is three numbered steps: choose a profile, install or copy, then check the connection. Connected apps show their note access, last request, Edit Capabilities, and Agent Activity in place, so the separate Connected profiles list is gone. The agent update banner toggle lives only in General."
+              "lead": "Agents.",
+              "text": "Apps are grouped into **Open in app** and **Copy setup**. Every setup is three numbered steps. Connected apps show their note access, last request, **Edit Capabilities**, and **Agent Activity** in place, replacing the separate Connected profiles list."
             },
             {
               "type": "text",
-              "lead": "Agents:",
-              "text": "The Connect an AI app screen now matches the Paper design in every theme, with Paper's provider marks, cards, setup steps, and Manage panel."
+              "lead": "Themes.",
+              "text": "The Agents screen follows every catalog theme with neutral cards, and matches the other Settings panes in Liquid Glass."
             },
             {
               "type": "text",
-              "lead": "Agents:",
-              "text": "Settings follow every catalog theme."
-            },
-            {
-              "type": "text",
-              "lead": "Agents:",
-              "text": "In Liquid Glass the Connect an AI app screen keeps the Settings pane surface every other pane uses, so its cards, separators, buttons, popups, code blocks, and text match General, Appearance, and About."
+              "lead": "Update banner.",
+              "text": "The agent update banner toggle lives only in **General**."
             }
           ]
         }
       ],
-      "technicalDetails": [],
+      "technicalDetails": [
+        "OpenCode uses `mcp.servers` in `opencode.json`. Antigravity reads `~/.gemini/config/mcp_config.json`, and Copilot CLI reads `~/.copilot/mcp-config.json`.",
+        "The bundled changelog is generated from `docs/release-notes` and checked for staleness during packaging."
+      ],
       "compareURL": null,
       "isPrerelease": false
     },
