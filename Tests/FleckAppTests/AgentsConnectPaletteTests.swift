@@ -92,8 +92,8 @@ struct AgentsConnectPaletteTests {
   ///
   /// Recorded guard nudges (the only catalog palettes whose derived lightness
   /// had to move):
-  /// - OLED dark popupBorder #2E3034 → #333539 (1.40:1 → 1.50:1)
-  /// - Evernight dark popupBorder #403637 → #423839 (1.47:1 → 1.52:1)
+  /// - OLED dark popupBorder → #353535
+  /// - Evernight dark popupBorder → #3B3B3B
   @Test func contrastGuardHoldsForEveryCatalogTheme() {
     for choice in NotesSolidThemeChoice.all {
       for appearance in [FleckThemeAppearance.light, .dark] {
@@ -115,10 +115,10 @@ struct AgentsConnectPaletteTests {
 
     let oled = AgentsConnectPalette.resolve(
       theme: catalogTheme(.standard(.oled), appearance: .dark))
-    #expect(hex(oled.popupBorder) == "#333539")
+    #expect(hex(oled.popupBorder) == "#353535")
     let evernight = AgentsConnectPalette.resolve(
       theme: catalogTheme(.notes(.evernight), appearance: .dark))
-    #expect(hex(evernight.popupBorder) == "#423839")
+    #expect(hex(evernight.popupBorder) == "#3B3B3B")
   }
 
   @Test func linksFollowTheThemeAccent() {
@@ -134,6 +134,27 @@ struct AgentsConnectPaletteTests {
         #expect(
           isClose(hex(palette.linkText), to: theme.palette[.accent]),
           "\(choice.identifier) \(appearance.rawValue)")
+      }
+    }
+  }
+
+  @Test func darkCardsStayNeutralUnderColourfulAccents() {
+    let families: [NotesSolidThemeChoice] = [
+      .standard(.capy), .standard(.absolutely), .standard(.oled), .standard(.codex),
+      .standard(.github), .standard(.linear), .standard(.notion),
+      .notes(.everforest), .notes(.evernight), .notes(.firecrawl), .notes(.tidal),
+    ]
+    for choice in families {
+      let palette = AgentsConnectPalette.resolve(
+        theme: catalogTheme(choice, appearance: .dark))
+      for (name, color) in [
+        ("card", palette.cardBackground), ("border", palette.cardBorder),
+        ("separator", palette.rowSeparator), ("button", palette.buttonFill),
+        ("popup", palette.popupFill), ("hover", palette.hoverFill),
+      ] {
+        let value = hex(color)
+        let channels = [1, 3, 5].map { value.dropFirst($0).prefix(2) }
+        #expect(Set(channels).count == 1, "\(choice.identifier) \(name) \(value)")
       }
     }
   }

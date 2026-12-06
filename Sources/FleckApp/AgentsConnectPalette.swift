@@ -294,18 +294,18 @@
       var markText: AgentsPaperTone
     }
 
-    /// Paper's solid dark paper is neutral, so its surfaces take a tenth of the
-    /// accent's chroma: vivid themes keep a tint, Monochrome stays gray. Every
-    /// surface is a fixed lightness step from the card, whose lightness is the
-    /// theme's raised surface.
+    /// Paper's solid dark paper is neutral, so every surface is achromatic: the
+    /// accent colours links and controls, never the cards. Every surface is a
+    /// fixed lightness step from the card, whose lightness is the theme's
+    /// raised surface.
     private static func darkTones(
       theme: FleckThemeSnapshot, accent: AgentsPaperTone, error: AgentsPaperTone
     ) -> Tones {
       let object = AgentsPaperTone(hex: theme.palette[.raised])
       let card = AgentsPaperTone(
         lightness: object.lightness - 0.00725,
-        chroma: accent.chroma * 0.10,
-        hue: accent.hue
+        chroma: 0,
+        hue: 0
       )
       func surface(_ delta: Double) -> AgentsPaperTone {
         card.with(lightness: card.lightness + delta)
