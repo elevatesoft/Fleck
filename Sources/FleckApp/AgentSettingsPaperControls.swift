@@ -90,9 +90,48 @@
         }
         .frame(width: 20, height: 25)
       case .antigravity:
-        Self.antigravityPath.applying(.init(scaleX: 25.0 / 180, y: 25.0 / 180))
-          .fill(Color(nsColor: NSColor(hex: "#3186FF")!))
-          .frame(width: 25, height: 25)
+        ZStack {
+          Self.antigravityShape
+            .fill(Color(nsColor: NSColor(hex: "#3186FF")!))
+          Self.antigravityShape
+            .fill(
+              RadialGradient(
+                stops: [
+                  .init(color: Color(nsColor: NSColor(hex: "#F9A03F")!), location: 0),
+                  .init(color: Color(nsColor: NSColor(hex: "#F9A03F")!).opacity(0), location: 1),
+                ],
+                center: UnitPoint(x: 12.0 / 24, y: 0.5 / 24),
+                startRadius: 0,
+                endRadius: 8
+              )
+            )
+          Self.antigravityShape
+            .fill(
+              RadialGradient(
+                stops: [
+                  .init(color: Color(nsColor: NSColor(hex: "#A8D34A")!), location: 0),
+                  .init(color: Color(nsColor: NSColor(hex: "#3FBF6A")!), location: 0.55),
+                  .init(color: Color(nsColor: NSColor(hex: "#3FBF6A")!).opacity(0), location: 1),
+                ],
+                center: UnitPoint(x: 5.5 / 24, y: 7.5 / 24),
+                startRadius: 0,
+                endRadius: 9
+              )
+            )
+          Self.antigravityShape
+            .fill(
+              RadialGradient(
+                stops: [
+                  .init(color: Color(nsColor: NSColor(hex: "#F25C4B")!), location: 0),
+                  .init(color: Color(nsColor: NSColor(hex: "#F25C4B")!).opacity(0), location: 1),
+                ],
+                center: UnitPoint(x: 18.0 / 24, y: 7.5 / 24),
+                startRadius: 0,
+                endRadius: 9
+              )
+            )
+        }
+        .frame(width: 25, height: 25)
       case .githubCopilot:
         Self.githubCopilotPath.applying(.init(scaleX: 25.0 / 24, y: 25.0 / 24))
           .fill(Color.primary)
@@ -255,40 +294,16 @@
       p.closeSubpath()
     }
 
-    private static let antigravityPath = Path { p in
-      p.move(to: CGPoint(x: 144.248, y: 149.062))
-      p.addCurve(
-        to: CGPoint(x: 152.685, y: 140.625),
-        control1: CGPoint(x: 151.748, y: 154.688),
-        control2: CGPoint(x: 162.998, y: 150.938)
-      )
-      p.addCurve(
-        to: CGPoint(x: 89.8727, y: 28.125),
-        control1: CGPoint(x: 121.748, y: 110.625),
-        control2: CGPoint(x: 128.31, y: 28.125)
-      )
-      p.addCurve(
-        to: CGPoint(x: 27.0602, y: 140.625),
-        control1: CGPoint(x: 51.4352, y: 28.125),
-        control2: CGPoint(x: 57.9977, y: 110.625)
-      )
-      p.addCurve(
-        to: CGPoint(x: 35.4977, y: 149.062),
-        control1: CGPoint(x: 15.8102, y: 151.875),
-        control2: CGPoint(x: 27.9977, y: 154.688)
-      )
-      p.addCurve(
-        to: CGPoint(x: 89.8727, y: 94.6875),
-        control1: CGPoint(x: 64.5602, y: 129.375),
-        control2: CGPoint(x: 62.6852, y: 94.6875)
-      )
-      p.addCurve(
-        to: CGPoint(x: 144.248, y: 149.062),
-        control1: CGPoint(x: 117.06, y: 94.6875),
-        control2: CGPoint(x: 115.185, y: 129.375)
-      )
+    private static let antigravityShape = Path { p in
+      p.move(to: CGPoint(x: 21.751, y: 22.607))
+      p.addCurve(to: CGPoint(x: 23.259, y: 21.099), control1: CGPoint(x: 23.091, y: 23.612), control2: CGPoint(x: 25.101, y: 22.942))
+      p.addCurve(to: CGPoint(x: 12.037, y: 1), control1: CGPoint(x: 17.73, y: 15.74), control2: CGPoint(x: 18.904, y: 1))
+      p.addCurve(to: CGPoint(x: 0.815, y: 21.1), control1: CGPoint(x: 5.17, y: 1), control2: CGPoint(x: 6.342, y: 15.74))
+      p.addCurve(to: CGPoint(x: 2.322, y: 22.606), control1: CGPoint(x: -1.195, y: 23.109), control2: CGPoint(x: 0.982, y: 23.611))
+      p.addCurve(to: CGPoint(x: 12.037, y: 12.892), control1: CGPoint(x: 7.514, y: 19.089), control2: CGPoint(x: 7.179, y: 12.892))
+      p.addCurve(to: CGPoint(x: 21.751, y: 22.607), control1: CGPoint(x: 16.894, y: 12.892), control2: CGPoint(x: 16.559, y: 19.089))
       p.closeSubpath()
-    }
+    }.applying(.init(scaleX: 25.0 / 24, y: 25.0 / 24))
 
     private static let githubCopilotPath = Path { p in
       p.move(to: CGPoint(x: 23.922, y: 16.992))

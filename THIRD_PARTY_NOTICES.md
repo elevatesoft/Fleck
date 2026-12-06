@@ -59,10 +59,11 @@ draws the Cursor (Anysphere), Visual Studio Code (Microsoft), Claude Code
 (Anthropic), Codex (OpenAI), OpenCode, Google Antigravity (Google), and GitHub
 Copilot (GitHub) marks to identify those integrations. The OpenCode frames are
 drawn from the official logo geometry published at
-[opencode.ai/brand](https://opencode.ai/brand); the Antigravity silhouette is the
-official one-color icon from the [Antigravity press assets](https://antigravity.google/press/)
-drawn in the brand blue; the Copilot mark is GitHub's official `copilot-24`
-Octicon from [Primer Octicons](https://github.com/primer/octicons). The marks and
+[opencode.ai/brand](https://opencode.ai/brand); the Antigravity mark uses the
+official "A" silhouette with layered radial gradients built from its blue,
+orange, yellow-green, green, and coral brand colors; the Copilot mark is
+GitHub's official `copilot-24` Octicon from
+[Primer Octicons](https://github.com/primer/octicons). The marks and
 their path artwork are not MPL-covered. They belong to their respective owners
 and do not imply sponsorship or endorsement of Fleck.
 
