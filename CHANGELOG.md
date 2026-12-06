@@ -4,6 +4,34 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.13.3] - 2026-12-06
+
+### Added
+
+- **Agents:** Set up OpenCode, GitHub Copilot CLI, and Antigravity from
+  Settings, with each app's own configuration format and setup prompt.
+- **Changelog:** Browse every release from About or What's New. The window
+  shows the GitHub release notes and artwork bundled with the app, so it works
+  offline.
+- **Agents:** Rename a connection profile from its Manage panel. The name is
+  saved with the profile and appears in pickers, Agent Activity, and
+  confirmation messages.
+
+### Changed
+
+- **Agents:** Every app's setup is three numbered steps: choose a profile,
+  install or copy, then check the connection. Connected apps show their note
+  access, last request, Edit Capabilities, and Agent Activity in place, so the
+  separate Connected profiles list is gone. The agent update banner toggle
+  lives only in General.
+- **Agents:** The Connect an AI app screen now matches the Paper design in
+  every theme, with Paper's provider marks, cards, setup steps, and Manage
+  panel.
+- **Agents:** Settings follow every catalog theme.
+- **Agents:** In Liquid Glass the Connect an AI app screen keeps the Settings
+  pane surface every other pane uses, so its cards, separators, buttons,
+  popups, code blocks, and text match General, Appearance, and About.
+
 ## [1.13.2] - 2026-12-05
 
 Includes the changes staged for 1.13.1, which was not published.

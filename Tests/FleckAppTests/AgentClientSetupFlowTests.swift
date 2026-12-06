@@ -361,7 +361,7 @@ struct AgentClientSetupFlowTests {
     )
     let cancelStart = try #require(settings.range(of: "private func cancelCursorSetup()"))
     let cancelTail = settings[cancelStart.lowerBound...]
-    let cancelEnd = try #require(cancelTail.range(of: "private func integrationRow"))
+    let cancelEnd = try #require(cancelTail.range(of: "private func copySetupPrompt"))
     let cancelMethod = String(cancelTail[..<cancelEnd.lowerBound])
     let prepareStart = try #require(appState.range(of: "private func prepareCursorHelper()"))
     let prepareTail = appState[prepareStart.lowerBound...]
@@ -384,13 +384,13 @@ struct AgentClientSetupFlowTests {
       manualConfigurationTail[..<manualConfigurationEnd.lowerBound]
     )
 
-    #expect(settings.contains("Button(\"Set up in Cursor…\")"))
-    #expect(settings.contains("Button(\"Open in Cursor…\")"))
-    #expect(settings.contains("Button(\"Copy Cursor JSON\")"))
-    #expect(settings.contains("preserve unrelated entries"))
+    #expect(settings.contains("Button(\"Open in \\(client.shortName)\")"))
+    #expect(settings.contains("beginCursorSetup(profileID: selectedSetupProfileID(for: row))"))
     #expect(settings.contains("appState.setUpCursor("))
     #expect(settings.components(separatedBy: "appState.setUpCursor(").count == 2)
     #expect(!settings.contains(".onAppear { await appState.setUpCursor"))
+    #expect(!settings.contains("Button(\"Set up in Cursor…\")"))
+    #expect(!settings.contains("Button(\"Open in Cursor…\")"))
     #expect(settings.contains("New profiles start with no note access"))
     #expect(cancelMethod.contains("cursorSetupTask?.cancel()"))
     #expect(!cancelMethod.contains("cursorSetupTask = nil"))
@@ -406,7 +406,7 @@ struct AgentClientSetupFlowTests {
     #expect(manualConfigurationMethod.contains("$0.id == profileID"))
     #expect(manualConfigurationMethod.contains("$0.displayName == \"Cursor\""))
     #expect(manualConfigurationMethod.contains("capabilityProfile(profileID) != nil"))
-    #expect(settings.contains("if profile.displayName != \"Cursor\""))
+    #expect(!settings.contains("profileSnippet("))
   }
 }
 

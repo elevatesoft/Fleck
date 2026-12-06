@@ -3065,6 +3065,18 @@
       }
     }
 
+    @discardableResult
+    func renameAgentProfile(_ profile: AgentIntegrationProfile, to name: String?) async -> Bool {
+      do {
+        _ = try await agentProfileStore.rename(profileID: profile.id, name: name)
+        return await refreshAgentProfiles()
+      } catch {
+        agentCleanupError =
+          "Could not rename \(AgentProfilesPresentation.title(profile)): \(error.localizedDescription)"
+        return false
+      }
+    }
+
     func revokeAgentProfile(_ profile: AgentIntegrationProfile) async {
       var localCleanupFailed = false
       var eventPauseFailed = false
@@ -3081,7 +3093,7 @@
         try await agentProfileStore.revoke(profileID: profile.id)
       } catch {
         localCleanupFailed = true
-        agentCleanupError = "Could not revoke \(profile.displayName): \(error.localizedDescription)"
+        agentCleanupError = "Could not revoke \(AgentProfilesPresentation.title(profile)): \(error.localizedDescription)"
       }
       if eventPauseFailed, !localCleanupFailed {
         do {
@@ -3104,7 +3116,7 @@
       } catch {
         await refreshAgentConnectorStatus()
         agentCleanupError =
-          "\(profile.displayName) is revoked, but its helper credential could not be removed."
+          "\(AgentProfilesPresentation.title(profile)) is revoked, but its helper credential could not be removed."
       }
     }
 

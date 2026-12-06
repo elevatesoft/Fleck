@@ -1,9 +1,45 @@
 import Foundation
 import FleckCore
 
+enum AgentProfileName {
+  static let maxLength = 60
+
+  enum ValidationError: LocalizedError, Equatable {
+    case tooLong
+    case containsControlCharacters
+
+    var errorDescription: String? {
+      switch self {
+      case .tooLong:
+        "Use \(AgentProfileName.maxLength) characters or fewer."
+      case .containsControlCharacters:
+        "Remove control characters from the name."
+      }
+    }
+  }
+
+  /// Returns nil for an empty value, which restores the provider's default title.
+  static func normalized(_ raw: String) throws -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    guard
+      !trimmed.unicodeScalars.contains(where: {
+        CharacterSet.controlCharacters.contains($0)
+      })
+    else {
+      throw ValidationError.containsControlCharacters
+    }
+    guard trimmed.count <= maxLength else {
+      throw ValidationError.tooLong
+    }
+    return trimmed
+  }
+}
+
 struct AgentIntegrationProfile: Codable, Identifiable, Equatable, Sendable {
   let id: UUID
   let displayName: String
+  var customName: String? = nil
   let createdAt: Date
   let lastConnectedAt: Date?
   let revokedAt: Date?
@@ -13,7 +49,14 @@ struct AgentIntegrationProfile: Codable, Identifiable, Equatable, Sendable {
   }
 
   func recordingContact(at date: Date) -> Self {
-    .init(id: id, displayName: displayName, createdAt: createdAt, lastConnectedAt: date, revokedAt: revokedAt)
+    .init(
+      id: id,
+      displayName: displayName,
+      customName: customName,
+      createdAt: createdAt,
+      lastConnectedAt: date,
+      revokedAt: revokedAt
+    )
   }
 }
 
@@ -153,6 +196,7 @@ actor AgentProfileStore {
       profiles[index] = AgentIntegrationProfile(
         id: profile.id,
         displayName: profile.displayName,
+        customName: profile.customName,
         createdAt: profile.createdAt,
         lastConnectedAt: profile.lastConnectedAt,
         revokedAt: now()
@@ -163,6 +207,33 @@ actor AgentProfileStore {
       service: AgentCredentialSecurity.profileVerifierService,
       account: profileID.uuidString
     )
+  }
+
+  func rename(profileID: UUID, name: String?) async throws -> AgentIntegrationProfile {
+    let customName = try AgentProfileName.normalized(name ?? "")
+    var profiles = try loadProfiles()
+    guard
+      let index = profiles.firstIndex(where: { $0.id == profileID }),
+      !profiles[index].isRevoked
+    else {
+      throw AgentCredentialSecurity.permissionRevokedError
+    }
+    let profile = profiles[index]
+    let renamed = AgentIntegrationProfile(
+      id: profile.id,
+      displayName: profile.displayName,
+      customName: customName,
+      createdAt: profile.createdAt,
+      lastConnectedAt: profile.lastConnectedAt,
+      revokedAt: profile.revokedAt
+    )
+    profiles[index] = renamed
+    do {
+      try saveProfiles(profiles)
+    } catch {
+      throw AgentCredentialSecurity.internalFailure
+    }
+    return renamed
   }
 
   func activeProfiles() async throws -> [AgentIntegrationProfile] {

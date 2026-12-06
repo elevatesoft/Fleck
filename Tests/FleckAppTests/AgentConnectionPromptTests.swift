@@ -109,6 +109,45 @@ struct AgentConnectionPromptTests {
     #expect(!prompt.contains("claude mcp add"))
   }
 
+  @Test func openCodePromptUsesV2ServersConfigAndListCheck() throws {
+    let clientSetup = self.clientSetup(helperPath: helperPath)
+    let prompt = try #require(clientSetup.connectionPrompt(for: .openCode))
+
+    #expect(prompt.contains("\"mcp.servers\""))
+    #expect(prompt.contains("opencode.json"))
+    #expect(prompt.contains("~/.config/opencode/opencode.json"))
+    #expect(prompt.contains("\"type\": \"local\""))
+    #expect(prompt.contains("opencode mcp list"))
+    #expect(!prompt.contains("codex mcp add"))
+    #expect(!prompt.contains("claude mcp add"))
+  }
+
+  @Test func antigravityPromptUsesGlobalMCPConfigPath() throws {
+    let clientSetup = self.clientSetup(helperPath: helperPath)
+    let prompt = try #require(clientSetup.connectionPrompt(for: .antigravity))
+
+    #expect(prompt.contains("\"mcpServers\""))
+    #expect(prompt.contains("~/.gemini/config/mcp_config.json"))
+    #expect(prompt.contains(".agents/mcp_config.json"))
+    #expect(prompt.contains("View raw config"))
+    #expect(!prompt.contains("codex mcp add"))
+    #expect(!prompt.contains("claude mcp add"))
+  }
+
+  @Test func githubCopilotPromptTargetsTheCopilotCLIConfig() throws {
+    let clientSetup = self.clientSetup(helperPath: helperPath)
+    let prompt = try #require(clientSetup.connectionPrompt(for: .githubCopilot))
+    let serverName = clientSetup.connectionServerName
+    let arguments = "mcp --profile \(profileID.uuidString)"
+
+    #expect(prompt.contains("~/.copilot/mcp-config.json"))
+    #expect(prompt.contains("copilot mcp add \(serverName) -- \(helperPath) \(arguments)"))
+    #expect(prompt.contains("copilot mcp list"))
+    #expect(prompt.contains("VS Code"))
+    #expect(!prompt.contains("codex mcp add"))
+    #expect(!prompt.contains("claude mcp add"))
+  }
+
   @Test func promptsStateScopeApprovalAndVerificationLimits() throws {
     let clientSetup = self.clientSetup(helperPath: helperPath)
     let requiredSnippets = [

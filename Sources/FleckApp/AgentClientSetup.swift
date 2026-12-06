@@ -4,6 +4,9 @@
   enum AgentIntegrationKind: String, CaseIterable, Identifiable {
     case codex = "Codex"
     case claudeCode = "Claude Code"
+    case openCode = "OpenCode"
+    case antigravity = "Antigravity"
+    case githubCopilot = "GitHub Copilot"
     case kimi = "Kimi"
     case genericCLI = "Generic CLI"
 
@@ -11,7 +14,9 @@
 
     var displayName: String { rawValue }
 
-    static let settingsOptions: [Self] = [.codex, .claudeCode, .genericCLI]
+    static let settingsOptions: [Self] = [
+      .codex, .claudeCode, .openCode, .antigravity, .githubCopilot, .genericCLI,
+    ]
 
     var settingsTitle: String { self == .genericCLI ? "Other agents" : displayName }
 
@@ -21,10 +26,29 @@
         "Connect Codex to explicitly shared notes."
       case .claudeCode:
         "Connect Claude Code to explicitly shared notes."
+      case .openCode:
+        "Connect OpenCode to explicitly shared notes."
+      case .antigravity:
+        "Connect Google Antigravity to explicitly shared notes."
+      case .githubCopilot:
+        "Connect the GitHub Copilot CLI to explicitly shared notes."
       case .kimi:
         "Connect Kimi to explicitly shared notes."
       case .genericCLI:
         "Connect another local CLI to explicitly shared notes."
+      }
+    }
+
+    var configurationPlacement: String? {
+      switch self {
+      case .openCode:
+        "under “mcp.servers” in opencode.json, globally in ~/.config/opencode/opencode.json or in the project’s file"
+      case .antigravity:
+        "under “mcpServers” in ~/.gemini/config/mcp_config.json"
+      case .githubCopilot:
+        "under “mcpServers” in ~/.copilot/mcp-config.json"
+      case .codex, .claudeCode, .kimi, .genericCLI:
+        nil
       }
     }
 
@@ -80,6 +104,43 @@
         "args": [\(arguments.map(jsonString).joined(separator: ", "))]
       }
       """
+    }
+
+    var openCodeConfiguration: String {
+      jsonConfiguration([
+        "mcp": [
+          "servers": [
+            connectionServerName: [
+              "type": "local",
+              "command": [installedHelperURL.path] + arguments,
+            ]
+          ]
+        ]
+      ])
+    }
+
+    var antigravityConfiguration: String {
+      jsonConfiguration([
+        "mcpServers": [
+          connectionServerName: [
+            "command": installedHelperURL.path,
+            "args": arguments,
+          ]
+        ]
+      ])
+    }
+
+    var githubCopilotConfiguration: String {
+      jsonConfiguration([
+        "mcpServers": [
+          connectionServerName: [
+            "type": "local",
+            "command": installedHelperURL.path,
+            "args": arguments,
+            "tools": ["*"],
+          ]
+        ]
+      ])
     }
 
     var connectionServerName: String {
@@ -233,6 +294,22 @@
         return """
           Add the entry above to Kimi's MCP configuration, merging it into any existing "mcpServers" object, then reload or restart Kimi so its tools appear.
           """
+      case .openCode:
+        return """
+          OpenCode stores MCP servers under "mcp.servers" in opencode.json: the global file is ~/.config/opencode/opencode.json (or opencode.jsonc), and a project file takes precedence for that project. Merge the server into "mcp.servers" and keep existing entries. OpenCode requires "type": "local" and one "command" array that includes the helper path and these arguments; use "disabled" rather than an "enabled" field when a server should stay configured but off. Run `opencode mcp list` and confirm \(connectionServerName) connects; restart OpenCode if its tools do not appear.
+          """
+      case .antigravity:
+        return """
+          Antigravity reads MCP servers from mcp_config.json, merging the entry above into its "mcpServers" object and keeping existing servers. The global file is ~/.gemini/config/mcp_config.json; a workspace uses .agents/mcp_config.json instead. In Antigravity, the MCP Servers section’s Manage MCP Servers → View raw config opens the same file. Reload or restart Antigravity so its tools appear.
+          """
+      case .githubCopilot:
+        return """
+          Configure the GitHub Copilot CLI, not the VS Code Copilot extension, which uses its own VS Code MCP setup. Merge the entry above into "mcpServers" in ~/.copilot/mcp-config.json, keeping existing servers, or run:
+
+          copilot mcp add \(connectionServerName) -- \(shellCommand)
+
+          Then run `copilot mcp list`, or use /mcp in a Copilot CLI session, and confirm \(connectionServerName) connects.
+          """
       case .genericCLI:
         return """
           Configure the user's local agent through its own MCP server settings, using the stdio entry above and its approval step. For Capy, use Capy's supported local stdio setup: add or import that JSON in Capy's MCP server settings, then approve the server when Capy asks. Do not invent command-line setup for Capy or for any other agent without a local stdio option; tell the user instead.
@@ -280,6 +357,14 @@
       let encoder = JSONEncoder()
       encoder.outputFormatting = .withoutEscapingSlashes
       return String(decoding: try! encoder.encode(value), as: UTF8.self)
+    }
+
+    private func jsonConfiguration(_ object: [String: Any]) -> String {
+      let data = try! JSONSerialization.data(
+        withJSONObject: object,
+        options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+      )
+      return String(decoding: data, as: UTF8.self)
     }
   }
 
@@ -333,7 +418,7 @@
       case .profileReady:
         return "The \(name) profile is ready. \(name) will ask you to review the installation."
       case .requestSent:
-        return "\(name)'s install prompt was requested. Confirm it in \(name); Fleck cannot verify acceptance or connection. Use the profile’s “Open in \(name)…” action to try again."
+        return "\(name)'s install prompt was requested. Confirm it in \(name); Fleck cannot verify acceptance or connection. Run this setup step again if nothing appears."
       case .manualFallback:
         return "\(name) could not open its install prompt. Use the manual setup below."
       case .cancelled:
@@ -341,7 +426,7 @@
       case .failure:
         return "\(name) setup could not be completed. No \(name) install request was sent; retry when the local setup is ready."
       case .profileSelectionRequired:
-        return "A \(name) profile already exists. Review its current scope below, then choose “Open in \(name)…” on that profile; no profile was selected automatically."
+        return "A \(name) profile already exists. Review its current scope below, then choose that profile for setup; no profile was selected automatically."
       case .profileUnavailable:
         return "The selected profile is not an active \(name) profile. Review active profiles below or use the manual setup."
       case .profileScopeChanged:

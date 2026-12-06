@@ -176,7 +176,14 @@
             .agentsCursor,
             .agentsVisualStudioCode,
           ]
-          + AgentIntegrationKind.settingsOptions.map(SettingsSearchTarget.agentIntegration)
+          + [
+            .agentsOpenCode,
+            .agentsAntigravity,
+            .agentsGitHubCopilot,
+            .agentIntegration(.codex),
+            .agentIntegration(.claudeCode),
+            .agentIntegration(.genericCLI),
+          ]
           + [
             .agentsConnectedProfiles,
             .agentsSetup,
@@ -250,9 +257,14 @@
         #expect(result.title == action.title)
       }
       for integration in AgentIntegrationKind.settingsOptions {
+        let target: SettingsSearchTarget = switch integration {
+        case .openCode: .agentsOpenCode
+        case .antigravity: .agentsAntigravity
+        case .githubCopilot: .agentsGitHubCopilot
+        default: .agentIntegration(integration)
+        }
         let result = try #require(
-          SettingsSearchIndex.catalog.first { $0.target == .agentIntegration(integration) }
-        )
+          SettingsSearchIndex.catalog.first { $0.target == target })
         #expect(result.title == integration.settingsTitle)
       }
     }
@@ -266,6 +278,12 @@
       #expect(SettingsSearchIndex.results(for: "Generic CLI").first?.anchor == .agentIntegration(.genericCLI))
       #expect(SettingsSearchIndex.results(for: "Codex CLI").first?.anchor == .agentIntegration(.codex))
       #expect(SettingsSearchIndex.results(for: "Codex").first?.anchor == .agentIntegration(.codex))
+      #expect(SettingsSearchIndex.results(for: "OpenCode").first?.anchor == .agentsOpenCode)
+      #expect(SettingsSearchIndex.results(for: "opencode.json").first?.anchor == .agentsOpenCode)
+      #expect(SettingsSearchIndex.results(for: "Antigravity").first?.anchor == .agentsAntigravity)
+      #expect(SettingsSearchIndex.results(for: "Google Antigravity").first?.anchor == .agentsAntigravity)
+      #expect(SettingsSearchIndex.results(for: "GitHub Copilot").first?.anchor == .agentsGitHubCopilot)
+      #expect(SettingsSearchIndex.results(for: "Copilot CLI").first?.anchor == .agentsGitHubCopilot)
       #expect(SettingsSearchIndex.results(for: "Show agent update banners").first?.anchor == .generalAgentUpdateBanners)
       #expect(SettingsSearchIndex.results(for: "Global privacy").first?.anchor == .generalAgentPrivacy)
       #expect(SettingsSearchIndex.results(for: "Event subscriptions").first?.anchor == .generalAgentPrivacy)

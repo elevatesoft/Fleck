@@ -23,21 +23,31 @@ struct AgentPresentationTests {
     #expect(!settings.contains("installAgentBridge()"))
     #expect(settings.contains("!appState.isAgentWorkspaceAvailable || !appState.isAgentConnectorInstalled"))
     #expect(AgentIntegrationKind.allCases.map(\.displayName) == [
-      "Codex", "Claude Code", "Kimi", "Generic CLI",
+      "Codex", "Claude Code", "OpenCode", "Antigravity", "GitHub Copilot", "Kimi", "Generic CLI",
     ])
     #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Other agents")
-    #expect(AgentIntegrationKind.settingsOptions == [.codex, .claudeCode, .genericCLI])
+    #expect(
+      AgentIntegrationKind.settingsOptions
+        == [.codex, .claudeCode, .openCode, .antigravity, .githubCopilot, .genericCLI]
+    )
     #expect(AgentIntegrationKind.allCases.map(\.description) == [
       "Connect Codex to explicitly shared notes.",
       "Connect Claude Code to explicitly shared notes.",
+      "Connect OpenCode to explicitly shared notes.",
+      "Connect Google Antigravity to explicitly shared notes.",
+      "Connect the GitHub Copilot CLI to explicitly shared notes.",
       "Connect Kimi to explicitly shared notes.",
       "Connect another local CLI to explicitly shared notes.",
     ])
-    #expect(settings.contains("ForEach(AgentIntegrationKind.settingsOptions)"))
-    #expect(settings.contains("appState.addAgentProfile(named: integration.displayName)"))
-    #expect(settings.contains("Connected Profiles"))
-    #expect(settings.contains("Set up a local integration"))
-    #expect(settings.contains("AgentUpdateBannerPreference()"))
+    #expect(!settings.contains("ForEach(AgentIntegrationKind.settingsOptions)"))
+    #expect(settings.contains("appState.addAgentProfile(named: profileName)"))
+    #expect(settings.contains("named: providerProfileName(row)"))
+    #expect(!settings.contains("Available Integrations"))
+    #expect(!settings.contains("Connected Profiles"))
+    #expect(!settings.contains("Set up a local integration"))
+    #expect(settings.contains("paperProviderGroup(\"Open in app\")"))
+    #expect(settings.contains("paperProviderGroup(\"Copy setup\")"))
+    #expect(!settings.contains("AgentUpdateBannerPreference"))
     #expect(!settings.contains("DisclosureGroup("))
     #expect(!settings.contains("HStack {\n            addButton(\"Add Codex\""))
   }
@@ -58,13 +68,24 @@ struct AgentPresentationTests {
     )
 
     #expect(AgentIntegrationKind.codex.settingsTitle == "Codex")
+    #expect(controls.contains("enum Kind {"))
     #expect(controls.contains("case cursor, visualStudioCode, claude, codex"))
-    #expect(settings.contains("paperProviderRow(\"Cursor\", mark: .cursor)"))
-    #expect(settings.contains("paperProviderRow(\"Visual Studio Code\", mark: .visualStudioCode)"))
-    #expect(settings.contains("paperSetupProvider(.claudeCode, title: \"Claude Code\", mark: .claude)"))
-    #expect(settings.contains("paperSetupProvider(.codex, title: AgentIntegrationKind.codex.settingsTitle, mark: .codex)"))
-    #expect(settings.contains("Image(systemName: \"ellipsis\")"))
-    #expect(settings.contains(".font(.system(size: 20))"))
+    #expect(controls.contains("case openCode, antigravity, githubCopilot, other"))
+    #expect(settings.contains("title: AgentInstallClient.cursor.rawValue"))
+    #expect(settings.contains("title: AgentInstallClient.visualStudioCode.rawValue"))
+    #expect(settings.contains("mark: .cursor"))
+    #expect(settings.contains("mark: .visualStudioCode"))
+    #expect(settings.contains("mark: .claude"))
+    #expect(settings.contains("mark: .codex"))
+    #expect(settings.contains("title: AgentIntegrationKind.codex.settingsTitle"))
+    #expect(settings.contains("mark: .openCode"))
+    #expect(settings.contains("mark: .antigravity"))
+    #expect(settings.contains("mark: .githubCopilot"))
+    #expect(settings.contains("mark: .other"))
+    #expect(controls.contains("case .other:"))
+    #expect(controls.contains("otherCirclePath"))
+    #expect(controls.contains("static var other: Self"))
+    #expect(!settings.contains("Image(systemName: \"ellipsis\")"))
     #expect(!settings.contains("symbol: \"link\""))
   }
 
@@ -125,7 +146,7 @@ struct AgentPresentationTests {
     #expect(state.accessExpanded)
   }
 
-  @Test func agentSettingsUsesConsumerPreferenceRowsForVisibleConnectorContent() throws {
+  @Test func agentSettingsRendersOneConnectScreenForEveryChrome() throws {
     let testFile = URL(fileURLWithPath: #filePath)
     let sourceRoot = testFile.deletingLastPathComponent()
       .deletingLastPathComponent()
@@ -136,29 +157,38 @@ struct AgentPresentationTests {
       encoding: .utf8
     )
 
-    #expect(settings.contains("SettingsPreferenceRow("))
-    #expect(settings.contains("SettingsPreferenceRow(integration.settingsTitle"))
-    #expect(settings.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
-    let setupStart = try #require(settings.range(of: "private var setupInstructions:"))
-    let setupEnd = try #require(
-      settings.range(of: "private func setupStep", range: setupStart.upperBound..<settings.endIndex)
+    #expect(!settings.contains("availableIntegrations"))
+    #expect(!settings.contains("connectedProfiles"))
+    #expect(!settings.contains("setupInstructions"))
+    #expect(settings.contains("SettingsPageHeader("))
+    #expect(settings.contains("title: \"Connect an AI app\""))
+    #expect(settings.contains("VStack(alignment: .leading, spacing: 10)"))
+    #expect(settings.contains("paperProviderRow("))
+    #expect(settings.contains("AgentProviderDisclosure("))
+    #expect(settings.contains(".settingsSearchAnchor(.agentsSetup, request: searchRequest)"))
+    #expect(settings.contains(".settingsSearchAnchor(.agentsConnectedProfiles, request: searchRequest)"))
+    #expect(settings.contains("private func paperProfileStep("))
+    #expect(settings.contains("private func paperManagePanel("))
+    #expect(settings.contains("AgentsConnectPalette.resolve(theme: theme)"))
+  }
+
+  @Test func renamedProfileTitleOverridesTheProviderTitle() {
+    let base = AgentIntegrationProfile(
+      id: UUID(),
+      displayName: "Claude Code",
+      createdAt: Date(timeIntervalSince1970: 100),
+      lastConnectedAt: nil,
+      revokedAt: nil
     )
-    let setup = settings[setupStart.lowerBound..<setupEnd.lowerBound]
-    #expect(setup.contains("VStack(alignment: .leading, spacing: 10)"))
-    #expect(!setup.contains("SettingsPreferenceRow("))
-    #expect(setup.contains("Text(\"Set up a local integration\")"))
-    #expect(setup.contains(".font(.headline)"))
-    #expect(setup.contains("Connect a local tool and grant only the access it needs."))
-    #expect(setup.contains(".font(.caption)"))
-    #expect(setup.contains(".foregroundStyle(.secondary)"))
-    #expect(setup.contains(".fixedSize(horizontal: false, vertical: true)"))
-    #expect(setup.contains(".frame(maxWidth: .infinity, alignment: .leading)"))
-    #expect(setup.contains(".settingsSearchAnchor(.agentsSetup, request: searchRequest)"))
-    #expect(setup.components(separatedBy: "setupStep(").count - 1 == 2)
-    #expect(setup.contains("title: \"Add an integration\""))
-    #expect(setup.contains("Choose one of the available integrations above."))
-    #expect(setup.contains("title: \"Use the generated local snippet\""))
-    #expect(setup.contains("Copy the snippet and grant only the note capabilities you need."))
+    #expect(AgentProfilesPresentation.title(base) == "Claude Code")
+
+    var renamed = base
+    renamed.customName = "Research agent"
+    #expect(AgentProfilesPresentation.title(renamed) == "Research agent")
+
+    var cleared = renamed
+    cleared.customName = nil
+    #expect(AgentProfilesPresentation.title(cleared) == "Claude Code")
   }
 
   @Test func agentConnectorInstallStatusIsCachedAndRefreshedAsynchronously() throws {

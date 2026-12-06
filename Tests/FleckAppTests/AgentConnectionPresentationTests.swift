@@ -71,16 +71,18 @@ struct AgentConnectionPresentationTests {
       }
       return buttons
     }
-    let showOthers = "Show Other agents setup"
+    let showOthers = "Set up Other agents"
     let collapsed = try await waitForButtons([
-      "Open in Cursor", "Open in VS Code", "Show Claude Code setup", "Show Codex setup", showOthers,
+      "Set up Cursor", "Set up Visual Studio Code", "Set up Claude Code", "Set up Codex", showOthers,
     ])
-    #expect(collapsed["Copy other agent setup prompt"] == nil)
+    #expect(collapsed["Copy setup prompt"] == nil)
+    #expect(collapsed["Open in Cursor"] == nil)
+    #expect(collapsed["Open in VS Code"] == nil)
     let showButton = try #require(collapsed[showOthers])
     try #require(performSettingsAccessibilityPress(showButton.element))
-    let expanded = try await waitForButtons(["Hide Other agents setup", "Copy other agent setup prompt"])
+    let expanded = try await waitForButtons(["Hide Other agents", "Copy setup prompt"])
     #expect(expanded["Copy Kimi setup prompt"] == nil)
-    #expect(expanded["Add local profile"] == nil)
+    #expect(expanded["Create Other agents profile"] != nil)
     #expect(state.agentProfiles.isEmpty)
     #expect(state.agentCapabilityState.profiles.isEmpty)
     #expect(state.agentConnectionPromptStatus == .idle)
