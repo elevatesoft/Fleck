@@ -4,6 +4,24 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.13.3] - 2026-12-06
+
+### Added
+
+- **Agents:** Set up OpenCode, GitHub Copilot CLI, and Antigravity from
+  Settings, with each app's own configuration format and setup prompt.
+- **Changelog:** Browse every release from About or What's New. The window
+  shows the GitHub release notes and artwork bundled with the app, so it works
+  offline.
+
+### Changed
+
+- **Agents:** Every app's setup is three numbered steps: choose a profile,
+  install or copy, then check the connection. Connected apps show their note
+  access, last request, Edit Capabilities, and Agent Activity in place, so the
+  separate Connected profiles list is gone. The agent update banner toggle
+  lives only in General.
+
 ## [1.13.2] - 2026-12-05
 
 Includes the changes staged for 1.13.1, which was not published.

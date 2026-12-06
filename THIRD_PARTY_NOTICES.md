@@ -67,6 +67,16 @@ GitHub's official `copilot-24` Octicon from
 their path artwork are not MPL-covered. They belong to their respective owners
 and do not imply sponsorship or endorsement of Fleck.
 
+## Release artwork and screenshots
+
+Release screenshots in `Sources/FleckApp/Resources/FleckChangelogMedia/` are
+first-party Fleck artwork bundled into the app's changelog. They are
+MPL-covered as Fleck documentation material. The 1.13.2 Earthrise background shows NASA
+photograph AS08-14-2383, taken by Bill Anders on Apollo 8 in 1968. It is a
+U.S. government work in the public domain, credited in the release notes and
+the in-app changelog as "Earthrise image: NASA / Bill Anders, Apollo 8, 1968"
+with a link to the [Wikimedia Commons file](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg).
+
 ## Ordinary application and agent link graph
 
 The ordinary `Fleck` application is first-party Swift/AppKit code. The bundled

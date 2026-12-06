@@ -10,6 +10,9 @@ readonly canonical_app_icon="$repo_root/Assets/FleckAppIcon.icns"
 readonly canonical_dark_app_icon="$repo_root/Assets/FleckAppIconDark.icns"
 readonly notes_glyph_license="$repo_root/docs/licenses/Lucide-0.511.0-LICENSE.txt"
 readonly notes_glyph_feather_license="$repo_root/docs/licenses/Feather-4.29.2-LICENSE.txt"
+readonly changelog_resource="$repo_root/Sources/FleckApp/Resources/FleckChangelog.json"
+readonly changelog_media="$repo_root/Sources/FleckApp/Resources/FleckChangelogMedia"
+readonly changelog_tool="$script_dir/generate-changelog-resource.py"
 readonly identity_tool="$script_dir/fleck-build-identity.py"
 readonly inputs_tool="$script_dir/fleck-build-inputs.py"
 readonly publish_tool="$script_dir/fleck-publish.py"
@@ -74,6 +77,7 @@ readonly active_sdk_version
 expected_linker_sdk="$active_sdk_version"
 
 cd "$repo_root"
+"$changelog_tool" --check
 /bin/mkdir -p "$build_root"
 if [[ -n "$result_file" ]]; then
   "$identity_tool" validate-result-path --repo "$repo_root" --result-file "$result_file"
@@ -220,6 +224,10 @@ else
   readonly app_executable="$prebuilt_app_executable"
   readonly helper_executable="$prebuilt_helper_executable"
 fi
+if [[ ! -d "$changelog_media" ]]; then
+  printf 'error: required release input not found: %s\n' "$changelog_media" >&2
+  exit 2
+fi
 for required_file in \
   "$app_executable" \
   "$helper_executable" \
@@ -228,7 +236,8 @@ for required_file in \
   "$canonical_app_icon" \
   "$canonical_dark_app_icon" \
   "$notes_glyph_license" \
-  "$notes_glyph_feather_license"; do
+  "$notes_glyph_feather_license" \
+  "$changelog_resource"; do
   if [[ ! -f "$required_file" ]]; then
     printf 'error: required release input not found: %s\n' "$required_file" >&2
     exit 2
@@ -250,6 +259,8 @@ readonly staged_app="$staging_root/Fleck.app"
 /bin/cp "$canonical_dark_app_icon" "$staged_app/Contents/Resources/FleckAppIconDark.icns"
 /bin/cp "$notes_glyph_license" "$staged_app/Contents/Resources/Lucide-0.511.0-LICENSE.txt"
 /bin/cp "$notes_glyph_feather_license" "$staged_app/Contents/Resources/Feather-4.29.2-LICENSE.txt"
+/bin/cp "$changelog_resource" "$staged_app/Contents/Resources/FleckChangelog.json"
+/bin/cp -R "$changelog_media" "$staged_app/Contents/Resources/FleckChangelogMedia"
 /usr/bin/plutil -insert FleckDevelopmentAccess -bool true "$staged_app/Contents/Info.plist"
 if [[ -n "$prebuilt_inputs" ]]; then
   /bin/cp "$staged_receipt" "$staged_app/Contents/Resources/FleckBuildInputs.json"

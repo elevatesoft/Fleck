@@ -12,6 +12,7 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.fleckUIFont) private var uiFont
+    @Environment(\.openWindow) private var openWindow
     @ScaledMetric(relativeTo: .body) private var titleSize = 13
     @ScaledMetric(relativeTo: .callout) private var detailSize = 12
     @State private var copyConfirmation: String?
@@ -73,7 +74,14 @@
         }
       }
       .sheet(item: $whatsNew) { notes in
-        AppWhatsNewSheet(notes: notes) { whatsNew = nil }
+        AppWhatsNewSheet(
+          notes: notes,
+          onShowChangelog: {
+            whatsNew = nil
+            openWindow(id: FleckChangelogWindow.identifier)
+          },
+          onDone: { whatsNew = nil }
+        )
       }
       .onChange(of: updateController.state) { _, state in
         if case .available = state { return }
@@ -231,6 +239,15 @@
           if darkSolid { button.buttonStyle(AboutPaperButtonStyle()) }
           else { button }
         }
+      }
+      buildRowSeparator
+      preferenceRow("Changelog", detail: "Browse release notes for every Fleck version.") {
+        let button = Button("Open Changelog") {
+          openWindow(id: FleckChangelogWindow.identifier)
+        }
+        .accessibilityIdentifier("settings-about-changelog")
+        if darkSolid { button.buttonStyle(AboutPaperButtonStyle()) }
+        else { button }
       }
     }
 

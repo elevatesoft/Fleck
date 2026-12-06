@@ -1,0 +1,4079 @@
+{
+  "schemaVersion": 1,
+  "releases": [
+    {
+      "version": "1.13.3",
+      "date": "2026-12-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Agents:",
+              "text": "Set up OpenCode, GitHub Copilot CLI, and Antigravity from Settings, with each app's own configuration format and setup prompt."
+            },
+            {
+              "type": "text",
+              "lead": "Changelog:",
+              "text": "Browse every release from About or What's New. The window shows the GitHub release notes and artwork bundled with the app, so it works offline."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Agents:",
+              "text": "Every app's setup is three numbered steps: choose a profile, install or copy, then check the connection. Connected apps show their note access, last request, Edit Capabilities, and Agent Activity in place, so the separate Connected profiles list is gone. The agent update banner toggle lives only in General."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
+      "version": "1.13.2",
+      "date": "2026-12-05",
+      "title": "Custom Notes backgrounds and better image paste",
+      "intro": "Give Notes a background of your own, or copy an image in Finder and paste the picture itself into a note. This release follows 1.13.0 and includes the improvements staged for the unpublished 1.13.1 build.",
+      "sections": [
+        {
+          "heading": "",
+          "items": [
+            {
+              "type": "image",
+              "file": "1555981c8c44d21d.jpg",
+              "alt": "Fleck Notes with a developer’s release checklist and a custom background",
+              "width": 1400,
+              "height": 1050,
+              "sha256": "a27ef2673b99a17995a537c86a8a051d09be28f18a4e1b324090811ae4eb268b"
+            }
+          ]
+        },
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Custom Notes backgrounds.",
+              "text": "In Settings → Appearance, choose a **Background image** and adjust **Image opacity** independently of Glass opacity. It works in the menu-bar and pinned Notes windows in Solid and Liquid Glass. Fleck keeps a copy on your Mac and hides the image when macOS Reduce Transparency or Increase Contrast is on."
+            },
+            {
+              "type": "text",
+              "lead": "Optional usage reporting.",
+              "text": "In **Settings → General → Privacy**, you can choose to send feature counts, timing ranges, and broad failure counts to PostHog in the US. Reporting is off by default. Reports include the Fleck version, macOS major version, and UTC date, but no notes, search text, file paths, recordings, or persistent user or device identifiers. Turning reporting off discards unsent counts; it doesn't remove reports already sent."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Image paste.",
+              "text": "Copy a supported image file in Finder and press Command-V in a note to insert the image instead of its Finder icon. Fleck prefers image data explicitly copied by another app over a generated preview."
+            },
+            {
+              "type": "text",
+              "lead": "What’s New.",
+              "text": "**Done** closes the changelog without closing Notes. It doesn't ask you to dismiss the same changelog when you reopen Notes."
+            },
+            {
+              "type": "text",
+              "lead": "Update messages.",
+              "text": "The update banner has more space below Settings' top bar. If a check fails, the message remains available without a duplicate disabled row in the **Check for Updates…** menu."
+            },
+            {
+              "type": "text",
+              "lead": "Settings sidebar.",
+              "text": "The version is shown in **Settings → About**, without a duplicate in the sidebar."
+            },
+            {
+              "type": "text",
+              "lead": "Agents.",
+              "text": "Provider icons are visible before the apps are installed. **Other agents** opens inline, and **Codex** uses its product name. The local connector prepares itself without granting note access. Use **Edit Capabilities** to review existing permissions, the banner toggle in **Agents** or **General** to manage notifications, and **General → Agent privacy** to manage global exclusions and subscriptions."
+            },
+            {
+              "type": "image",
+              "file": "f2c9182273d213f0.jpg",
+              "alt": "A Fleck Notes window with Earthrise as its custom background",
+              "width": 1400,
+              "height": 911,
+              "sha256": "fb704de823ebb0d2f705abf853e794a8b72f0b9e542cf417ad9e662bf779185a",
+              "credit": "Earthrise image: [NASA / Bill Anders, Apollo 8, 1968](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg)."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [
+        "Image attachments retain the original bytes. Fleck prepares a preview up to 2,048 pixels on its longest side off the main thread and groups paste into one undo action.",
+        "Usage reporting uses bounded counters and timing ranges. It doesn't send before consent and disables PostHog location lookup and person profiles.",
+        "The public edition still uses on-device Apple Speech from the Notes toolbar."
+      ],
+      "compareURL": "https://github.com/elevatesoft/Fleck/compare/v1.13.0...v1.13.2",
+      "isPrerelease": false
+    },
+    {
+      "version": "1.13.1",
+      "date": "2026-12-04",
+      "title": "Custom Notes backgrounds and better image paste",
+      "intro": "Give Notes a background of your own, or copy an image in Finder and paste the picture itself into a note. This follow-up also tidies update messages in Settings and lets you opt in to sharing limited usage data.",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Custom Notes backgrounds.",
+              "text": "In Settings → Appearance, choose a **Background image** and adjust **Image opacity** independently of Glass opacity. It works in the menu-bar and pinned Notes windows in Solid and Liquid Glass. Fleck keeps a copy on your Mac and hides the image when macOS Reduce Transparency or Increase Contrast is on."
+            },
+            {
+              "type": "text",
+              "lead": "Optional usage reporting.",
+              "text": "In **Settings → General → Privacy**, you can choose to send feature counts, timing ranges, and broad failure counts to PostHog in the US. Reporting is off by default. Reports include the Fleck version, macOS major version, and UTC date, but no notes, search text, file paths, recordings, or persistent user or device identifiers. Turning reporting off discards unsent counts; it doesn't remove reports already sent."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Image paste.",
+              "text": "Copy a supported image file in Finder and press Command-V in a note to insert the image instead of its Finder icon. Fleck also prefers image data explicitly copied by another app over a generated preview when both are offered."
+            },
+            {
+              "type": "text",
+              "lead": "Update messages.",
+              "text": "The visible update banner has more space below Settings' top bar. A failed check keeps its actionable message without a duplicate disabled row in the **Check for Updates…** menu."
+            },
+            {
+              "type": "text",
+              "lead": "Settings sidebar.",
+              "text": "The version is shown in **Settings → About**, without a duplicate in the sidebar."
+            },
+            {
+              "type": "text",
+              "lead": "Agent setup.",
+              "text": "Fleck prepares the local connector automatically. Open **Other agents** for local setup without granting note access. The restored **Edit Capabilities** sheet shows existing access and keeps changes behind **Save**. The banner toggle is in both **Agents** and **General**; global exclusions and subscriptions are still available under **General → Agent privacy**."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [
+        "Pasting a supported image as an attachment retains the original bytes. Fleck renders a preview up to 2,048 pixels on its longest side, prepares the attachment off the main thread, and groups the paste into a single undo action.",
+        "The reporting transport uses bounded counters and timing ranges, disables PostHog location lookup and person profiles, and doesn't send before consent.",
+        "The public edition still uses on-device Apple Speech from the Notes toolbar. There is no change to the available dictation controls."
+      ],
+      "compareURL": "https://github.com/elevatesoft/Fleck/compare/v1.13.0...v1.13.1",
+      "isPrerelease": false
+    },
+    {
+      "version": "1.13.0",
+      "date": "2026-11-30",
+      "title": "First stable release",
+      "intro": "Published December 4, 2026 as Build 390. See the [GitHub release](https://github.com/elevatesoft/Fleck/releases/tag/v1.13.0).\n\nFleck is a native menu-bar notes app for Mac. Your notes stay on your Mac. The optional local Agent Connector only accesses what you explicitly grant.",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Notes has a more compact toolbar and clearer folder and tab navigation in both the menu-bar and pinned windows."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Notes and Settings offer Solid and Liquid Glass appearances. Settings has a collapsible sidebar, search, and back and forward navigation."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Start and stop Apple on-device dictation from the Notes toolbar. Dictation in Settings shows English (US) as the recognition language and links to macOS sound input and privacy settings."
+            },
+            {
+              "type": "text",
+              "lead": "Settings → About",
+              "text": "shows the installed version and release summary. Use **Check for Updates…** to check for a signed stable update. Fleck downloads the update only if you choose **Install Update**."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Closing a pinned Notes window with Command-W leaves the note intact."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Search won't open a stale result while a new query is still updating."
+            }
+          ]
+        },
+        {
+          "heading": "Fleck in pictures",
+          "items": [
+            {
+              "type": "image",
+              "file": "28c4d9c72eae056b.jpg",
+              "alt": "Fleck Notes with folders, tabs, formatting controls, and a checklist",
+              "width": 1400,
+              "height": 911,
+              "sha256": "1a8bb5f80dfcd9b8bd26696bdd4bdee8b946b9db72cc018c4040778e092d4cd9"
+            },
+            {
+              "type": "image",
+              "file": "5cf5ff8b7079647e.jpg",
+              "alt": "Fleck Appearance settings with the Capy theme and Solid appearance selected",
+              "width": 1400,
+              "height": 1326,
+              "sha256": "90972bf59eddee4ffc9dd00a93b0353e09b08337f54fa144ccdf203132bfb0fa"
+            },
+            {
+              "type": "image",
+              "file": "59e76e191248ea5a.jpg",
+              "alt": "The microphone control in the Notes toolbar",
+              "width": 1400,
+              "height": 940,
+              "sha256": "d302d22ecf289d8bed16840586c45caab905bbc95773c8186d86b78437753a11"
+            },
+            {
+              "type": "image",
+              "file": "1291787b8a7e57a9.jpg",
+              "alt": "Fleck Agents settings showing an example profile with read-only access to one note",
+              "width": 1400,
+              "height": 1022,
+              "sha256": "4ae7c6ff81a9e406796f56af5f81e15963f5bf7c807f14a337bdea8e83c0f5a9"
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
+      "version": "1.9.34-beta.1",
+      "date": "2026-11-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Refine Monochrome Dark Solid Notes with a compact toolbar and font picker, clearer folder and tab navigation, and more compact search and note-link results."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Align the Notes controls, Web Link popover and empty-state dialogs to the Dark Solid layout while retaining native styling for the opened Options menu."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Use anchored Notes menus, a compact permission and save banner, and an Activity Inbox linked to the existing Agent Activity view."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep agent access management in Settings rather than duplicating it in Notes Options and the note-tab menu."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve the active note when restoring a note from Dark Solid Trash."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Close the pinned Dark Solid Notes window with Command-W without trashing the note."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Route keyboard shortcuts to the Notes window that owns the key event."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve the selected interface font in the standard Notes toolbar."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Display decoded note-link labels in backlink excerpts without changing Markdown."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep hovered note tabs separate from the selection, preserve submenu access during diagonal travel, and improve the contrast of the empty Search notes prompt."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep stale search results from being activated while the current query updates."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.9.31-beta.1",
+      "date": "2026-11-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep menu Notes window-frame corrections out of AppKit layout and SwiftUI configuration callbacks."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep menu Notes at its usable minimum width during a drag so it doesn't jump wider on release, while preserving cross-anchor resizing."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.68-beta.1",
+      "date": "2026-11-21",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Skip backlink notifications when a refresh starts and ends with an empty index. Refreshes still publish when backlinks appear, change, or disappear."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.66-beta.1",
+      "date": "2026-11-21",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Fit the formatting toolbar from measured control widths and render only the selected row, reducing redundant layout work while typing."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.40-beta.1",
+      "date": "2026-11-20",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Body search skips character and UTF-16 offset mapping for nonmatching ASCII text. Matching bodies and Unicode text retain the existing highlighting, snippets, ranking, and cancellation behavior."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.32-beta.1",
+      "date": "2026-11-18",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Editor presentation shares one list parse per refresh, resolves marker fonts once per size, and limits marker glyph lookups to the region being repainted. Native change notifications no longer rebuild the same presentation twice."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Toolbar style recognition compares shared paragraph metrics without measuring fonts, and legacy typography migration resolves target presets once per load."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Incremental external edits preserve the reader's viewport and reveal a caret that was visible before the edit. Canonically equivalent Unicode changes use the existing selection mapping, and rich-text changes retain formatting outside the replaced span."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Applying model-originated content no longer serializes and saves the same edit again through the user-edit callback. Undo and subsequent typing still publish."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Clearing empty list-marker presentation restores the original underlying ink instead of retaining a dimmed temporary color."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.31-beta.1",
+      "date": "2026-11-18",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The editor remembers where each note was scrolled to. Coming back to a note restores its own offset, an external write leaves the viewport where it was, and a note shorter than the remembered offset opens at its own top ([#145](https://github.com/exterminatorrat/Fleck/pull/145))."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "A note link is selected whole instead of placing the caret inside its stored Markdown, so clicking a link can no longer put the caret where a single Backspace would cut a bracket or a destination out of the body ([#143](https://github.com/exterminatorrat/Fleck/pull/143))."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Backspace and Option+Backspace delete a rendered note link as one unit. A selection that touches a link, or spans two, removes every intersected link in one undo step instead of leaving a raw destination in the text ([#144](https://github.com/exterminatorrat/Fleck/pull/144))."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Forward delete treats links, list joins and composed characters the way Backspace does: a note link goes whole, deleting at the end of a list item joins the next item's content while keeping a single marker, and a caret beside an emoji never removes half a character ([#146](https://github.com/exterminatorrat/Fleck/pull/146))."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Text list markers are drawn by the editor in the note's own body font at each line's size, so a bullet no longer changes size while its paragraph is being typed or when the line's text renders in a different face. A note set in a CJK font now paints one marker size on every line ([#147](https://github.com/exterminatorrat/Fleck/pull/147))."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The Unfiled row's disclosure chevron shows only while that row has attention, and its slot collapses when it does not, so the folder chips sit against the Unfiled label at rest and shift right when the chevron appears ([#148](https://github.com/exterminatorrat/Fleck/pull/148))."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Double, triple and Shift click on a note link keep AppKit's own selection depth: the whole-token widening now applies only to a plain single click, so a double click still takes the word, a triple click the paragraph, and Shift the native extension, while no gesture leaves a link half selected ([#150](https://github.com/exterminatorrat/Fleck/pull/150))."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Text being composed by an input method draws in the note's own ink rather than the text system's default black, including through a theme change mid composition, and a composition keeps native handling until it commits: Backspace, word Backspace, a newline, a list marker and a click made while text is still pre-commit no longer run the editor's list and link logic against half-formed text ([#151](https://github.com/exterminatorrat/Fleck/pull/151))."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Command-Z after an agent or dictation rewrite restores the note. A contiguous span rewritten on a note that is otherwise unchanged replaces only that span, keeps the caret where the reader left it, and registers one undo step under the author's name, so a single Command-Z brings back the text and the caret with it. Whole-note rewrites and image-bearing content keep the reload path ([#152](https://github.com/exterminatorrat/Fleck/pull/152))."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.24-beta.1",
+      "date": "2026-11-17",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Note links show when their label no longer matches the target note's title: the underline turns dashed, the context menu offers Use Current Title with the live title in the label, and Editor > Update Note Link Labels rewrites every stale label in the note as one undoable edit."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.23-beta.1",
+      "date": "2026-11-17",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The note link picker lists the notes edited most recently, and Command-K opens Link to Note from the Editor menu, so linking a note no longer needs the `[[` gesture or the toolbar tools menu."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Note links now display their label as the visible text in the accent color and collapse the `(fleck://note/<uuid>)` destination, so a note reads as prose. Placing the caret inside a link reveals the complete Markdown token for editing, and the stored note body, exports, copy, and undo keep the full token unchanged."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.15-beta.1",
+      "date": "2026-11-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reserve a distinct public-source version for the approved Settings-outline and no-speech fixes. Product behavior is unchanged from the internal `1.8.14-beta.1` test candidate."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.14-beta.1",
+      "date": "2026-11-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Settings containers use understated native separators at rest while preserving stronger Increase Contrast outlines and keyboard-focus indicators."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The terminal No speech heard notice returns to standby or hides after three seconds, without dismissing a newer capture or another error."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.13-beta.1",
+      "date": "2026-11-15",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Tab with a caret in ordinary text inserts a tab stop at the caret instead of indenting the whole line, and Shift+Tab removes that tab stop without re-indenting the line. List items keep their nesting behaviour, and a range selection keeps indenting every selected line."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.12-beta.1",
+      "date": "2026-11-15",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Native key-window resize ownership keeps the resize cursor on the menu panel instead of the note interior, with a three-point reserved geometry band and a seven-point cursor admission region for the border handles."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Paint one continuous panel background across the reserved resize margin, while keeping the body hidden until its native layout is resolved."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.9-beta.1",
+      "date": "2026-11-13",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Use native double-headed diagonal resize arrows and keep bottom-edge and corner resizing within a narrow border strip instead of the note interior."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.8-beta.1",
+      "date": "2026-11-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Briefly confirm Saved after 1.5 seconds of inactivity once the latest changes have been saved, then hide the confirmation after one second. New typing resets the confirmation without delaying the existing 350 ms autosave."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.7-beta.1",
+      "date": "2026-11-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Menu-bar resize hitboxes keep their directional cursors during native cursor updates and movement between child views, restoring the content cursor when the pointer leaves the resize area."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.6-beta.1",
+      "date": "2026-11-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Copy a ready-to-send local MCP setup prompt for Codex, Claude Code, Kimi, Capy and other compatible agents. Fleck prepares its connector and profile automatically while preserving existing access grants and manual setup."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.5-beta.1",
+      "date": "2026-11-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Bullet selection excludes the marker gutter across the full line height, preventing accent-colored slivers above and below bullets when paragraph spacing is selected."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.4-beta.1",
+      "date": "2026-11-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep routine autosaves visually quiet without changing the 350 ms debounce. Show Saving only when an actual write lasts more than 800 ms, expose save status through hover and accessibility, and retain persistence errors with a Retry action until saving succeeds."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.3-beta.1",
+      "date": "2026-11-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Menu-bar notes have more forgiving resize targets and reliable resize cursors."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Activating a search result reveals the matching text in its note."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.2-beta.1",
+      "date": "2026-11-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "About Settings keeps build values selectable while exposing their labels and complete values through a separate accessibility representation, preventing recursive AppKit/SwiftUI label resolution during accessibility navigation."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.1-beta.1",
+      "date": "2026-11-11",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Development packaging records the active macOS SDK separately from the macOS 14 deployment floor, preventing the build engine from selecting legacy system appearance through an incorrect linked-SDK identity. The app and agent helper are checked before signing and publication."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve the full combined feature set integrated in #123; no Settings layout or existing candidate artifact is changed by this packaging correction."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.8.0-beta.1",
+      "date": "2026-11-11",
+      "title": "Combined Developer Preview",
+      "intro": "**Build date:** 2026-11-11 · **Version:** `1.8.0-beta.1` · **Distribution:** local test build\n\nThis is the combined preview that collects everything since the first public Developer Preview (`1.1.2-beta.2`, 2026-09-18). It is a **test build**, not a published release.\n\n**Not published, and not signed for distribution.** This build is ad-hoc signed with no Developer ID and no notarization, so it cannot be published as a downloadable release under [`../RELEASES.md`](../RELEASES.md). The newest public download is still `1.1.2-beta.2`, and its notes are in [`1.1.2-beta.2.md`](1.1.2-beta.2.md). A GitHub Release for `1.8.0-beta.1` is withheld until the artifact can be signed, notarized, and stapled properly.",
+      "sections": [
+        {
+          "heading": "Images",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Edit inline images in place.",
+              "text": "Selecting an image shows a dashed outline with eight square handles — four corners that keep proportions, four side midpoints that change one axis — plus a rotation handle above the image that snaps to 15-degree steps with Shift. Each completed drag is one undo step, Escape cancels it, and size and rotation persist when the note reopens."
+            },
+            {
+              "type": "text",
+              "lead": "Copy images as pictures.",
+              "text": "Copying an inline image now puts image data on the clipboard instead of a local file path, including when the selection also contains text. Vivaldi and stock native text views paste both the text and the images back; a destination that discards HTML images keeps only the text."
+            }
+          ]
+        },
+        {
+          "heading": "Editor and formatting",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Bullet markers and their separator space behave as one structural prefix, so editing cannot leave `•text`, Backspace at the start of the body removes the whole prefix, and smart-delete cannot eat a separator the selection did not include."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Dragging a text selection keeps its formatting through the native pasteboard."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "An optional, default-off scroll-edge blur at the top of the editor, adjustable in Settings → Appearance and suppressed by Reduce Transparency."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Hanging indents with a negative tail indent survive loading, saving, dictated appends and agent edits; indent and outdent after an empty marker put the caret back on the right side of it."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "No more native blue focus ring anywhere: focus effects are disabled at every hosting root, including the menu-bar panel, the pinned window and Settings."
+            }
+          ]
+        },
+        {
+          "heading": "Notes, folders and search",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Focus returns to the editor after you activate a search result, even when the dismissal is delayed or the search surface never finishes detaching."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Folder renaming keeps an invalid name on screen with its error and focus intact, and a newer validation error is no longer cleared by an older save finishing."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Notes header actions, main-UI buttons and row buttons show a quiet hover background and reserve consistent 28-point hit targets."
+            }
+          ]
+        },
+        {
+          "heading": "Agent Activity",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Recorded agent edits render as a unified line diff: red for removed lines, green for added lines, unchanged context in neutral, and spoken labels that do not rely on colour. Changes over 400 combined lines or 1 MiB keep the Before/After view."
+            }
+          ]
+        },
+        {
+          "heading": "Dictation and agent access",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "A completed capture can be filed into a chosen note and heading in bounded chunks, with an on-disk receipt that resumes after a crash and one undo that reverses the whole capture."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Failed captures offer Try again, Copy text, History and Destination, and no longer claim success or an unrelated cause."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Agents can subscribe to note and task events for one note or folder, with signed, receipted delivery, and event observation stays off unless enabled for an approved profile."
+            }
+          ]
+        },
+        {
+          "heading": "Known limitations",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Performance is not good yet; more work is planned, as described above."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Inline images are copied as picture data limited to 2048 points on the long edge, and the original file is never embedded in the clipboard or in exports."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Intel Macs and a full macOS 14 pass remain unverified; the validated platform is Apple silicon."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The Enhanced Local candidate graph is a separate, unapproved debug-only graph and is not in this build."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "No update feed ships with this build: Sparkle embedding stays held until the release-side work is approved."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "This build is ad-hoc signed and not notarized. It is for the maintainer's own testing, not distribution."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.29-beta.1",
+      "date": "2026-11-09",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Give Notes header actions consistent 28-point hit targets and 6-point rounded hover highlights, with no background at rest. Keep the pinned status unboxed."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Use the same button-backed presentation for Options so its full hit target and hover feedback match the other header actions."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.28-beta.1",
+      "date": "2026-11-09",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Accept AppKit's declared clipboard text formats when copying whole bullet items from notes containing images."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Replace previous clipboard contents during projected copy while preserving rich and plain text during per-format writes."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.27-beta.1",
+      "date": "2026-11-09",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Remove the native blue focus ring and halo border from controls across the app. Focus effects are disabled at every product hosting root, including the menu-bar panel, the pinned notes window, Settings, Dictation History, and the dictation capsule, and the font search field, font list, font scroll view, clear button, editor scroll view, editor body, paste-options button, and the editor's lazily created find and replace bar now draw no AppKit focus ring. Keyboard navigation, actions, text insertion, selection, and the custom thin folder focus cue are preserved."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.26-beta.1",
+      "date": "2026-11-09",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Avoid redundant editor presentation and selected-content mutation work while preserving canonical rich text, note value semantics, and editor identity."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Prepare independent agent journal transactions off the main actor and skip redundant write preflight persistence only for a known committed clean generation."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reuse validated snapshot payloads within a load without weakening integrity checks or introducing a cross-load cache."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve live and unavailable note-link presentation when caret-only formatting changes typing attributes without changing the note."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Retain the changes as provisional: historical integrated validation includes eleven inconclusive metrics and does not establish performance acceptance for this public source projection."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.24-beta.1",
+      "date": "2026-11-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Port retained-only regression coverage (bullet editing, editor input, dictation error and terminal presentation, relative RTF tails) and the Models back-button accessibility label from the retained source snapshot."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Align retained speech-permission assertions and reference captures with the current permission and quiet saved-state contracts."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Isolate focused native diagnostics from full-CI concurrency without changing normal required coverage."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.23-beta.1",
+      "date": "2026-11-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integration build of the consolidated foundation, editor, dictation, MCP and status/update branches for full CI."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Wait for the compact workspace search close control to finish dismissing search before asserting it, instead of a fixed number of run-loop yields."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.22-beta.1",
+      "date": "2026-11-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Consolidate the status-menu and update-information pull requests (#78, #85) onto the foundation branch."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.21-beta.1",
+      "date": "2026-11-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Consolidate the bounded MCP transport, event journal and owner-approved delivery pull requests (#79, #89, #91) onto the foundation branch."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.20-beta.1",
+      "date": "2026-11-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Consolidate the dictation diagnostics, cleanup provenance, capsule recovery and restart-only model pull requests (#82, #83, #84, #87) onto the foundation branch."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.19-beta.1",
+      "date": "2026-11-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Consolidate the editor, list, clipboard, folder and tab-navigation pull requests (#80, #81, #86, #88, #90, #92) onto the foundation branch."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.18-beta.1",
+      "date": "2026-11-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Consolidate the stacked foundation pull requests (#68–#73, #75–#77, #93, and the #95 tab-overflow test fix) into one branch on current `main` with its CI scheduling, and record the held Sparkle release work in `docs/held-features.md`."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Dismiss the new-folder composer immediately when a folder is created from the keyboard, so the composer no longer lingers through its removal animation."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Let hosted CI raise the AppKit test-host watchdog to 80 minutes; the 45-minute default stopped healthy full-suite runs on GitHub-hosted runners."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.12-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve this feature layer and both complete parent histories while integrating the current PR89 ancestry; production and fixture bytes are unchanged."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.11-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve this feature layer and both complete parent histories while integrating the current PR83 ancestry; production and fixture bytes are unchanged."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.10-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve this feature layer and both complete parent histories while integrating the current PR80 ancestry; production and fixture bytes are unchanged."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.9-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve this feature layer and both complete parent histories while integrating the current PR90 ancestry; production and fixture bytes are unchanged."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.8-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reconciled the font-size edit lifecycle and native Mixed prompt with the current published PR90 parent. This source-only refresh is pending current-head CI."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.7-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reconciled the retained relative-paragraph codec feature with the current published PR88 parent. This source-only refresh is pending current-head CI."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.6-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reconciled the retained list-selection clipboard feature with the current published PR81 parent. This source-only refresh is pending current-head CI."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.5-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reconcile PR81 with the current reviewed PR77 parent while preserving the checklist and editor features. This is source-only integration; current-head CI is pending."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.4-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve editor behavior while integrating verified current parent repairs."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.3-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve this feature layer and complete parent histories while integrating current native fixture lifecycle and qualified event-receipt repairs."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.2-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Await the owned native composer before retained overflow actions while preserving this feature layer and both complete parent histories."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.1-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep the merged process-validation layer version ahead of its retained 1.7.0 feature cohort; preserve all parent and intermediate development-history entries."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.7.0-beta.1",
+      "date": "2026-10-28",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep process-transport completion open until bounded stderr validation and graceful drain finish, while streaming request lifecycle events without waiting for process shutdown."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.26-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reconcile the bottom-only pill source with the current PR76 parent while preserving both complete ordered development histories."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.25-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate PR75's global-hold terminal-observation fixture synchronization while preserving PR76's theme propagation and Settings/Models appearance. This source-only refresh is pending current-head CI."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.24-beta.1",
+      "date": "2026-11-04",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Use the live priority-button accessibility frame for the personal dictionary star-click fixture."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.23-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve this feature layer and complete parent histories while integrating current native fixture lifecycle and qualified event-receipt repairs."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.22-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Await the owned native composer before retained overflow actions while preserving this feature layer and both complete parent histories."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.21-beta.1",
+      "date": "2026-11-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Synchronize the monitor-loss shortcut test with terminal observation before its follow-up press."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.20-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve capsule standby placement and its explicit native fixture cleanup while integrating reviewed note-tab accessibility, physical gradients and parent Settings work."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.19-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve the theme, Settings and Models work while integrating reviewed native note-tab accessibility, physical title gradients and interface-font corrections."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.18-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Retain transactional multi-note filing while integrating reviewed native title accessibility, physical gradient coordinates and interface-font picker corrections."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.17-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve native note-tab accessibility activation and explicit physical title-gradient coordinates when integrating the reviewed title parent, retaining optional interface fonts and native font-picker Escape handling."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.16-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Carry verified readiness, Models input, native font and right-to-left title repairs into the bottom-only pill source while preserving its standby and routing lifecycle."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.15-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the verified font and right-to-left title parent while preserving the readiness accessibility correction, Models input lifecycle and complete filing history."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.14-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep Settings section-heading accessibility semantics separate from the readiness action, preserving its public identity and keyboard return behavior."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Give private Settings focus probes an independent identity and verify returned window accessibility focus with mode-appropriate native keyboard coverage."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.13-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Source readiness Escape-return requests from the trigger's bound native attachment and hand them directly to the existing guarded focus consumer before dismissing the popover."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Add regression coverage for bound-window/current-input publication and clearing stale requests when the producer's native attachment is unbound or detached."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.12-beta.1",
+      "date": "2026-10-30",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Explicitly dismiss the existing readiness popover on Escape and request return to its trigger through the existing public focus state only while its native attachment, active key window and original keyboard-input generation remain current."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Add regression coverage for stale native attachments and intervening pointer/key input, and bounded diagnostic observations for existing Dictionary and Appearance CI failures."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.10-beta.1",
+      "date": "2026-10-30",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Correct the readiness-popover fixture's unsupported trigger-focus retention assumption with semantic coverage of existing keyboard entry, actions, traversal, dismissal and return."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Make the existing System Settings actions recordable in that fixture while preserving their original default runtime delegation; no actions or production focus policy change."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.9-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Inherit the verified tab-title fade and native font-picker Escape corrections while preserving transactional filing, durable receipts and guarded undo."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.8-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve the verified right-to-left tab-title fade correction alongside native font-picker Escape handling when integrating the current parent source."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.7-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Route Escape from the native font-family table to its owning picker so cancelling dismisses the picker without committing a font change."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.6-beta.1",
+      "date": "2026-10-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep the selected interface font on explicitly styled Settings and Notes text while preserving System defaults, semantic sizes, weights, symbol sizing, monospaced diagnostics and editor fonts."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.5-beta.1",
+      "date": "2026-10-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Propagate the filing codec and formatting-popover compiler repairs through the bottom-only dictation pill stack while preserving its reviewed source and regression guards."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.4-beta.1",
+      "date": "2026-10-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Bind formatting-toolbar popovers to the existing theme snapshot and integrate the filing rich-text codec compiler repair."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.3-beta.1",
+      "date": "2026-10-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Include the existing bounded rich-text codec required by semantic-section filing without replacing ordinary note-appending behavior."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Add codec round-trip and invalid-metadata regression source."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.2-beta.1",
+      "date": "2026-10-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Return confirmed clean and raw dictation saves directly to standby without a success message, result actions, chooser or success-return timer."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep the dictation capsule bottom-only and restore the existing live-pill artwork with session-bound rendered-frame receipts and control-safe hit testing."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reconcile standby, placement and live-artwork test source while retaining recovery and ownership guards."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.1-beta.1",
+      "date": "2026-10-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Propagate the selected theme to native window backing and app-owned surfaces while preserving transparent material Notes and existing opaque accessibility policies."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Align Models page/detail headers with Settings and add neutral, disabled-aware button hover."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.5.0-beta.1",
+      "date": "2026-10-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "File smart captures into validated note and semantic-section destinations with bounded, lossless chunks while preserving focused-caret insertion."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Persist atomic filing receipts for retry/restart recovery and guarded whole-capture undo."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.46-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve this feature layer and complete parent histories while integrating current native fixture lifecycle and qualified event-receipt repairs."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.45-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve complete note-tab button accessibility through the native drag host, including title labels and activation, without replacing folder drag semantics."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Resolve only the decorative fade gradient in physical coordinates so its semantic trailing edge remains stable across native layout-direction handling."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.44-beta.1",
+      "date": "2026-11-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep the tab-title fade at the semantic trailing edge in right-to-left layouts without reversing the mirrored gradient twice."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.43-beta.1",
+      "date": "2026-11-01",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Use the Trash row's accessibility frame to locate the native folder-scroll band without depending on the first folder remaining exposed."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.42-beta.1",
+      "date": "2026-11-01",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed retained folder-overflow action guards and complete fixture changes while preserving the existing editor and native resize checkpoints."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.39-beta.1",
+      "date": "2026-11-01",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Ignore retained folder-overflow actions while creating a folder."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Carry the retained-action regression and await once-only folder-fixture teardown after runtime shutdown."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.38-beta.1",
+      "date": "2026-11-01",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed aligned-geometry resize reentry guard with the existing editor and native fractional-resize checkpoints."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.35-beta.1",
+      "date": "2026-11-01",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Allow panel-resize reentry when native geometry is already aligned while deferred reconciliation remains queued."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.34-beta.1",
+      "date": "2026-11-01",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed legacy-compatible native fractional-resize correction with the existing editor and activity scrollbar checkpoints."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.31-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve canonical pointer coordinates and native size readback during fractional panel resizing."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Fence resize publication, rollback and commit against stale interaction revisions and ownership."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.30-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed activity scrollbar geometry and tracking correction while preserving the native Tab and bullet-caret editor checkpoint and its prior parent corrections."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.27-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep the activity scrollbar's visual knob within native knob geometry at fractional positions."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve the initial visual knob rectangle when native tracking begins and retain held-size behavior."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.26-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed Dictionary capture, folder overflow/focus, Settings spacing and Models Backtab corrections while preserving capped, fading note-tab titles and full accessible labels."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.25-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed Dictionary capture, folder overflow/focus, Settings spacing and Models Backtab corrections while preserving theme-matched banners, inline opt-out and native resizing."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.24-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed Settings spacing, Models Backtab and folder-row focus/School fixture corrections while preserving native resize, scrollbar tracking and folder-creation guards."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.23-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed Settings chrome, Models Backtab and folder-row focus/School fixture corrections while preserving the native Tab and bullet-caret editor checkpoint."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.20-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Calibrate Settings traffic-light spacing against measured native sidebar search and header geometry."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Use the native Backtab character in the existing Models reverse-focus regression test."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve folder-row focus through the reorder wrapper and associate the School fixture with its explicit accessibility owner instead of an assumed row width."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.19-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Ignore retained overflow-rail actions during folder creation so the scrolled folder geometry stays in place, with both rail directions covered by the existing regression."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Inherit the Dictionary priority-star capture fixture's explicit logical bitmap size without changing production appearance or assertion thresholds."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.18-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed activity-scrollbar containment and held-entry correction while preserving capped, fading note-tab titles and their full accessible labels."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.17-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrate the reviewed activity-scrollbar containment and held-entry correction while preserving theme-matched banners and their existing inline opt-out behavior."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.16-beta.1",
+      "date": "2026-10-31",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Constrain idle and released activity-scrollbar paint to the usable native knob and track interval without changing its dimensions or weakening containment checks."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve the corrected full knob rectangle when entering native tracking and retain its proportional movement while the held length stays frozen."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.15-beta.1",
+      "date": "2026-10-29",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Cap note-tab title labels with a semantic trailing fade while preserving full accessible titles."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.14-beta.1",
+      "date": "2026-10-29",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Port theme-matched agent-update and capture-failure banner surfaces, plus an inline opt-out wired to the existing agent-banner preference."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.13-beta.1",
+      "date": "2026-10-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Add an optional installed-font preference for Fleck's interface while preserving the System default and note-text formatting."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.12-beta.1",
+      "date": "2026-10-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Cap note-tab title labels with a semantic trailing fade while preserving full accessible titles."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.11-beta.1",
+      "date": "2026-10-29",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Adopt bounded actual native resize frames while preserving anchor, top, containment and legal-preference checks."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Protect resize rollback and completion from newer interactions while preserving deferred size publication during reentry."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reject backing alignment or native adoption that changes an untouched resize axis."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.10-beta.1",
+      "date": "2026-10-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Avoid redundant native text-view frame updates during editor layout and use stable flexible sizing for the notes panel root."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.9-beta.1",
+      "date": "2026-10-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Insert native tabs in empty plain paragraphs and populated bullet content while preserving list nesting, paragraph tab policies, selection undo and prefix-safe caret movement."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.8-beta.1",
+      "date": "2026-10-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Adds an explicit Cursor MCP setup flow with a documented local install prompt, scope-preserving profile selection, cancellation and manual JSON fallback."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keeps prepared profiles distinct from client acceptance and verified connection."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.7-beta.1",
+      "date": "2026-10-08",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserve caret placement after empty list markers when indenting or outdenting, including numbered-list renumbering that changes marker widths."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.6-beta.1",
+      "date": "2026-10-06",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Pass the selected macOS SDK version and compiler deployment target to the AppKit test-host linker."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.5-beta.1",
+      "date": "2026-10-05",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Retire the folder name field’s hit target when its representable is dismantled, so a closed composer no longer consumes pointer input."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.4-beta.1",
+      "date": "2026-10-04",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Claim the displayed Dictionary deletion request before confirmation dismissal, preserving its expected-revision check and single-flight protection."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Route Settings searches for the visible Dictionary page name to the Dictionary section while retaining Vocabulary and Suggestions searches."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.3-beta.1",
+      "date": "2026-10-02",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Keep dictation shortcut-help text within the Notes panel at narrow widths, allowing status and destination guidance to wrap without shifting its controls."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.2-beta.1",
+      "date": "2026-09-30",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added a themed custom Models search field and made outside-click focus resignation preserve the initiating interaction. Escape only dismisses search when its native field editor owns focus and passes through when another text field is active."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added hosted interaction coverage across themes and sizes for search focus, type filtering, empty-result recovery, Details/Escape behavior, and unrelated Settings-search focus."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.1-beta.1",
+      "date": "2026-09-29",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Moved optional local model management into a Models pane in Settings, retaining search, filters, pins, model details, attribution, and lifecycle actions."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Cited external Parakeet transcription and Gemma throughput results with their test conditions; neither verifies the exact pinned conversion, and Gemma cleanup accuracy remains unmeasured."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.4.0-beta.1",
+      "date": "2026-09-28",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added a dedicated Models window for optional local models admitted to the current build, with search, provider and type filters, stable pins, model details, attribution, and lifecycle actions."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added truthful local capability and storage details, a source/license/capacity review before each install or update, a Gemma terms-acceptance gate, and not-rated benchmark fields until suitable evidence is reviewed."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Kept Dictation capture, history, and privacy controls in Settings while moving model management to the Models window and retaining compact model-readiness status."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.3.1-beta.1",
+      "date": "2026-09-27",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Use each theme's selection fill and text in the active Settings sidebar instead of macOS blue, while retaining native keyboard selection and accessibility semantics."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.3.0-beta.1",
+      "date": "2026-09-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added eight semantic native palette families with System, Light, and Dark appearance modes across notes, the pinned editor, Settings, the dictation capsule, and agent/MCP surfaces."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Made palette snapshots the source of native appearance colors, while retaining legacy global color preference values unchanged and dormant and keeping per-note tab colors local to their notes."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.2.6-beta.1",
+      "date": "2026-09-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Introduced B2 Fragment monochrome Fleck branding with neutral, solid surfaces by default."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added optional glass chrome with accessibility-aware opaque fallbacks."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.2.5-beta.1",
+      "date": "2026-09-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Close the Dictionary Sort by popover on Escape before handling search dismissal when the sort trigger retains keyboard focus."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.2.4-beta.1",
+      "date": "2026-09-26",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Removed the permanent All, Enabled, Disabled, and Suggestions tabs. Moved search, sort, and reload into the Dictionary header beside Add new. Show Review suggestions (N) only when a suggestions queue exists, and Back to words while that queue is active. Retained the real enable switch, Disabled label, and imported-suggestions flow."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.2.3-beta.1",
+      "date": "2026-09-25",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Replaced the rounded-pill Dictionary filter focus treatment with an underline and let row-hover backgrounds extend edge-to-edge beneath the card clip."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added a compact `SORT BY` popover with `A–Z`, `Z–A`, `Recently used`, and `Most used` options. Starred entries stay pinned, and the popover notes that usage-based ordering uses saved usage only, not runtime tracking."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.2.2-beta.1",
+      "date": "2026-09-25",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Restored global Settings search inside the sidebar, between the native red and yellow title-bar traffic lights and the original Fleck section heading above General. The search now sits with nearly equal upper and lower gaps (within one point in hosted tests), restoring the native Fleck/General grouping while leaving detail page content unchanged and preserving search focus and result behavior."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.2.1-beta.1",
+      "date": "2026-09-25",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Kept dictionary entries in one shared rounded list card with dividers; each full word row remains an always-actionable Edit target, while hover or focus reveals the delete and star icons. Starred entries stay above unstarred entries in either alphabetical sort order, and deletion requires confirmation."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Aligned the Fleck heading and global Settings search on the title-bar top row beside the traffic lights, and made keyboard focus treatment neutral across folder navigation, dictionary controls, and Settings search."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Applied the same title inset to pinned and unpinned notes so note titles align with editor text."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.2.0-beta.1",
+      "date": "2026-09-25",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added global Settings search across sections and controls, with keyboard navigation and in-context targeting for Dictionary, About metadata, and Agent controls."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Refined Settings and Dictionary presentation, grouping Dictionary filters and transfer actions under Options while keeping search reveal distinct from performing a control action."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Retained the native disclosure style and made search targets expand relevant About, Agent, and Privacy disclosures."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Restored window-scoped Dictionary `⌘F` routing while Vocabulary is selected. The shortcut leaves global Settings search undisturbed and does not present local search over an active modal sheet."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.1.2-beta.2",
+      "date": "2026-09-18",
+      "title": "First public Developer Preview",
+      "intro": "**Published:** 2026-09-18 · **Version:** `1.1.2-beta.2` · **Distribution:** Developer Preview\n\nThis is the first public Developer Preview of Fleck, a native, local-first macOS notes workspace for quick capture, focused rich-text editing, on-device dictation, and explicitly granted local agent access. Everything below is written both as a technical changelog and as your **onboarding guide** — in-app onboarding is intentionally not shipped in this release, so this document is the place to start.\n\n**Preview means preview.** This build is a public evaluation milestone, not a stable release: features and behaviors may change between previews, and no support or compatibility promise applies yet. The next previews and the first official release follow the progression ladder in [`../RELEASES.md`](../RELEASES.md).\n\n---",
+      "sections": [
+        {
+          "heading": "Editor and formatting",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "An AppKit `NSTextView` editor with real native undo/redo, attributed selections, and readable rich-text persistence (RTF save/reload)."
+            },
+            {
+              "type": "text",
+              "lead": "Visual text styles:",
+              "text": "Normal, Heading 1/2/3, Quote, and Code."
+            },
+            {
+              "type": "text",
+              "lead": "Paragraph controls:",
+              "text": "alignment (left/center/right/justified), line spacing (Single / 1.5 Lines / Double), spacing before/after a paragraph, and list or paragraph indentation with real list metadata and renumbering."
+            },
+            {
+              "type": "text",
+              "lead": "Formatting helpers:",
+              "text": "clear formatting, copy/copy formatting, paste formatting, and baseline (Normal / Superscript / Subscript)."
+            },
+            {
+              "type": "text",
+              "lead": "Unicode-aware case conversion:",
+              "text": "Uppercase, Lowercase, and Capitalize with locale-neutral Unicode mapping that also protects the note-link and inline-image references in the text while converting."
+            },
+            {
+              "type": "text",
+              "lead": "A compact, ordered toolbar",
+              "text": "with distinct Text, Paragraph, and Tools icon menus, a leading microphone, a trailing Delete action, truthful mixed-formatting accessibility state, and measured overflow when the panel is narrow."
+            }
+          ]
+        },
+        {
+          "heading": "Notes, links, images, and search",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Note links:",
+              "text": "type or insert a `[[note title]]` link through the picker; Fleck derives backlinks automatically and resolves them without losing formatting."
+            },
+            {
+              "type": "text",
+              "lead": "Web links:",
+              "text": "insert guarded web links with validated hosts and a canonical target; stale targets and attachment-bearing selections are rejected rather than half-applied."
+            },
+            {
+              "type": "text",
+              "lead": "Inline images:",
+              "text": "drag an image file from Finder (or paste a file URL) into a note. Fleck copies valid images up to 100 MiB and 100 million pixels into its local image library, keeps the original imported bytes across undo/redo, and fits the display automatically to the editor width (320-point height cap)."
+            },
+            {
+              "type": "text",
+              "lead": "Find and Replace in a note:",
+              "text": "`⌥⌘F` opens find, `⇧⌥⌘F` find-and-replace, `⌘G` next match, and `⇧⌘G` previous match."
+            },
+            {
+              "type": "text",
+              "lead": "Workspace search:",
+              "text": "press `⌘F` in the workspace to search all notes. Matching is case- and accent-insensitive (for example `cafe` finds `Café`), with highlighted titles and snippets and no dependence on system appearance settings."
+            }
+          ]
+        },
+        {
+          "heading": "Capture, dictation, and agent access",
+          "items": [
+            {
+              "type": "text",
+              "lead": "On-device dictation:",
+              "text": "Apple on-device speech recognition with personal-dictionary handling, local text history, and Inbox-safe Smart Capture routing. If routing is ambiguous on a supported host, Fleck falls back to keeping the original text or the Inbox rather than inventing a destination."
+            },
+            {
+              "type": "text",
+              "lead": "Agent Connector (optional):",
+              "text": "a separately packaged local helper you install from the app's Settings. It has profile-scoped capabilities, **explicit** per-note or per-folder grants, visible activity, revision checks, idempotent mutations, and Undo. The app never grants itself access."
+            }
+          ]
+        },
+        {
+          "heading": "Data and privacy",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Notes, tabs, folders, search, backlinks, file shortcuts, a 30-day Trash, import (text/Markdown), and export (plain text/Markdown/RTF)."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Atomic local writes with a previous-generation recovery snapshot, so an interrupted save does not corrupt your notes."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "No account, no cloud, no telemetry, no background uploads."
+            }
+          ]
+        },
+        {
+          "heading": "System requirements and compatibility",
+          "items": [
+            {
+              "type": "text",
+              "lead": "macOS 14",
+              "text": "or later is the declared minimum deployment target."
+            },
+            {
+              "type": "text",
+              "lead": "Apple silicon",
+              "text": "is the platform the current build is validated on. Native Intel compatibility and a full macOS 14 native pass have **not** been completed or verified yet."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The release does **not** include the experimental \"Enhanced Local\" candidate speech and language-model graphs; they remain debug-only and are not approved for distribution."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Live app behavior is validated through the test suite and CI; this release has not been exercised by a public installed user base yet, so treat it as a preview with known limitations rather than a supported product."
+            }
+          ]
+        },
+        {
+          "heading": "Known limitations (read before filing issues)",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "This is a Developer Preview: interfaces and storage formats may still change."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Intel Macs and a full macOS 14 native run are not yet verified."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Inline images copy as local file references; image content is not embedded in note exports."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "In-app onboarding is not shipped; this document is the onboarding."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Agent and dictation surfaces are local and explicit by design; there is no cloud sync, account service, or real-time collaboration."
+            }
+          ]
+        },
+        {
+          "heading": "Technical notes",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Stack:",
+              "text": "Swift 6, AppKit (`NSTextView`), local-first storage with atomic replacement and recovery snapshots; the Agent Connector is a separate local IPC helper over a typed Unix socket protocol."
+            },
+            {
+              "type": "text",
+              "lead": "Version identity:",
+              "text": "`VERSION` is the sole version authority. Every packaging run builds an immutable `Fleck <version> Build <number>.app`; the app's build metadata records the source commit and build UUID."
+            },
+            {
+              "type": "text",
+              "lead": "Verification:",
+              "text": "at release time the source passed the full ordinary graph (2,543 tests in 37 suites) and the complete Enhanced Local graph (2,754 tests in 40 suites), plus packaging, model-asset-exclusion, no-launch, symbol, signature, and bundle validation checks in hosted CI."
+            },
+            {
+              "type": "text",
+              "lead": "Signing and notarization:",
+              "text": "the current CI packages in a `ci-unverified` development mode. If this release's asset is not yet signed with a Developer ID and notarized, the release notes state that explicitly next to the download and macOS's Gatekeeper behavior is described there."
+            }
+          ]
+        },
+        {
+          "heading": "Feedback",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Ordinary bugs and feature ideas: [GitHub Issues](https://github.com/exterminatorrat/Fleck/issues)."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Security vulnerabilities: the private route in [`SECURITY.md`](../../SECURITY.md)."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Code of Conduct concerns: the private route in [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md)."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.1.2-beta.1",
+      "date": "2026-09-17",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Expanded the editor toolbar with visual text styles, paragraph alignment and spacing, indentation, clear and copied formatting, safe web and note links, in-note find and replace, baseline controls, and Unicode-aware case conversion."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added the reviewed compact Text, Paragraph, and Tools icons while retaining textual overflow menus, truthful accessibility state, measured ordered overflow, a leading microphone, and a trailing Delete action."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Preserved current rich-text, list, note-link, inline-image, selection, undo, and canonical-save behavior across the expanded commands and their guarded delayed targets."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.21-beta.1",
+      "date": "2026-09-17",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Replaced the Agent Activity scrollbar's adaptive thumb paint with a stable four-point capsule that keeps its size while hovered or dragged without changing native scrolling behavior."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.20-beta.1",
+      "date": "2026-09-17",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Made the full padded header row activate Dictation Privacy, Agent Activity, Agent Access, and Full build metadata disclosures while keeping their content controls independent."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.19-beta.1",
+      "date": "2026-09-17",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Made the Agent Activity scrollbar track transparent while keeping the complete native thumb draggable and positioned five points inside the panel edge."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.18-beta.1",
+      "date": "2026-09-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Polished the font picker with neutral full-row hover and selection feedback, a trackless native scrollbar aligned to the popover edge, and a compact layout that remains usable at narrow widths."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Aligned font names and previews to a shared row baseline and reserved a consistent trailing preview column in the font picker."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.17-beta.1",
+      "date": "2026-09-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Folder creation now stays within the folder navigation row, and paired folder navigation controls appear only when measured folder content exceeds the available viewport."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.16-beta.1",
+      "date": "2026-09-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Kept Delete fixed at the trailing edge of the editor toolbar while earlier formatting commands move into measured overflow at narrower widths."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Allowed menu-panel resizing and saved menu dimensions to use the current screen's usable bounds instead of an arbitrary 800-point ceiling."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Removed forced immediate display and repeated diagonal-cursor creation from live drag updates while preserving synchronous frame adoption and release behavior."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.15-beta.1",
+      "date": "2026-09-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Formatting toolbar buttons now show a clear, theme-adaptive hover background across their existing click targets without shifting the layout."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.14-beta.1",
+      "date": "2026-09-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added a tint-free top-edge blur to the note editor that ramps in while scrolling and honors Reduce Transparency."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.13-beta.1",
+      "date": "2026-09-16",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Renamed the Options menu's Import action to \"Import Text or Markdown…\" to clarify the supported file formats."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.12-beta.1",
+      "date": "2026-09-15",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Dropped and pasted image files now render inline at their full display height, while saved notes and agent responses retain managed local-file references instead of embedded image data."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.11-beta.1",
+      "date": "2026-09-15",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Replaced the attached-file shelf with a compact single-row Add control, filename chips, and overflow count while retaining the existing file actions."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Presented the native file chooser independently of the transient menu host, suppressed duplicate chooser requests, and passed shortcuts through while a modal window is active."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.10-beta.1",
+      "date": "2026-09-14",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Kept the pinned editor title opaque with adaptive native text color and aligned its text origin with the note body."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Aligned checklist circles with native body typography across fonts, sizes, completion states, and nesting."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.9-beta.1",
+      "date": "2026-09-14",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Selected note tab labels use solid white in both light and dark appearance."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.8-beta.1",
+      "date": "2026-09-14",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Kept the Agent Activity header at the top and its empty state centered across supported sizes."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.7-beta.1",
+      "date": "2026-09-14",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Removed the faint rounded rectangular backing from dragged note tabs while preserving the selected capsule, captured tab content, and transparent padding."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.6-beta.1",
+      "date": "2026-09-13",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Removed the active-capture destination guidance banner above the editor."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.5-beta.1",
+      "date": "2026-09-13",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Made Escape cancel every active dictation capture, including toolbar, modifier-hold, and capsule starts, with plain Escape or the configured Option, Control, or Command modifier."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.4-beta.1",
+      "date": "2026-09-13",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The selected note-tab capsule now travels and resizes smoothly between tabs while note selection and editor updates remain immediate."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.3-beta.1",
+      "date": "2026-09-13",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added a persisted setting to hide routine agent update banners while keeping Agent Activity available for review."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Integrated the dictation capsule presentation from source commit `72f81e561cc75c5a19fbad69c7546d97686fcda1`: active dictation uses a single 36-point row, the 13-bar waveform uses the reviewed spacing, and settled results and choosers retain their centered, content-aware placement."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.2-beta.1",
+      "date": "2026-09-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Restored the prior Notes editor polish from source commit `cc6fcfb6b9955eab9de4d3a902e8be9fe33e0b44`: editor content is clipped to the panel bounds, the font-family trigger remains readable at full and compact widths, and compact toolbar spacing is tightened."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.1-beta.1",
+      "date": "2026-09-12",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "New app bundles, handoff folders, launchers, and ZIPs use their captured product version and build number in the artifact name."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Packaging consumers use per-invocation result files instead of fixed or newest-build paths."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.0.0-beta.1",
+      "date": "2026-09-11",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added durable product-version and packaged-build identity metadata."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added native build information in Settings → About with a copy action."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Added canonical accepted-baseline verification to Fleck packaging workflows."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    }
+  ]
+}

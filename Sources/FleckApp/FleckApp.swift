@@ -289,6 +289,14 @@
         Self.settingsSceneContent(runtime: settingsRuntime, appState: appState,
           updateController: updateController)
       }
+
+      Window("Changelog", id: FleckChangelogWindow.identifier) {
+        FleckChangelogWindowView()
+          .fleckTheme(appState)
+          .focusEffectDisabled()
+      }
+      .defaultSize(width: 760, height: 820)
+      .windowResizability(.contentMinSize)
     }
 
     private var settingsRuntime: SettingsNavigationRuntime {

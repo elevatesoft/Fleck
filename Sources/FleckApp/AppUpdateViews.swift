@@ -303,11 +303,12 @@ struct AppUpdateReviewSheet: View {
 struct AppWhatsNewSheet: View {
   let notes: BundledReleaseNotes
   var width: CGFloat? = 500
+  var onShowChangelog: (() -> Void)? = nil
   let onDone: () -> Void
 
   var body: some View {
     UpdateSummarySheet(eyebrow: "Installed · \(notes.version)", title: "What’s new in Fleck",
-      version: notes.version, notes: notes, width: width) {
+      version: notes.version, notes: notes, width: width, onShowChangelog: onShowChangelog) {
       EmptyView()
     } actions: {
       Button("Done", action: onDone).keyboardShortcut(.defaultAction)
@@ -320,6 +321,7 @@ struct AppWhatsNewSheet: View {
 struct AppWhatsNewPanelOverlay: View {
   let notes: BundledReleaseNotes
   let onDone: () -> Void
+  @Environment(\.openWindow) private var openWindow
 
   var body: some View {
     ZStack {
@@ -327,9 +329,13 @@ struct AppWhatsNewPanelOverlay: View {
         .ignoresSafeArea()
         .accessibilityHidden(true)
       ViewThatFits(in: .vertical) {
-        AppWhatsNewSheet(notes: notes, width: nil, onDone: onDone)
-          .fixedSize(horizontal: false, vertical: true)
-        AppWhatsNewSheet(notes: notes, width: nil, onDone: onDone)
+        AppWhatsNewSheet(
+          notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone
+        )
+        .fixedSize(horizontal: false, vertical: true)
+        AppWhatsNewSheet(
+          notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone
+        )
       }
       .frame(maxWidth: 500)
       .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -343,6 +349,11 @@ struct AppWhatsNewPanelOverlay: View {
         .accessibilityHidden(true)
     }
   }
+
+  private func showChangelog() {
+    onDone()
+    openWindow(id: FleckChangelogWindow.identifier)
+  }
 }
 
 @MainActor
@@ -352,6 +363,7 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
   let version: String
   let notes: BundledReleaseNotes?
   let width: CGFloat?
+  var onShowChangelog: (() -> Void)? = nil
   @ViewBuilder let detail: () -> Detail
   @ViewBuilder let actions: () -> Actions
   @Environment(\.fleckThemeSnapshot) private var theme
@@ -408,7 +420,12 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
 
   @ViewBuilder
   private var fullNotes: some View {
-    if let url = BundledReleaseNotes.fullNotesURL(for: version) {
+    if let onShowChangelog {
+      Button("See full changelog", action: onShowChangelog)
+        .buttonStyle(UpdateSurfaceButtonStyle())
+        .accessibilityHint("Opens the changelog in Fleck")
+        .accessibilityIdentifier("app-whats-new-changelog")
+    } else if let url = BundledReleaseNotes.fullNotesURL(for: version) {
       Link(destination: url) {
         Label("Full release notes", systemImage: "arrow.up.right").labelStyle(.titleAndIcon)
       }
@@ -439,13 +456,21 @@ struct AppWhatsNewTrigger: ViewModifier {
 @MainActor
 struct AppWhatsNewPresenter: ViewModifier {
   let controller: AppUpdateController?
+  @Environment(\.openWindow) private var openWindow
   @State private var notes: BundledReleaseNotes?
 
   func body(content: Content) -> some View {
     content
       .modifier(AppWhatsNewTrigger(controller: controller) { notes = $0 })
       .sheet(item: $notes) { notes in
-        AppWhatsNewSheet(notes: notes) { self.notes = nil }
+        AppWhatsNewSheet(
+          notes: notes,
+          onShowChangelog: {
+            self.notes = nil
+            openWindow(id: FleckChangelogWindow.identifier)
+          },
+          onDone: { self.notes = nil }
+        )
       }
   }
 }

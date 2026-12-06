@@ -15,6 +15,10 @@ including the full development edition, stay private.
    dependencies. Keep the dated `CHANGELOG.md` entry and
    `docs/release-notes/<version>.md` with the release source. The notes cover
    user-visible changes, requirements, upgrade steps, and limitations.
+   Regenerate and commit `Sources/FleckApp/Resources/FleckChangelog.json` and
+   `FleckChangelogMedia` with `Scripts/generate-changelog-resource.py` so the
+   in-app Changelog matches. Release images are committed at a maximum of
+   1400px wide; full-size originals live on the GitHub release and docs site.
 2. Require the existing green CI gates on the exact final `main` commit.
    Verify the public edition with synthetic native fixtures and cover the
    relevant accessibility, privacy, failure recovery, and resource checks.

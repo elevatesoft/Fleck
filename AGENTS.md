@@ -88,6 +88,13 @@ notarization and stapling, an annotated `v<version>` tag, a
 Each release is a deliberate owner decision; building a candidate never implies
 one.
 
+Every GitHub release body comes from `docs/release-notes/<version>.md`. Before
+packaging a build that will be released, that file must exist and
+`Scripts/generate-changelog-resource.py` must regenerate and commit
+`Sources/FleckApp/Resources/FleckChangelog.json` and `FleckChangelogMedia`, so
+the in-app Changelog ships the same release content offline. The staleness
+test enforces this.
+
 A public version advances past every internal version already used and is never
 reused for different content. When an internal candidate has taken a version
 string, a public projection must not claim it.
