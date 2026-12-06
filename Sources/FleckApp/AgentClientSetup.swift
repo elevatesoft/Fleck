@@ -418,7 +418,7 @@
       case .profileReady:
         return "The \(name) profile is ready. \(name) will ask you to review the installation."
       case .requestSent:
-        return "\(name)'s install prompt was requested. Confirm it in \(name); Fleck cannot verify acceptance or connection. Use the profile’s “Open in \(name)…” action to try again."
+        return "\(name)'s install prompt was requested. Confirm it in \(name); Fleck cannot verify acceptance or connection. Run this setup step again if nothing appears."
       case .manualFallback:
         return "\(name) could not open its install prompt. Use the manual setup below."
       case .cancelled:
@@ -426,7 +426,7 @@
       case .failure:
         return "\(name) setup could not be completed. No \(name) install request was sent; retry when the local setup is ready."
       case .profileSelectionRequired:
-        return "A \(name) profile already exists. Review its current scope below, then choose “Open in \(name)…” on that profile; no profile was selected automatically."
+        return "A \(name) profile already exists. Review its current scope below, then choose that profile for setup; no profile was selected automatically."
       case .profileUnavailable:
         return "The selected profile is not an active \(name) profile. Review active profiles below or use the manual setup."
       case .profileScopeChanged:

@@ -79,7 +79,7 @@
           .buttonStyle(.borderless)
           .accessibilityIdentifier("agent-banner-do-not-show-again")
           .accessibilityLabel("Do not show agent update banners again")
-          .accessibilityHint("Turns off routine agent update banners. You can turn them on again in Agents settings.")
+          .accessibilityHint("Turns off routine agent update banners. You can turn them on again in General settings.")
         NotesPanelBannerCloseButton(
           label: "Agent Activity update",
           action: onDismiss
@@ -148,7 +148,7 @@
       .buttonStyle(NotesBannerButtonStyle())
       .accessibilityIdentifier("agent-banner-do-not-show-again")
       .accessibilityLabel("Do not show agent update banners again")
-      .accessibilityHint("Turns off routine agent update banners. You can turn them on again in Agents settings.")
+      .accessibilityHint("Turns off routine agent update banners. You can turn them on again in General settings.")
     }
 
     private var dismissButton: some View {
