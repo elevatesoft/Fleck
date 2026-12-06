@@ -1984,23 +1984,17 @@
     let accessibilityLabel: String
     let action: () -> Void
 
-    private static let titles = ["Set up", "Manage", "Hide"]
-
     var body: some View {
       let palette = AgentsConnectPalette.resolve(theme: theme)
       let shape = RoundedRectangle(cornerRadius: 6)
       Button(action: action) {
         HStack(spacing: 6) {
-          ZStack(alignment: .trailing) {
-            ForEach(Self.titles, id: \.self) { candidate in
-              Text(candidate).hidden()
-            }
-            Text(title)
-              .foregroundStyle(palette.secondaryText)
-              .transaction { $0.animation = nil }
-          }
-          .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)))
-          .accessibilityHidden(true)
+          Text(title)
+            .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)))
+            .foregroundStyle(palette.secondaryText)
+            .fixedSize()
+            .transaction { $0.animation = nil }
+            .accessibilityHidden(true)
           AgentPaperChevron(direction: .right)
             .rotationEffect(.degrees(isExpanded ? 90 : 0))
         }
