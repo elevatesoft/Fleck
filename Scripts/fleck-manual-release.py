@@ -414,6 +414,12 @@ def build(args, output, scratch):
         shutil.copy2(file, resources / "Licenses" / file.name)
     for name, file in library_notices.items():
         shutil.copy2(file, resources / "Licenses" / name)
+    run(sys.executable, SCRIPTS / "generate-changelog-resource.py", "--check")
+    changelog = ROOT / "Sources/FleckApp/Resources"
+    shutil.copy2(changelog / "FleckChangelog.json", resources / "FleckChangelog.json")
+    (resources / "FleckChangelogMedia").mkdir()
+    for image in sorted((changelog / "FleckChangelogMedia").glob("*.jpg")):
+        shutil.copy2(image, resources / "FleckChangelogMedia" / image.name)
 
     base_info = plistlib.loads((ROOT / "Sources/FleckApp/Info.plist").read_bytes())
     if sparkle_inputs:
