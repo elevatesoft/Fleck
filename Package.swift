@@ -64,7 +64,11 @@ if enhancedCandidateEnabled {
             package: "FleckEnhancedCandidateDependencies"
         )
     )
-    appExcludes = ["Info.plist"]
+    appExcludes = [
+        "Info.plist",
+        "Resources/FleckChangelog.json",
+        "Resources/FleckChangelogMedia",
+    ]
     appResources.append(.process("Resources"))
     let requested = SwiftSetting.define(
         "CLEAN_DICTATION_ENHANCED_CANDIDATE_REQUESTED"

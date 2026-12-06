@@ -38,6 +38,13 @@ notes_license_names=(Lucide-0.511.0-LICENSE.txt Feather-4.29.2-LICENSE.txt)
   "$fake_bin"
 /bin/cp "$packager" "$fixture_root/Scripts/build-fleck-app.sh"
 /bin/cp "$identity_tool" "$fixture_root/Scripts/fleck-build-identity.py"
+/bin/mkdir -p "$fixture_root/Sources/FleckApp/Resources/FleckChangelogMedia"
+printf '{"schemaVersion":1,"releases":[]}\n' > "$fixture_root/Sources/FleckApp/Resources/FleckChangelog.json"
+cat > "$fixture_root/Scripts/generate-changelog-resource.py" <<'GENERATOR'
+#!/bin/sh
+[ "$1" = --check ] || exit 2
+GENERATOR
+/bin/chmod +x "$fixture_root/Scripts/generate-changelog-resource.py"
 for license in "${notes_license_names[@]}"; do
   /bin/cp "$repo_root/docs/licenses/$license" "$fixture_root/docs/licenses/$license"
 done
