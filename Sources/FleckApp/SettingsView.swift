@@ -176,8 +176,8 @@
 
     func paneAppearance(for shellAppearance: FleckChromeAppearance) -> FleckChromeAppearance {
       switch self {
-      case .editing, .shortcuts, .dictation, .models: .solid
-      case .appearance, .vocabulary, .agents, .about: shellAppearance
+      case .editing, .shortcuts, .dictation, .models, .agents: .solid
+      case .appearance, .vocabulary, .about: shellAppearance
       }
     }
     static let connectionCases: [SettingsSection] = [.agents]
@@ -2709,7 +2709,7 @@
                 default: 18
                 }
                 VStack(alignment: .leading, spacing: sectionSpacing) {
-                  if selectedSection != .vocabulary && selectedSection != .agents {
+                  if selectedSection != .vocabulary && !(usesPaperPane && selectedSection == .agents) {
                     SettingsPageHeader(
                       section: selectedSection,
                       searchRequest: searchRequest,
@@ -2735,7 +2735,7 @@
                     vocabulary
                   #endif
                   case .agents:
-                    AgentSettingsView()
+                    AgentSettingsView(glassWindow: glassSurface != nil)
                   case .about:
                     AboutSettingsView(
                       identity: buildIdentity,
@@ -2780,7 +2780,7 @@
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
-          if glassSurface != nil && selectedSection != .agents {
+          if glassSurface != nil {
             SettingsPaperStyle.window(theme)
           }
         }

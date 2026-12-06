@@ -68,7 +68,12 @@ import Testing
   #expect(pinnedNotesRoot.contains(".fleckTheme(appState)"))
   #expect(settingsRoot.contains(".fleckTheme(appState, snapshot: SettingsPaperStyle.snapshot("))
   #expect(settingsRoot.contains("appState.themeSnapshot, preferences: appState.preferences"))
-  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 2)
+  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 3)
+  let changelogRoot = try #require(
+    appSource.components(separatedBy: "Window(\"Changelog\"").dropFirst().first?
+      .components(separatedBy: ".defaultSize").first
+  )
+  #expect(changelogRoot.contains(".fleckTheme(appState)"))
   #expect(!appSource.contains("Window(\"Models\""))
   #expect(!appSource.contains("ModelLibraryLayout.windowIdentifier"))
   #expect(appSource.contains("DictationCapsuleController(theme: appState.themeSnapshot)"))

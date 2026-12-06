@@ -28,9 +28,9 @@ add a changelog entry.
   every theme, with Paper's provider marks, cards, setup steps, and Manage
   panel.
 - **Agents:** Settings follow every catalog theme.
-- **Agents:** The Connect an AI app screen uses Liquid Glass surfaces for cards,
-  popups, code blocks, buttons, and step badges, and falls back to the opaque
-  Solid palette when Reduce Transparency or Increase Contrast is on.
+- **Agents:** In Liquid Glass the Connect an AI app screen keeps the Settings
+  pane surface every other pane uses, so its cards, separators, buttons,
+  popups, code blocks, and text match General, Appearance, and About.
 
 ## [1.13.2] - 2026-12-05
 

@@ -48,7 +48,7 @@
             {
               "type": "text",
               "lead": "Agents:",
-              "text": "The Connect an AI app screen uses Liquid Glass surfaces for cards, popups, code blocks, buttons, and step badges, and falls back to the opaque Solid palette when Reduce Transparency or Increase Contrast is on."
+              "text": "In Liquid Glass the Connect an AI app screen keeps the Settings pane surface every other pane uses, so its cards, separators, buttons, popups, code blocks, and text match General, Appearance, and About."
             }
           ]
         }

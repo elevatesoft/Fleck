@@ -29,10 +29,84 @@
     var hoverFill: Color
     var panelSeparator: Color
     var markText: Color
-    var glass: AgentsConnectGlass? = nil
 
     static func resolve(theme: FleckThemeSnapshot) -> AgentsConnectPalette {
       AgentsConnectPaletteRecipe.palette(for: theme)
+    }
+
+    /// Under the glass window the pane surface comes from the Settings chrome,
+    /// so the Agents page takes those tokens instead of the paper derivation.
+    /// The glass window styles the titlebar, sidebar and backing exactly like
+    /// every other pane; inside the pane there is nothing translucent to build.
+    static func resolve(
+      theme: FleckThemeSnapshot, glassWindow: Bool, increasedContrast: Bool
+    ) -> AgentsConnectPalette {
+      guard glassWindow else { return resolve(theme: theme) }
+      return settingsPane(theme: theme, increasedContrast: increasedContrast)
+    }
+  }
+
+  /// Every surface and ink the Settings panes draw in the glass window, so the
+  /// Agents cards, separators, buttons, popups, code blocks and text read the
+  /// same as General, Appearance and About.
+  extension AgentsConnectPalette {
+    fileprivate static func settingsPane(
+      theme: FleckThemeSnapshot, increasedContrast: Bool
+    ) -> AgentsConnectPalette {
+      func paper(_ ink: String, _ fallback: FleckThemeColor) -> Color {
+        SettingsPaperStyle.color(
+          Color(nsColor: NSColor(hex: ink) ?? .black), fallback: fallback, theme: theme)
+      }
+      func paint(_ hex: String) -> Color {
+        Color(nsColor: NSColor(hex: hex) ?? .black)
+      }
+      let lightGlass =
+        theme.colorTheme == .monochrome && theme.notesSolidTheme == nil
+        && theme.appearance == .light
+      let cardBorder = increasedContrast
+        ? theme.color(.border)
+        : lightGlass ? paint("#D2D5D9") : SettingsPaperStyle.groupEdge(theme)
+      let separator = lightGlass ? paint("#E1E3E6") : SettingsPaperStyle.seam(theme)
+      let buttonFill = paper("#3A3A3A", .raised)
+      let buttonBorder = increasedContrast ? theme.color(.border) : paper("#505050", .border)
+      return AgentsConnectPalette(
+        cardBackground: SettingsPaperStyle.group(theme),
+        cardBorder: cardBorder,
+        rowSeparator: separator,
+        primaryText: SettingsPaperStyle.title(theme),
+        secondaryText: SettingsPaperStyle.secondary(theme),
+        tertiaryText: SettingsPaperStyle.groupLabel(theme),
+        buttonFill: buttonFill,
+        buttonBorder: buttonBorder,
+        primaryButtonFill: SettingsPaperStyle.title(theme),
+        primaryButtonText: SettingsPaperStyle.window(theme),
+        codeBackground: SettingsPaperStyle.activeSearch(theme),
+        codeBorder: SettingsPaperStyle.seam(theme),
+        codeText: SettingsPaperStyle.secondary(theme),
+        inlineCopyFill: SettingsPaperStyle.hovered(theme),
+        inlineCopyBorder: buttonBorder,
+        stepBadgeFill: buttonFill,
+        linkText: theme.color(.link),
+        destructiveFill: paper("#3A2726", .card),
+        destructiveBorder: increasedContrast ? theme.color(.border) : paper("#6A3A37", .border),
+        destructiveText: theme.color(.error),
+        popupFill: SettingsPaperStyle.searchPanel(theme),
+        popupBorder: SettingsPaperStyle.searchPanelEdge(theme),
+        hoverFill: SettingsPaperStyle.hovered(theme),
+        panelSeparator: separator,
+        markText: SettingsPaperStyle.title(theme)
+      )
+    }
+  }
+
+  private struct AgentsConnectPaletteKey: EnvironmentKey {
+    static let defaultValue: AgentsConnectPalette? = nil
+  }
+
+  extension EnvironmentValues {
+    var agentsConnectPalette: AgentsConnectPalette? {
+      get { self[AgentsConnectPaletteKey.self] }
+      set { self[AgentsConnectPaletteKey.self] = newValue }
     }
   }
 

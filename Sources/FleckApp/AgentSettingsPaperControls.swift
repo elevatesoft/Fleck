@@ -150,6 +150,7 @@
     }
 
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.agentsConnectPalette) private var inheritedPalette
     let direction: Direction
     var size: CGFloat = 14
     var color: Color? = nil
@@ -159,8 +160,12 @@
         path: direction == .right ? Self.rightPath : Self.downPath,
         size: size,
         svgLineWidth: 2,
-        color: color ?? AgentsConnectPalette.resolve(theme: theme).tertiaryText
+        color: color ?? palette.tertiaryText
       )
+    }
+
+    private var palette: AgentsConnectPalette {
+      inheritedPalette ?? AgentsConnectPalette.resolve(theme: theme)
     }
 
     private static let rightPath = Path { p in
@@ -178,6 +183,7 @@
 
   struct AgentPaperSortChevron: View {
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.agentsConnectPalette) private var inheritedPalette
     var size: CGFloat = 12
 
     var body: some View {
@@ -185,8 +191,12 @@
         path: Self.path,
         size: size,
         svgLineWidth: 2,
-        color: AgentsConnectPalette.resolve(theme: theme).secondaryText
+        color: palette.secondaryText
       )
+    }
+
+    private var palette: AgentsConnectPalette {
+      inheritedPalette ?? AgentsConnectPalette.resolve(theme: theme)
     }
 
     private static let path = Path { p in
@@ -201,10 +211,11 @@
 
   struct AgentPaperCopyIcon: View {
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.agentsConnectPalette) private var inheritedPalette
     var size: CGFloat = 13
 
     var body: some View {
-      let color = AgentsConnectPalette.resolve(theme: theme).secondaryText
+      let color = palette.secondaryText
       ZStack {
         AgentPaperPathShape(
           path: Path(roundedRect: CGRect(x: 9, y: 9, width: 12, height: 12), cornerRadius: 2),
@@ -215,6 +226,10 @@
           .stroke(color, style: StrokeStyle(lineWidth: 2 * size / 24, lineCap: .round, lineJoin: .round))
       }
       .frame(width: size, height: size)
+    }
+
+    private var palette: AgentsConnectPalette {
+      inheritedPalette ?? AgentsConnectPalette.resolve(theme: theme)
     }
 
     private static let outerPath = Path { p in
@@ -243,9 +258,10 @@
     static var other: Self { Self(kind: .other) }
 
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.agentsConnectPalette) private var inheritedPalette
 
     var body: some View {
-      let palette = AgentsConnectPalette.resolve(theme: theme)
+      let palette = inheritedPalette ?? AgentsConnectPalette.resolve(theme: theme)
       switch kind {
       case .cursor:
         AgentPaperPathShape(path: Self.cursorPath, viewBox: 24)
@@ -770,10 +786,7 @@
   struct AgentSettingsPaperButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.fleckChromeAppearance) private var chromeAppearance
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.agentsConnectGlassOpacity) private var glassOpacity
+    @Environment(\.agentsConnectPalette) private var inheritedPalette
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var isHovered = false
@@ -783,15 +796,16 @@
     var primary = false
 
     func makeBody(configuration: Configuration) -> some View {
-      let palette = AgentsConnectPalette.resolve(
-        theme: theme,
-        chromeAppearance: chromeAppearance,
-        glassOpacity: glassOpacity,
-        reduceTransparency: reduceTransparency || theme.reduceTransparency,
-        increasedContrast: colorSchemeContrast == .increased || theme.increasedContrast
-      )
+      let palette = inheritedPalette ?? AgentsConnectPalette.resolve(theme: theme)
       let destructive = configuration.role == .destructive
       let shape = RoundedRectangle(cornerRadius: 6)
+      let fill = primary
+        ? palette.primaryButtonFill
+        : destructive
+          ? (configuration.isPressed ? palette.primaryButtonFill : palette.destructiveFill)
+          : configuration.isPressed
+            ? palette.primaryButtonFill
+            : isHovered ? palette.hoverFill : palette.buttonFill
       let border = primary
         ? palette.primaryButtonFill
         : destructive ? palette.destructiveBorder : palette.buttonBorder
@@ -804,17 +818,7 @@
         .multilineTextAlignment(.center)
         .padding(.horizontal, destructive && width == 0 ? 12 : 10)
         .frame(minWidth: typeSize.isAccessibilitySize ? 0 : width, minHeight: height)
-        .background {
-          if primary || configuration.isPressed {
-            shape.fill(palette.primaryButtonFill)
-          } else if destructive {
-            palette.surfaceFill(.destructiveButton, cornerRadius: 6)
-          } else if isHovered {
-            palette.surfaceFill(.hover, cornerRadius: 6)
-          } else {
-            palette.surfaceFill(.button, cornerRadius: 6)
-          }
-        }
+        .background(fill, in: shape)
         .overlay {
           shape.strokeBorder(border, lineWidth: 1)
             .allowsHitTesting(false)

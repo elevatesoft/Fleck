@@ -214,9 +214,7 @@
     @Environment(\.settingsSearchRequest) private var searchRequest
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var chromeAppearance
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.agentsConnectGlassOpacity) private var glassOpacity
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckUIFont) private var uiFont
@@ -243,26 +241,24 @@
     @State private var renameError: String?
     @FocusState private var renameFieldFocused: Bool
     private let copyText: @MainActor (String) -> Bool
+    private let glassWindow: Bool
 
-    init(copyText: @escaping @MainActor (String) -> Bool = { value in
-      NSPasteboard.general.clearContents()
-      return NSPasteboard.general.setString(value, forType: .string)
-    }) {
+    init(
+      glassWindow: Bool = false,
+      copyText: @escaping @MainActor (String) -> Bool = { value in
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(value, forType: .string)
+      }
+    ) {
+      self.glassWindow = glassWindow
       self.copyText = copyText
     }
 
     private var palette: AgentsConnectPalette {
-      AgentsConnectPalette.resolve(theme: theme)
-        .applyingGlass(theme: theme, context: glassContext)
-    }
-
-    private var glassContext: AgentsConnectGlassContext? {
-      AgentsConnectGlassContext.resolve(
+      AgentsConnectPalette.resolve(
         theme: theme,
-        chromeAppearance: chromeAppearance,
-        reduceTransparency: reduceTransparency || theme.reduceTransparency,
-        increasedContrast: colorSchemeContrast == .increased || theme.increasedContrast,
-        glassOpacity: glassOpacity
+        glassWindow: glassWindow,
+        increasedContrast: colorSchemeContrast == .increased || theme.increasedContrast
       )
     }
 
@@ -341,7 +337,7 @@
         .environment(\.fleckChromeAppearance, chromeAppearance)
         .frame(minWidth: 520, minHeight: 420)
       }
-      .environment(\.agentsConnectGlassOpacity, appState.preferences.panelOpacity)
+      .environment(\.agentsConnectPalette, palette)
     }
 
     private func revealSearchTarget() {
@@ -470,7 +466,7 @@
           .frame(maxWidth: .infinity, alignment: .leading)
           .accessibilityAddTraits(.isHeader)
         VStack(alignment: .leading, spacing: 0) { content() }
-          .background { palette.surfaceFill(.card, cornerRadius: 9) }
+          .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 9))
           .overlay {
             RoundedRectangle(cornerRadius: 9)
               .strokeBorder(palette.cardBorder, lineWidth: 1)
@@ -776,7 +772,7 @@
       .buttonStyle(.plain)
       .menuIndicator(.hidden)
       .frame(maxWidth: .infinity, minHeight: 28)
-      .background { palette.surfaceFill(.popup, cornerRadius: 6) }
+      .background(palette.popupFill, in: shape)
       .overlay {
         shape.strokeBorder(palette.popupBorder, lineWidth: 1)
           .allowsHitTesting(false)
@@ -937,7 +933,7 @@
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 10)
-            .background { palette.surfaceFill(.code, cornerRadius: 6) }
+            .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 6))
             .overlay {
               RoundedRectangle(cornerRadius: 6).strokeBorder(palette.codeBorder, lineWidth: 1)
             }
@@ -1251,7 +1247,7 @@
         .foregroundStyle(palette.primaryText)
         .padding(.horizontal, 8)
         .frame(minHeight: 28)
-        .background { palette.surfaceFill(.popup, cornerRadius: 6) }
+        .background(palette.popupFill, in: shape)
         .overlay {
           shape.strokeBorder(
             renameError == nil ? palette.popupBorder : palette.destructiveText,
@@ -1398,9 +1394,9 @@
           .font(paperFont(11, weight: .semibold))
           .foregroundStyle(palette.primaryText)
           .frame(width: 20, height: 20)
-          .background {
-            palette.surfaceFill(.stepBadge, cornerRadius: 10)
-          }
+          .background(
+            RoundedRectangle(cornerRadius: 10).fill(palette.stepBadgeFill)
+          )
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 8) {
           Text(title)
@@ -1457,7 +1453,7 @@
       .padding(.trailing, 10)
       .padding(.vertical, 9)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background { palette.surfaceFill(.code, cornerRadius: 6) }
+      .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 6))
       .overlay {
         RoundedRectangle(cornerRadius: 6)
           .strokeBorder(palette.codeBorder, lineWidth: 1)
@@ -1472,7 +1468,7 @@
         .foregroundStyle(palette.tertiaryText)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background { palette.surfaceFill(.popup, cornerRadius: 4) }
+        .background(palette.popupFill, in: RoundedRectangle(cornerRadius: 4))
         .accessibilityLabel("Example")
     }
 
@@ -1500,7 +1496,7 @@
         .contentShape(shape)
       }
       .buttonStyle(.plain)
-      .background { palette.surfaceFill(.inlineCopy, cornerRadius: 5) }
+      .background(palette.inlineCopyFill, in: shape)
       .overlay {
         shape.strokeBorder(palette.inlineCopyBorder, lineWidth: 1)
           .allowsHitTesting(false)
@@ -1897,7 +1893,7 @@
             .foregroundStyle(palette.codeText)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 4)
-            .background { palette.surfaceFill(.popup, cornerRadius: 3) }
+            .background(palette.popupFill, in: RoundedRectangle(cornerRadius: 3))
         }
       }
       .accessibilityElement(children: .contain)
@@ -1905,7 +1901,7 @@
       .padding(.horizontal, 8)
       .padding(.vertical, 6)
       .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-      .background { palette.surfaceFill(.code, cornerRadius: 5) }
+      .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 5))
       .overlay {
         RoundedRectangle(cornerRadius: 5).strokeBorder(palette.codeBorder, lineWidth: 1)
           .allowsHitTesting(false)
@@ -1922,7 +1918,7 @@
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-        .background { palette.surfaceFill(.code, cornerRadius: 5) }
+        .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 5))
         .overlay {
           RoundedRectangle(cornerRadius: 5)
             .strokeBorder(palette.codeBorder, lineWidth: 1)
