@@ -291,7 +291,11 @@
       }
 
       Window("Changelog", id: FleckChangelogWindow.identifier) {
-        FleckChangelogWindowView()
+        FleckChangelogWindowView(
+          chromeAppearance: appState.preferences.chromeAppearance,
+          glassStyle: appState.preferences.monochromeGlassStyle,
+          panelOpacity: appState.preferences.panelOpacity
+        )
           .fleckTheme(appState)
           .focusEffectDisabled()
       }

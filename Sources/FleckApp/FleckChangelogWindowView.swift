@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import FleckCore
 import ImageIO
 import SwiftUI
 
@@ -16,12 +17,17 @@ struct FleckChangelogWindowView: View {
   let catalog: FleckChangelog?
   let installedVersion: String?
   let mediaRoot: URL?
+  let chromeAppearance: FleckChromeAppearance
+  let glassStyle: FleckMonochromeGlassStyle
+  let panelOpacity: Double
 
   @Environment(\.dismissWindow) private var dismissWindow
   @Environment(\.fleckThemeSnapshot) private var theme
   @Environment(\.fleckUIFont) private var uiFont
   @Environment(\.dynamicTypeSize) private var typeSize
   @FleckReduceMotion private var reduceMotion
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.colorSchemeContrast) private var colorSchemeContrast
   @State private var selectedVersion: String?
   @State private var showsEarlierStable = false
   @State private var showsEarlierPreviews = false
@@ -31,13 +37,33 @@ struct FleckChangelogWindowView: View {
   init(
     catalog: FleckChangelog? = FleckChangelog.load(),
     installedVersion: String? = BuildIdentity.current().productVersion,
-    mediaRoot: URL? = FleckChangelogWindowView.defaultMediaRoot()
+    mediaRoot: URL? = FleckChangelogWindowView.defaultMediaRoot(),
+    chromeAppearance: FleckChromeAppearance = .solid,
+    glassStyle: FleckMonochromeGlassStyle = .neutral,
+    panelOpacity: Double = 1
   ) {
     self.catalog = catalog
     self.installedVersion = installedVersion
     self.mediaRoot = mediaRoot
+    self.chromeAppearance = chromeAppearance
+    self.glassStyle = glassStyle
+    self.panelOpacity = panelOpacity
     _selectedVersion = State(
       initialValue: catalog?.initialRelease(installedVersion: installedVersion)?.version
+    )
+  }
+
+  private var palette: FleckChangelogPalette { .resolve(theme) }
+
+  private var glassSurface: FleckGlassSurface? {
+    FleckGlassSurface.resolve(
+      theme: theme,
+      appearance: chromeAppearance,
+      material: FleckChromeMaterialPolicy.current(
+        appearance: chromeAppearance,
+        reduceTransparency: reduceTransparency || theme.reduceTransparency,
+        increasedContrast: theme.increasedContrast || colorSchemeContrast == .increased
+      )
     )
   }
 
@@ -55,8 +81,20 @@ struct FleckChangelogWindowView: View {
     }
     .frame(minWidth: 620, minHeight: 520)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(SettingsPaperStyle.window(theme))
-    .foregroundStyle(SettingsPaperStyle.title(theme))
+    .background {
+      if let glassSurface {
+        glassSurface.panel(style: glassStyle, opacity: panelOpacity, cornerRadius: 0)
+          .ignoresSafeArea()
+      } else {
+        palette.window.ignoresSafeArea()
+      }
+    }
+    .background(
+      FleckWindowTheme(usesOpaqueBackground: glassSurface == nil)
+        .frame(width: 0, height: 0)
+    )
+    .foregroundStyle(palette.title)
+    .tint(palette.link)
     .environment(\.colorScheme, theme.colorScheme)
     .environment(\.openURL, OpenURLAction { url in
       FleckChangelogLinks.open(url) ? .handled : .discarded
@@ -78,6 +116,7 @@ struct FleckChangelogWindowView: View {
         separator(vertical: false)
         footer(selected)
       }
+      .background(palette.window)
     }
     .onChange(of: selected.version) { _, _ in
       showsTechnicalDetails = false
@@ -122,7 +161,7 @@ struct FleckChangelogWindowView: View {
         .padding(.bottom, 16)
       }
     }
-    .background(SettingsPaperStyle.chrome(theme))
+    .background(glassSurface == nil ? palette.sidebar : .clear)
     .focusEffectDisabled()
     .focusable()
     .focused($railFocused)
@@ -135,7 +174,7 @@ struct FleckChangelogWindowView: View {
     Text(title)
       .font(uiFont.font(size: scaled(10), weight: .semibold))
       .tracking(0.8)
-      .foregroundStyle(SettingsPaperStyle.groupLabel(theme))
+      .foregroundStyle(palette.label)
       .padding(.horizontal, 14)
       .padding(.top, 16)
       .padding(.bottom, 8)
@@ -154,17 +193,17 @@ struct FleckChangelogWindowView: View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
           Text(release.railVersionLabel)
             .font(uiFont.font(size: scaled(13), weight: isSelected ? .semibold : .regular))
-            .foregroundStyle(SettingsPaperStyle.title(theme))
+            .foregroundStyle(palette.title)
             .lineLimit(1)
           if release.version == installedVersion {
             Text("INSTALLED")
               .font(uiFont.font(size: scaled(8), weight: .semibold))
               .tracking(0.5)
-              .foregroundStyle(SettingsPaperStyle.groupLabel(theme))
+              .foregroundStyle(palette.label)
               .padding(.horizontal, 5)
               .padding(.vertical, 2)
               .overlay {
-                Capsule().strokeBorder(SettingsPaperStyle.seam(theme), lineWidth: 1)
+                Capsule().strokeBorder(palette.seam, lineWidth: 1)
               }
               .accessibilityHidden(true)
           }
@@ -173,7 +212,7 @@ struct FleckChangelogWindowView: View {
         if let date = FleckChangelogDate.short(release.date) {
           Text(date)
             .font(uiFont.font(size: scaled(11)))
-            .foregroundStyle(SettingsPaperStyle.secondary(theme))
+            .foregroundStyle(palette.secondary)
             .lineLimit(1)
         }
       }
@@ -182,7 +221,7 @@ struct FleckChangelogWindowView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background {
         RoundedRectangle(cornerRadius: 6, style: .continuous)
-          .fill(isSelected ? SettingsPaperStyle.selected(theme) : .clear)
+          .fill(isSelected ? palette.selected : .clear)
       }
       .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
@@ -205,7 +244,7 @@ struct FleckChangelogWindowView: View {
         Text(expanded.wrappedValue ? "Show fewer" : "Show \(count) earlier")
           .font(uiFont.font(size: scaled(11)))
       }
-      .foregroundStyle(SettingsPaperStyle.secondary(theme))
+      .foregroundStyle(palette.secondary)
       .padding(.horizontal, 8)
       .padding(.vertical, 5)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -221,12 +260,12 @@ struct FleckChangelogWindowView: View {
       VStack(alignment: .leading, spacing: 0) {
         Text(release.metaLine)
           .font(uiFont.font(size: scaled(12)))
-          .foregroundStyle(SettingsPaperStyle.secondary(theme))
+          .foregroundStyle(palette.secondary)
           .padding(.bottom, 10)
         if !release.title.isEmpty {
           Text(release.title)
             .font(uiFont.font(size: scaled(22), weight: .semibold))
-            .foregroundStyle(SettingsPaperStyle.title(theme))
+            .foregroundStyle(palette.title)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 12)
             .accessibilityAddTraits(.isHeader)
@@ -235,7 +274,7 @@ struct FleckChangelogWindowView: View {
           Text(FleckChangelogMarkdown.attributed(release.intro))
             .font(uiFont.font(size: scaled(13)))
             .lineSpacing(scaled(3))
-            .foregroundStyle(SettingsPaperStyle.title(theme).opacity(0.92))
+            .foregroundStyle(palette.title.opacity(0.92))
             .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 18)
         }
@@ -244,7 +283,7 @@ struct FleckChangelogWindowView: View {
             if !section.heading.isEmpty {
               Text(section.heading)
                 .font(uiFont.font(size: scaled(15), weight: .semibold))
-                .foregroundStyle(SettingsPaperStyle.title(theme))
+                .foregroundStyle(palette.title)
                 .padding(.top, 6)
                 .accessibilityAddTraits(.isHeader)
             }
@@ -288,12 +327,12 @@ struct FleckChangelogWindowView: View {
     return HStack(alignment: .firstTextBaseline, spacing: 8) {
       Text("•")
         .font(uiFont.font(size: scaled(13)))
-        .foregroundStyle(SettingsPaperStyle.secondary(theme))
+        .foregroundStyle(palette.secondary)
         .accessibilityHidden(true)
       Text(content)
         .font(uiFont.font(size: scaled(13)))
         .lineSpacing(scaled(2.5))
-        .foregroundStyle(SettingsPaperStyle.title(theme).opacity(0.92))
+        .foregroundStyle(palette.title.opacity(0.92))
         .fixedSize(horizontal: false, vertical: true)
     }
   }
@@ -304,7 +343,7 @@ struct FleckChangelogWindowView: View {
         ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
           Text(FleckChangelogMarkdown.attributed(detail))
             .font(uiFont.font(size: scaled(12)))
-            .foregroundStyle(SettingsPaperStyle.secondary(theme))
+            .foregroundStyle(palette.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
@@ -313,7 +352,7 @@ struct FleckChangelogWindowView: View {
     } label: {
       Text("Technical details")
         .font(uiFont.font(size: scaled(13), weight: .semibold))
-        .foregroundStyle(SettingsPaperStyle.title(theme))
+        .foregroundStyle(palette.title)
     }
     .padding(.vertical, 8)
     .transaction { transaction in
@@ -329,11 +368,11 @@ struct FleckChangelogWindowView: View {
     } label: {
       HStack(spacing: 6) {
         GitHubMark()
-          .fill(SettingsPaperStyle.secondary(theme))
+          .fill(palette.secondary)
           .frame(width: 13, height: 13)
         Text(label)
           .font(uiFont.font(size: scaled(12), weight: .medium))
-          .foregroundStyle(SettingsPaperStyle.secondary(theme))
+          .foregroundStyle(palette.secondary)
       }
       .contentShape(Rectangle())
     }
@@ -354,11 +393,11 @@ struct FleckChangelogWindowView: View {
         } label: {
           HStack(spacing: 6) {
             GitHubMark()
-              .fill(SettingsPaperStyle.secondary(theme))
+              .fill(palette.secondary)
               .frame(width: 13, height: 13)
             Text("Full release notes on GitHub")
               .font(uiFont.font(size: scaled(12), weight: .medium))
-              .foregroundStyle(SettingsPaperStyle.secondary(theme))
+              .foregroundStyle(palette.secondary)
           }
           .contentShape(Rectangle())
         }
@@ -372,29 +411,29 @@ struct FleckChangelogWindowView: View {
         dismissWindow(id: FleckChangelogWindow.identifier)
       }
       .keyboardShortcut(.defaultAction)
-      .buttonStyle(UpdateSurfaceButtonStyle(prominent: true))
+      .buttonStyle(FleckChangelogDoneButtonStyle(palette: palette))
       .accessibilityIdentifier("changelog-done")
     }
     .padding(.horizontal, 20)
     .padding(.vertical, 12)
-    .background(SettingsPaperStyle.chrome(theme))
+    .background(palette.sidebar)
   }
 
   private var unavailable: some View {
     VStack(spacing: 14) {
       GitHubMark()
-        .fill(SettingsPaperStyle.secondary(theme))
+        .fill(palette.secondary)
         .frame(width: 28, height: 28)
       Text("Changelog unavailable")
         .font(uiFont.font(size: scaled(17), weight: .semibold))
       Text("This build doesn’t include the bundled release history.")
         .font(uiFont.font(size: scaled(12)))
-        .foregroundStyle(SettingsPaperStyle.secondary(theme))
+        .foregroundStyle(palette.secondary)
       Button("Done") {
         dismissWindow(id: FleckChangelogWindow.identifier)
       }
       .keyboardShortcut(.defaultAction)
-      .buttonStyle(UpdateSurfaceButtonStyle(prominent: true))
+      .buttonStyle(FleckChangelogDoneButtonStyle(palette: palette))
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .padding(40)
@@ -402,7 +441,7 @@ struct FleckChangelogWindowView: View {
 
   private func separator(vertical: Bool) -> some View {
     Rectangle()
-      .fill(SettingsPaperStyle.seam(theme))
+      .fill(palette.seam)
       .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
       .accessibilityHidden(true)
   }
@@ -468,6 +507,8 @@ struct ChangelogMediaView: View {
   @State private var image: CGImage?
   @State private var isMissing = false
 
+  private var palette: FleckChangelogPalette { .resolve(theme) }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Group {
@@ -477,13 +518,13 @@ struct ChangelogMediaView: View {
             .aspectRatio(item.aspectRatio ?? 16 / 9, contentMode: .fit)
         } else {
           RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(SettingsPaperStyle.group(theme))
+            .fill(palette.group)
             .aspectRatio(item.aspectRatio ?? 16 / 9, contentMode: .fit)
             .overlay {
               if isMissing {
                 Image(systemName: "photo")
                   .font(.system(size: SettingsPaperStyle.scaled(22, for: typeSize)))
-                  .foregroundStyle(SettingsPaperStyle.secondary(theme).opacity(0.6))
+                  .foregroundStyle(palette.secondary.opacity(0.6))
               }
             }
         }
@@ -492,7 +533,7 @@ struct ChangelogMediaView: View {
       .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
       .overlay {
         RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(SettingsPaperStyle.seam(theme), lineWidth: 1)
+          .strokeBorder(palette.seam, lineWidth: 1)
       }
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(item.alt ?? "Release image")
@@ -501,7 +542,7 @@ struct ChangelogMediaView: View {
       if let credit = item.credit {
         Text(FleckChangelogMarkdown.attributedCredit(credit))
           .font(uiFont.font(size: SettingsPaperStyle.scaled(11, for: typeSize)))
-          .foregroundStyle(SettingsPaperStyle.groupLabel(theme))
+          .foregroundStyle(palette.label)
           .fixedSize(horizontal: false, vertical: true)
           .environment(\.openURL, OpenURLAction { url in
             guard FleckChangelogLinks.isAllowedCredit(url) else { return .discarded }
@@ -569,6 +610,88 @@ struct GitHubMark: Shape {
       ty: rect.minY + (rect.height - 24 * scale) / 2
     )
     return path.applying(transform)
+  }
+}
+
+/// The Changelog reads as quiet paper in every theme: surfaces and ink keep
+/// each theme's lightness but almost none of its hue, so a vivid theme never
+/// tints the whole window. The accent survives only as a muted link colour.
+struct FleckChangelogPalette: Equatable {
+  var window: Color
+  var sidebar: Color
+  var seam: Color
+  var group: Color
+  var title: Color
+  var secondary: Color
+  var label: Color
+  var selected: Color
+  var buttonFill: Color
+  var buttonText: Color
+  var link: Color
+
+  static func resolve(_ theme: FleckThemeSnapshot) -> Self {
+    let tokens = theme.palette
+    let isDark = theme.appearance == .dark
+    let accent = AgentsPaperTone(hex: tokens[.accent])
+    let link = accent.chroma < 0.02
+      ? AgentsPaperTone(lightness: isDark ? 0.81 : 0.52, chroma: 0.08, hue: 258)
+      : accent.with(chroma: min(accent.chroma, 0.07))
+    if SettingsPaperStyle.usesMonochromeInk(theme) {
+      return Self(
+        window: SettingsPaperStyle.window(theme),
+        sidebar: SettingsPaperStyle.chrome(theme),
+        seam: SettingsPaperStyle.seam(theme),
+        group: SettingsPaperStyle.group(theme),
+        title: SettingsPaperStyle.title(theme),
+        secondary: SettingsPaperStyle.secondary(theme),
+        label: SettingsPaperStyle.groupLabel(theme),
+        selected: SettingsPaperStyle.selected(theme),
+        buttonFill: SettingsPaperStyle.title(theme),
+        buttonText: SettingsPaperStyle.window(theme),
+        link: link.asColor()
+      )
+    }
+    func quiet(_ role: FleckThemeColor) -> Color {
+      let tone = AgentsPaperTone(hex: tokens[role])
+      return tone.with(chroma: min(tone.chroma * 0.15, 0.008)).asColor()
+    }
+    return Self(
+      window: quiet(.window),
+      sidebar: quiet(.sidebar),
+      seam: quiet(.border).opacity(isDark ? 0.45 : 0.35),
+      group: quiet(.card),
+      title: quiet(.textPrimary),
+      secondary: quiet(.textSecondary),
+      label: quiet(.caption),
+      selected: quiet(.hoverFill),
+      buttonFill: quiet(.textPrimary),
+      buttonText: quiet(.window),
+      link: link.asColor()
+    )
+  }
+}
+
+struct FleckChangelogDoneButtonStyle: ButtonStyle {
+  @Environment(\.fleckUIFont) private var font
+  @Environment(\.isFocused) private var isFocused
+  @ScaledMetric(relativeTo: .callout) private var size = 12.0
+  let palette: FleckChangelogPalette
+
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 6)
+    configuration.label
+      .font(font.font(size: size, weight: .semibold))
+      .foregroundStyle(palette.buttonText)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 3)
+      .frame(minHeight: 28)
+      .contentShape(Rectangle())
+      .background(palette.buttonFill, in: shape)
+      .overlay {
+        shape.strokeBorder(isFocused ? palette.link : .clear, lineWidth: 2)
+          .allowsHitTesting(false)
+      }
+      .opacity(configuration.isPressed ? 0.8 : 1)
   }
 }
 #endif

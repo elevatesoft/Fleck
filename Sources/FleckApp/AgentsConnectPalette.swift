@@ -114,7 +114,7 @@
   /// steps and chroma fractions of the theme's semantic tokens so the same
   /// relationships hold on every theme, while Monochrome resolves to the
   /// Paper values exactly.
-  private struct AgentsPaperTone {
+  struct AgentsPaperTone {
     var lightness: Double
     var chroma: Double
     var hue: Double
