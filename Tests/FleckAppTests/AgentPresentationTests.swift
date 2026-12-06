@@ -23,13 +23,19 @@ struct AgentPresentationTests {
     #expect(!settings.contains("installAgentBridge()"))
     #expect(settings.contains("!appState.isAgentWorkspaceAvailable || !appState.isAgentConnectorInstalled"))
     #expect(AgentIntegrationKind.allCases.map(\.displayName) == [
-      "Codex", "Claude Code", "Kimi", "Generic CLI",
+      "Codex", "Claude Code", "OpenCode", "Antigravity", "GitHub Copilot", "Kimi", "Generic CLI",
     ])
     #expect(AgentIntegrationKind(rawValue: "Generic CLI")?.settingsTitle == "Other agents")
-    #expect(AgentIntegrationKind.settingsOptions == [.codex, .claudeCode, .genericCLI])
+    #expect(
+      AgentIntegrationKind.settingsOptions
+        == [.codex, .claudeCode, .openCode, .antigravity, .githubCopilot, .genericCLI]
+    )
     #expect(AgentIntegrationKind.allCases.map(\.description) == [
       "Connect Codex to explicitly shared notes.",
       "Connect Claude Code to explicitly shared notes.",
+      "Connect OpenCode to explicitly shared notes.",
+      "Connect Google Antigravity to explicitly shared notes.",
+      "Connect the GitHub Copilot CLI to explicitly shared notes.",
       "Connect Kimi to explicitly shared notes.",
       "Connect another local CLI to explicitly shared notes.",
     ])
@@ -59,10 +65,14 @@ struct AgentPresentationTests {
 
     #expect(AgentIntegrationKind.codex.settingsTitle == "Codex")
     #expect(controls.contains("case cursor, visualStudioCode, claude, codex"))
+    #expect(controls.contains("case openCode, antigravity, githubCopilot"))
     #expect(settings.contains("paperProviderRow(\"Cursor\", mark: .cursor)"))
     #expect(settings.contains("paperProviderRow(\"Visual Studio Code\", mark: .visualStudioCode)"))
     #expect(settings.contains("paperSetupProvider(.claudeCode, title: \"Claude Code\", mark: .claude)"))
     #expect(settings.contains("paperSetupProvider(.codex, title: AgentIntegrationKind.codex.settingsTitle, mark: .codex)"))
+    #expect(settings.contains("mark: .openCode"))
+    #expect(settings.contains("mark: .antigravity"))
+    #expect(settings.contains("mark: .githubCopilot"))
     #expect(settings.contains("Image(systemName: \"ellipsis\")"))
     #expect(settings.contains(".font(.system(size: 20))"))
     #expect(!settings.contains("symbol: \"link\""))

@@ -29,6 +29,7 @@
 
   enum AgentSettingsPaperProviderMark: View {
     case cursor, visualStudioCode, claude, codex
+    case openCode, antigravity, githubCopilot
 
     var body: some View {
       switch self {
@@ -80,6 +81,22 @@
           )
           .frame(width: 22, height: 22)
           .background(.white, in: RoundedRectangle(cornerRadius: 4))
+      case .openCode:
+        ZStack {
+          Self.openCodeInsetPath.applying(.init(scaleX: 20.0 / 240, y: 25.0 / 300))
+            .fill(Color.primary.opacity(0.32))
+          Self.openCodeFramePath.applying(.init(scaleX: 20.0 / 240, y: 25.0 / 300))
+            .fill(Color.primary)
+        }
+        .frame(width: 20, height: 25)
+      case .antigravity:
+        Self.antigravityPath.applying(.init(scaleX: 25.0 / 180, y: 25.0 / 180))
+          .fill(Color(nsColor: NSColor(hex: "#3186FF")!))
+          .frame(width: 25, height: 25)
+      case .githubCopilot:
+        Self.githubCopilotPath.applying(.init(scaleX: 25.0 / 24, y: 25.0 / 24))
+          .fill(Color.primary)
+          .frame(width: 25, height: 25)
       }
     }
 
@@ -214,6 +231,146 @@
       p.addLine(to: CGPoint(x: 9.911, y: 12.415))
       p.addCurve(to: CGPoint(x: 9.916, y: 11.775), control1: CGPoint(x: 10.028, y: 12.218), control2: CGPoint(x: 10.03, y: 11.974))
       p.addLine(to: CGPoint(x: 8.462, y: 9.23))
+      p.closeSubpath()
+    }
+
+    private static let openCodeFramePath = Path { p in
+      p.move(to: CGPoint(x: 180, y: 60))
+      p.addLine(to: CGPoint(x: 60, y: 60))
+      p.addLine(to: CGPoint(x: 60, y: 240))
+      p.addLine(to: CGPoint(x: 180, y: 240))
+      p.closeSubpath()
+      p.move(to: CGPoint(x: 240, y: 300))
+      p.addLine(to: CGPoint(x: 0, y: 300))
+      p.addLine(to: CGPoint(x: 0, y: 0))
+      p.addLine(to: CGPoint(x: 240, y: 0))
+      p.closeSubpath()
+    }
+
+    private static let openCodeInsetPath = Path { p in
+      p.move(to: CGPoint(x: 180, y: 240))
+      p.addLine(to: CGPoint(x: 60, y: 240))
+      p.addLine(to: CGPoint(x: 60, y: 120))
+      p.addLine(to: CGPoint(x: 180, y: 120))
+      p.closeSubpath()
+    }
+
+    private static let antigravityPath = Path { p in
+      p.move(to: CGPoint(x: 144.248, y: 149.062))
+      p.addCurve(
+        to: CGPoint(x: 152.685, y: 140.625),
+        control1: CGPoint(x: 151.748, y: 154.688),
+        control2: CGPoint(x: 162.998, y: 150.938)
+      )
+      p.addCurve(
+        to: CGPoint(x: 89.8727, y: 28.125),
+        control1: CGPoint(x: 121.748, y: 110.625),
+        control2: CGPoint(x: 128.31, y: 28.125)
+      )
+      p.addCurve(
+        to: CGPoint(x: 27.0602, y: 140.625),
+        control1: CGPoint(x: 51.4352, y: 28.125),
+        control2: CGPoint(x: 57.9977, y: 110.625)
+      )
+      p.addCurve(
+        to: CGPoint(x: 35.4977, y: 149.062),
+        control1: CGPoint(x: 15.8102, y: 151.875),
+        control2: CGPoint(x: 27.9977, y: 154.688)
+      )
+      p.addCurve(
+        to: CGPoint(x: 89.8727, y: 94.6875),
+        control1: CGPoint(x: 64.5602, y: 129.375),
+        control2: CGPoint(x: 62.6852, y: 94.6875)
+      )
+      p.addCurve(
+        to: CGPoint(x: 144.248, y: 149.062),
+        control1: CGPoint(x: 117.06, y: 94.6875),
+        control2: CGPoint(x: 115.185, y: 129.375)
+      )
+      p.closeSubpath()
+    }
+
+    private static let githubCopilotPath = Path { p in
+      p.move(to: CGPoint(x: 23.922, y: 16.992))
+      p.addCurve(to: CGPoint(x: 12, y: 22.015), control1: CGPoint(x: 23.061, y: 18.487), control2: CGPoint(x: 18.063, y: 22.015))
+      p.addCurve(to: CGPoint(x: 0.078, y: 16.992), control1: CGPoint(x: 5.937, y: 22.015), control2: CGPoint(x: 0.939, y: 18.487))
+      p.addCurve(to: CGPoint(x: 0, y: 16.736), control1: CGPoint(x: 0.034, y: 16.913), control2: CGPoint(x: 0.008, y: 16.826))
+      p.addLine(to: CGPoint(x: 0, y: 13.867))
+      p.addCurve(to: CGPoint(x: 0.053, y: 13.647), control1: CGPoint(x: 0.008, y: 13.792), control2: CGPoint(x: 0.026, y: 13.718))
+      p.addCurve(to: CGPoint(x: 2.658, y: 10.991), control1: CGPoint(x: 0.425, y: 12.712), control2: CGPoint(x: 1.4, y: 11.355))
+      p.addCurve(to: CGPoint(x: 3.302, y: 9.474), control1: CGPoint(x: 2.825, y: 10.562), control2: CGPoint(x: 3.072, y: 9.936))
+      p.addCurve(to: CGPoint(x: 3.25, y: 8.388), control1: CGPoint(x: 3.265, y: 9.113), control2: CGPoint(x: 3.248, y: 8.751))
+      p.addCurve(to: CGPoint(x: 4.382, y: 5.02), control1: CGPoint(x: 3.25, y: 7.057), control2: CGPoint(x: 3.532, y: 5.889))
+      p.addCurve(to: CGPoint(x: 5.856, y: 4.068), control1: CGPoint(x: 4.779, y: 4.614), control2: CGPoint(x: 5.272, y: 4.303))
+      p.addCurve(to: CGPoint(x: 11.978, y: 1.975), control1: CGPoint(x: 7.255, y: 2.932), control2: CGPoint(x: 9.248, y: 1.975))
+      p.addCurve(to: CGPoint(x: 18.144, y: 4.068), control1: CGPoint(x: 14.709, y: 1.975), control2: CGPoint(x: 16.745, y: 2.932))
+      p.addCurve(to: CGPoint(x: 19.618, y: 5.02), control1: CGPoint(x: 18.728, y: 4.303), control2: CGPoint(x: 19.221, y: 4.614))
+      p.addCurve(to: CGPoint(x: 20.75, y: 8.388), control1: CGPoint(x: 20.468, y: 5.889), control2: CGPoint(x: 20.75, y: 7.057))
+      p.addCurve(to: CGPoint(x: 20.698, y: 9.474), control1: CGPoint(x: 20.75, y: 8.756), control2: CGPoint(x: 20.736, y: 9.121))
+      p.addCurve(to: CGPoint(x: 21.342, y: 10.991), control1: CGPoint(x: 20.928, y: 9.936), control2: CGPoint(x: 21.175, y: 10.562))
+      p.addCurve(to: CGPoint(x: 23.947, y: 13.647), control1: CGPoint(x: 22.6, y: 11.355), control2: CGPoint(x: 23.575, y: 12.712))
+      p.addCurve(to: CGPoint(x: 24, y: 13.867), control1: CGPoint(x: 23.975, y: 13.718), control2: CGPoint(x: 23.992, y: 13.792))
+      p.addLine(to: CGPoint(x: 24, y: 16.736))
+      p.addCurve(to: CGPoint(x: 23.922, y: 16.992), control1: CGPoint(x: 23.992, y: 16.826), control2: CGPoint(x: 23.966, y: 16.913))
+      p.closeSubpath()
+      p.move(to: CGPoint(x: 12.172, y: 11))
+      p.addLine(to: CGPoint(x: 11.828, y: 11))
+      p.addCurve(to: CGPoint(x: 11.473, y: 11.508), control1: CGPoint(x: 11.722, y: 11.178), control2: CGPoint(x: 11.603, y: 11.347))
+      p.addCurve(to: CGPoint(x: 7.965, y: 13), control1: CGPoint(x: 10.703, y: 12.455), control2: CGPoint(x: 9.555, y: 13))
+      p.addCurve(to: CGPoint(x: 4.183, y: 11.741), control1: CGPoint(x: 6.24, y: 13), control2: CGPoint(x: 4.976, y: 12.641))
+      p.addCurve(to: CGPoint(x: 4.098, y: 11.637), control1: CGPoint(x: 4.154, y: 11.707), control2: CGPoint(x: 4.125, y: 11.673))
+      p.addLine(to: CGPoint(x: 4, y: 11.741))
+      p.addLine(to: CGPoint(x: 4, y: 18.326))
+      p.addCurve(to: CGPoint(x: 12, y: 20.505), control1: CGPoint(x: 5.435, y: 19.105), control2: CGPoint(x: 8.514, y: 20.505))
+      p.addCurve(to: CGPoint(x: 20, y: 18.326), control1: CGPoint(x: 15.486, y: 20.505), control2: CGPoint(x: 18.565, y: 19.105))
+      p.addLine(to: CGPoint(x: 20, y: 11.741))
+      p.addLine(to: CGPoint(x: 19.902, y: 11.637))
+      p.addCurve(to: CGPoint(x: 19.817, y: 11.741), control1: CGPoint(x: 19.902, y: 11.637), control2: CGPoint(x: 19.869, y: 11.682))
+      p.addCurve(to: CGPoint(x: 16.035, y: 13), control1: CGPoint(x: 19.024, y: 12.641), control2: CGPoint(x: 17.76, y: 13))
+      p.addCurve(to: CGPoint(x: 12.527, y: 11.508), control1: CGPoint(x: 14.445, y: 13), control2: CGPoint(x: 13.297, y: 12.455))
+      p.addCurve(to: CGPoint(x: 12.172, y: 11), control1: CGPoint(x: 12.397, y: 11.347), control2: CGPoint(x: 12.278, y: 11.178))
+      p.addLine(to: CGPoint(x: 12.156, y: 11))
+      p.addLine(to: CGPoint(x: 12.172, y: 11))
+      p.closeSubpath()
+      p.move(to: CGPoint(x: 12.813, y: 8.065))
+      p.addCurve(to: CGPoint(x: 13.691, y: 10.562), control1: CGPoint(x: 12.949, y: 9.122), control2: CGPoint(x: 13.216, y: 9.978))
+      p.addCurve(to: CGPoint(x: 16.035, y: 11.5), control1: CGPoint(x: 14.133, y: 11.106), control2: CGPoint(x: 14.825, y: 11.5))
+      p.addCurve(to: CGPoint(x: 18.692, y: 10.749), control1: CGPoint(x: 17.608, y: 11.5), control2: CGPoint(x: 18.327, y: 11.163))
+      p.addCurve(to: CGPoint(x: 19.25, y: 8.388), control1: CGPoint(x: 19.076, y: 10.314), control2: CGPoint(x: 19.25, y: 9.599))
+      p.addCurve(to: CGPoint(x: 18.545, y: 6.069), control1: CGPoint(x: 19.25, y: 7.248), control2: CGPoint(x: 19.007, y: 6.541))
+      p.addCurve(to: CGPoint(x: 15.721, y: 5.044), control1: CGPoint(x: 18.068, y: 5.581), control2: CGPoint(x: 17.226, y: 5.207))
+      p.addCurve(to: CGPoint(x: 13.188, y: 5.573), control1: CGPoint(x: 14.234, y: 4.883), control2: CGPoint(x: 13.529, y: 5.182))
+      p.addCurve(to: CGPoint(x: 12.75, y: 7.151), control1: CGPoint(x: 12.919, y: 5.88), control2: CGPoint(x: 12.751, y: 6.381))
+      p.addLine(to: CGPoint(x: 12.75, y: 7.172))
+      p.addCurve(to: CGPoint(x: 12.813, y: 8.065), control1: CGPoint(x: 12.75, y: 7.437), control2: CGPoint(x: 12.771, y: 7.734))
+      p.closeSubpath()
+      p.move(to: CGPoint(x: 11.187, y: 8.065))
+      p.addCurve(to: CGPoint(x: 11.25, y: 7.171), control1: CGPoint(x: 11.229, y: 7.734), control2: CGPoint(x: 11.25, y: 7.437))
+      p.addLine(to: CGPoint(x: 11.25, y: 7.151))
+      p.addCurve(to: CGPoint(x: 10.812, y: 5.573), control1: CGPoint(x: 11.249, y: 6.381), control2: CGPoint(x: 11.081, y: 5.88))
+      p.addCurve(to: CGPoint(x: 8.279, y: 5.044), control1: CGPoint(x: 10.471, y: 5.182), control2: CGPoint(x: 9.766, y: 4.883))
+      p.addCurve(to: CGPoint(x: 5.455, y: 6.069), control1: CGPoint(x: 6.774, y: 5.207), control2: CGPoint(x: 5.932, y: 5.581))
+      p.addCurve(to: CGPoint(x: 4.75, y: 8.388), control1: CGPoint(x: 4.993, y: 6.541), control2: CGPoint(x: 4.75, y: 7.248))
+      p.addCurve(to: CGPoint(x: 5.308, y: 10.749), control1: CGPoint(x: 4.75, y: 9.599), control2: CGPoint(x: 4.925, y: 10.314))
+      p.addCurve(to: CGPoint(x: 7.965, y: 11.5), control1: CGPoint(x: 5.673, y: 11.163), control2: CGPoint(x: 6.392, y: 11.5))
+      p.addCurve(to: CGPoint(x: 10.309, y: 10.562), control1: CGPoint(x: 9.175, y: 11.5), control2: CGPoint(x: 9.867, y: 11.106))
+      p.addCurve(to: CGPoint(x: 11.187, y: 8.065), control1: CGPoint(x: 10.784, y: 9.978), control2: CGPoint(x: 11.051, y: 9.122))
+      p.closeSubpath()
+      p.move(to: CGPoint(x: 14.5, y: 14.25))
+      p.addCurve(to: CGPoint(x: 15.5, y: 15.25), control1: CGPoint(x: 15.052, y: 14.25), control2: CGPoint(x: 15.5, y: 14.698))
+      p.addLine(to: CGPoint(x: 15.5, y: 17.25))
+      p.addCurve(to: CGPoint(x: 14.5, y: 18.25), control1: CGPoint(x: 15.5, y: 17.802), control2: CGPoint(x: 15.052, y: 18.25))
+      p.addCurve(to: CGPoint(x: 13.5, y: 17.25), control1: CGPoint(x: 13.948, y: 18.25), control2: CGPoint(x: 13.5, y: 17.802))
+      p.addLine(to: CGPoint(x: 13.5, y: 15.25))
+      p.addCurve(to: CGPoint(x: 14.5, y: 14.25), control1: CGPoint(x: 13.5, y: 14.698), control2: CGPoint(x: 13.948, y: 14.25))
+      p.closeSubpath()
+      p.move(to: CGPoint(x: 9.5, y: 14.25))
+      p.addCurve(to: CGPoint(x: 10.5, y: 15.25), control1: CGPoint(x: 10.052, y: 14.25), control2: CGPoint(x: 10.5, y: 14.698))
+      p.addLine(to: CGPoint(x: 10.5, y: 17.25))
+      p.addCurve(to: CGPoint(x: 9.5, y: 18.25), control1: CGPoint(x: 10.5, y: 17.802), control2: CGPoint(x: 10.052, y: 18.25))
+      p.addCurve(to: CGPoint(x: 8.5, y: 17.25), control1: CGPoint(x: 8.948, y: 18.25), control2: CGPoint(x: 8.5, y: 17.802))
+      p.addLine(to: CGPoint(x: 8.5, y: 15.25))
+      p.addCurve(to: CGPoint(x: 9.5, y: 14.25), control1: CGPoint(x: 8.5, y: 14.698), control2: CGPoint(x: 8.948, y: 14.25))
       p.closeSubpath()
     }
   }
@@ -416,6 +573,7 @@
   enum AgentSetupCopy: Hashable {
     case configuration(UUID), terminal(AgentIntegrationKind)
     case terminalExample(AgentIntegrationKind)
+    case configurationExample(AgentIntegrationKind)
     case exampleCommand, exampleArguments, exampleConfiguration
     case cursorConfiguration(UUID), visualStudioCodeConfiguration(UUID)
     case profileSnippet(UUID)
@@ -426,6 +584,7 @@
       case .configuration: "Copy configuration"
       case .terminal: "Copy command"
       case .terminalExample, .exampleCommand: "Copy example"
+      case .configurationExample: "Copy example"
       case .exampleArguments: "Copy example arguments"
       case .exampleConfiguration: "Copy example JSON"
       case .cursorConfiguration: "Copy Cursor JSON"
@@ -446,6 +605,10 @@
     let arguments: [String]
     let serverName: String
     let configuration: String
+    let openCodeConfiguration: String
+    let antigravityConfiguration: String
+    let githubCopilotConfiguration: String
+    let profileID: UUID
 
     init?(setup: AgentClientSetup) {
       guard let stdio = try? JSONDecoder().decode(Stdio.self, from: Data(setup.genericConfiguration.utf8))
@@ -458,6 +621,23 @@
       self.arguments = stdio.args
       self.serverName = serverName
       self.configuration = String(decoding: data, as: UTF8.self)
+      self.openCodeConfiguration = setup.openCodeConfiguration
+      self.antigravityConfiguration = setup.antigravityConfiguration
+      self.githubCopilotConfiguration = setup.githubCopilotConfiguration
+      self.profileID = setup.profileID
+    }
+
+    func configuration(for integration: AgentIntegrationKind) -> String? {
+      switch integration {
+      case .openCode:
+        return openCodeConfiguration
+      case .antigravity:
+        return antigravityConfiguration
+      case .githubCopilot:
+        return githubCopilotConfiguration
+      case .codex, .claudeCode, .kimi, .genericCLI:
+        return nil
+      }
     }
 
     func terminalCommand(for integration: AgentIntegrationKind) -> String? {
@@ -465,9 +645,53 @@
       switch integration {
       case .codex: base = "codex mcp add"
       case .claudeCode: base = AgentClientSetup.claudeCodeCommandPrefix
-      case .genericCLI, .kimi: return nil
+      case .openCode, .antigravity, .githubCopilot, .genericCLI, .kimi: return nil
       }
       return "\(base) \(ShellArgument.encode(serverName)) -- \(([command] + arguments).map(ShellArgument.encode).joined(separator: " "))"
+    }
+
+    static func exampleConfiguration(for integration: AgentIntegrationKind) -> String {
+      switch integration {
+      case .openCode:
+        """
+        {
+          "mcp": {
+            "servers": {
+              "fleck-example": {
+                "type": "local",
+                "command": ["/path/to/fleck", "mcp", "--profile", "<profile-id>"]
+              }
+            }
+          }
+        }
+        """
+      case .antigravity:
+        """
+        {
+          "mcpServers": {
+            "fleck-example": {
+              "command": "/path/to/fleck",
+              "args": ["mcp", "--profile", "<profile-id>"]
+            }
+          }
+        }
+        """
+      case .githubCopilot:
+        """
+        {
+          "mcpServers": {
+            "fleck-example": {
+              "type": "local",
+              "command": "/path/to/fleck",
+              "args": ["mcp", "--profile", "<profile-id>"],
+              "tools": ["*"]
+            }
+          }
+        }
+        """
+      case .codex, .claudeCode, .kimi, .genericCLI:
+        Self.exampleConfiguration
+      }
     }
 
     static let exampleConfiguration = """

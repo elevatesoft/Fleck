@@ -408,6 +408,27 @@
           paperTerminalSetup(for: .codex)
         }
         SettingsPaperRowSeparator()
+        paperSetupProvider(
+          .openCode, title: AgentIntegrationKind.openCode.settingsTitle, mark: .openCode,
+          anchor: .agentsOpenCode
+        ) {
+          paperConfigurationSetup(for: .openCode)
+        }
+        SettingsPaperRowSeparator()
+        paperSetupProvider(
+          .antigravity, title: AgentIntegrationKind.antigravity.settingsTitle, mark: .antigravity,
+          anchor: .agentsAntigravity
+        ) {
+          paperConfigurationSetup(for: .antigravity)
+        }
+        SettingsPaperRowSeparator()
+        paperSetupProvider(
+          .githubCopilot, title: AgentIntegrationKind.githubCopilot.settingsTitle,
+          mark: .githubCopilot, anchor: .agentsGitHubCopilot
+        ) {
+          paperConfigurationSetup(for: .githubCopilot)
+        }
+        SettingsPaperRowSeparator()
         paperSetupProvider(.genericCLI, title: AgentIntegrationKind.genericCLI.settingsTitle) {
           paperManualSetup
         }
@@ -841,6 +862,7 @@
       _ integration: AgentIntegrationKind,
       title: String,
       mark: AgentSettingsPaperProviderMark? = nil,
+      anchor: SettingsSearchTarget? = nil,
       @ViewBuilder content: () -> Content
     ) -> some View {
       let isExpanded = expandedProvider == integration
@@ -864,7 +886,7 @@
         }
       }
       .accessibilityElement(children: .contain)
-      .settingsSearchAnchor(.agentIntegration(integration), request: searchRequest)
+      .settingsSearchAnchor(anchor ?? .agentIntegration(integration), request: searchRequest)
     }
 
     private func connectedProfile(_ profile: AgentIntegrationProfile) -> some View {
@@ -1169,6 +1191,22 @@
             }
             copyError(for: [configurationAction])
           }
+          if let integration = AgentIntegrationKind(rawValue: profile.displayName),
+            integration.configurationPlacement != nil,
+            let configuration = paperSetupValues(
+              for: integration, profileID: profile.id
+            )?.configuration(for: integration)
+          {
+            let configurationAction = AgentSetupCopy.configuration(profile.id)
+            paperSetupActionRow("\(integration.displayName) configuration for this profile") {
+              setupCopyButton(configurationAction, value: configuration, width: 132) {
+                paperSetupValues(for: integration, profileID: profile.id)?
+                  .configuration(for: integration)
+              }
+            }
+            paperSetupCode(configuration)
+            copyError(for: [configurationAction])
+          }
         }
       }
     }
@@ -1294,6 +1332,51 @@
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         }
         paperSetupProfilePicker(for: integration)
+      }
+    }
+
+    private func paperConfigurationSetup(for integration: AgentIntegrationKind) -> some View {
+      let values = paperSetupValues(for: integration)
+      let configuration = values?.configuration(for: integration)
+        ?? AgentPaperSetupValues.exampleConfiguration(for: integration)
+      let action = values.map { AgentSetupCopy.configuration($0.profileID) }
+        ?? AgentSetupCopy.configurationExample(integration)
+      return VStack(alignment: .leading, spacing: 8) {
+        paperSetupActionRow(
+          values == nil
+            ? "Example only. Choose a local profile for a configuration that matches it."
+            : "Merge this Fleck entry \(integration.configurationPlacement ?? ""). Keep existing entries."
+        ) {
+          setupCopyButton(action, value: configuration, width: 132) {
+            currentConfiguration(for: integration, action: action)
+          }
+        }
+        paperSetupCode(configuration)
+        copyError(for: [action])
+        if let values {
+          paperText(
+            "After saving, reload or restart \(integration.displayName) and confirm \(values.serverName) connects.",
+            size: 12
+          )
+          .foregroundStyle(SettingsPaperStyle.secondary(theme))
+        }
+        paperSetupProfilePicker(for: integration)
+      }
+    }
+
+    private func currentConfiguration(
+      for integration: AgentIntegrationKind,
+      action: AgentSetupCopy
+    ) -> String? {
+      let values = paperSetupValues(for: integration)
+      switch action {
+      case .configuration:
+        return values?.configuration(for: integration)
+      case .configurationExample:
+        return values == nil
+          ? AgentPaperSetupValues.exampleConfiguration(for: integration) : nil
+      default:
+        return nil
       }
     }
 

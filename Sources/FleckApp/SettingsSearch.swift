@@ -56,6 +56,9 @@
 
     case agentsCursor
     case agentsVisualStudioCode
+    case agentsOpenCode
+    case agentsAntigravity
+    case agentsGitHubCopilot
     case agentIntegration(AgentIntegrationKind)
     case agentsConnectedProfiles
     case agentsSetup
@@ -114,6 +117,9 @@
       case .vocabularyImportDictionary: "vocabulary-import-dictionary"
       case .agentsCursor: "agents-cursor"
       case .agentsVisualStudioCode: "agents-visual-studio-code"
+      case .agentsOpenCode: "agents-opencode"
+      case .agentsAntigravity: "agents-antigravity"
+      case .agentsGitHubCopilot: "agents-github-copilot"
       case .agentIntegration(let integration): "agents-integration-\(integration.rawValue)"
       case .agentsConnectedProfiles: "agents-connected-profiles"
       case .agentsSetup: "agents-setup"
@@ -431,13 +437,22 @@
       add(.agentsCursor, "Cursor", to: .agents, aliases: ["open in cursor"])
       add(.agentsVisualStudioCode, "Visual Studio Code", to: .agents, aliases: ["vs code", "vscode"])
       for integration in AgentIntegrationKind.settingsOptions {
+        let target: SettingsSearchTarget = switch integration {
+        case .openCode: .agentsOpenCode
+        case .antigravity: .agentsAntigravity
+        case .githubCopilot: .agentsGitHubCopilot
+        default: .agentIntegration(integration)
+        }
         let aliases = switch integration {
         case .codex: [integration.description, "Codex CLI"]
+        case .openCode: [integration.description, "OpenCode CLI", "opencode.json", "sst"]
+        case .antigravity: [integration.description, "Google Antigravity", "Antigravity IDE", "mcp_config.json"]
+        case .githubCopilot: [integration.description, "Copilot CLI", "GitHub Copilot CLI", "mcp-config.json"]
         case .genericCLI: [integration.description, integration.displayName, "Kimi", "local MCP", "stdio"]
         default: [integration.description]
         }
         add(
-          .agentIntegration(integration),
+          target,
           integration.settingsTitle,
           to: .agents,
           aliases: aliases

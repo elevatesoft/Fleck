@@ -80,10 +80,87 @@ struct AgentClientSetupTests {
       setup.claudeCodeCommand,
       setup.kimiConfiguration,
       setup.genericConfiguration,
+      setup.openCodeConfiguration,
+      setup.antigravityConfiguration,
+      setup.githubCopilotConfiguration,
     ] {
       #expect(!snippet.contains("token"))
       #expect(!snippet.contains("credential"))
     }
+  }
+
+  @Test func newClientConfigurationsUseEachClientsLocalStdioFormat() throws {
+    let helper = URL(fileURLWithPath: "/Applications/Fleck/fleck")
+    let setup = AgentClientSetup(installedHelperURL: helper, profileID: profileID)
+    let serverName = "fleck-\(profileID.uuidString.lowercased())"
+    let arguments = ["mcp", "--profile", profileID.uuidString]
+
+    let openCode = try jsonObject(setup.openCodeConfiguration)
+    let openCodeMCP = try #require(openCode["mcp"] as? [String: Any])
+    let openCodeServers = try #require(openCodeMCP["servers"] as? [String: Any])
+    let openCodeServer = try #require(openCodeServers[serverName] as? [String: Any])
+    #expect(Set(openCode.keys) == ["mcp"])
+    #expect(Set(openCodeMCP.keys) == ["servers"])
+    #expect(Set(openCodeServers.keys) == [serverName])
+    #expect(Set(openCodeServer.keys) == ["command", "type"])
+    #expect(openCodeServer["type"] as? String == "local")
+    #expect(openCodeServer["command"] as? [String] == [helper.path] + arguments)
+    #expect(openCodeServer["enabled"] == nil)
+    #expect(openCodeServer["disabled"] == nil)
+
+    let antigravity = try jsonObject(setup.antigravityConfiguration)
+    let antigravityServers = try #require(antigravity["mcpServers"] as? [String: Any])
+    let antigravityServer = try #require(antigravityServers[serverName] as? [String: Any])
+    #expect(Set(antigravity.keys) == ["mcpServers"])
+    #expect(Set(antigravityServers.keys) == [serverName])
+    #expect(Set(antigravityServer.keys) == ["args", "command"])
+    #expect(antigravityServer["command"] as? String == helper.path)
+    #expect(antigravityServer["args"] as? [String] == arguments)
+
+    let copilot = try jsonObject(setup.githubCopilotConfiguration)
+    let copilotServers = try #require(copilot["mcpServers"] as? [String: Any])
+    let copilotServer = try #require(copilotServers[serverName] as? [String: Any])
+    #expect(Set(copilot.keys) == ["mcpServers"])
+    #expect(Set(copilotServers.keys) == [serverName])
+    #expect(Set(copilotServer.keys) == ["args", "command", "tools", "type"])
+    #expect(copilotServer["type"] as? String == "local")
+    #expect(copilotServer["command"] as? String == helper.path)
+    #expect(copilotServer["args"] as? [String] == arguments)
+    #expect(copilotServer["tools"] as? [String] == ["*"])
+  }
+
+  @Test func newClientExamplesAreConfigSnippetJSON() throws {
+    let expectedKeys: [AgentIntegrationKind: Set<String>] = [
+      .openCode: ["mcp"],
+      .antigravity: ["mcpServers"],
+      .githubCopilot: ["mcpServers"],
+    ]
+
+    for (integration, keys) in expectedKeys {
+      let example = try jsonObject(AgentPaperSetupValues.exampleConfiguration(for: integration))
+      #expect(Set(example.keys) == keys)
+    }
+
+    let openCode = try jsonObject(AgentPaperSetupValues.exampleConfiguration(for: .openCode))
+    let openCodeMCP = try #require(openCode["mcp"] as? [String: Any])
+    let openCodeServers = try #require(openCodeMCP["servers"] as? [String: Any])
+    let openCodeServer = try #require(openCodeServers["fleck-example"] as? [String: Any])
+    #expect(openCodeServer["type"] as? String == "local")
+    #expect(openCodeServer["command"] as? [String] == ["/path/to/fleck", "mcp", "--profile", "<profile-id>"])
+
+    let copilot = try jsonObject(AgentPaperSetupValues.exampleConfiguration(for: .githubCopilot))
+    let copilotServers = try #require(copilot["mcpServers"] as? [String: Any])
+    let copilotServer = try #require(copilotServers["fleck-example"] as? [String: Any])
+    #expect(Set(copilotServer.keys) == ["args", "command", "tools", "type"])
+    #expect(copilotServer["tools"] as? [String] == ["*"])
+    #expect(
+      AgentPaperSetupValues.exampleConfiguration(for: .genericCLI)
+        == AgentPaperSetupValues.exampleConfiguration
+    )
+  }
+
+  private func jsonObject(_ text: String) throws -> [String: Any] {
+    try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
   }
 
   @Test func cursorInstallLinkUsesDocumentedLocalStdioContract() throws {
