@@ -77,7 +77,6 @@ readonly active_sdk_version
 expected_linker_sdk="$active_sdk_version"
 
 cd "$repo_root"
-"$changelog_tool" --check
 /bin/mkdir -p "$build_root"
 if [[ -n "$result_file" ]]; then
   "$identity_tool" validate-result-path --repo "$repo_root" --result-file "$result_file"
@@ -228,6 +227,7 @@ if [[ ! -d "$changelog_media" ]]; then
   printf 'error: required release input not found: %s\n' "$changelog_media" >&2
   exit 2
 fi
+"$changelog_tool" --check
 for required_file in \
   "$app_executable" \
   "$helper_executable" \
