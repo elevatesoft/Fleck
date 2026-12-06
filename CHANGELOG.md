@@ -27,6 +27,7 @@ add a changelog entry.
 - **Agents:** The Connect an AI app screen now matches the Paper design in
   every theme, with Paper's provider marks, cards, setup steps, and Manage
   panel.
+- **Agents:** Settings follow every catalog theme.
 
 ## [1.13.2] - 2026-12-05
 

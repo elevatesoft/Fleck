@@ -39,6 +39,11 @@
               "type": "text",
               "lead": "Agents:",
               "text": "The Connect an AI app screen now matches the Paper design in every theme, with Paper's provider marks, cards, setup steps, and Manage panel."
+            },
+            {
+              "type": "text",
+              "lead": "Agents:",
+              "text": "Settings follow every catalog theme."
             }
           ]
         }

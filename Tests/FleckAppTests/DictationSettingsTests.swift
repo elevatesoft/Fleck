@@ -8943,6 +8943,41 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
     try await press("Hide Claude Code")
   }
 
+  if let directory = ProcessInfo.processInfo.environment["FLECK_AGENTS_P2_CAPTURE_DIR"] {
+    for choice in NotesSolidThemeChoice.all {
+      for (appearance, name) in [(AppTheme.dark, "dark"), (AppTheme.light, "light")] {
+        state.updatePreferences { preferences in
+          preferences.theme = appearance
+          preferences.chromeAppearance = .solid
+          preferences.reduceMotionInFleck = true
+          choice.select(in: &preferences)
+        }
+        state.refreshThemeSnapshot()
+        host.rootView = FleckApp.settingsSceneContent(
+          runtime: fixture.runtime, appState: state
+        ).environment(\.dynamicTypeSize, .large)
+        await settleSettingsHost(host)
+        window.makeFirstResponder(nil)
+        await settleSettingsHost(host)
+
+        try await press("Manage Claude Code")
+        try await press("Copy setup again")
+        try settingsCapture(
+          host.superview ?? host,
+          named: "\(choice.identifier)-\(name).png",
+          in: directory
+        )
+        try await press("Hide Claude Code")
+      }
+    }
+    state.updatePreferences { preferences in
+      preferences.theme = .dark
+      preferences.colorTheme = .monochrome
+      preferences.notesSolidTheme = nil
+    }
+    state.refreshThemeSnapshot()
+  }
+
   #expect(window.contentView === host)
   #expect(state.agentProfiles.count == 2)
 }
