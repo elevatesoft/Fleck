@@ -57,8 +57,9 @@ and sidebar glyphs. The copied path geometry is not MPL-covered.
 `AgentSettingsPaperProviderMark` in `Sources/FleckApp/AgentSettingsPaperControls.swift`
 draws the Cursor (Anysphere), Visual Studio Code (Microsoft), Claude Code
 (Anthropic), Codex (OpenAI), OpenCode, Google Antigravity (Google), and GitHub
-Copilot (GitHub) marks to identify those integrations. The OpenCode frames are
-drawn from the official logo geometry published at
+Copilot (GitHub) marks to identify those integrations. The mark geometry is
+transcribed from the Paper design handoff for Fleck's Agents settings; the
+OpenCode frame is drawn from the official logo geometry published at
 [opencode.ai/brand](https://opencode.ai/brand); the Antigravity mark uses the
 official "A" silhouette with layered radial gradients built from its blue,
 orange, yellow-green, green, and coral brand colors; the Copilot mark is

@@ -13,6 +13,9 @@ add a changelog entry.
 - **Changelog:** Browse every release from About or What's New. The window
   shows the GitHub release notes and artwork bundled with the app, so it works
   offline.
+- **Agents:** Rename a connection profile from its Manage panel. The name is
+  saved with the profile and appears in pickers, Agent Activity, and
+  confirmation messages.
 
 ### Changed
 
@@ -21,6 +24,9 @@ add a changelog entry.
   access, last request, Edit Capabilities, and Agent Activity in place, so the
   separate Connected profiles list is gone. The agent update banner toggle
   lives only in General.
+- **Agents:** The Connect an AI app screen now matches the Paper design in
+  every theme, with Paper's provider marks, cards, setup steps, and Manage
+  panel.
 
 ## [1.13.2] - 2026-12-05
 

@@ -19,6 +19,11 @@
               "type": "text",
               "lead": "Changelog:",
               "text": "Browse every release from About or What's New. The window shows the GitHub release notes and artwork bundled with the app, so it works offline."
+            },
+            {
+              "type": "text",
+              "lead": "Agents:",
+              "text": "Rename a connection profile from its Manage panel. The name is saved with the profile and appears in pickers, Agent Activity, and confirmation messages."
             }
           ]
         },
@@ -29,6 +34,11 @@
               "type": "text",
               "lead": "Agents:",
               "text": "Every app's setup is three numbered steps: choose a profile, install or copy, then check the connection. Connected apps show their note access, last request, Edit Capabilities, and Agent Activity in place, so the separate Connected profiles list is gone. The agent update banner toggle lives only in General."
+            },
+            {
+              "type": "text",
+              "lead": "Agents:",
+              "text": "The Connect an AI app screen now matches the Paper design in every theme, with Paper's provider marks, cards, setup steps, and Manage panel."
             }
           ]
         }

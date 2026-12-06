@@ -1331,6 +1331,8 @@
     let titleAccessibilityIdentifier: String?
     let searchAnchorEnabled: Bool
     let accessory: AnyView?
+    let titleColor: Color?
+    let descriptionColor: Color?
 
     init(
       section: SettingsSection,
@@ -1339,7 +1341,9 @@
       titleAccessibilityIdentifier: String? = nil,
       searchAnchorEnabled: Bool = true,
       searchRequest: SettingsSearchRequest?,
-      accessory: AnyView? = nil
+      accessory: AnyView? = nil,
+      titleColor: Color? = nil,
+      descriptionColor: Color? = nil
     ) {
       self.section = section
       self.title = title
@@ -1348,6 +1352,8 @@
       self.searchAnchorEnabled = searchAnchorEnabled
       self.searchRequest = searchRequest
       self.accessory = accessory
+      self.titleColor = titleColor
+      self.descriptionColor = descriptionColor
     }
 
     @ViewBuilder
@@ -1360,7 +1366,12 @@
             .font(usesPaperReferenceTypeface
               ? SettingsPaperStyle.referenceFont(uiFont, size: descriptionSize)
               : usesPaperLayout ? uiFont.font(size: descriptionSize) : uiFont.font(.callout))
-            .foregroundStyle(darkSolid ? SettingsPaperStyle.secondary(theme) : theme.color(.textSecondary))
+            .foregroundStyle(
+              descriptionColor.map(AnyShapeStyle.init)
+                ?? (darkSolid
+                  ? AnyShapeStyle(SettingsPaperStyle.secondary(theme))
+                  : AnyShapeStyle(theme.color(.textSecondary)))
+            )
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: usesPaperLayout
               ? SettingsPaperStyle.scaled(section == .about || usesPaperReferenceTypeface ? 18 : 16, for: typeSize)
@@ -1385,10 +1396,13 @@
       SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
     }
 
-    private var usesPaperLayout: Bool { darkSolid || section == .appearance }
+    private var usesPaperLayout: Bool {
+      darkSolid || section == .appearance || section == .agents
+    }
 
     private var usesPaperReferenceTypeface: Bool {
-      darkSolid && searchAnchorEnabled && (section == .agents || section == .models)
+      (darkSolid || section == .agents) && searchAnchorEnabled
+        && (section == .agents || section == .models)
     }
 
     @ViewBuilder
@@ -1401,7 +1415,12 @@
       let titleView = titleText.font(usesPaperReferenceTypeface && section != .models
         ? SettingsPaperStyle.referenceFont(uiFont, size: generalTitleSize, weight: .semibold)
         : font)
-        .foregroundStyle(darkSolid ? AnyShapeStyle(SettingsPaperStyle.title(theme)) : AnyShapeStyle(.primary))
+        .foregroundStyle(
+          titleColor.map(AnyShapeStyle.init)
+            ?? (darkSolid
+              ? AnyShapeStyle(SettingsPaperStyle.title(theme))
+              : AnyShapeStyle(.primary))
+        )
         .frame(minHeight: usesPaperLayout ? SettingsPaperStyle.scaled(25, for: typeSize) : nil,
           alignment: .leading)
         .background(SettingsPageHeaderProbe())

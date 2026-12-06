@@ -1020,9 +1020,9 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(settingsSource.contains(".disabled(!appState.preferences.showScrollEdgeBlur)"))
   #expect(!settingsSource.contains("SettingsSectionCard(\"Behavior\")"))
   #expect(!settingsSource.contains("JSON workspace manifest"))
-  #expect(agentSource.contains("SettingsPreferenceRow("))
-  #expect(agentSource.contains("SettingsPreferenceRow(integration.settingsTitle"))
-  #expect(agentSource.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
+  #expect(agentSource.contains("paperProviderRow("))
+  #expect(agentSource.contains("paperManageRow(\"Profile\")"))
+  #expect(agentSource.contains("AgentProfilesPresentation.title(profile)"))
 }
 
 @Test func DictationSettingsUsesFleckNeutralGlassContractWithAdaptiveFallback() throws {
@@ -8602,6 +8602,7 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
     $0.chromeAppearance = .solid
     $0.reduceMotionInFleck = true
   }
+  state.refreshThemeSnapshot()
   let host = NSHostingView(rootView: FleckApp.settingsSceneContent(
     runtime: fixture.runtime, appState: state
   ).environment(\.dynamicTypeSize, .large))
@@ -8797,6 +8798,148 @@ func AgentsSettingsHostsRealSetupRowsAndGrantDerivedControls() async throws {
   {
     try settingsCapture(content, named: "settings-agent-privacy.png", in: dir)
   }
+}
+
+@Test @MainActor
+func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let readable = Note(title: "Field notes")
+  let editable = Note(title: "Q1 plan")
+  let fixture = try await RuntimeFixture(
+    finalText: nil,
+    makeAppState: { store in
+      AppState(
+        store: store,
+        agentProfileStore: AgentProfileStore(
+          profilesURL: store.rootURL.appendingPathComponent("paper-profiles.json"),
+          secretStore: EventIPCSecretStore()
+        ),
+        provisionAgentProfile: { _, _ in },
+        disconnectAgentProfile: { _ in },
+        prepareAgentInstallConnector: { URL(fileURLWithPath: "/tmp/Synthetic Fleck/fleck") },
+        openAgentInstallPrompt: { _, _ in true }
+      )
+    },
+    routingNotes: [readable, editable]
+  )
+  let state = fixture.appState
+  await state.waitUntilInitialLoad()
+  state.updatePreferences {
+    $0.theme = .dark
+    $0.colorTheme = .monochrome
+    $0.chromeAppearance = .solid
+    $0.reduceMotionInFleck = true
+  }
+  state.refreshThemeSnapshot()
+  let host = NSHostingView(rootView: FleckApp.settingsSceneContent(
+    runtime: fixture.runtime, appState: state
+  ).environment(\.dynamicTypeSize, .large))
+  let size = NSSize(width: 900, height: 760)
+  let window = NSWindow(
+    contentRect: NSRect(origin: .zero, size: size),
+    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+    backing: .buffered,
+    defer: false
+  )
+  window.toolbar = NSToolbar(identifier: "settings-agents-paper-parity")
+  window.toolbarStyle = .unifiedCompact
+  window.contentView = host
+  window.setContentSize(size)
+  window.orderFrontRegardless()
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  await settleSettingsHost(host)
+  fixture.runtime.requestSettings(.agents)
+  await settleSettingsHost(host)
+  window.makeFirstResponder(nil)
+  await settleSettingsHost(host)
+
+  func elements(_ value: String, attribute: String = "accessibilityIdentifier") -> [NSObject] {
+    settingsAccessibilityElements(in: host, identifier: value, attribute: attribute)
+  }
+  func press(_ value: String, attribute: String = "accessibilityLabel") async throws {
+    let element = try #require(elements(value, attribute: attribute).first, "Missing \(value)")
+    try #require(performSettingsAccessibilityPress(element), "Could not press \(value)")
+    await settleSettingsHost(host)
+  }
+  func capture(_ theme: String, _ name: String) throws {
+    guard
+      let directory = ProcessInfo.processInfo.environment["FLECK_AGENTS_P1_CAPTURE_DIR"]
+    else { return }
+    try settingsCapture(
+      host.superview ?? host,
+      named: "p1-\(theme)-\(name).png",
+      in: directory
+    )
+  }
+
+  let claude = try #require(
+    await state.addAgentProfile(named: AgentIntegrationKind.claudeCode.displayName)
+  )
+  let grants = AgentProfileCapabilities(
+    profileID: claude.id,
+    grantRevision: (state.capabilityProfile(claude.id)?.grantRevision ?? 0) + 1,
+    allowedCapabilities: [.readNotes, .writeNotes],
+    grants: [
+      .init(scope: .note(noteID: readable.id), authority: .read),
+      .init(scope: .note(noteID: editable.id), authority: .write),
+    ]
+  )
+  await state.updateAgentCapabilities(
+    grants,
+    expectedGrantRevision: state.capabilityProfile(claude.id)?.grantRevision ?? 0
+  )
+  state.publishAuthenticatedAgentContact(claude.recordingContact(at: Date()))
+  await settleSettingsHost(host)
+
+  for (appearance, name) in [(AppTheme.dark, "dark"), (AppTheme.light, "light")] {
+    state.updatePreferences {
+      $0.theme = appearance
+      $0.colorTheme = .monochrome
+      $0.chromeAppearance = .solid
+      $0.reduceMotionInFleck = true
+    }
+    state.refreshThemeSnapshot()
+    host.rootView = FleckApp.settingsSceneContent(
+      runtime: fixture.runtime, appState: state
+    ).environment(\.dynamicTypeSize, .large)
+    await settleSettingsHost(host)
+    window.makeFirstResponder(nil)
+    await settleSettingsHost(host)
+
+    try capture(name, "collapsed")
+
+    try await press("Manage Claude Code")
+    try #require(!elements("Hide Claude Code", attribute: "accessibilityLabel").isEmpty)
+    try await press("Copy setup again")
+    try #require(elements("Create Claude Code profile", attribute: "accessibilityLabel").isEmpty)
+    try capture(name, "claude-expanded")
+
+    try await press("Hide Claude Code")
+    try await press("Set up OpenCode")
+    try capture(name, "opencode-no-profile")
+
+    try await press("Hide OpenCode")
+    try await press("Set up Cursor")
+    try capture(name, "cursor-expanded")
+
+    try await press("Hide Cursor")
+    try await press("Manage Claude Code")
+    try #require(!elements("settings-agents-edit-capabilities").isEmpty)
+    try capture(name, "connected-manage")
+
+    try await press("settings-agents-rename-profile", attribute: "accessibilityIdentifier")
+    try #require(!elements("settings-agents-rename-field").isEmpty)
+    try capture(name, "rename")
+    try await press("settings-agents-cancel-rename", attribute: "accessibilityIdentifier")
+    try await press("Hide Claude Code")
+  }
+
+  #expect(window.contentView === host)
+  #expect(state.agentProfiles.count == 1)
 }
 
 @Test @MainActor func DictationRuntimeDeletedChoiceShowsActionableFailureWithOnlyValidChoices()

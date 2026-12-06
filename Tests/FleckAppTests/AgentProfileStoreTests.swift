@@ -478,6 +478,77 @@ private func permissionRevokedError(
   }
 }
 
+  @Test func renamePersistsTheCustomNameAndKeepsProfileIdentity() async throws {
+    let fixture = try ProfileFixture(
+      randomBytes: Data(repeating: 0x21, count: 32),
+      now: { Date(timeIntervalSince1970: 500) }
+    )
+    defer { fixture.remove() }
+    let provisioning = try await fixture.store.create(name: "Claude Code")
+    let authorized = try await fixture.store.authorize(
+      profileID: provisioning.profile.id,
+      credential: provisioning.credential
+    )
+
+    let renamed = try await fixture.store.rename(
+      profileID: provisioning.profile.id,
+      name: "  Research agent \n"
+    )
+
+    #expect(renamed.customName == "Research agent")
+    #expect(renamed.id == authorized.id)
+    #expect(renamed.displayName == "Claude Code")
+    #expect(renamed.createdAt == authorized.createdAt)
+    #expect(renamed.lastConnectedAt == authorized.lastConnectedAt)
+    #expect(renamed.revokedAt == nil)
+
+    let relaunched = AgentProfileStore(
+      profilesURL: fixture.profilesURL,
+      secretStore: fixture.secrets,
+      randomBytes: FixedRandomBytes(value: Data(repeating: 0x21, count: 32))
+    )
+    #expect(try await relaunched.activeProfiles() == [renamed])
+    let json = String(
+      decoding: try Data(contentsOf: fixture.profilesURL),
+      as: UTF8.self
+    )
+    #expect(json.contains("Research agent"))
+  }
+
+  @Test func renameValidatesNamesAndEmptyRestoresTheDefaultTitle() async throws {
+    let fixture = try ProfileFixture()
+    defer { fixture.remove() }
+    let provisioning = try await fixture.store.create(name: "Codex")
+
+    let tooLong = String(repeating: "a", count: AgentProfileName.maxLength + 1)
+    await #expect(throws: AgentProfileName.ValidationError.tooLong) {
+      try await fixture.store.rename(profileID: provisioning.profile.id, name: tooLong)
+    }
+    await #expect(throws: AgentProfileName.ValidationError.containsControlCharacters) {
+      try await fixture.store.rename(
+        profileID: provisioning.profile.id,
+        name: "Codex\u{0007}agent"
+      )
+    }
+    #expect(
+      try AgentProfileName.normalized("  Codex agent  ") == "Codex agent"
+    )
+    #expect(try AgentProfileName.normalized("   \n ") == nil)
+
+    let renamed = try await fixture.store.rename(
+      profileID: provisioning.profile.id,
+      name: "Codex agent"
+    )
+    #expect(renamed.customName == "Codex agent")
+
+    let cleared = try await fixture.store.rename(
+      profileID: provisioning.profile.id,
+      name: "   "
+    )
+    #expect(cleared.customName == nil)
+    #expect(cleared.displayName == "Codex")
+  }
+
 private struct ProfileFixture {
   let rootURL: URL
   let profilesURL: URL

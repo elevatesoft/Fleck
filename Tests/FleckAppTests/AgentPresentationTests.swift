@@ -39,11 +39,14 @@ struct AgentPresentationTests {
       "Connect Kimi to explicitly shared notes.",
       "Connect another local CLI to explicitly shared notes.",
     ])
-    #expect(settings.contains("ForEach(AgentIntegrationKind.settingsOptions)"))
+    #expect(!settings.contains("ForEach(AgentIntegrationKind.settingsOptions)"))
     #expect(settings.contains("appState.addAgentProfile(named: profileName)"))
-    #expect(settings.contains("named: integration.displayName"))
-    #expect(settings.contains("Connected Profiles"))
-    #expect(settings.contains("Set up a local integration"))
+    #expect(settings.contains("named: providerProfileName(row)"))
+    #expect(!settings.contains("Available Integrations"))
+    #expect(!settings.contains("Connected Profiles"))
+    #expect(!settings.contains("Set up a local integration"))
+    #expect(settings.contains("paperProviderGroup(\"Open in app\")"))
+    #expect(settings.contains("paperProviderGroup(\"Copy setup\")"))
     #expect(!settings.contains("AgentUpdateBannerPreference"))
     #expect(!settings.contains("DisclosureGroup("))
     #expect(!settings.contains("HStack {\n            addButton(\"Add Codex\""))
@@ -65,8 +68,9 @@ struct AgentPresentationTests {
     )
 
     #expect(AgentIntegrationKind.codex.settingsTitle == "Codex")
+    #expect(controls.contains("enum Kind {"))
     #expect(controls.contains("case cursor, visualStudioCode, claude, codex"))
-    #expect(controls.contains("case openCode, antigravity, githubCopilot"))
+    #expect(controls.contains("case openCode, antigravity, githubCopilot, other"))
     #expect(settings.contains("title: AgentInstallClient.cursor.rawValue"))
     #expect(settings.contains("title: AgentInstallClient.visualStudioCode.rawValue"))
     #expect(settings.contains("mark: .cursor"))
@@ -77,8 +81,11 @@ struct AgentPresentationTests {
     #expect(settings.contains("mark: .openCode"))
     #expect(settings.contains("mark: .antigravity"))
     #expect(settings.contains("mark: .githubCopilot"))
-    #expect(settings.contains("Image(systemName: \"ellipsis\")"))
-    #expect(settings.contains(".font(.system(size: 20))"))
+    #expect(settings.contains("mark: .other"))
+    #expect(controls.contains("case .other:"))
+    #expect(controls.contains("otherCirclePath"))
+    #expect(controls.contains("static var other: Self"))
+    #expect(!settings.contains("Image(systemName: \"ellipsis\")"))
     #expect(!settings.contains("symbol: \"link\""))
   }
 
@@ -139,7 +146,7 @@ struct AgentPresentationTests {
     #expect(state.accessExpanded)
   }
 
-  @Test func agentSettingsUsesConsumerPreferenceRowsForVisibleConnectorContent() throws {
+  @Test func agentSettingsRendersOneConnectScreenForEveryChrome() throws {
     let testFile = URL(fileURLWithPath: #filePath)
     let sourceRoot = testFile.deletingLastPathComponent()
       .deletingLastPathComponent()
@@ -150,29 +157,38 @@ struct AgentPresentationTests {
       encoding: .utf8
     )
 
-    #expect(settings.contains("SettingsPreferenceRow("))
-    #expect(settings.contains("SettingsPreferenceRow(integration.settingsTitle"))
-    #expect(settings.contains("SettingsPreferenceRow(AgentProfilesPresentation.title(profile)"))
-    let setupStart = try #require(settings.range(of: "private var setupInstructions:"))
-    let setupEnd = try #require(
-      settings.range(of: "private func setupStep", range: setupStart.upperBound..<settings.endIndex)
+    #expect(!settings.contains("availableIntegrations"))
+    #expect(!settings.contains("connectedProfiles"))
+    #expect(!settings.contains("setupInstructions"))
+    #expect(settings.contains("SettingsPageHeader("))
+    #expect(settings.contains("title: \"Connect an AI app\""))
+    #expect(settings.contains("VStack(alignment: .leading, spacing: 10)"))
+    #expect(settings.contains("paperProviderRow("))
+    #expect(settings.contains("AgentProviderDisclosure("))
+    #expect(settings.contains(".settingsSearchAnchor(.agentsSetup, request: searchRequest)"))
+    #expect(settings.contains(".settingsSearchAnchor(.agentsConnectedProfiles, request: searchRequest)"))
+    #expect(settings.contains("private func paperProfileStep("))
+    #expect(settings.contains("private func paperManagePanel("))
+    #expect(settings.contains("AgentsConnectPalette.resolve(theme: theme)"))
+  }
+
+  @Test func renamedProfileTitleOverridesTheProviderTitle() {
+    let base = AgentIntegrationProfile(
+      id: UUID(),
+      displayName: "Claude Code",
+      createdAt: Date(timeIntervalSince1970: 100),
+      lastConnectedAt: nil,
+      revokedAt: nil
     )
-    let setup = settings[setupStart.lowerBound..<setupEnd.lowerBound]
-    #expect(setup.contains("VStack(alignment: .leading, spacing: 10)"))
-    #expect(!setup.contains("SettingsPreferenceRow("))
-    #expect(setup.contains("Text(\"Set up a local integration\")"))
-    #expect(setup.contains(".font(.headline)"))
-    #expect(setup.contains("Connect a local tool and grant only the access it needs."))
-    #expect(setup.contains(".font(.caption)"))
-    #expect(setup.contains(".foregroundStyle(.secondary)"))
-    #expect(setup.contains(".fixedSize(horizontal: false, vertical: true)"))
-    #expect(setup.contains(".frame(maxWidth: .infinity, alignment: .leading)"))
-    #expect(setup.contains(".settingsSearchAnchor(.agentsSetup, request: searchRequest)"))
-    #expect(setup.components(separatedBy: "setupStep(").count - 1 == 2)
-    #expect(setup.contains("title: \"Add an integration\""))
-    #expect(setup.contains("Choose one of the available integrations above."))
-    #expect(setup.contains("title: \"Use the generated local snippet\""))
-    #expect(setup.contains("Copy the snippet and grant only the note capabilities you need."))
+    #expect(AgentProfilesPresentation.title(base) == "Claude Code")
+
+    var renamed = base
+    renamed.customName = "Research agent"
+    #expect(AgentProfilesPresentation.title(renamed) == "Research agent")
+
+    var cleared = renamed
+    cleared.customName = nil
+    #expect(AgentProfilesPresentation.title(cleared) == "Claude Code")
   }
 
   @Test func agentConnectorInstallStatusIsCachedAndRefreshedAsynchronously() throws {
