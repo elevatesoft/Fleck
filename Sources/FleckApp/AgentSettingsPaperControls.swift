@@ -164,14 +164,14 @@
 
     private static let rightPath = Path { p in
       p.move(to: CGPoint(x: 9, y: 18))
-      p.move(to: CGPoint(x: 15, y: 12))
-      p.move(to: CGPoint(x: 9, y: 6))
+      p.addLine(to: CGPoint(x: 15, y: 12))
+      p.addLine(to: CGPoint(x: 9, y: 6))
     }
 
     private static let downPath = Path { p in
       p.move(to: CGPoint(x: 6, y: 9))
-      p.move(to: CGPoint(x: 12, y: 15))
-      p.move(to: CGPoint(x: 18, y: 9))
+      p.addLine(to: CGPoint(x: 12, y: 15))
+      p.addLine(to: CGPoint(x: 18, y: 9))
     }
   }
 
@@ -190,8 +190,8 @@
 
     private static let path = Path { p in
       p.move(to: CGPoint(x: 7, y: 15))
-      p.move(to: CGPoint(x: 12, y: 20))
-      p.move(to: CGPoint(x: 17, y: 15))
+      p.addLine(to: CGPoint(x: 12, y: 20))
+      p.addLine(to: CGPoint(x: 17, y: 15))
       p.move(to: CGPoint(x: 7, y: 9))
       p.addLine(to: CGPoint(x: 12, y: 4))
       p.addLine(to: CGPoint(x: 17, y: 9))
@@ -362,7 +362,7 @@
 
     private static let visualStudioCodePath1 = Path { p in
       p.move(to: CGPoint(x: 29.01, y: 5.03))
-      p.move(to: CGPoint(x: 23.244, y: 2.254))
+      p.addLine(to: CGPoint(x: 23.244, y: 2.254))
       addAgentsPaperArc(&p, rx: 1.74, ry: 1.74, rotation: 0, largeArc: false, sweep: false, to: CGPoint(x: 21.255, y: 2.592))
       p.addLine(to: CGPoint(x: 2.38, y: 19.8))
       addAgentsPaperArc(&p, rx: 1.166, ry: 1.166, rotation: 0, largeArc: false, sweep: false, to: CGPoint(x: 2.3, y: 21.447))
@@ -377,7 +377,7 @@
 
     private static let visualStudioCodePath2 = Path { p in
       p.move(to: CGPoint(x: 29.01, y: 26.97))
-      p.move(to: CGPoint(x: 23.244, y: 29.747))
+      p.addLine(to: CGPoint(x: 23.244, y: 29.747))
       addAgentsPaperArc(&p, rx: 1.745, ry: 1.745, rotation: 0, largeArc: false, sweep: true, to: CGPoint(x: 21.255, y: 29.409))
       p.addLine(to: CGPoint(x: 2.38, y: 12.2))
       addAgentsPaperArc(&p, rx: 1.166, ry: 1.166, rotation: 0, largeArc: false, sweep: true, to: CGPoint(x: 2.3, y: 10.553))
@@ -406,9 +406,9 @@
 
     private static let claudePath = Path { p in
       p.move(to: CGPoint(x: 4.714, y: 15.956))
-      p.move(to: CGPoint(x: 9.431, y: 13.309))
-      p.move(to: CGPoint(x: 9.51, y: 13.0783))
-      p.move(to: CGPoint(x: 9.431, y: 12.9508))
+      p.addLine(to: CGPoint(x: 9.431, y: 13.309))
+      p.addLine(to: CGPoint(x: 9.51, y: 13.0783))
+      p.addLine(to: CGPoint(x: 9.431, y: 12.9508))
       p.addLine(to: CGPoint(x: 9.2003, y: 12.9508))
       p.addLine(to: CGPoint(x: 8.411, y: 12.9022))
       p.addLine(to: CGPoint(x: 5.715, y: 12.8293))

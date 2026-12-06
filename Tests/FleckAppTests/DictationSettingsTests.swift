@@ -8818,6 +8818,7 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
         provisionAgentProfile: { _, _ in },
         disconnectAgentProfile: { _ in },
         prepareAgentInstallConnector: { URL(fileURLWithPath: "/tmp/Synthetic Fleck/fleck") },
+        prepareAgentConnector: { URL(fileURLWithPath: "/tmp/Synthetic Fleck/fleck") },
         openAgentInstallPrompt: { _, _ in true }
       )
     },
@@ -8825,6 +8826,8 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
   )
   let state = fixture.appState
   await state.waitUntilInitialLoad()
+  await state.prepareAgentConnector(force: true)
+  #expect(state.isAgentConnectorInstalled)
   state.updatePreferences {
     $0.theme = .dark
     $0.colorTheme = .monochrome
