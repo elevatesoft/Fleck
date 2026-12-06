@@ -4,31 +4,32 @@
   import SwiftUI
 
   struct AgentsConnectPalette {
-    let cardBackground: Color
-    let cardBorder: Color
-    let rowSeparator: Color
-    let primaryText: Color
-    let secondaryText: Color
-    let tertiaryText: Color
-    let buttonFill: Color
-    let buttonBorder: Color
-    let primaryButtonFill: Color
-    let primaryButtonText: Color
-    let codeBackground: Color
-    let codeBorder: Color
-    let codeText: Color
-    let inlineCopyFill: Color
-    let inlineCopyBorder: Color
-    let stepBadgeFill: Color
-    let linkText: Color
-    let destructiveFill: Color
-    let destructiveBorder: Color
-    let destructiveText: Color
-    let popupFill: Color
-    let popupBorder: Color
-    let hoverFill: Color
-    let panelSeparator: Color
-    let markText: Color
+    var cardBackground: Color
+    var cardBorder: Color
+    var rowSeparator: Color
+    var primaryText: Color
+    var secondaryText: Color
+    var tertiaryText: Color
+    var buttonFill: Color
+    var buttonBorder: Color
+    var primaryButtonFill: Color
+    var primaryButtonText: Color
+    var codeBackground: Color
+    var codeBorder: Color
+    var codeText: Color
+    var inlineCopyFill: Color
+    var inlineCopyBorder: Color
+    var stepBadgeFill: Color
+    var linkText: Color
+    var destructiveFill: Color
+    var destructiveBorder: Color
+    var destructiveText: Color
+    var popupFill: Color
+    var popupBorder: Color
+    var hoverFill: Color
+    var panelSeparator: Color
+    var markText: Color
+    var glass: AgentsConnectGlass? = nil
 
     static func resolve(theme: FleckThemeSnapshot) -> AgentsConnectPalette {
       AgentsConnectPaletteRecipe.palette(for: theme)

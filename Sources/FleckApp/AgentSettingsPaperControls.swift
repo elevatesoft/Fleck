@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import FleckCore
   import Foundation
   import SwiftUI
 
@@ -769,6 +770,10 @@
   struct AgentSettingsPaperButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var chromeAppearance
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.agentsConnectGlassOpacity) private var glassOpacity
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var isHovered = false
@@ -778,16 +783,15 @@
     var primary = false
 
     func makeBody(configuration: Configuration) -> some View {
-      let palette = AgentsConnectPalette.resolve(theme: theme)
+      let palette = AgentsConnectPalette.resolve(
+        theme: theme,
+        chromeAppearance: chromeAppearance,
+        glassOpacity: glassOpacity,
+        reduceTransparency: reduceTransparency || theme.reduceTransparency,
+        increasedContrast: colorSchemeContrast == .increased || theme.increasedContrast
+      )
       let destructive = configuration.role == .destructive
       let shape = RoundedRectangle(cornerRadius: 6)
-      let fill = primary
-        ? palette.primaryButtonFill
-        : destructive
-          ? (configuration.isPressed ? palette.primaryButtonFill : palette.destructiveFill)
-          : configuration.isPressed
-            ? palette.primaryButtonFill
-            : isHovered ? palette.hoverFill : palette.buttonFill
       let border = primary
         ? palette.primaryButtonFill
         : destructive ? palette.destructiveBorder : palette.buttonBorder
@@ -800,7 +804,17 @@
         .multilineTextAlignment(.center)
         .padding(.horizontal, destructive && width == 0 ? 12 : 10)
         .frame(minWidth: typeSize.isAccessibilitySize ? 0 : width, minHeight: height)
-        .background(fill, in: shape)
+        .background {
+          if primary || configuration.isPressed {
+            shape.fill(palette.primaryButtonFill)
+          } else if destructive {
+            palette.surfaceFill(.destructiveButton, cornerRadius: 6)
+          } else if isHovered {
+            palette.surfaceFill(.hover, cornerRadius: 6)
+          } else {
+            palette.surfaceFill(.button, cornerRadius: 6)
+          }
+        }
         .overlay {
           shape.strokeBorder(border, lineWidth: 1)
             .allowsHitTesting(false)
