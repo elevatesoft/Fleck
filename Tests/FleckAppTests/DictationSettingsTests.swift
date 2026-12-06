@@ -8896,6 +8896,7 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
     expectedGrantRevision: state.capabilityProfile(claude.id)?.grantRevision ?? 0
   )
   state.publishAuthenticatedAgentContact(claude.recordingContact(at: Date()))
+  _ = try #require(await state.addAgentProfile(named: AgentInstallClient.cursor.rawValue))
   await settleSettingsHost(host)
 
   for (appearance, name) in [(AppTheme.dark, "dark"), (AppTheme.light, "light")] {
@@ -8926,7 +8927,8 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
     try capture(name, "opencode-no-profile")
 
     try await press("Hide OpenCode")
-    try await press("Set up Cursor")
+    try await press("Manage Cursor")
+    try await press("Copy setup again")
     try capture(name, "cursor-expanded")
 
     try await press("Hide Cursor")
@@ -8942,7 +8944,7 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
   }
 
   #expect(window.contentView === host)
-  #expect(state.agentProfiles.count == 1)
+  #expect(state.agentProfiles.count == 2)
 }
 
 @Test @MainActor func DictationRuntimeDeletedChoiceShowsActionableFailureWithOnlyValidChoices()

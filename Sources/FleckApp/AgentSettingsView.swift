@@ -749,16 +749,18 @@
           .foregroundStyle(current == nil ? palette.secondaryText : palette.primaryText)
           .lineLimit(1)
           .truncationMode(.tail)
-          Spacer(minLength: 0)
+          .frame(maxWidth: .infinity, alignment: .leading)
           AgentPaperSortChevron()
         }
         .padding(.leading, 10)
         .padding(.trailing, 8)
-        .frame(maxWidth: .infinity, minHeight: 28)
+        .frame(minHeight: 28)
         .contentShape(shape)
       }
-      .menuStyle(.borderlessButton)
+      .menuStyle(.button)
+      .buttonStyle(.plain)
       .menuIndicator(.hidden)
+      .frame(maxWidth: .infinity, minHeight: 28)
       .background(palette.popupFill, in: shape)
       .overlay {
         shape.strokeBorder(palette.popupBorder, lineWidth: 1)
