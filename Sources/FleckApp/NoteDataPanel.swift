@@ -569,7 +569,8 @@
           }
         }
         .toggleStyle(.switch)
-        .controlSize(.mini)
+        .controlSize(.small)
+        .tint(SettingsPaperStyle.switchTint(theme))
         .font(.system(size: 12))
       }
     }
