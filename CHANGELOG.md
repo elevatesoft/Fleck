@@ -4,6 +4,13 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.14.2-beta.1] - 2026-12-08
+
+### Fixed
+
+- **Settings:** Primary actions such as **Add entry** use white labels in dark
+  themes, with accent fills adjusted to keep the labels readable.
+
 ## [1.14.1-beta.1] - 2026-12-08
 
 ### Added
