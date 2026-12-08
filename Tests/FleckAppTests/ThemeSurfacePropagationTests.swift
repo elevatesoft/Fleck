@@ -120,18 +120,21 @@
         let glass = try #require(FleckGlassSurface.resolve(
           theme: theme, appearance: .glass, material: .liquidGlass
         ))
-        let source = NSBitmapImageRep(cgImage: image)
         for size in [CGSize(width: 380, height: 300), CGSize(width: 686, height: 436)] {
           func render(
-            _ photo: CGImage?, opacity: Double, glassOpacity: Double = 0.55
+            _ photo: CGImage?, opacity: Double, glassOpacity: Double = 0.55, backdrop: Bool = true
           ) throws -> NSBitmapImageRep {
             let renderer = ImageRenderer(content: ZStack {
-              theme.color(chrome == .glass ? .window : .editorOpaque)
-              if chrome == .glass {
-                glass.panel(style: .frosted, opacity: glassOpacity, cornerRadius: 16)
+              if backdrop {
+                theme.color(chrome == .glass ? .window : .editorOpaque)
+                if chrome == .glass {
+                  glass.panel(style: .frosted, opacity: glassOpacity, cornerRadius: 16)
+                }
               }
               if let photo {
-                NotesBackgroundPhoto(image: photo, opacity: opacity, cornerRadius: 16)
+                NotesBackgroundPhoto(
+                  image: photo, opacity: opacity, cornerRadius: 16, appearance: appearance, blur: 0, dim: 0
+                )
               }
             }
             .frame(width: size.width, height: size.height)
@@ -142,15 +145,17 @@
           let hidden = try render(image, opacity: 0)
           let partial = try render(image, opacity: 0.60)
           let full = try render(image, opacity: 1)
+          let photoOnly = try render(image, opacity: 1, backdrop: false)
           let withOpaqueGlass = try render(image, opacity: 1, glassOpacity: 1)
           let y = Int(size.height / 2), middle = Int(size.width / 2)
           #expect(plain.colorAt(x: 1, y: 1) == full.colorAt(x: 1, y: 1))
-          for (x, sourceX) in [(2, 40), (middle - 4, 40), (middle + 4, 120)] {
-            let expected = try #require(source.colorAt(x: sourceX, y: 45)?.usingColorSpace(.sRGB))
+          #expect(full.colorAt(x: middle - 4, y: y) != full.colorAt(x: middle + 4, y: y))
+          for x in [2, middle - 4, middle + 4] {
+            let expected = try #require(photoOnly.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
             let actual = try #require(full.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
-            #expect(abs(actual.redComponent - expected.redComponent) < 0.05)
-            #expect(abs(actual.greenComponent - expected.greenComponent) < 0.05)
-            #expect(abs(actual.blueComponent - expected.blueComponent) < 0.05)
+            #expect(abs(actual.redComponent - expected.redComponent) < 0.02)
+            #expect(abs(actual.greenComponent - expected.greenComponent) < 0.02)
+            #expect(abs(actual.blueComponent - expected.blueComponent) < 0.02)
             #expect(plain.colorAt(x: x, y: y) == hidden.colorAt(x: x, y: y))
             #expect(plain.colorAt(x: x, y: y) != partial.colorAt(x: x, y: y))
             #expect(partial.colorAt(x: x, y: y) != full.colorAt(x: x, y: y))
@@ -160,25 +165,144 @@
       }
     }
 
-    @Test func wallpaperStrengthTracksTheSliderAndKeepsSomeSoftness() throws {
+    @Test func wallpaperOpacityTracksTheSliderWithoutChangingOtherAdjustments() throws {
       let source = try #require(ImageRenderer(content: Color.white.frame(width: 64, height: 64)).cgImage)
-      var previousBlur = CGFloat.infinity
-      var previousShading = Double.infinity
+      let reference = NotesBackgroundPhoto(image: source, opacity: 1, cornerRadius: 16, appearance: .dark)
+      var previousVeil = 0.0
       for opacity in [0.0, 0.25, 0.60, 1.0] {
-        let wallpaper = NotesBackgroundPhoto(image: source, opacity: opacity, cornerRadius: 16)
+        let wallpaper = NotesBackgroundPhoto(image: source, opacity: opacity, cornerRadius: 16, appearance: .dark)
         let renderer = ImageRenderer(content: wallpaper.frame(width: 100, height: 100))
         let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
         let visibleOpacity = bitmap.colorAt(x: 50, y: 50)?.alphaComponent ?? 0
         #expect(abs(visibleOpacity - opacity) < 0.013)
-        #expect(wallpaper.blurRadius > 0 && wallpaper.blurRadius < previousBlur)
-        #expect(wallpaper.shading >= 0 && wallpaper.shading < previousShading)
-        previousBlur = wallpaper.blurRadius
-        previousShading = wallpaper.shading
+        #expect(wallpaper.blurRadius == reference.blurRadius)
+        #expect(wallpaper.chosenVeil == reference.chosenVeil)
+        #expect(wallpaper.veilOpacity >= previousVeil, "A stronger photo never gets a lighter veil")
+        previousVeil = wallpaper.veilOpacity
       }
     }
 
+    @Test(arguments: FleckThemeAppearance.allCases)
+    func wallpaperKeepsALegibilityVeilThatFollowsTheAppearance(appearance: FleckThemeAppearance) throws {
+      let source = try #require(ImageRenderer(content: Color(white: 0.5).frame(width: 64, height: 64)).cgImage)
+      var previousVeil = 0.0
+      var previousDistance: CGFloat = 0
+      for dim in [0.0, 0.5, 1.0] {
+        let wallpaper = NotesBackgroundPhoto(
+          image: source, opacity: 1, cornerRadius: 0, appearance: appearance, blur: 0, dim: dim
+        )
+        #expect(wallpaper.veilOpacity >= NotesBackgroundPhoto.legibilityFloor)
+        #expect(wallpaper.veilOpacity > previousVeil)
+        previousVeil = wallpaper.veilOpacity
+        let renderer = ImageRenderer(content: wallpaper.frame(width: 100, height: 100))
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        let center = try #require(bitmap.colorAt(x: 50, y: 50)?.usingColorSpace(.sRGB))
+        let distanceFromPhoto = appearance == .dark ? 0.5 - center.redComponent : center.redComponent - 0.5
+        #expect(distanceFromPhoto > 0.03, "\(appearance), dim \(dim), got \(center)")
+        #expect(distanceFromPhoto > previousDistance)
+        previousDistance = distanceFromPhoto
+      }
+      #expect(NotesBackgroundPhoto(
+        image: source, opacity: 1, cornerRadius: 0, appearance: appearance, blur: 0
+      ).blurRadius == 0)
+      #expect(NotesBackgroundPhoto(
+        image: source, opacity: 1, cornerRadius: 0, appearance: appearance, blur: 1
+      ).blurRadius == NotesBackgroundPhoto.maximumBlurRadius)
+    }
+
+    @Test func backgroundSliderDragsPreviewLocallyAndCommitOnceWhenTheyPause() async throws {
+      var preferences = AppPreferences()
+      var commits = [NotesBackgroundStyle]()
+      let preview = NotesBackgroundPreview(commitDelay: .milliseconds(80))
+      var style = NotesBackgroundStyle(preferences: preferences)
+      for step in 1...20 {
+        style.blur = Double(step) / 20
+        preview.propose(style) { pending in
+          commits.append(pending)
+          pending.apply(to: &preferences)
+        }
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      #expect(commits.isEmpty)
+      #expect(preview.style?.blur == 1)
+      #expect(preferences.notesBackgroundBlur == AppPreferences.defaultNotesBackgroundBlur)
+      let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+      while preview.style != nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(commits.count == 1)
+      #expect(preferences.notesBackgroundBlur == 1)
+      #expect(preview.style == nil)
+
+      preview.propose(style) { commits.append($0) }
+      preview.discard()
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(commits.count == 1)
+      #expect(preview.style == nil)
+    }
+
+    @Test func backgroundPhotoRendersFromADisplaySizedCopy() throws {
+      let large = try #require(CGContext(
+        data: nil, width: 3000, height: 1500, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )?.makeImage())
+      let display = NotesBackgroundDisplayImage.prepared(large)
+      #expect(max(display.width, display.height) == NotesBackgroundDisplayImage.maximumEdge)
+      #expect(NotesBackgroundDisplayImage.prepared(large) === display)
+      let small = try #require(ImageRenderer(content: Color.red.frame(width: 64, height: 32)).cgImage)
+      #expect(NotesBackgroundDisplayImage.prepared(small) === small)
+    }
+
+    @Test func legibilityVeilFollowsPhotoBrightnessAndOpacity() {
+      #expect(NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.05, opacity: 1, appearance: .dark) == 0)
+      let brightDark = NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.9, opacity: 1, appearance: .dark)
+      let midDark = NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.4, opacity: 1, appearance: .dark)
+      let faintDark = NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.9, opacity: 0.3, appearance: .dark)
+      #expect(brightDark > midDark && midDark > 0)
+      #expect(faintDark < brightDark)
+      #expect(NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.95, opacity: 1, appearance: .light) == 0)
+      let darkLight = NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.01, opacity: 1, appearance: .light)
+      #expect(darkLight > 0)
+      #expect(NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.9, opacity: 0, appearance: .dark) == 0)
+    }
+
+    @Test func wallpaperFadeAndGrainStayInsideThePhoto() throws {
+      let source = try #require(ImageRenderer(content: Color.white.frame(width: 64, height: 64)).cgImage)
+      let faded = NotesBackgroundPhoto(
+        image: source, opacity: 1, cornerRadius: 0, appearance: .dark, blur: 0, fade: 1
+      )
+      let fadedBitmap = NSBitmapImageRep(cgImage: try #require(
+        ImageRenderer(content: faded.frame(width: 100, height: 100)).cgImage
+      ))
+      #expect((fadedBitmap.colorAt(x: 50, y: 5)?.alphaComponent ?? 0) > 0.98)
+      #expect((fadedBitmap.colorAt(x: 50, y: 99)?.alphaComponent ?? 1) < 0.05)
+
+      let grained = NotesBackgroundPhoto(
+        image: source, opacity: 1, cornerRadius: 0, appearance: .dark, blur: 0, dim: 0, grain: true
+      )
+      let plain = NotesBackgroundPhoto(
+        image: source, opacity: 1, cornerRadius: 0, appearance: .dark, blur: 0, dim: 0
+      )
+      let grainedBitmap = NSBitmapImageRep(cgImage: try #require(
+        ImageRenderer(content: grained.frame(width: 100, height: 100)).cgImage
+      ))
+      let plainBitmap = NSBitmapImageRep(cgImage: try #require(
+        ImageRenderer(content: plain.frame(width: 100, height: 100)).cgImage
+      ))
+      let reference = try #require(plainBitmap.colorAt(x: 25, y: 50)?.usingColorSpace(.sRGB))
+      var values = Set<Int>()
+      for x in 10..<40 {
+        let color = try #require(grainedBitmap.colorAt(x: x, y: 50)?.usingColorSpace(.sRGB))
+        #expect(color.alphaComponent > 0.98)
+        #expect(abs(color.redComponent - reference.redComponent) < 0.1)
+        values.insert(Int((color.redComponent * 255).rounded()))
+      }
+      #expect(values.count > 3, "Grain should vary the photo slightly")
+    }
+
     @Test(arguments: [0.55, 1.0], FleckMonochromeGlassStyle.allCases)
-    func neutralThemeNotesInkStaysReadableOverExtremeImages(
+    func neutralThemeNotesInkStaysReadableOverExtremeImagesWithoutAnOutline(
       opacity: Double, style: FleckMonochromeGlassStyle
     ) throws {
       for appearance in [FleckThemeAppearance.light, .dark] {
@@ -196,100 +320,31 @@
         let photo = try #require(source.makeImage())
         for chrome in FleckChromeAppearance.allCases {
           for imageOpacity in [0.2, 0.4, AppPreferences.defaultNotesGlassImageOpacity, 0.8, 1.0] {
-            let wallpaper = NotesBackgroundPhoto(image: photo, opacity: imageOpacity, cornerRadius: 16)
-            let renderer = ImageRenderer(content: ZStack {
-              theme.color(chrome == .glass ? .window : .editorOpaque)
-              if chrome == .glass {
-                glass.panel(style: style, opacity: opacity, cornerRadius: 16)
+            for dim in [0.0, AppPreferences.defaultNotesBackgroundDim] {
+              let wallpaper = NotesBackgroundPhoto(
+                image: photo, opacity: imageOpacity, cornerRadius: 16, appearance: appearance, dim: dim
+              )
+              let renderer = ImageRenderer(content: ZStack {
+                theme.color(chrome == .glass ? .window : .editorOpaque)
+                if chrome == .glass {
+                  glass.panel(style: style, opacity: opacity, cornerRadius: 16)
+                }
+                wallpaper
               }
-              wallpaper
-            }
-            .frame(width: 380, height: 300)
-            .environment(\.colorScheme, appearance == .light ? .light : .dark))
-            let composed = try #require(renderer.cgImage)
-            let image = NSBitmapImageRep(cgImage: composed)
-            let ink = theme.nsColor(.textPrimary)
-            let halo: NSColor = appearance == .dark ? .black : .white
-            for y in [60, 150, 240] {
-              let backdrop = try #require(image.colorAt(x: 190, y: y))
-              let coverage = try glyphCoverage(ink: ink, halo: halo, backdrop: backdrop)
-              #expect(coverage.outline >= 0.85,
-                "\(chrome), \(appearance), image opacity \(imageOpacity), y=\(y)")
-              #expect(coverage.ink >= 0.95, "The contrast outline must not paint over the ink")
+              .frame(width: 380, height: 300)
+              .environment(\.colorScheme, appearance == .light ? .light : .dark))
+              let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+              let ink = theme.nsColor(.textPrimary)
+              for y in [60, 150, 240] {
+                let backdrop = try #require(image.colorAt(x: 190, y: y))
+                let ratio = FleckColorContrast.contrastRatio(ink, against: backdrop)
+                #expect(ratio >= 4.5,
+                  "\(chrome), \(appearance), image opacity \(imageOpacity), dim \(dim), y=\(y), ratio \(ratio)")
+              }
             }
           }
         }
       }
-    }
-
-    private func glyphCoverage(
-      ink: NSColor, halo: NSColor, backdrop: NSColor
-    ) throws -> (outline: Double, ink: Double) {
-      let width = 216, height = 58
-      let text = NSTextStorage(string: "Flight notes", attributes: [
-        .font: NSFont.systemFont(ofSize: 14, weight: .regular), .foregroundColor: ink,
-      ])
-      let layout = NoteEditorLayoutManager()
-      let container = NSTextContainer(size: NSSize(width: width / 2, height: height / 2))
-      text.addLayoutManager(layout)
-      layout.addTextContainer(container)
-      let glyphs = layout.glyphRange(for: container)
-      func render(halo: NSColor?, background: NSColor) throws -> NSBitmapImageRep {
-        let bitmap = try #require(NSBitmapImageRep(
-          bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
-          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ))
-        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSGraphicsContext.current = context
-        background.setFill()
-        NSRect(x: 0, y: 0, width: width, height: height).fill()
-        context.cgContext.setShouldSmoothFonts(false)
-        context.cgContext.setAllowsFontSmoothing(false)
-        context.cgContext.translateBy(x: 0, y: CGFloat(height))
-        context.cgContext.scaleBy(x: 2, y: -2)
-        layout.photoInkHalo = halo
-        layout.drawGlyphs(forGlyphRange: glyphs, at: NSPoint(x: 4, y: 4))
-        return bitmap
-      }
-      let outlined = try render(halo: halo, background: backdrop)
-      let unoutlined = try render(halo: nil, background: backdrop)
-      text.addAttribute(.foregroundColor, value: NSColor.white, range: NSRange(location: 0, length: text.length))
-      let plain = try render(halo: nil, background: .black)
-      let clear = try #require(plain.colorAt(x: 0, y: 0))
-      var edgePixels = 0
-      var readablePixels = 0
-      var inkPixels = 0
-      var preservedPixels = 0
-      for y in 1..<(height - 1) {
-        for x in 1..<(width - 1) {
-          let mask = try #require(plain.colorAt(x: x, y: y))
-          if mask != clear {
-            if mask.redComponent >= 0.98 {
-              inkPixels += 1
-              let before = try #require(unoutlined.colorAt(x: x, y: y))
-              let after = try #require(outlined.colorAt(x: x, y: y))
-              if abs(before.redComponent - after.redComponent) <= 0.03
-                && abs(before.greenComponent - after.greenComponent) <= 0.03
-                && abs(before.blueComponent - after.blueComponent) <= 0.03
-              {
-                preservedPixels += 1
-              }
-            }
-            continue
-          }
-          guard plain.colorAt(x: x - 1, y: y) != clear || plain.colorAt(x: x + 1, y: y) != clear
-            || plain.colorAt(x: x, y: y - 1) != clear || plain.colorAt(x: x, y: y + 1) != clear
-          else { continue }
-          let outline = try #require(outlined.colorAt(x: x, y: y))
-          edgePixels += 1
-          if FleckColorContrast.contrastRatio(ink, against: outline) >= 4.5 { readablePixels += 1 }
-        }
-      }
-      try #require(edgePixels > 0 && inkPixels > 0)
-      return (Double(readablePixels) / Double(edgePixels), Double(preservedPixels) / Double(inkPixels))
     }
 
     @Test(arguments: FleckChromeAppearance.allCases, [false, true])
@@ -355,7 +410,7 @@
       window.isReleasedWhenClosed = false
       let host = NSHostingView(rootView: panelRoot(false, .standard))
       let photoOnly = NSHostingView(rootView: NotesBackgroundPhoto(
-        image: imported, opacity: 1, cornerRadius: 0
+        image: imported, opacity: 1, cornerRadius: 0, appearance: .dark
       ).frame(width: size.width, height: size.height))
       window.contentView = host
       window.setContentSize(size)

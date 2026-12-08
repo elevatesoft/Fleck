@@ -2,6 +2,47 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.13.15-beta.1",
+      "date": "2026-12-08",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Appearance:",
+              "text": "Adjust the Notes background image with **Image blur**, **Image dimming**, and **Image fade**, add fine **Image grain**, and return to the defaults with **Reset**. Dimming darkens the photo in Dark mode and lightens it in Light mode."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Appearance:",
+              "text": "Image opacity no longer changes blur or shading. Fleck keeps a light veil under your notes, so text stays readable even at 100%."
+            },
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Text over a background photo no longer has an outline. Fleck measures how bright the photo is and adds only as much veil as text needs, so dark photos keep their full strength. The divider under the folder bar no longer draws a hard line across the photo."
+            },
+            {
+              "type": "text",
+              "lead": "Appearance:",
+              "text": "Background image sliders stay smooth while you drag. Each change updates only the photo, Fleck saves once you pause, and the photo is drawn from a display-sized copy."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.13.3",
       "date": "2026-12-06",
       "title": "Connect more AI apps and browse the changelog",

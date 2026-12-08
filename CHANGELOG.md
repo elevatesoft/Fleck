@@ -4,6 +4,27 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.13.15-beta.1] - 2026-12-08
+
+### Added
+
+- **Appearance:** Adjust the Notes background image with **Image blur**,
+  **Image dimming**, and **Image fade**, add fine **Image grain**, and return
+  to the defaults with **Reset**. Dimming darkens the photo in Dark mode and
+  lightens it in Light mode.
+
+### Changed
+
+- **Appearance:** Image opacity no longer changes blur or shading. Fleck keeps
+  a light veil under your notes, so text stays readable even at 100%.
+- **Notes:** Text over a background photo no longer has an outline. Fleck
+  measures how bright the photo is and adds only as much veil as text needs, so
+  dark photos keep their full strength. The divider under the folder bar no
+  longer draws a hard line across the photo.
+- **Appearance:** Background image sliders stay smooth while you drag. Each
+  change updates only the photo, Fleck saves once you pause, and the photo is
+  drawn from a display-sized copy.
+
 ## [1.13.3] - 2026-12-06
 
 ### Added

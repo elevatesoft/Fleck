@@ -798,17 +798,6 @@
     }
   }
 
-  private extension View {
-    @ViewBuilder
-    func notesPhotoInkShadow(_ halo: NSColor?) -> some View {
-      if let halo {
-        shadow(color: Color(nsColor: halo), radius: 1.2)
-      } else {
-        self
-      }
-    }
-  }
-
   private struct NoteTabTitleLabel: View {
     let title: String
 
@@ -1081,11 +1070,12 @@
         colorSchemeContrast != .increased, !appTheme.increasedContrast,
         let image = appState.notesGlassBackgroundImage
       else { return nil }
-      return NotesBackgroundPhoto(image: image, opacity: opacity, cornerRadius: isPinned ? 0 : 16)
-    }
-
-    private var photoInkHalo: NSColor? {
-      backgroundPhoto.map { _ in theme.appearance == .dark ? .black : .white }
+      let preferences = appState.preferences
+      return NotesBackgroundPhoto(
+        image: image, opacity: opacity, cornerRadius: isPinned ? 0 : 16, appearance: theme.appearance,
+        blur: preferences.notesBackgroundBlur, dim: preferences.notesBackgroundDim,
+        fade: preferences.notesBackgroundFade, grain: preferences.notesBackgroundGrain
+      )
     }
 
     private var solidChrome: NotesSolidChrome {
@@ -1110,7 +1100,9 @@
 
     private var navigationDivider: some View {
       Group {
-        if solidChrome.isActive || solidChrome.paint != nil {
+        if backgroundPhoto != nil {
+          Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1)
+        } else if solidChrome.isActive || solidChrome.paint != nil {
           Rectangle().fill(solidChrome.notesNavigationDivider).frame(height: 1)
         } else {
           Divider().opacity(0.35)
@@ -1365,7 +1357,11 @@
               }
             }
           }
-          .overlay { backgroundPhoto }
+          .overlay {
+            if let backgroundPhoto {
+              NotesBackgroundLayer(base: backgroundPhoto, preview: appState.notesBackgroundPreview)
+            }
+          }
           .opacity(menuPanelBodyIsPainted ? 1 : 0)
         }
       }
@@ -1934,7 +1930,6 @@
           Image(systemName: systemName)
         }
       }
-      .notesPhotoInkShadow(photoInkHalo)
     }
 
     private var folderNavigator: some View {
@@ -1943,7 +1938,6 @@
         dragSession: $reorderDragSession,
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
         activeFolderID: activeFolderID,
-        photoInkHalo: photoInkHalo,
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
         onOpenTrash: { isShowingTrash = true }
@@ -2049,7 +2043,6 @@
               .foregroundStyle(note.id == appState.workspace.selectedNoteID
                 ? selectedTabLabelInk(for: note)
                 : theme.color(.textPrimary))
-              .notesPhotoInkShadow(photoInkHalo)
               .fleckUIFont(.body)
               .padding(.horizontal, 10)
               .padding(.vertical, 6)
@@ -3039,7 +3032,6 @@
             titleFontFamily: note.titleFontFamily ?? appState.preferences.fontFamily,
             isPinned: isPinned,
             usesTranslucentCanvas: glassSurface != nil || backgroundPhoto != nil,
-            photoInkHalo: photoInkHalo,
             onTitleChange: { title in
               guard visibleSelectedNote?.id == note.id else { return }
               appState.updateSelected(title: title)
@@ -3305,7 +3297,6 @@
 
     let menuWindowDrop: MenuWindowNoteDropCoordinator?
     let activeFolderID: UUID?
-    let photoInkHalo: NSColor?
     let onSelect: (UUID?) -> Void
     let onDelete: (Folder) -> Void
     let onOpenTrash: () -> Void
@@ -3315,7 +3306,6 @@
       dragSession: Binding<ReorderDropSession?>,
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
       activeFolderID: UUID?,
-      photoInkHalo: NSColor?,
       onSelect: @escaping (UUID?) -> Void,
       onDelete: @escaping (Folder) -> Void,
       onOpenTrash: @escaping () -> Void
@@ -3324,7 +3314,6 @@
       self._dragSession = dragSession
       self.menuWindowDrop = menuWindowDrop
       self.activeFolderID = activeFolderID
-      self.photoInkHalo = photoInkHalo
       self.onSelect = onSelect
       self.onDelete = onDelete
       self.onOpenTrash = onOpenTrash
@@ -4073,7 +4062,6 @@
           .font(uiFont.font(.caption).monospacedDigit())
           .foregroundStyle(theme.color(.caption))
       }
-      .notesPhotoInkShadow(photoInkHalo)
       .padding(.leading, isSolidTrash ? 7 : 8)
       .padding(.trailing, 8)
       .padding(.vertical, solidChrome.isActive ? 0 : 5)

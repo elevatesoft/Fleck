@@ -27,6 +27,9 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   public static let defaultUIFontSize: Double = 13
   public static let uiFontSizeRange: ClosedRange<Double> = 10...22
   package static let defaultNotesGlassImageOpacity = 0.60
+  package static let defaultNotesBackgroundBlur = 0.25
+  package static let defaultNotesBackgroundDim = 0.20
+  package static let defaultNotesBackgroundFade = 0.0
 
   public var fontFamily: String
   public var fontSize: Double
@@ -49,6 +52,16 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   package var notesGlassImageOpacity = Self.defaultNotesGlassImageOpacity {
     didSet { notesGlassImageOpacity = Self.clampedNotesGlassImageOpacity(notesGlassImageOpacity) }
   }
+  package var notesBackgroundBlur = Self.defaultNotesBackgroundBlur {
+    didSet { notesBackgroundBlur = Self.clampedUnit(notesBackgroundBlur, fallback: Self.defaultNotesBackgroundBlur) }
+  }
+  package var notesBackgroundDim = Self.defaultNotesBackgroundDim {
+    didSet { notesBackgroundDim = Self.clampedUnit(notesBackgroundDim, fallback: Self.defaultNotesBackgroundDim) }
+  }
+  package var notesBackgroundFade = Self.defaultNotesBackgroundFade {
+    didSet { notesBackgroundFade = Self.clampedUnit(notesBackgroundFade, fallback: Self.defaultNotesBackgroundFade) }
+  }
+  package var notesBackgroundGrain = false
   public var panelWidth: Double
   public var panelHeight: Double
   public var panelSizingVersion: Int
@@ -172,7 +185,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       dictationCapsuleDock, dictationHistoryEnabled, dictationCapsuleEnabled,
       showDictationShortcutGuide, dictationMicrophoneUID,
       pendingDictationModelID, pendingCleanupModelID, pinnedLocalModelKeys,
-      onboardingProgress, notesSolidTheme, monochromeGlassStyle, notesGlassImageOpacity
+      onboardingProgress, notesSolidTheme, monochromeGlassStyle, notesGlassImageOpacity,
+      notesBackgroundBlur, notesBackgroundDim, notesBackgroundFade, notesBackgroundGrain
   }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -332,10 +346,40 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       (try? c.decodeIfPresent(Double.self, forKey: .notesGlassImageOpacity))
         ?? Self.defaultNotesGlassImageOpacity
     )
+    notesBackgroundBlur = Self.clampedUnit(
+      (try? c.decodeIfPresent(Double.self, forKey: .notesBackgroundBlur)) ?? Self.defaultNotesBackgroundBlur,
+      fallback: Self.defaultNotesBackgroundBlur)
+    notesBackgroundDim = Self.clampedUnit(
+      (try? c.decodeIfPresent(Double.self, forKey: .notesBackgroundDim)) ?? Self.defaultNotesBackgroundDim,
+      fallback: Self.defaultNotesBackgroundDim)
+    notesBackgroundFade = Self.clampedUnit(
+      (try? c.decodeIfPresent(Double.self, forKey: .notesBackgroundFade)) ?? Self.defaultNotesBackgroundFade,
+      fallback: Self.defaultNotesBackgroundFade)
+    notesBackgroundGrain = (try? c.decodeIfPresent(Bool.self, forKey: .notesBackgroundGrain)) ?? false
+  }
+
+  package mutating func resetNotesBackgroundAdjustments() {
+    notesGlassImageOpacity = Self.defaultNotesGlassImageOpacity
+    notesBackgroundBlur = Self.defaultNotesBackgroundBlur
+    notesBackgroundDim = Self.defaultNotesBackgroundDim
+    notesBackgroundFade = Self.defaultNotesBackgroundFade
+    notesBackgroundGrain = false
+  }
+
+  package var hasDefaultNotesBackgroundAdjustments: Bool {
+    notesGlassImageOpacity == Self.defaultNotesGlassImageOpacity
+      && notesBackgroundBlur == Self.defaultNotesBackgroundBlur
+      && notesBackgroundDim == Self.defaultNotesBackgroundDim
+      && notesBackgroundFade == Self.defaultNotesBackgroundFade
+      && !notesBackgroundGrain
   }
 
   private static func clampedNotesGlassImageOpacity(_ value: Double) -> Double {
-    value.isFinite ? min(1, max(0, value)) : defaultNotesGlassImageOpacity
+    clampedUnit(value, fallback: defaultNotesGlassImageOpacity)
+  }
+
+  private static func clampedUnit(_ value: Double, fallback: Double) -> Double {
+    value.isFinite ? min(1, max(0, value)) : fallback
   }
 
   public static func clampedScrollEdgeBlurAmount(_ value: Double) -> Double {
