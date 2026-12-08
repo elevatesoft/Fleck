@@ -81,6 +81,7 @@
       var originalSelection: NSRange
       let originalAttributedSelection: NSAttributedString
       var provisionalRange: NSRange
+      var chartLineBreak = ""
       var undoGroupOpen = false
     }
 
@@ -771,11 +772,17 @@
       }
       let selection = textView.selectedRange()
       guard NSMaxRange(selection) <= storage.length else { return false }
+      let chartLineBreak = (textView.superview as? NativeEditorDocumentView)?.inlineCharts
+        .hiddenMarkerLineEnding(endingAt: selection.location) ?? ""
+      if let editor = textView as? ListAwareTextView,
+        !editor.chartMetadataSurvives(selection, replacement: chartLineBreak + " ")
+      { return false }
 
       focusedDictation = FocusedDictationTransaction(
         originalSelection: selection,
         originalAttributedSelection: storage.attributedSubstring(from: selection),
-        provisionalRange: selection
+        provisionalRange: selection,
+        chartLineBreak: chartLineBreak
       )
       focusedDictationTextView = textView
       focusedDictationStorage = storage
@@ -784,6 +791,8 @@
       observeFocusedDictationEdits(in: storage)
       editorSessionGeneration &+= 1
       hideFindInterface(in: textView)
+      (textView.superview as? NativeEditorDocumentView)?.inlineCharts.focusedDictationStateChanged()
+      (textView.superview as? NativeEditorDocumentView)?.inlineTables.focusedDictationStateChanged()
       return true
     }
 
@@ -796,7 +805,7 @@
         return
       }
       let provisional = NSMutableAttributedString(
-        string: provisionalText,
+        string: provisionalText.isEmpty ? "" : transaction.chartLineBreak + provisionalText,
         attributes: textView.typingAttributes
       )
       provisional.addAttribute(
@@ -828,7 +837,10 @@
         cancelFocusedDictation()
         return nil
       }
-      let finalText = NSMutableAttributedString(string: text, attributes: textView.typingAttributes)
+      let finalText = NSMutableAttributedString(
+        string: text.isEmpty ? "" : transaction.chartLineBreak + text,
+        attributes: textView.typingAttributes
+      )
       finalText.removeAttribute(
         Self.focusedDictationAttribute,
         range: NSRange(location: 0, length: finalText.length)
@@ -850,6 +862,7 @@
       )
       activeFocusedUndoReceipts.insert(receipt)
       clearFocusedDictation(keepingOrigin: true)
+      (textView.superview as? NativeEditorDocumentView)?.inlineTables.focusedDictationStateChanged()
 
       if let undoManager = textView.undoManager {
         undoManager.beginUndoGrouping()
@@ -884,10 +897,13 @@
 
     func cancelFocusedDictation() {
       guard let transaction = focusedDictation else { return }
+      let document = focusedDictationTextView?.superview as? NativeEditorDocumentView
       guard let (textView, storage) = focusedDictationOrigin(),
         NSMaxRange(transaction.provisionalRange) <= storage.length
       else {
         clearFocusedDictation()
+        document?.inlineCharts.focusedDictationStateChanged()
+        document?.inlineTables.focusedDictationStateChanged()
         return
       }
       isApplyingFocusedDictationEdit = true
@@ -900,6 +916,8 @@
       )
       isApplyingFocusedDictationEdit = false
       clearFocusedDictation()
+      document?.inlineCharts.focusedDictationStateChanged()
+      document?.inlineTables.focusedDictationStateChanged()
     }
 
     func rollbackCommittedFocusedDictation(
@@ -1059,6 +1077,8 @@
 
     let titleField: NSTextField
     let textView: ListAwareTextView
+    lazy var inlineCharts = InlineNoteChartLayout(document: self)
+    lazy var inlineTables = InlineNoteTableLayout(document: self)
     fileprivate private(set) var canvasColor: NSColor?
     private var titleTextColor: NSColor
     var photoInkHalo: NSColor? {
@@ -1191,6 +1211,8 @@
       if textView.textContainer?.containerSize != containerSize {
         textView.textContainer?.containerSize = containerSize
       }
+      inlineCharts.prepare(width: containerSize.width)
+      inlineTables.prepare(width: containerSize.width)
       if let textContainer = textView.textContainer,
         let layoutManager = textView.layoutManager
       {
@@ -1215,6 +1237,8 @@
         height: max(minimumHeight, bodyY + bodyHeight + 10)
       )
       if frame != documentFrame { frame = documentFrame }
+      inlineCharts.position()
+      inlineTables.position()
     }
   }
 
@@ -1618,6 +1642,7 @@
     let onRequestNoteLink: ((NSRange) -> Void)?
     let onOpenNoteLink: ((UUID) -> Void)?
     let onUnavailableNoteLink: (() -> Void)?
+    let noteDataContext: (() -> Note?)?
 
     struct PresentationInputs {
       let title: String
@@ -1739,7 +1764,8 @@
       onInlineImageError: ((String) -> Void)? = nil,
       onRequestNoteLink: ((NSRange) -> Void)? = nil,
       onOpenNoteLink: ((UUID) -> Void)? = nil,
-      onUnavailableNoteLink: (() -> Void)? = nil
+      onUnavailableNoteLink: (() -> Void)? = nil,
+      noteDataContext: (() -> Note?)? = nil
     ) {
       self.text = text
       self.richTextRTF = richTextRTF
@@ -1767,6 +1793,7 @@
       self.onRequestNoteLink = onRequestNoteLink
       self.onOpenNoteLink = onOpenNoteLink
       self.onUnavailableNoteLink = onUnavailableNoteLink
+      self.noteDataContext = noteDataContext
     }
 
     private func presentationInputs(for contentSize: NSSize) -> PresentationInputs {
@@ -1895,6 +1922,7 @@
       documentView.photoInkHalo = usesTranslucentCanvas ? photoInkHalo : nil
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
       scrollView.documentView = documentView
+      _ = updateInlineNoteData(in: documentView, source: text)
       documentView.autoresizingMask = [.width]
       scrollView.scrollMemory = commands.scrollMemory
       scrollView.noteID = noteID
@@ -2035,10 +2063,33 @@
       if changes.shouldUpdateTypingFont {
         applyTypingFont(to: textView)
       }
-      if changes.shouldRelayoutDocument || noteChanged {
+      let inlineDataChanged = updateInlineNoteData(
+        in: documentView, source: coordinator.text, remap: reloadedContent || commandsChanged
+      )
+      if changes.shouldRelayoutDocument || noteChanged || inlineDataChanged {
         scrollView.relayoutDocument()
       }
       coordinator.presentationInputs = currentInputs
+    }
+
+    @discardableResult
+    private func updateInlineNoteData(
+      in document: NativeEditorDocumentView, source: String, remap: Bool = false,
+      usesLocalEditCoordinates: Bool = false
+    ) -> Bool {
+      guard let noteDataContext else { return false }
+      let chartsChanged = document.inlineCharts.update(
+        source: source, theme: theme, appearance: chromeAppearance,
+        isVisible: isVisible, isEnabled: isEnabled, remap: remap,
+        commands: commands, currentNote: noteDataContext
+      )
+      let tablesChanged = document.inlineTables.update(
+        noteID: noteID, source: source, theme: theme, appearance: chromeAppearance,
+        isVisible: isVisible, isEnabled: isEnabled, remap: remap,
+        usesLocalEditCoordinates: usesLocalEditCoordinates,
+        commands: commands, currentNote: noteDataContext
+      )
+      return chartsChanged || tablesChanged
     }
 
     private func configureNoteLinks(on textView: ListAwareTextView, refresh: Bool = true) {
@@ -2567,6 +2618,11 @@
         } else {
           lastReportedNoteLinkTrigger = nil
         }
+        if let document = scrollView?.documentView as? NativeEditorDocumentView {
+          parent.updateInlineNoteData(
+            in: document, source: snapshot.string, remap: true, usesLocalEditCoordinates: true
+          )
+        }
         scrollView?.relayoutDocument()
       }
 
@@ -2620,6 +2676,7 @@
 
   final class ListAwareTextView: NSTextView, @MainActor NSLayoutManagerDelegate {
     private lazy var imageEditing = InlineImageEditingController(textView: self)
+    var inlineChartHeights: [Int: CGFloat] = [:]
 
     var configuredBodyFontFamily = EditorTypography.systemFamily
     var configuredBodyFontSize: CGFloat = 17
@@ -2944,6 +3001,25 @@
         forGlyphRange: glyphRange,
         actualGlyphRange: nil
       )
+      if let presentation = (superview as? NativeEditorDocumentView)?.inlineTables.linePresentation(
+        at: characterRange.location
+      ) {
+        switch presentation {
+        case .markdown(let height):
+          lineFragmentRect.pointee.size.height += height
+          lineFragmentUsedRect.pointee.size.height += height
+          baselineOffset.pointee += height
+        case .grid(let height):
+          lineFragmentRect.pointee.size.height = height
+          lineFragmentUsedRect.pointee.size.height = height
+          baselineOffset.pointee = 1
+        case .hidden:
+          lineFragmentRect.pointee.size.height = 1
+          lineFragmentUsedRect.pointee.size.height = 1
+          baselineOffset.pointee = 1
+        }
+        return true
+      }
       var maximumImageExtent: CGFloat = 0
       storage.enumerateAttributes(in: characterRange) { attributes, range, _ in
         guard let attachment = attributes[.attachment] as? InlineNoteImageAttachment else {
@@ -2963,12 +3039,12 @@
           bounds.maxY + max(0, baselineShift)
         )
       }
-      guard maximumImageExtent > 0 else { return false }
-      let extraHeight = max(0, maximumImageExtent - baselineOffset.pointee)
-      guard extraHeight > 0 else { return false }
-      lineFragmentRect.pointee.size.height += extraHeight
-      lineFragmentUsedRect.pointee.size.height += extraHeight
-      baselineOffset.pointee += extraHeight
+      let extraHeight = maximumImageExtent > 0 ? max(0, maximumImageExtent - baselineOffset.pointee) : 0
+      let chartHeight = inlineChartHeights[characterRange.location] ?? 0
+      guard extraHeight > 0 || chartHeight > 0 else { return false }
+      lineFragmentRect.pointee.size.height += extraHeight + chartHeight
+      lineFragmentUsedRect.pointee.size.height += extraHeight + chartHeight
+      baselineOffset.pointee += extraHeight + chartHeight
       return true
     }
 
@@ -3011,6 +3087,23 @@
           changed = true
         }
       }
+      if let tables = (superview as? NativeEditorDocumentView)?.inlineTables, tables.hasHiddenCharacters {
+        let text = string as NSString
+        for index in outputCharacterIndexes.indices
+        where tables.hidesCharacter(at: outputCharacterIndexes[index], in: text) {
+          outputGlyphs[index] = 0
+          outputProperties[index] = .controlCharacter
+          changed = true
+        }
+      }
+      if let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters {
+        for index in outputCharacterIndexes.indices
+        where charts.hidesCharacter(at: outputCharacterIndexes[index]) {
+          outputGlyphs[index] = 0
+          outputProperties[index] = .controlCharacter
+          changed = true
+        }
+      }
       guard changed else { return 0 }
       outputGlyphs.withUnsafeBufferPointer { glyphBuffer in
         outputProperties.withUnsafeBufferPointer { propertyBuffer in
@@ -3033,7 +3126,13 @@
       shouldUse action: NSLayoutManager.ControlCharacterAction,
       forControlCharacterAt charIndex: Int
     ) -> NSLayoutManager.ControlCharacterAction {
-      checklistPrefixWidth(at: charIndex) == nil ? action : .whitespace
+      if let tables = (superview as? NativeEditorDocumentView)?.inlineTables, tables.hasHiddenCharacters,
+        tables.hidesCharacter(at: charIndex, in: string as NSString)
+      { return .zeroAdvancement }
+      if let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters,
+        charts.hidesCharacter(at: charIndex)
+      { return .zeroAdvancement }
+      return checklistPrefixWidth(at: charIndex) == nil ? action : .whitespace
     }
 
     func layoutManager(
@@ -3092,27 +3191,36 @@
       from pasteboard: NSPasteboard
     ) -> NSAttributedString? {
       richClipboardText(from: pasteboard)
-        ?? pasteboard.string(forType: .string).map { NSAttributedString(string: $0) }
+        ?? pasteboardText(from: pasteboard, type: .string)
     }
 
     private static func richClipboardText(from pasteboard: NSPasteboard) -> NSAttributedString? {
-      let formats: [(NSPasteboard.PasteboardType, NSAttributedString.DocumentType)] = [
-        (.rtfd, .rtfd),
-        (.rtf, .rtf),
-        (.html, .html),
-      ]
-      for (type, documentType) in formats {
-        guard let data = pasteboard.data(forType: type),
-          let attributed = try? NSAttributedString(
-            data: data,
-            options: [.documentType: documentType],
-            documentAttributes: nil
-          ),
-          !containsAttachment(in: attributed)
-        else { continue }
-        return attributed
+      for type in [NSPasteboard.PasteboardType.rtfd, .rtf, .html] {
+        if let text = pasteboardText(from: pasteboard, type: type) { return text }
       }
       return nil
+    }
+
+    private static func pasteboardText(
+      from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType
+    ) -> NSAttributedString? {
+      let documentType: NSAttributedString.DocumentType
+      switch type {
+      case .string:
+        guard let text = pasteboard.string(forType: type) else { return nil }
+        return NSAttributedString(string: text)
+      case .rtfd: documentType = .rtfd
+      case .rtf: documentType = .rtf
+      case .html: documentType = .html
+      default: return nil
+      }
+      guard let data = pasteboard.data(forType: type),
+        let text = try? NSAttributedString(
+          data: data, options: [.documentType: documentType], documentAttributes: nil
+        ),
+        !containsAttachment(in: text)
+      else { return nil }
+      return text
     }
 
     static func mergePaste(
@@ -3566,6 +3674,14 @@
     func checklistHitRect(for markerRange: NSRange) -> NSRect? {
       guard let markerRect = checklistMarkerRect(for: markerRange) else { return nil }
       return ChecklistMarkerDrawing.hitRect(around: markerRect)
+    }
+
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+      if flag,
+        (superview as? NativeEditorDocumentView)?.inlineTables.projectsCharacter(at: selectedRange().location)
+          == true
+      { return }
+      super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -4217,7 +4333,11 @@
       breakUndoCoalescing()
     }
 
-    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+    override func insertText(_ proposedString: Any, replacementRange: NSRange) {
+      let insertString = insertionBelowChartMetadata(
+        proposedString,
+        at: replacementRange.location == NSNotFound ? selectedRange() : replacementRange
+      )
       clearInlineImageTypingAttributes()
       let hasExplicitReplacementRange = replacementRange.location != NSNotFound
       let effectiveRange =
@@ -4290,6 +4410,94 @@
         return
       }
       super.insertText(insertString, replacementRange: nativeReplacementRange)
+    }
+
+    /// Text typed where a hidden chart marker ends starts its own line, so the
+    /// saved chart metadata stays intact instead of absorbing the new text.
+    private func insertionBelowChartMetadata(_ insertString: Any, at range: NSRange) -> Any {
+      guard !hasMarkedText(),
+        let lineEnding = (superview as? NativeEditorDocumentView)?.inlineCharts
+          .hiddenMarkerLineEnding(endingAt: range.location)
+      else { return insertString }
+      if let text = insertString as? String {
+        guard let first = text.unicodeScalars.first, !CharacterSet.newlines.contains(first)
+        else { return insertString }
+        return lineEnding + text
+      }
+      guard let text = insertString as? NSAttributedString,
+        let first = text.string.unicodeScalars.first, !CharacterSet.newlines.contains(first)
+      else { return insertString }
+      let result = NSMutableAttributedString(
+        string: lineEnding,
+        attributes: withoutInlineImageAttachment(text.attributes(at: 0, effectiveRange: nil)))
+      result.append(text)
+      return result
+    }
+
+    /// Starts a new line below a hidden chart marker before composed
+    /// text lands where the marker ends, keeping any selection after it.
+    private func openLineBelowChartMetadata() {
+      let selection = selectedRange()
+      guard !hasMarkedText(), selection.location != NSNotFound,
+        let lineEnding = (superview as? NativeEditorDocumentView)?.inlineCharts
+          .hiddenMarkerLineEnding(endingAt: selection.location)
+      else { return }
+      replaceText(
+        in: NSRange(location: selection.location, length: 0),
+        with: lineEnding,
+        selecting: NSRange(location: selection.location + lineEnding.utf16.count, length: selection.length)
+      )
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+      if replacementRange.location == NSNotFound { openLineBelowChartMetadata() }
+      super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    /// Refuses an edit that would change part of a hidden chart marker, join
+    /// other text onto its line, or change the blank line that ties it to its
+    /// table; any of these would turn the chart back into text.
+    fileprivate func chartMetadataSurvives(_ range: NSRange, replacement: String?) -> Bool {
+      guard range.location != NSNotFound, let replacement,
+        let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters
+      else { return true }
+      let text = string as NSString
+      func isLineBreak(_ character: unichar?) -> Bool {
+        character.map { $0 == 0x0A || $0 == 0x0D } ?? true
+      }
+      for marker in charts.hiddenMarkerRanges {
+        if range.location <= marker.location && NSMaxRange(range) >= NSMaxRange(marker) && range.length > 0 {
+          continue
+        }
+        if range.location < NSMaxRange(marker) && NSMaxRange(range) > marker.location { return false }
+        if range.location > marker.location && range.location < NSMaxRange(marker) { return false }
+        if marker.location > 0 {
+          var lineStart = 0
+          var lineEnd = 0
+          var tableEnd = 0
+          let blank = text.lineRange(for: NSRange(location: marker.location - 1, length: 0))
+          text.getLineStart(
+            &lineStart, end: &lineEnd, contentsEnd: &tableEnd,
+            for: NSRange(location: max(blank.location - 1, 0), length: 0)
+          )
+          let boundary = NSRange(location: tableEnd, length: marker.location - tableEnd)
+          if range.length > 0 && NSIntersectionRange(range, boundary).length > 0 { return false }
+          if range.location > boundary.location && range.location <= marker.location { return false }
+          if range.location == boundary.location && range.length == 0
+            && replacement.rangeOfCharacter(from: .newlines) != nil
+          { return false }
+        }
+        if range.location == NSMaxRange(marker) {
+          let after = replacement.utf16.first
+            ?? (NSMaxRange(range) < text.length ? text.character(at: NSMaxRange(range)) : nil)
+          if !isLineBreak(after) { return false }
+        }
+        if NSMaxRange(range) == marker.location {
+          let before = replacement.utf16.last ?? (range.location > 0 ? text.character(at: range.location - 1) : nil)
+          if !isLineBreak(before) { return false }
+        }
+      }
+      return true
     }
 
     private func completedChecklistInsertion(
@@ -4464,6 +4672,16 @@
           || super.readSelection(from: pasteboard, type: type)
       }
       guard type == .fileURL else {
+        if pasteboard.name != .drag,
+          (superview as? NativeEditorDocumentView)?.inlineCharts
+            .hiddenMarkerLineEnding(endingAt: selectedRange().location) != nil,
+          let content = Self.pasteboardText(from: pasteboard, type: type)
+        {
+          let insertion = type == .string
+            ? NSAttributedString(string: content.string, attributes: pasteDestinationAttributes(for: selectedRange()))
+            : content
+          return insertProjectedPaste(insertion)
+        }
         return super.readSelection(from: pasteboard, type: type)
       }
       guard let inlineImageStore,
@@ -4508,12 +4726,13 @@
         insertion.append(attachment)
       }
       let range = selectedRange()
+      let pasted = insertionBelowChartMetadata(insertion, at: range) as? NSAttributedString ?? insertion
       var inserted = false
       performUndoGroup {
         inserted = replaceAttributedText(
           in: range,
-          with: insertion,
-          selecting: NSRange(location: range.location + insertion.length, length: 0)
+          with: pasted,
+          selecting: NSRange(location: range.location + pasted.length, length: 0)
         )
         if inserted {
           undoManager?.setActionName(imported.count == 1 ? "Insert Image" : "Insert Images")
@@ -4588,12 +4807,13 @@
 
     private func insertProjectedPaste(_ insertion: NSAttributedString) -> Bool {
       let range = selectedRange()
+      let pasted = insertionBelowChartMetadata(insertion, at: range) as? NSAttributedString ?? insertion
       var inserted = false
       performUndoGroup {
         inserted = replaceAttributedText(
           in: range,
-          with: insertion,
-          selecting: NSRange(location: range.location + insertion.length, length: 0)
+          with: pasted,
+          selecting: NSRange(location: range.location + pasted.length, length: 0)
         )
         if inserted { undoManager?.setActionName("Paste") }
       }
@@ -5629,12 +5849,13 @@
         replacing: context.replacementRange,
         clearingInheritedContinuation: true
       )
+      let pasted = insertionBelowChartMetadata(matched, at: context.replacementRange) as? NSAttributedString ?? matched
       performUndoGroup {
         _ = replaceAttributedText(
           in: context.replacementRange,
-          with: matched,
+          with: pasted,
           selecting: NSRange(
-            location: context.replacementRange.location + matched.length,
+            location: context.replacementRange.location + pasted.length,
             length: 0
           )
         )
@@ -5789,16 +6010,18 @@
         return
       }
 
+      let pasted = insertionBelowChartMetadata(replacement, at: pendingPaste.range)
+        as? NSAttributedString ?? replacement
       isApplyingPasteOption = true
       performUndoGroup {
         _ = replaceAttributedText(
           in: pendingPaste.range,
           with: completedChecklistInsertion(
-            replacement, replacing: pendingPaste.range,
+            pasted, replacing: pendingPaste.range,
             clearingInheritedContinuation: option == .pasteTextOnly
           ),
           selecting: NSRange(
-            location: pendingPaste.range.location + replacement.length,
+            location: pendingPaste.range.location + pasted.length,
             length: 0
           )
         )
@@ -6359,15 +6582,30 @@
     }
 
     override func shouldChangeText(
+      inRanges affectedRanges: [NSValue], replacementStrings: [String]?
+    ) -> Bool {
+      if let replacementStrings {
+        guard affectedRanges.count == replacementStrings.count,
+          zip(affectedRanges, replacementStrings).allSatisfy({
+            chartMetadataSurvives($0.0.rangeValue, replacement: $0.1)
+          })
+        else { return false }
+      }
+      return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+    }
+
+    override func shouldChangeText(
       in affectedCharRange: NSRange,
       replacementString: String?
     ) -> Bool {
-      guard super.shouldChangeText(
+      guard chartMetadataSurvives(affectedCharRange, replacement: replacementString),
+        super.shouldChangeText(
         in: affectedCharRange,
         replacementString: replacementString
       ) else {
         return false
       }
+      (superview as? NativeEditorDocumentView)?.inlineTables.revealMarkdownForPartialEdit(affectedCharRange)
       clearNoteLinkPresentation()
       if !isApplyingPasteOption { cancelPasteOptions() }
       pendingEditRange = NSRange(
@@ -6403,6 +6641,10 @@
 
     override func scrollRangeToVisible(_ range: NSRange) {
       if range.length == 0,
+        (superview as? NativeEditorDocumentView)?.inlineTables.revealGrid(containing: range.location)
+          == true
+      { return }
+      if range.length == 0,
         let scrollView = enclosingScrollView as? NativeEditorScrollView,
         scrollView.revealCaret(at: range.location, in: self)
       { return }
@@ -6434,8 +6676,44 @@
       return NSUnionRange(previous, paragraph)
     }
 
+    /// Keeps a caret out of a hidden chart marker: it may rest after the marker,
+    /// below the chart card, and moving back from there lands on the line above.
+    /// Larger selections include the entire marker, but hidden text cannot be selected on its own.
+    private func chartMetadataCaretRange(_ range: NSRange) -> NSRange {
+      guard range.location != NSNotFound, !hasMarkedText(),
+        let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters
+      else { return range }
+      if range.length > 0 {
+        var start = range.location
+        var end = NSMaxRange(range)
+        for marker in charts.hiddenMarkerRanges {
+          if start >= marker.location && end <= NSMaxRange(marker) {
+            return NSRange(location: NSMaxRange(marker), length: 0)
+          }
+          if start > marker.location && start < NSMaxRange(marker) { start = marker.location }
+          if end > marker.location && end < NSMaxRange(marker) { end = NSMaxRange(marker) }
+        }
+        return NSRange(location: start, length: end - start)
+      }
+      let text = string as NSString
+      guard let marker = charts.hiddenMarkerRanges.first(where: { marker in
+        let above = text.lineRange(for: NSRange(location: max(0, marker.location - 1), length: 0))
+        return range.location >= above.location && range.location < NSMaxRange(marker)
+      }) else { return range }
+      guard selectedRange().location >= NSMaxRange(marker), marker.location > 0 else {
+        return NSRange(location: NSMaxRange(marker), length: 0)
+      }
+      let above = text.lineRange(for: NSRange(location: marker.location - 1, length: 0))
+      var tableEnd = 0
+      text.getLineStart(
+        nil, end: nil, contentsEnd: &tableEnd,
+        for: NSRange(location: max(0, above.location - 1), length: 0)
+      )
+      return NSRange(location: tableEnd, length: 0)
+    }
+
     override func setSelectedRange(_ range: NSRange) {
-      let normalizedRange = normalizedBulletCaretRange(range)
+      let normalizedRange = chartMetadataCaretRange(normalizedBulletCaretRange(range))
       let changed = normalizedRange != selectedRange()
       super.setSelectedRange(normalizedRange)
       clearInlineImageTypingAttributes()
@@ -6505,7 +6783,7 @@
     ) {
       let previousRanges = selectedRanges
       let adjustedRanges = ranges.map {
-        NSValue(range: normalizedBulletCaretRange($0.rangeValue))
+        NSValue(range: chartMetadataCaretRange(normalizedBulletCaretRange($0.rangeValue)))
       }
       super.setSelectedRanges(adjustedRanges, affinity: affinity, stillSelecting: flag)
       clearInlineImageTypingAttributes()
@@ -7788,6 +8066,47 @@
       undoManager?.beginUndoGrouping()
       action()
       undoManager?.endUndoGrouping()
+    }
+
+    private func maskingChartMetadata(_ text: NSMutableString, from offset: Int) {
+      guard let charts = (superview as? NativeEditorDocumentView)?.inlineCharts else { return }
+      let span = NSRange(location: offset, length: text.length)
+      for marker in charts.hiddenMarkerRanges {
+        let overlap = NSIntersectionRange(marker, span)
+        guard overlap.length > 0 else { continue }
+        text.replaceCharacters(
+          in: NSRange(location: overlap.location - offset, length: overlap.length),
+          with: String(repeating: " ", count: overlap.length)
+        )
+      }
+    }
+
+    override func accessibilityValue() -> String? {
+      guard let text = super.accessibilityValue() else { return nil }
+      let masked = NSMutableString(string: text)
+      maskingChartMetadata(masked, from: 0)
+      return masked as String
+    }
+
+    override func accessibilityString(for range: NSRange) -> String? {
+      guard let text = super.accessibilityString(for: range) else { return nil }
+      let masked = NSMutableString(string: text)
+      maskingChartMetadata(masked, from: range.location)
+      return masked as String
+    }
+
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+      guard let text = super.accessibilityAttributedString(for: range) else { return nil }
+      let masked = NSMutableAttributedString(attributedString: text)
+      maskingChartMetadata(masked.mutableString, from: range.location)
+      return masked
+    }
+
+    override func accessibilitySelectedText() -> String? {
+      guard let text = super.accessibilitySelectedText() else { return nil }
+      let masked = NSMutableString(string: text)
+      maskingChartMetadata(masked, from: selectedRange().location)
+      return masked as String
     }
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {

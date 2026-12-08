@@ -8,6 +8,35 @@ import Testing
 
 @testable import FleckApp
 
+@Test(arguments: FleckThemeAppearance.allCases, [false, true])
+func settingsPrimaryButtonLabelsStayLegible(
+  appearance: FleckThemeAppearance, increasedContrast: Bool
+) {
+  let themes = FleckColorTheme.allCases.map { (family: $0, solid: nil as FleckNotesSolidTheme?) }
+    + FleckNotesSolidTheme.allCases.map { (family: .monochrome, solid: Optional($0)) }
+  for (family, solid) in themes {
+    var preferences = AppPreferences()
+    preferences.notesSolidTheme = solid
+    let theme = SettingsPaperStyle.snapshot(.resolve(
+      colorTheme: family, mode: .system, systemAppearance: appearance,
+      reduceTransparency: false, increasedContrast: increasedContrast
+    ), preferences: preferences)
+
+    for (highlighted, pressed) in [(false, false), (true, false), (true, true)] {
+      let colors = SettingsPaperStyle.primaryButtonColors(theme, highlighted: highlighted, pressed: pressed)
+      let context = "\(solid?.rawValue ?? family.rawValue), \(appearance), hover: \(highlighted), press: \(pressed)"
+      #expect(
+        FleckColorContrast.contrastRatio(colors.ink, against: colors.fill)
+          >= (increasedContrast ? 7 : 5.5),
+        "\(context)"
+      )
+      if appearance == .dark {
+        #expect(colors.ink == .white, "\(context)")
+      }
+    }
+  }
+}
+
 @Test func settingsSceneReceivesTheSharedPaletteSnapshot() throws {
   let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

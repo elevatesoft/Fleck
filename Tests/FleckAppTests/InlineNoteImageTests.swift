@@ -1,6 +1,7 @@
 import AppKit
 import FleckCore
 import ImageIO
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
@@ -1407,6 +1408,63 @@ import UniformTypeIdentifiers
   coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
   #expect(persistedBody == canonical)
   #expect(textView.string == "Before draft after")
+}
+
+@Test @MainActor func inlineChartRemapsAfterDictationWithAnEarlierProjectedImage() async throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let image = try fixture.makeImage(name: "chart-anchor.png", width: 20, height: 10)
+  let reference = try fixture.store.importImage(at: image).reference
+  let chart = NoteTableChartSpec(kind: .bar, title: "Weekly visits", categoryHeader: "Week", valueHeader: "Visits")
+  let marker = try #require(chart.markdownMarker())
+  let body = "Opening\n\n\(reference)\n\n| Week | Visits |\n| --- | --- |\n| Nov 4 | 6 |\n\n\(marker)\n\nEnd"
+  let note = Note(title: "Fixture", body: body)
+  let commands = EditorCommands()
+  var saved: String?
+  let host = NSHostingView(rootView: NativeRichTextEditor(
+    text: body, richTextRTF: nil, noteID: note.id, title: note.title,
+    onChange: { updated, _ in saved = updated }, fontFamily: "Helvetica", fontSize: 14,
+    reduceMotion: true, automaticLists: true, commands: commands,
+    inlineImageStore: fixture.store, noteDataContext: { note }
+  ))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 550, height: 400),
+    styleMask: [.titled], backing: .buffered, defer: false
+  )
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  defer { closeEditorTestWindow(window) }
+  window.orderFront(nil)
+  for _ in 0..<40 {
+    host.layoutSubtreeIfNeeded()
+    if let view = commands.textView as? ListAwareTextView, !view.inlineChartHeights.isEmpty { break }
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  let editor = try #require(commands.textView as? ListAwareTextView)
+  let before = (editor.string as NSString).range(of: marker).location
+  #expect(before < (body as NSString).range(of: marker).location)
+  try #require(Set(editor.inlineChartHeights.keys) == [before])
+  editor.setSelectedRange(NSRange(location: 0, length: 0))
+
+  try #require(commands.beginFocusedDictation())
+  commands.updateFocusedDictation(provisionalText: "Provisional words before the projected image. ")
+  #expect(editor.inlineChartHeights.isEmpty)
+  #expect((editor.string as NSString).range(of: marker).location > before)
+  #expect(saved == nil)
+  commands.cancelFocusedDictation()
+  host.layoutSubtreeIfNeeded()
+  #expect(Set(editor.inlineChartHeights.keys) == [before])
+  #expect(saved == nil)
+
+  try #require(commands.beginFocusedDictation())
+  commands.updateFocusedDictation(provisionalText: "Another provisional draft. ")
+  #expect(editor.inlineChartHeights.isEmpty)
+  let final = "Committed words. "
+  let receipt = try #require(commands.commitFocusedDictation(text: final))
+  commands.finalizeCommittedFocusedDictation(receipt)
+  host.layoutSubtreeIfNeeded()
+  #expect(saved == final + body)
+  #expect(Set(editor.inlineChartHeights.keys) == [before + final.utf16.count])
 }
 
 @Test @MainActor func explicitImageTextCopyOmitsPathsAndLegacyReferencesStillPaste() throws {

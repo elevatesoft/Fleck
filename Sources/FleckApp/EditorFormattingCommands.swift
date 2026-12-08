@@ -277,10 +277,20 @@
         for: selection
       )
       let source = storage.attributedSubstring(from: composedRange)
+      let markdown = InlineNoteImageProjection.expanded(storage).string
+      let chartedTables = NoteMarkdownTable.blocks(in: markdown).compactMap { block -> NSRange? in
+        guard let marker = block.chartRange else { return nil }
+        let span = InlineNoteImageProjection.displayRange(
+          forSourceRange: NSUnionRange(block.sourceRange, marker), in: storage
+        )
+        guard span.location != NSNotFound else { return nil }
+        let overlap = NSIntersectionRange(span, composedRange)
+        return overlap.length > 0 ? overlap : nil
+      }
       let replacement = EditorAttributedCaseTransformer.transform(
         source,
         mode: textCase,
-        protectedRanges: protectedCaseRanges(in: textView.string, selection: composedRange)
+        protectedRanges: (protectedCaseRanges(in: textView.string, selection: composedRange) + chartedTables)
           .map { NSRange(location: $0.location - composedRange.location, length: $0.length) }
       )
       guard replacement != source else { return false }

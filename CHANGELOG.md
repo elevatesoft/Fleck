@@ -4,6 +4,40 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.14.2-beta.1] - 2026-12-08
+
+### Fixed
+
+- **Settings:** Primary actions such as **Add entry** use white labels in dark
+  themes, with accent fills adjusted to keep the labels readable.
+
+## [1.14.1-beta.1] - 2026-12-08
+
+### Added
+
+- **Notes:** Chart a table as **Bar**, **Line**, **Area**, **Stacked**, or
+  **Donut**, plot up to four number columns at once, and choose **Ink** or
+  **Signal** colors, a legend, values on the chart, and whether the axis starts
+  at zero. **Chart** on a table opens a live preview prefilled with the best
+  fit (months become a line, categories become bars), with the column choices
+  explained in a plain sentence before anything is inserted.
+- **Notes:** Each table column has a menu to sort, align, insert or remove the
+  column, or chart it. Rails under the table and beside its column letters add
+  a row or column.
+
+### Changed
+
+- **Notes:** Saved charts sit in the note without a card. **Edit**, an in-place
+  chart type switch, **Show Data**, and **Remove Chart** stay in a quiet bar
+  that firms up on hover. Charts read numbers written as `$8,240`, `1,284`, or
+  `18%`, and a cell that isn't a number is skipped with a note instead of
+  hiding the whole chart.
+- **Notes:** A chart whose column was renamed or removed offers the closest
+  matching column, and chart settings that can't be read offer **Rebuild
+  Chart**. Neither changes a table cell, and every chart change is one undo
+  step. Charts that use only the earlier settings are saved in the earlier
+  format so older builds keep reading them.
+
 ## [1.13.15-beta.1] - 2026-12-08
 
 ### Added

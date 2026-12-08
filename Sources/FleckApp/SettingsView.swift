@@ -51,6 +51,35 @@
       usesMonochromeInk(theme) ? dark : theme.color(fallback)
     }
 
+    static func primaryButtonColors(
+      _ theme: FleckThemeSnapshot, highlighted: Bool, pressed: Bool
+    ) -> (ink: NSColor, fill: NSColor) {
+      let accent = usesMonochromeInk(theme) ? NSColor(hex: "#575757")! : theme.nsColor(.accent)
+      let roundingMargin = 0.05
+      let minimum = (theme.increasedContrast ? 7.0 : 5.5) + roundingMargin
+      let useDarkInk = theme.appearance == .light
+        && FleckColorContrast.contrastRatio(.black, against: accent) >= minimum
+      let ink: NSColor = useDarkInk ? .black : .white
+      let shade: NSColor = ink == .white ? .black : .white
+      var fill = accent
+      if FleckColorContrast.contrastRatio(ink, against: fill) < minimum {
+        var lower = 0.0
+        var upper = 1.0
+        for _ in 0..<12 {
+          let amount = (lower + upper) / 2
+          let candidate = FleckColorContrast.composite(shade.withAlphaComponent(amount), over: accent)
+          if FleckColorContrast.contrastRatio(ink, against: candidate) >= minimum {
+            upper = amount
+          } else {
+            lower = amount
+          }
+        }
+        fill = FleckColorContrast.composite(shade.withAlphaComponent(upper), over: accent)
+      }
+      let feedback = pressed ? 0.15 : highlighted ? 0.07 : 0
+      return (ink, FleckColorContrast.composite(shade.withAlphaComponent(feedback), over: fill))
+    }
+
     static func scaled(_ points: CGFloat, for size: DynamicTypeSize) -> CGFloat {
       let multiplier: CGFloat = switch size {
       case .xSmall: 0.82
@@ -4943,7 +4972,7 @@
           viewModel.beginAddingEntry()
         }
       }
-      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .largeProminent))
+      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .largeProminent, primary: true))
       .fixedSize(horizontal: true, vertical: false)
       .accessibilityLabel("Add a new vocabulary word or phrase")
       .accessibilityHint("Opens the vocabulary word editor")
@@ -5965,9 +5994,6 @@
     static func edge(_ theme: FleckThemeSnapshot) -> Color {
       SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#505050")!), fallback: .border, theme: theme)
     }
-    static func primaryButton(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#575757")!), fallback: .accent, theme: theme)
-    }
     static func primaryEdge(_ theme: FleckThemeSnapshot) -> Color {
       SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#777777")!), fallback: .focusRing, theme: theme)
     }
@@ -6087,22 +6113,26 @@
 
     func body(content: Content) -> some View {
       let shape = RoundedRectangle(cornerRadius: menuRow ? 4 : 5)
-      let fill = primary ? DictionaryPaper.primaryButton(theme) : DictionaryPaper.button(theme)
+      let colors = primary && !menuRow
+        ? SettingsPaperStyle.primaryButtonColors(theme, highlighted: highlighted, pressed: pressed)
+        : nil
+      let fill = colors.map { Color(nsColor: $0.fill) } ?? DictionaryPaper.button(theme)
+      let ink = colors.map { Color(nsColor: $0.ink) } ?? DictionaryPaper.ink(theme)
       return content
         .font(uiFont.font(
           size: SettingsPaperStyle.scaled(12, for: dynamicTypeSize),
           weight: primary ? .semibold : .regular
         ))
-        .foregroundStyle(primary
-          ? SettingsPaperStyle.color(.white, fallback: .accentText, theme: theme)
-          : DictionaryPaper.ink(theme))
+        .foregroundStyle(ink)
         .padding(.horizontal, menuRow ? 10 : horizontalInset)
         .frame(minHeight: menuRow ? 26 : 27)
         .frame(maxWidth: menuRow ? .infinity : nil, alignment: menuRow ? .leading : .center)
         .background(menuRow ? Color.clear : fill, in: shape)
         .overlay {
-          shape.fill(Color.white.opacity(pressed ? 0.15 : highlighted ? 0.07 : 0))
-            .allowsHitTesting(false)
+          if colors == nil {
+            shape.fill(Color.white.opacity(pressed ? 0.15 : highlighted ? 0.07 : 0))
+              .allowsHitTesting(false)
+          }
           if !menuRow {
             shape.strokeBorder(
               primary || theme.increasedContrast ? DictionaryPaper.primaryEdge(theme) : DictionaryPaper.edge(theme)
