@@ -173,8 +173,7 @@
         let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
         if appearance == .dark {
           _ = try await Self.trackNativeNotesMenu(
-            "Tools", matchingItem: title, in: host, owner: window, choosing: title,
-            openWithAccessibility: true
+            "Tools", matchingItem: title, in: host, owner: window, choosing: title
           )
         } else {
           try await Self.chooseNoteDataCommand(title, in: host, owner: window)

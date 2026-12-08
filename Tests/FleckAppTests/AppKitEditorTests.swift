@@ -2686,7 +2686,7 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   #expect(overflowMenus.contains("NotesCascadeItem(\"Paragraph\", icon: \"list.bullet\", help: \"Paragraph formatting\""))
   #expect(source.contains("nativeOverflow.present(overflowItems(items))"))
   #expect(source.contains(".accessibilityLabel(\"Tools\")"))
-  #expect(source.contains(".help(\"Links and find tools\")"))
+  #expect(source.contains(".help(\"Links, tables, charts, and find tools\")"))
   #expect(source.contains("FormattingOverflowLabel()"))
   #expect(source.contains("Image(systemName: \"ellipsis\")"))
   #expect(source.contains(".font(.system(size: 17, weight: .bold))"))
