@@ -802,7 +802,7 @@
     @ViewBuilder
     func notesPhotoInkShadow(_ halo: NSColor?) -> some View {
       if let halo {
-        shadow(color: Color(nsColor: halo), radius: 1.2)
+        shadow(color: Color(nsColor: NotesPhotoInk.softened(halo)), radius: 1.2)
       } else {
         self
       }
@@ -1115,7 +1115,9 @@
 
     private var navigationDivider: some View {
       Group {
-        if solidChrome.isActive || solidChrome.paint != nil {
+        if backgroundPhoto != nil {
+          Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1)
+        } else if solidChrome.isActive || solidChrome.paint != nil {
           Rectangle().fill(solidChrome.notesNavigationDivider).frame(height: 1)
         } else {
           Divider().opacity(0.35)

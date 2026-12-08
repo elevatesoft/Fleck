@@ -35,9 +35,19 @@
       defer { context.restoreGState() }
       if grayscale { context.setShouldSmoothFonts(false) }
       if let inkHalo {
-        context.setShadow(offset: .zero, blur: 2, color: inkHalo.cgColor)
+        context.setShadow(offset: .zero, blur: 2, color: NotesPhotoInk.softened(inkHalo).cgColor)
       }
       draw()
+    }
+  }
+
+  enum NotesPhotoInk {
+    static let strokeWidth: CGFloat = 1.2
+    static let glowRadius: CGFloat = 1.5
+    static let glowOpacity: CGFloat = 0.8
+
+    static func softened(_ halo: NSColor) -> NSColor {
+      halo.withAlphaComponent(halo.alphaComponent * glowOpacity)
     }
   }
 
@@ -56,10 +66,13 @@
         graphicsContext.setAllowsFontSmoothing(false)
         graphicsContext.setStrokeColor(strokeColor)
         graphicsContext.setLineJoin(.round)
-        graphicsContext.setLineWidth(1.6)
+        graphicsContext.setLineWidth(NotesPhotoInk.strokeWidth)
+        graphicsContext.setShadow(offset: .zero, blur: NotesPhotoInk.glowRadius,
+          color: NotesPhotoInk.softened(photoInkHalo ?? .black).cgColor)
         graphicsContext.setTextDrawingMode(.stroke)
         super.showCGGlyphs(glyphs, positions: positions, count: count, font: font,
           textMatrix: textMatrix, attributes: attributes, in: graphicsContext)
+        graphicsContext.setShadow(offset: .zero, blur: 0, color: nil)
         graphicsContext.setTextDrawingMode(.fill)
       }
       defer { if strokeColor != nil { graphicsContext.restoreGState() } }

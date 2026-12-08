@@ -132,7 +132,7 @@
               }
               if let photo {
                 NotesBackgroundPhoto(
-                  image: photo, opacity: opacity, cornerRadius: 16, appearance: appearance, blur: 0
+                  image: photo, opacity: opacity, cornerRadius: 16, appearance: appearance, blur: 0, dim: 0
                 )
               }
             }
@@ -221,7 +221,7 @@
       #expect((fadedBitmap.colorAt(x: 50, y: 99)?.alphaComponent ?? 1) < 0.05)
 
       let grained = NotesBackgroundPhoto(
-        image: source, opacity: 1, cornerRadius: 0, appearance: .dark, blur: 0, grain: true
+        image: source, opacity: 1, cornerRadius: 0, appearance: .dark, blur: 0, dim: 0, grain: true
       )
       let grainedBitmap = NSBitmapImageRep(cgImage: try #require(
         ImageRenderer(content: grained.frame(width: 100, height: 100)).cgImage

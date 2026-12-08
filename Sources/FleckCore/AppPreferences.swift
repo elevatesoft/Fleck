@@ -27,8 +27,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   public static let defaultUIFontSize: Double = 13
   public static let uiFontSizeRange: ClosedRange<Double> = 10...22
   package static let defaultNotesGlassImageOpacity = 0.60
-  package static let defaultNotesBackgroundBlur = 0.08
-  package static let defaultNotesBackgroundDim = 0.0
+  package static let defaultNotesBackgroundBlur = 0.25
+  package static let defaultNotesBackgroundDim = 0.20
   package static let defaultNotesBackgroundFade = 0.0
 
   public var fontFamily: String

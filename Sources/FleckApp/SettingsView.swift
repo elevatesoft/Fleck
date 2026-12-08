@@ -3236,7 +3236,7 @@
       SettingsPaperRowSeparator(preservesLayout: true)
       Group {
         notesBackgroundSlider("Image opacity",
-          detail: "Fleck keeps a light veil under your notes so text stays readable at 100%.",
+          detail: "A light veil keeps text readable, even at 100%.",
           value: \.notesGlassImageOpacity)
         SettingsPaperRowSeparator(preservesLayout: true)
         notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
@@ -3278,22 +3278,14 @@
     private var notesBackgroundGrainRow: some View {
       let detail = "Add fine grain that also smooths banding in heavily blurred photos."
       return SettingsPreferenceRow("Image grain", detail: detail, preservesLayout: true) {
-        HStack(spacing: 10) {
-          Button("Reset") {
-            appState.updatePreferences { $0.resetNotesBackgroundAdjustments() }
-          }
-          .accessibilityLabel("Reset background image adjustments")
-          .disabled(appState.preferences.hasDefaultNotesBackgroundAdjustments
-            || appState.isPersistenceBlocked)
-          Toggle("Image grain", isOn: preferenceBinding(\.notesBackgroundGrain))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(SettingsPaperStyle.switchTint(theme))
-            .accessibilityHint(detail)
-            .accessibilityIdentifier("Image grain")
-            .disabled(notesBackgroundAdjustmentsDisabled)
-        }
+        Toggle("Image grain", isOn: preferenceBinding(\.notesBackgroundGrain))
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .controlSize(.small)
+          .tint(SettingsPaperStyle.switchTint(theme))
+          .accessibilityHint(detail)
+          .accessibilityIdentifier("Image grain")
+          .disabled(notesBackgroundAdjustmentsDisabled)
       }
     }
 
@@ -3310,6 +3302,11 @@
       return SettingsPreferenceRow("Background image", detail: detail, preservesLayout: true) {
         HStack(spacing: 6) {
           if hasImage {
+            Button("Reset") {
+              appState.updatePreferences { $0.resetNotesBackgroundAdjustments() }
+            }
+            .accessibilityLabel("Reset background image adjustments")
+            .disabled(appState.preferences.hasDefaultNotesBackgroundAdjustments)
             Button("Remove") {
               Task {
                 do {
