@@ -1081,7 +1081,12 @@
         colorSchemeContrast != .increased, !appTheme.increasedContrast,
         let image = appState.notesGlassBackgroundImage
       else { return nil }
-      return NotesBackgroundPhoto(image: image, opacity: opacity, cornerRadius: isPinned ? 0 : 16)
+      let preferences = appState.preferences
+      return NotesBackgroundPhoto(
+        image: image, opacity: opacity, cornerRadius: isPinned ? 0 : 16, appearance: theme.appearance,
+        blur: preferences.notesBackgroundBlur, dim: preferences.notesBackgroundDim,
+        fade: preferences.notesBackgroundFade, grain: preferences.notesBackgroundGrain
+      )
     }
 
     private var photoInkHalo: NSColor? {

@@ -31,6 +31,43 @@ func monochromeGlassStyleRoundTripsAcrossChromeModes(_ style: FleckMonochromeGla
   #expect(decoded.panelOpacity == 0.87)
 }
 
+@Test func notesBackgroundAdjustmentsClampPersistAndReset() throws {
+  let decoder = JSONDecoder()
+  let defaults = try decoder.decode(AppPreferences.self, from: Data("{}".utf8))
+  #expect(defaults.notesBackgroundBlur == AppPreferences.defaultNotesBackgroundBlur)
+  #expect(defaults.notesBackgroundDim == AppPreferences.defaultNotesBackgroundDim)
+  #expect(defaults.notesBackgroundFade == AppPreferences.defaultNotesBackgroundFade)
+  #expect(!defaults.notesBackgroundGrain)
+  #expect(defaults.hasDefaultNotesBackgroundAdjustments)
+
+  let clamped = try decoder.decode(AppPreferences.self, from: Data(
+    #"{"notesBackgroundBlur":4,"notesBackgroundDim":-2,"notesBackgroundFade":"bad","notesBackgroundGrain":"bad"}"#.utf8
+  ))
+  #expect(clamped.notesBackgroundBlur == 1)
+  #expect(clamped.notesBackgroundDim == 0)
+  #expect(clamped.notesBackgroundFade == AppPreferences.defaultNotesBackgroundFade)
+  #expect(!clamped.notesBackgroundGrain)
+
+  var preferences = AppPreferences()
+  preferences.notesBackgroundBlur = .infinity
+  #expect(preferences.notesBackgroundBlur == AppPreferences.defaultNotesBackgroundBlur)
+  preferences.notesGlassImageOpacity = 0.9
+  preferences.notesBackgroundBlur = 0.4
+  preferences.notesBackgroundDim = 0.3
+  preferences.notesBackgroundFade = 0.7
+  preferences.notesBackgroundGrain = true
+  let decoded = try decoder.decode(AppPreferences.self, from: JSONEncoder().encode(preferences))
+  #expect(decoded.notesBackgroundBlur == 0.4)
+  #expect(decoded.notesBackgroundDim == 0.3)
+  #expect(decoded.notesBackgroundFade == 0.7)
+  #expect(decoded.notesBackgroundGrain)
+  #expect(!decoded.hasDefaultNotesBackgroundAdjustments)
+
+  preferences.resetNotesBackgroundAdjustments()
+  #expect(preferences.hasDefaultNotesBackgroundAdjustments)
+  #expect(preferences.notesGlassImageOpacity == AppPreferences.defaultNotesGlassImageOpacity)
+}
+
 @Test(arguments: ["{}", #"{"monochromeGlassStyle":"future"}"#])
 func monochromeGlassStyleFallsBackToNeutral(_ json: String) throws {
   let decoded = try JSONDecoder().decode(AppPreferences.self, from: Data(json.utf8))

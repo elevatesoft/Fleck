@@ -3234,23 +3234,67 @@
       SettingsPaperRowSeparator(preservesLayout: true)
       appearanceNotesGlassBackground
       SettingsPaperRowSeparator(preservesLayout: true)
-      SettingsPreferenceRow(
-        "Image opacity",
-        detail: "Higher values make the photo brighter and clearer.",
-        preservesLayout: true
-      ) {
-        let value = SettingsGlassOpacitySlider.steppedBinding(preferenceBinding(\.notesGlassImageOpacity))
+      Group {
+        notesBackgroundSlider("Image opacity",
+          detail: "Fleck keeps a light veil under your notes so text stays readable at 100%.",
+          value: \.notesGlassImageOpacity)
+        SettingsPaperRowSeparator(preservesLayout: true)
+        notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
+          value: \.notesBackgroundBlur)
+        SettingsPaperRowSeparator(preservesLayout: true)
+        notesBackgroundSlider("Image dimming",
+          detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
+          value: \.notesBackgroundDim)
+        SettingsPaperRowSeparator(preservesLayout: true)
+        notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
+          value: \.notesBackgroundFade)
+        SettingsPaperRowSeparator(preservesLayout: true)
+        notesBackgroundGrainRow
+      }
+      .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
+    }
+
+    private var notesBackgroundAdjustmentsDisabled: Bool {
+      hidesBackgroundImageForAccessibility || appState.notesGlassBackgroundImage == nil
+        || appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked
+    }
+
+    private func notesBackgroundSlider(
+      _ title: String, detail: String, value keyPath: WritableKeyPath<AppPreferences, Double>
+    ) -> some View {
+      SettingsPreferenceRow(title, detail: detail, preservesLayout: true) {
+        let value = SettingsGlassOpacitySlider.steppedBinding(preferenceBinding(keyPath))
         HStack(spacing: 5) {
-          Slider(value: value, in: 0...1, step: 0.01) { Text("Image opacity") }
+          Slider(value: value, in: 0...1, step: 0.01) { Text(title) }
             .modifier(SettingsAppearanceSliderTrack(value: value, range: 0...1, usesPaperStyle: true))
-          SettingsNumericValue(label: "Image opacity", value: value,
+          SettingsNumericValue(label: title, value: value,
             range: 0...1, percent: true, wholePercent: true)
         }
-        .disabled(hidesBackgroundImageForAccessibility || appState.notesGlassBackgroundImage == nil
-          || appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked)
+        .disabled(notesBackgroundAdjustmentsDisabled)
       }
       .frame(minHeight: 66)
-      .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
+    }
+
+    private var notesBackgroundGrainRow: some View {
+      let detail = "Add fine grain that also smooths banding in heavily blurred photos."
+      return SettingsPreferenceRow("Image grain", detail: detail, preservesLayout: true) {
+        HStack(spacing: 10) {
+          Button("Reset") {
+            appState.updatePreferences { $0.resetNotesBackgroundAdjustments() }
+          }
+          .accessibilityLabel("Reset background image adjustments")
+          .disabled(appState.preferences.hasDefaultNotesBackgroundAdjustments
+            || appState.isPersistenceBlocked)
+          Toggle("Image grain", isOn: preferenceBinding(\.notesBackgroundGrain))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(SettingsPaperStyle.switchTint(theme))
+            .accessibilityHint(detail)
+            .accessibilityIdentifier("Image grain")
+            .disabled(notesBackgroundAdjustmentsDisabled)
+        }
+      }
     }
 
     private var hidesBackgroundImageForAccessibility: Bool {
