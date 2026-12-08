@@ -2,6 +2,96 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.15.0",
+      "date": "2026-12-08",
+      "title": "Charts from your tables, softer backgrounds, and Remote MCP",
+      "intro": "Turn any table in a note into a chart in one click, then restyle or repair it without touching your data. Background photos get blur, dimming, fade, and grain controls. Remote MCP connects an AI app to Fleck through a relay you host, so agents can work with the notes you choose from anywhere.",
+      "sections": [
+        {
+          "heading": "",
+          "items": [
+            {
+              "type": "image",
+              "file": "1500f57b791e2b02.jpg",
+              "alt": "A Fleck note with a monthly revenue table and the bar chart drawn from it",
+              "width": 1400,
+              "height": 1400,
+              "sha256": "1500f57b791e2b023d144fa6a95f3825cc291fe175f14c72ad290c08d466404d"
+            }
+          ]
+        },
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Charts.",
+              "text": "**Chart** on a table opens a live preview prefilled with the best fit: months become a line and categories become bars. Pick **Bar**, **Line**, **Area**, **Stacked**, or **Donut**, plot up to four number columns, and choose **Ink** or **Signal** colors, a legend, values on the chart, and whether the axis starts at zero."
+            },
+            {
+              "type": "text",
+              "lead": "Table columns.",
+              "text": "Each column has a menu to sort, align, insert or remove the column, or chart it. Rails under the table and beside the column letters add a row or column."
+            },
+            {
+              "type": "text",
+              "lead": "Background photo controls.",
+              "text": "Settings → Appearance adds **Image blur**, **Image dimming**, **Image fade**, and **Image grain**, with **Reset** to return to the defaults. Dimming darkens the photo in Dark mode and lightens it in Light mode."
+            },
+            {
+              "type": "text",
+              "lead": "Remote MCP.",
+              "text": "Settings → Agents adds **Remote MCP**. Connect your relay, paste its URL into your AI app's MCP settings and sign in when asked, then ask the app to list the Fleck notes it can access. Once connected, the row shows the profile, note access, and last request, with **Edit Capabilities**, **Agent Activity**, and **Disconnect** in place."
+            },
+            {
+              "type": "image",
+              "file": "d7d88de2b3d277cd.jpg",
+              "alt": "Settings → Agents with Remote MCP expanded at “Add Fleck to your AI app”",
+              "width": 1400,
+              "height": 1300,
+              "sha256": "d7d88de2b3d277cda1af945ad146b0ae9c26b81c2fc411a2da2de990ca4b4d79"
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Charts in notes.",
+              "text": "Saved charts sit in the note without a card. **Edit**, a chart type switch, **Show Data**, and **Remove Chart** stay in a quiet bar that firms up on hover. Numbers written as `$8,240`, `1,284`, or `18%` are read correctly, and a cell that isn't a number is skipped with a note instead of hiding the chart."
+            },
+            {
+              "type": "text",
+              "lead": "Chart recovery.",
+              "text": "A chart whose column was renamed or removed offers the closest matching column, and chart settings that can't be read offer **Rebuild Chart**. Neither changes a table cell, and every chart change is one undo."
+            },
+            {
+              "type": "text",
+              "lead": "Text over photos.",
+              "text": "Text no longer has an outline. Fleck measures how bright the photo is and adds only as much veil as the text needs, so dark photos keep their full strength. Image opacity no longer changes blur or shading, and the sliders stay smooth while you drag."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Settings.",
+              "text": "Primary buttons such as **Add entry** use white labels in dark themes, with fills adjusted so the label meets 5.5:1 contrast (7:1 with Increase Contrast)."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [
+        "Charts are stored as an HTML comment after the table (`<!-- fleck-table-chart v2 … -->`), so the note stays plain Markdown and other editors show the table unchanged. Older `v1` charts still open.",
+        "Remote MCP keeps Fleck's per-profile note grants. New profiles start with no note access, and Fleck must stay open while the relay is connected."
+      ],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
       "version": "1.14.2-beta.1",
       "date": "2026-12-08",
       "title": "",
