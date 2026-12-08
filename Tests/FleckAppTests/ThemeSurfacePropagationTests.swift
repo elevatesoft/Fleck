@@ -210,6 +210,50 @@
       ).blurRadius == NotesBackgroundPhoto.maximumBlurRadius)
     }
 
+    @Test func backgroundSliderDragsPreviewLocallyAndCommitOnceWhenTheyPause() async throws {
+      var preferences = AppPreferences()
+      var commits = [NotesBackgroundStyle]()
+      let preview = NotesBackgroundPreview(commitDelay: .milliseconds(80))
+      var style = NotesBackgroundStyle(preferences: preferences)
+      for step in 1...20 {
+        style.blur = Double(step) / 20
+        preview.propose(style) { pending in
+          commits.append(pending)
+          pending.apply(to: &preferences)
+        }
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      #expect(commits.isEmpty)
+      #expect(preview.style?.blur == 1)
+      #expect(preferences.notesBackgroundBlur == AppPreferences.defaultNotesBackgroundBlur)
+      let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+      while preview.style != nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(commits.count == 1)
+      #expect(preferences.notesBackgroundBlur == 1)
+      #expect(preview.style == nil)
+
+      preview.propose(style) { commits.append($0) }
+      preview.discard()
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(commits.count == 1)
+      #expect(preview.style == nil)
+    }
+
+    @Test func backgroundPhotoRendersFromADisplaySizedCopy() throws {
+      let large = try #require(CGContext(
+        data: nil, width: 3000, height: 1500, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )?.makeImage())
+      let display = NotesBackgroundDisplayImage.prepared(large)
+      #expect(max(display.width, display.height) == NotesBackgroundDisplayImage.maximumEdge)
+      #expect(NotesBackgroundDisplayImage.prepared(large) === display)
+      let small = try #require(ImageRenderer(content: Color.red.frame(width: 64, height: 32)).cgImage)
+      #expect(NotesBackgroundDisplayImage.prepared(small) === small)
+    }
+
     @Test func legibilityVeilFollowsPhotoBrightnessAndOpacity() {
       #expect(NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.05, opacity: 1, appearance: .dark) == 0)
       let brightDark = NotesBackgroundPhoto.legibilityVeil(photoLuminance: 0.9, opacity: 1, appearance: .dark)

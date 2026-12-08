@@ -1794,7 +1794,6 @@
     let title: String
     let keyPath: WritableKeyPath<NotesBackgroundStyle, Double>
     @ObservedObject var preview: NotesBackgroundPreview
-    @State private var isEditing = false
 
     var body: some View {
       let committed = NotesBackgroundStyle(preferences: appState.preferences)
@@ -1805,20 +1804,13 @@
           var style = preview.style ?? committed
           guard style[keyPath: keyPath] != snapped else { return }
           style[keyPath: keyPath] = snapped
-          if isEditing {
-            preview.style = style
-          } else {
-            appState.updatePreferences { style.apply(to: &$0) }
+          preview.propose(style) { [weak appState] pending in
+            appState?.updatePreferences { pending.apply(to: &$0) }
           }
         }
       )
       HStack(spacing: 5) {
-        Slider(value: value, in: 0...1, step: 0.01) { Text(title) } onEditingChanged: { editing in
-          isEditing = editing
-          guard !editing, let style = preview.style else { return }
-          appState.updatePreferences { style.apply(to: &$0) }
-          preview.style = nil
-        }
+        Slider(value: value, in: 0...1, step: 0.01) { Text(title) }
         .modifier(SettingsAppearanceSliderTrack(value: value, range: 0...1, usesPaperStyle: true))
         SettingsNumericValue(label: title, value: value, range: 0...1, percent: true, wholePercent: true)
       }
@@ -3333,6 +3325,7 @@
         HStack(spacing: 6) {
           if hasImage {
             Button("Reset") {
+              appState.notesBackgroundPreview.discard()
               appState.updatePreferences { $0.resetNotesBackgroundAdjustments() }
             }
             .accessibilityLabel("Reset background image adjustments")

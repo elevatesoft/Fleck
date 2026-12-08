@@ -4,7 +4,7 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
-## [1.13.14] - 2026-12-08
+## [1.13.15] - 2026-12-08
 
 ### Added
 
@@ -21,8 +21,9 @@ add a changelog entry.
   measures how bright the photo is and adds only as much veil as text needs, so
   dark photos keep their full strength. The divider under the folder bar no
   longer draws a hard line across the photo.
-- **Appearance:** Dragging a background image slider updates only the photo
-  and saves when you let go.
+- **Appearance:** Background image sliders stay smooth while you drag. Each
+  change updates only the photo, Fleck saves once you pause, and the photo is
+  drawn from a display-sized copy.
 
 ## [1.13.3] - 2026-12-06
 

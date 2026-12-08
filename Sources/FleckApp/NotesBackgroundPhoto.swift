@@ -30,7 +30,32 @@
 
   @MainActor
   final class NotesBackgroundPreview: ObservableObject {
-    @Published var style: NotesBackgroundStyle?
+    @Published private(set) var style: NotesBackgroundStyle?
+    private let commitDelay: Duration
+    private var commitTask: Task<Void, Never>?
+
+    init(commitDelay: Duration = .milliseconds(300)) {
+      self.commitDelay = commitDelay
+    }
+
+    func propose(_ style: NotesBackgroundStyle, commit: @escaping @MainActor (NotesBackgroundStyle) -> Void) {
+      self.style = style
+      commitTask?.cancel()
+      let delay = commitDelay
+      commitTask = Task { [weak self] in
+        try? await Task.sleep(for: delay)
+        guard !Task.isCancelled, let self, let pending = self.style else { return }
+        commit(pending)
+        self.style = nil
+        self.commitTask = nil
+      }
+    }
+
+    func discard() {
+      commitTask?.cancel()
+      commitTask = nil
+      style = nil
+    }
   }
 
   struct NotesBackgroundLayer: View {
@@ -101,7 +126,8 @@
         let height = CGFloat(image.height)
         let bleed = 20 + blurRadius * 3
         let scale = max((geometry.size.width + bleed) / width, (geometry.size.height + bleed) / height)
-        Image(decorative: image, scale: 1)
+        let display = NotesBackgroundDisplayImage.prepared(image)
+        Image(decorative: display, scale: 1)
           .resizable()
           .interpolation(.medium)
           .frame(width: width * scale, height: height * scale)
@@ -141,6 +167,38 @@
 
     private static func unit(_ value: Double) -> Double {
       value.isFinite ? min(1, max(0, value)) : 0
+    }
+  }
+
+  enum NotesBackgroundDisplayImage {
+    static let maximumEdge = 1_280
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cached: (source: CGImage, display: CGImage)?
+
+    static func prepared(_ image: CGImage) -> CGImage {
+      lock.lock()
+      defer { lock.unlock() }
+      if let cached, cached.source === image { return cached.display }
+      let display = downsampled(image) ?? image
+      cached = (image, display)
+      return display
+    }
+
+    private static func downsampled(_ image: CGImage) -> CGImage? {
+      let longest = max(image.width, image.height)
+      guard longest > maximumEdge else { return image }
+      let scale = Double(maximumEdge) / Double(longest)
+      let width = max(1, Int((Double(image.width) * scale).rounded()))
+      let height = max(1, Int((Double(image.height) * scale).rounded()))
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+        let context = CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+      else { return nil }
+      context.interpolationQuality = .high
+      context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      return context.makeImage()
     }
   }
 
