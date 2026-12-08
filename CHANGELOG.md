@@ -4,7 +4,7 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
-## [1.13.4] - 2026-12-08
+## [1.13.13] - 2026-12-08
 
 ### Added
 
@@ -17,6 +17,9 @@ add a changelog entry.
 
 - **Appearance:** Image opacity no longer changes blur or shading. Fleck keeps
   a light veil under your notes, so text stays readable even at 100%.
+- **Notes:** Text over a background photo uses a thinner, softer outline, and
+  the divider under the folder bar no longer draws a hard line across the
+  photo.
 
 ## [1.13.3] - 2026-12-06
 
