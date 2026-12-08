@@ -4,7 +4,7 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
-## [1.13.15] - 2026-12-08
+## [1.13.15-beta.1] - 2026-12-08
 
 ### Added
 

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "releases": [
     {
-      "version": "1.13.15",
+      "version": "1.13.15-beta.1",
       "date": "2026-12-08",
       "title": "",
       "intro": "",
@@ -40,7 +40,7 @@
       ],
       "technicalDetails": [],
       "compareURL": null,
-      "isPrerelease": false
+      "isPrerelease": true
     },
     {
       "version": "1.13.3",
