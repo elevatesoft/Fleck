@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "releases": [
     {
-      "version": "1.13.13",
+      "version": "1.13.14",
       "date": "2026-12-08",
       "title": "",
       "intro": "",
@@ -28,7 +28,12 @@
             {
               "type": "text",
               "lead": "Notes:",
-              "text": "Text over a background photo uses a thinner, softer outline, and the divider under the folder bar no longer draws a hard line across the photo."
+              "text": "Text over a background photo no longer has an outline. Fleck measures how bright the photo is and adds only as much veil as text needs, so dark photos keep their full strength. The divider under the folder bar no longer draws a hard line across the photo."
+            },
+            {
+              "type": "text",
+              "lead": "Appearance:",
+              "text": "Dragging a background image slider updates only the photo and saves when you let go."
             }
           ]
         }

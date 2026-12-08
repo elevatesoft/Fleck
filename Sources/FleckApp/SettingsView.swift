@@ -1789,6 +1789,42 @@
     }
   }
 
+  private struct NotesBackgroundSliderControl: View {
+    @EnvironmentObject private var appState: AppState
+    let title: String
+    let keyPath: WritableKeyPath<NotesBackgroundStyle, Double>
+    @ObservedObject var preview: NotesBackgroundPreview
+    @State private var isEditing = false
+
+    var body: some View {
+      let committed = NotesBackgroundStyle(preferences: appState.preferences)
+      let value = Binding<Double>(
+        get: { (preview.style ?? committed)[keyPath: keyPath] },
+        set: { proposed in
+          let snapped = (proposed * 100).rounded() / 100
+          var style = preview.style ?? committed
+          guard style[keyPath: keyPath] != snapped else { return }
+          style[keyPath: keyPath] = snapped
+          if isEditing {
+            preview.style = style
+          } else {
+            appState.updatePreferences { style.apply(to: &$0) }
+          }
+        }
+      )
+      HStack(spacing: 5) {
+        Slider(value: value, in: 0...1, step: 0.01) { Text(title) } onEditingChanged: { editing in
+          isEditing = editing
+          guard !editing, let style = preview.style else { return }
+          appState.updatePreferences { style.apply(to: &$0) }
+          preview.style = nil
+        }
+        .modifier(SettingsAppearanceSliderTrack(value: value, range: 0...1, usesPaperStyle: true))
+        SettingsNumericValue(label: title, value: value, range: 0...1, percent: true, wholePercent: true)
+      }
+    }
+  }
+
   private struct SettingsAppearanceSliderTrack: ViewModifier {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.isEnabled) private var isEnabled
@@ -3237,17 +3273,17 @@
       Group {
         notesBackgroundSlider("Image opacity",
           detail: "A light veil keeps text readable, even at 100%.",
-          value: \.notesGlassImageOpacity)
+          value: \.opacity)
         SettingsPaperRowSeparator(preservesLayout: true)
         notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
-          value: \.notesBackgroundBlur)
+          value: \.blur)
         SettingsPaperRowSeparator(preservesLayout: true)
         notesBackgroundSlider("Image dimming",
           detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
-          value: \.notesBackgroundDim)
+          value: \.dim)
         SettingsPaperRowSeparator(preservesLayout: true)
         notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
-          value: \.notesBackgroundFade)
+          value: \.fade)
         SettingsPaperRowSeparator(preservesLayout: true)
         notesBackgroundGrainRow
       }
@@ -3260,17 +3296,11 @@
     }
 
     private func notesBackgroundSlider(
-      _ title: String, detail: String, value keyPath: WritableKeyPath<AppPreferences, Double>
+      _ title: String, detail: String, value keyPath: WritableKeyPath<NotesBackgroundStyle, Double>
     ) -> some View {
       SettingsPreferenceRow(title, detail: detail, preservesLayout: true) {
-        let value = SettingsGlassOpacitySlider.steppedBinding(preferenceBinding(keyPath))
-        HStack(spacing: 5) {
-          Slider(value: value, in: 0...1, step: 0.01) { Text(title) }
-            .modifier(SettingsAppearanceSliderTrack(value: value, range: 0...1, usesPaperStyle: true))
-          SettingsNumericValue(label: title, value: value,
-            range: 0...1, percent: true, wholePercent: true)
-        }
-        .disabled(notesBackgroundAdjustmentsDisabled)
+        NotesBackgroundSliderControl(title: title, keyPath: keyPath, preview: appState.notesBackgroundPreview)
+          .disabled(notesBackgroundAdjustmentsDisabled)
       }
       .frame(minHeight: 66)
     }

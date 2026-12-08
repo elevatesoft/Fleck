@@ -104,6 +104,7 @@
       increasedContrast: false
     )
     @Published private(set) var notesGlassBackgroundImage: CGImage?
+    let notesBackgroundPreview = NotesBackgroundPreview()
     @Published private(set) var isUpdatingNotesGlassBackground = true
     @Published var saveError: String? {
       didSet {
