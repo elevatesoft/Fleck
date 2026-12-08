@@ -36,6 +36,1460 @@
       return preferences
     }
 
+    @Test(arguments: [AppTheme.dark, AppTheme.light])
+    func narrowTableOffersChartPreviewAndRecoversDamagedChart(_ appearance: AppTheme) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let table = NoteMarkdownTable(
+        headers: ["Week", "Replies"], rows: [["Nov 4", "6"], ["Nov 11", "-9"]],
+        alignments: [.none, .trailing]
+      )
+      let markdown = try #require(table.markdown(lineEnding: "\n"))
+      let broken = "<!-- fleck-table-chart v1 not-base64 -->"
+      let source = markdown + "\n\n" + broken + "\n\nSummary"
+      let note = Note(title: "Newsletter results", body: source)
+      let store = LocalStore(rootURL: root)
+      var preferences = Self.graphitePreferences
+      preferences.theme = appearance
+      try await store.save(
+        workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: []),
+        preferences: preferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 380, height: 485),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: appearance == .light ? .aqua : .darkAqua)
+      window.contentView = host
+      window.center()
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      try await Self.awaitKeyWindow(window)
+      let editor = try await Self.waitForEditor(commands, in: window, host: host, body: source)
+      let document = try #require(editor.superview as? NativeEditorDocumentView)
+      let card = try await Self.waitForInlineChart(in: document, host: host, title: "Chart unavailable")
+      try Self.expectChartMetadataHidden(in: editor, marker: broken, visible: [])
+      #expect(window.makeFirstResponder(editor))
+      editor.setSelectedRange(NSRange(location: 0, length: (source as NSString).length))
+      #expect(commands.transformCase(.uppercase))
+      #expect(editor.string == markdown + "\n\n" + broken + "\n\nSUMMARY")
+      editor.undoManager?.undo()
+      #expect(editor.string == source)
+      try Self.captureIfRequested(card, name: "chart-recovery-\(appearance.rawValue)")
+      try Self.press("Remove Chart", in: card)
+      let removed = markdown + "\n\nSummary"
+      _ = try await Self.waitForEditor(commands, in: window, host: host, body: removed)
+      #expect(NoteMarkdownTable.blocks(in: try #require(state.selectedNote?.body)).first?.table == table)
+      #expect(!Self.accessibilityElements(in: host, label: "Column A actions").isEmpty)
+      #expect(!Self.accessibilityElements(in: host, label: "Row 1 actions").isEmpty)
+
+      try Self.press("Create Chart…", in: host)
+      let panel = try await Self.visiblePopover(
+        owning: window, previouslyVisible: [], contains: "Chart preview", includeOwner: false
+      )
+      let panelHost = try #require(panel.contentView)
+      #expect(!Self.accessibilityElements(in: panelHost, label: "Row labels").isEmpty)
+      #expect(!Self.accessibilityElements(in: panelHost, label: "Numbers to plot").isEmpty)
+      try Self.captureIfRequested(panelHost, name: "chart-preview-\(appearance.rawValue)")
+      try Self.press("Cancel", in: panelHost)
+      await runtime.shutdown()
+    }
+
+    @Test(arguments: [AppTheme.dark, AppTheme.light])
+    func notesDataToolsUseTheSameNativePathAtWideAndCompactWidths(_ appearance: AppTheme) async throws {
+      let width: CGFloat = appearance == .dark ? 920 : 460
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let table = NoteMarkdownTable(
+        headers: ["Week", "Replies"], rows: [["Nov 4", "6"], ["Nov 4", "-9"], ["Nov 18", "0"]],
+        alignments: [.none, .trailing]
+      )
+      let chart = NoteTableChartSpec(
+        kind: appearance == .dark ? .bar : .line,
+        title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let tableMarkdown = try #require(table.markdown(lineEnding: "\n"))
+      let marker = try #require(chart.markdownMarker())
+      let source = ["Synthetic overview", tableMarkdown, marker, "Synthetic ending"].joined(separator: "\n\n")
+      let note = Note(title: "Weekly newsletter", body: source)
+      let neighbor = Note(title: "Other note", body: "Keep this note unchanged.")
+      var preferences = Self.graphitePreferences
+      preferences.theme = appearance
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note, neighbor], selectedNoteID: note.id, folders: []),
+        preferences: preferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: width, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: appearance == .light ? .aqua : .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      try await Self.awaitKeyWindow(window)
+      for _ in 0..<20 {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let editor = try #require(commands.textView)
+      try #require(window.makeFirstResponder(editor))
+
+      func open(_ title: String, contains label: String) async throws -> NSWindow {
+        let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        if appearance == .dark {
+          _ = try await Self.trackNativeNotesMenu(
+            "Tools", matchingItem: title, in: host, owner: window, choosing: title,
+            openWithAccessibility: true
+          )
+        } else {
+          try await Self.chooseNoteDataCommand(title, in: host, owner: window)
+        }
+        let popover = try await Self.visiblePopover(
+          owning: window, previouslyVisible: visible, contains: label, includeOwner: false
+        )
+        #expect(popover !== window, "The inline chart card must not pass for a Tools popover")
+        return popover
+      }
+
+      let paragraph = (source as NSString).range(of: "Synthetic overview")
+      editor.setSelectedRange(paragraph)
+      let insert = try await open("Insert Table…", contains: "Insert Table")
+      try Self.captureIfRequested(try #require(insert.contentView), name: "table-insert-\(appearance.rawValue)")
+      try Self.postKey("\u{1b}", code: 53, in: insert)
+      for _ in 0..<40 where !window.isKeyWindow || insert.isVisible {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      #expect(window.isKeyWindow)
+      #expect(!insert.isVisible, "The insert panel stayed open before the next menu open")
+      #expect(window.firstResponder === editor)
+      #expect(editor.selectedRange() == paragraph)
+      #expect(state.selectedNote?.body == source)
+
+      let tableWord = (source as NSString).range(of: "Week")
+      editor.setSelectedRange(NSRange(location: tableWord.location, length: 0))
+      let edit = try await open("Edit Table…", contains: "Apply")
+      let editHost = try #require(edit.contentView)
+      try await Self.settle(editHost)
+      let firstCell = try #require(Self.accessibilityElements(in: editHost, label: "Row 1, column 1, Week").first)
+      let cellFrame = try #require((firstCell.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+      try Self.click(at: CGPoint(x: cellFrame.midX, y: cellFrame.midY), in: edit)
+      func waitForCell(_ value: String) async throws {
+        for _ in 0..<40 {
+          if (edit.firstResponder as? NSTextView)?.string == value { return }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect((edit.firstResponder as? NSTextView)?.string == value)
+      }
+      try await waitForCell("Nov 4")
+      try Self.postKey("\t", code: 48, in: edit)
+      try await waitForCell("6")
+      try Self.postKey("\t", code: 48, modifiers: [.shift], in: edit)
+      try await waitForCell("Nov 4")
+      try Self.captureIfRequested(editHost, name: "table-edit-\(appearance.rawValue)")
+      try Self.press("Add Row", in: editHost)
+      #expect(state.selectedNote?.body == source)
+      try Self.press("Apply", in: editHost)
+      for _ in 0..<40 where !window.isKeyWindow || edit.isVisible {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      #expect(window.isKeyWindow)
+      #expect(!edit.isVisible, "The edit panel stayed open before the next menu open")
+      let updated = try #require(state.selectedNote?.body)
+      let updatedBlock = try #require(NoteMarkdownTable.blocks(in: updated).first)
+      #expect(updatedBlock.table.rows.count == 4)
+      #expect(updatedBlock.chart == chart)
+      commands.undo()
+      #expect(state.selectedNote?.body == source)
+      for _ in 0..<20 {
+        host.layoutSubtreeIfNeeded()
+        await Task.yield()
+      }
+      #expect(state.selectedNote?.body == source)
+
+      try #require(window.makeFirstResponder(editor))
+      editor.setSelectedRange(NSRange(location: tableWord.location, length: 0))
+      #expect(editor.selectedRange() == NSRange(location: tableWord.location, length: 0))
+      let preview = try await open("Table Chart…", contains: "Show Data")
+      let chartHost = try #require(preview.contentView)
+      try Self.captureIfRequested(chartHost, name: "table-chart-\(appearance.rawValue)")
+      try Self.press("Show Data", in: chartHost)
+      for _ in 0..<20 {
+        chartHost.layoutSubtreeIfNeeded()
+        await Task.yield()
+      }
+      try Self.captureIfRequested(chartHost, name: "table-chart-data-\(appearance.rawValue)")
+      #expect(!Self.accessibilityElements(in: chartHost, label: "Row 1, Replies: 6").isEmpty)
+      #expect(!Self.accessibilityElements(in: chartHost, label: "Row 2, Replies: -9").isEmpty)
+      #expect(!Self.accessibilityElements(in: chartHost, label: "Row 3, Replies: 0").isEmpty)
+      try Self.postKey("\u{1b}", code: 53, in: preview)
+      for _ in 0..<40 where !window.isKeyWindow { try await Task.sleep(for: .milliseconds(25)) }
+      #expect(window.isKeyWindow)
+      try await state.flushPendingPersistenceForAgent()
+      let reopened = AppState(store: store)
+      await reopened.waitUntilInitialLoad()
+      #expect(reopened.selectedNote?.body == source)
+      #expect(reopened.workspace.notes.first(where: { $0.id == neighbor.id })?.body == neighbor.body)
+    }
+
+    @Test(arguments: [AppTheme.dark, AppTheme.light])
+    func insertedTablesAppearAsEditableGridsInTheNote(_ appearance: AppTheme) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let opening = "Synthetic overview paragraph before the inserted table."
+      let closing = "Synthetic ending paragraph after the inserted table."
+      let source = "\(opening)\n\n\(closing)"
+      let note = Note(title: "Inline table fixture", body: source)
+      let neighbor = Note(title: "Neighbor note", body: "Keep this note unchanged.")
+      let neighborBytes = Data(neighbor.body.utf8)
+      let insertedTable = NoteMarkdownTable(
+        headers: (1...4).map { "Column \($0)" },
+        rows: [["", "", "", ""], ["", "", "", ""]],
+        alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
+      )
+      let tableMarkdown = try #require(insertedTable.markdown(lineEnding: "\n"))
+      let expectedBody = "\(opening)\n\n\(tableMarkdown)\n\n\(closing)"
+      let expectedBytes = Data(expectedBody.utf8)
+      var preferences = Self.graphitePreferences
+      preferences.theme = appearance
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note, neighbor], selectedNoteID: note.id, folders: []),
+        preferences: preferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 460, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: appearance == .light ? .aqua : .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      try await Self.awaitKeyWindow(window)
+      for _ in 0..<20 {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let editor = try #require(commands.textView)
+      try #require(window.makeFirstResponder(editor))
+      let prose = NSRange(location: 0, length: (opening as NSString).length)
+      editor.setSelectedRange(NSRange(location: NSMaxRange(prose), length: 0))
+      #expect(editor.selectedRange() == NSRange(location: NSMaxRange(prose), length: 0))
+
+      let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+      try await Self.chooseNoteDataCommand("Insert Table…", in: host, owner: window)
+      let insert = try await Self.visiblePopover(
+        owning: window, previouslyVisible: visible, contains: "Insert Table", includeOwner: false
+      )
+      let insertHost = try #require(insert.contentView)
+      let incrementAction = NSSelectorFromString("accessibilityPerformIncrement")
+      let panelElements = Self.accessibilityElements(in: insertHost)
+      let incrementors = panelElements.filter {
+        Self.accessibilityString($0, property: "accessibilityRole")
+          == NSAccessibility.Role.incrementor.rawValue && $0.responds(to: incrementAction)
+      }
+      let columnStepper = try #require(
+        panelElements.first {
+          Self.accessibilityName($0) == "Table columns" && $0.responds(to: incrementAction)
+        } ?? incrementors.first { Self.accessibilityName($0)?.contains("Column") == true }
+          ?? incrementors.first,
+        "The Insert Table panel exposes no accessible column stepper"
+      )
+      _ = columnStepper.perform(incrementAction)
+      try await Task.sleep(for: .milliseconds(160))
+      try Self.press("Insert", in: insertHost)
+      for _ in 0..<40 where state.selectedNote?.body != expectedBody || insert.isVisible {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      #expect(!insert.isVisible, "The Insert Table panel stayed open after Insert")
+      #expect(
+        Data((state.selectedNote?.body ?? "").utf8) == expectedBytes,
+        "Insert Table did not write four columns and two empty rows directly after the caret paragraph"
+      )
+      let persisted = try #require(state.selectedNote?.body)
+      let blocks = NoteMarkdownTable.blocks(in: persisted)
+      #expect(blocks.count == 1)
+      let parsed = try #require(blocks.first, "The persisted note has no Markdown table block")
+      #expect(parsed.table.headers == ["Column 1", "Column 2", "Column 3", "Column 4"])
+      #expect(parsed.table.rows.count == 2)
+      #expect(parsed.table.rows.allSatisfy { row in row.count == 4 && row.allSatisfy { $0.isEmpty } })
+      #expect(parsed.table.alignments == Array(repeating: NoteMarkdownTable.Alignment.none, count: 4))
+      #expect(parsed.chart == nil)
+      #expect(
+        parsed.sourceRange == NSRange(location: NSMaxRange(prose) + 2, length: tableMarkdown.utf16.count),
+        "The table must sit directly after the caret paragraph"
+      )
+      #expect(
+        Data((state.workspace.notes.first { $0.id == neighbor.id }?.body ?? "").utf8) == neighborBytes,
+        "Inserting a table changed its neighboring note"
+      )
+
+      let document = try #require(editor.superview as? NativeEditorDocumentView)
+      func tableGrids(in view: NSView) -> [NSView] {
+        let identifier = Self.accessibilityString(view, property: "accessibilityIdentifier")
+          ?? view.accessibilityAttributeValue(NSAccessibility.Attribute(rawValue: "AXIdentifier")) as? String
+        let own = identifier == "FleckInlineNoteTable" ? [view] : []
+        return own + view.subviews.flatMap { tableGrids(in: $0) }
+      }
+      func waitForGrid(in document: NativeEditorDocumentView, host: NSView) async throws -> NSView {
+        var grid: NSView?
+        for _ in 0..<40 where grid == nil {
+          host.layoutSubtreeIfNeeded()
+          grid = tableGrids(in: document).first {
+            !$0.isHidden && $0.frame.width > 0 && $0.frame.height > 0
+          }
+          if grid == nil { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        return try #require(grid, "No visible FleckInlineNoteTable grid mounted in the note")
+      }
+      func axValue(_ element: NSObject) -> String? {
+        Self.accessibilityString(element, property: "accessibilityValue")
+      }
+      func axBool(_ value: Any?) -> Bool? {
+        if let value = value as? Bool { return value }
+        if let value = value as? NSNumber { return value.boolValue }
+        if let value = value as? NSString { return value.boolValue }
+        return nil
+      }
+      func axEnabled(_ element: NSObject) -> Bool? {
+        if let accessible = element as? NSAccessibilityProtocol,
+          let enabled = axBool(accessible.isAccessibilityEnabled())
+        {
+          return enabled
+        }
+        let attribute = NSSelectorFromString("accessibilityAttributeValue:")
+        if element.responds(to: attribute),
+          let enabled = axBool(element.accessibilityAttributeValue(
+            NSAccessibility.Attribute(rawValue: "AXEnabled")))
+        {
+          return enabled
+        }
+        for key in ["accessibilityEnabled", "isAccessibilityEnabled"] {
+          guard element.responds(to: NSSelectorFromString(key)) else { continue }
+          if let enabled = axBool(element.value(forKey: key)) { return enabled }
+        }
+        return nil
+      }
+      func axFrame(_ element: NSObject) -> CGRect {
+        (element.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue ?? .zero
+      }
+      func cellElement(in grid: NSView, row: Int, column: Int) -> NSObject? {
+        let prefix = "row \(row + 1), column \(column + 1)"
+        return Self.accessibilityElements(in: grid).first {
+          Self.accessibilityString($0, property: "accessibilityLabel")?
+            .lowercased().hasPrefix(prefix) == true
+        }
+      }
+      func headerField(in grid: NSView, column: Int) -> NSObject? {
+        Self.accessibilityElements(in: grid, label: "Header \(column), Markdown").first {
+          axFrame($0).width > 0 && axFrame($0).height > 0
+        }
+      }
+      func applyControl(in grid: NSView) -> NSObject? {
+        Self.accessibilityElements(in: grid, label: "Apply").first
+      }
+      func cellShows(_ text: String, in grid: NSView, row: Int, column: Int) -> Bool {
+        guard let element = cellElement(in: grid, row: row, column: column) else { return false }
+        if axValue(element) == text { return true }
+        return (Self.accessibilityString(element, property: "accessibilityLabel") ?? "").hasSuffix(text)
+      }
+      func waitForCell(_ text: String, in grid: NSView, row: Int, column: Int) async throws {
+        for _ in 0..<40 where !cellShows(text, in: grid, row: row, column: column) {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(
+          cellShows(text, in: grid, row: row, column: column),
+          "Row \(row + 1), column \(column + 1) should show \(text)"
+        )
+      }
+      func lineRect(_ text: String, in editor: NSTextView, of document: NSView) throws -> CGRect {
+        let range = (editor.string as NSString).range(of: text)
+        try #require(range.location != NSNotFound, "The editor never showed the expected prose")
+        let manager = try #require(editor.layoutManager)
+        manager.ensureLayout(for: try #require(editor.textContainer))
+        let glyph = manager.glyphIndexForCharacter(at: range.location)
+        let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return editor.convert(
+          fragment.offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y),
+          to: document
+        )
+      }
+      func expectGridBoundedBeforeLaterProse(
+        _ grid: NSView, in editor: NSTextView, of document: NSView
+      ) throws {
+        let laterProse = try lineRect(closing, in: editor, of: document)
+        #expect(grid.frame.minY >= 0, "The table grid must sit inside the note document")
+        #expect(
+          grid.frame.maxY <= laterProse.minY + 1,
+          "The table grid must be bounded before the later prose"
+        )
+      }
+      func waitForBody(_ expected: String, in appState: AppState) async throws {
+        for _ in 0..<40 where appState.selectedNote?.body != expected {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(Data((appState.selectedNote?.body ?? "").utf8) == Data(expected.utf8))
+      }
+
+      let tableRange = (editor.string as NSString).range(of: tableMarkdown)
+      try #require(tableRange.location != NSNotFound)
+      var tableLineStarts: [Int] = []
+      var lineCursor = tableRange.location
+      for line in tableMarkdown.split(separator: "\n", omittingEmptySubsequences: false) {
+        tableLineStarts.append(lineCursor)
+        lineCursor += line.utf16.count + 1
+      }
+      try #require(tableLineStarts.count == 4)
+      func usedLineHeight(at location: Int) throws -> CGFloat {
+        let manager = try #require(editor.layoutManager)
+        manager.ensureLayout(for: try #require(editor.textContainer))
+        let glyph = manager.glyphIndexForCharacter(at: location)
+        return manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).height
+      }
+      func expectGridModeLayout(_ grid: NSView) throws {
+        let header = try usedLineHeight(at: tableLineStarts[0])
+        #expect(header >= grid.frame.height, "The grid line must occupy the mounted grid's height")
+        for line in tableLineStarts.dropFirst() {
+          let height = try usedLineHeight(at: line)
+          #expect(height <= 1.5, "Hidden Markdown rows must collapse to one point")
+        }
+      }
+      func expectRawModeLayout() throws {
+        for line in tableLineStarts {
+          let height = try usedLineHeight(at: line)
+          #expect(height > 8, "The raw Markdown line must be laid out at text height")
+        }
+      }
+
+      let mountedGrid = try await waitForGrid(in: document, host: host)
+      #expect(mountedGrid.isDescendant(of: document) && mountedGrid !== document)
+      try await Self.settle(host)
+      try Self.captureIfRequested(
+        try #require(window.contentView), name: "inline-table-inserted-\(appearance.rawValue)"
+      )
+      let scrollView = try #require(editor.enclosingScrollView)
+      #expect(
+        scrollView.documentVisibleRect.intersects(mountedGrid.frame),
+        "The mounted table grid is outside the editor's visible rect"
+      )
+      var headerElements: [NSObject] = []
+      for column in 1...4 {
+        let header = try #require(
+          headerField(in: mountedGrid, column: column),
+          "The mounted grid exposes no laid-out AX header field for column \(column)"
+        )
+        headerElements.append(header)
+      }
+      #expect(
+        Set(headerElements.map(ObjectIdentifier.init)).count == 4,
+        "All four headers need their own accessible field"
+      )
+      try expectGridModeLayout(mountedGrid)
+      try Self.press("Edit Markdown", in: mountedGrid)
+      try await Self.settle(host)
+      try expectRawModeLayout()
+      #expect(Data((state.selectedNote?.body ?? "").utf8) == expectedBytes,
+        "Showing the table source must not change the note")
+      try Self.captureIfRequested(
+        try #require(window.contentView), name: "inline-table-markdown-\(appearance.rawValue)"
+      )
+      try Self.press("Show Grid", in: mountedGrid)
+      try await Self.settle(host)
+      try expectGridModeLayout(mountedGrid)
+      #expect(Data((state.selectedNote?.body ?? "").utf8) == expectedBytes,
+        "Returning to the grid must not change the note")
+      let gridHost = try await waitForGrid(in: document, host: host)
+      try expectGridBoundedBeforeLaterProse(gridHost, in: editor, of: document)
+      let idleApply = try #require(
+        applyControl(in: gridHost), "The inline table grid exposes no Apply button"
+      )
+      #expect(axEnabled(idleApply) == false, "Apply must stay disabled until the grid is dirty")
+
+      func fieldEditor(show text: String, in window: NSWindow) async throws -> NSTextView {
+        for _ in 0..<40 {
+          if let field = window.firstResponder as? NSTextView, field !== editor,
+            field.string == text
+          {
+            return field
+          }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("The inline table cell never became a field editor showing “\(text)”")
+        throw CocoaError(.featureUnsupported)
+      }
+      func append(_ text: String, to field: NSTextView) {
+        let end = NSRange(location: field.string.utf16.count, length: 0)
+        field.setSelectedRange(end)
+        field.insertText(text, replacementRange: end)
+      }
+      func clickCell(row: Int, column: Int, in grid: NSView? = nil) throws {
+        let frame = axFrame(try #require(cellElement(in: grid ?? gridHost, row: row, column: column)))
+        try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window)
+      }
+      let proseRange = (editor.string as NSString).range(of: closing)
+      editor.setSelectedRange(proseRange)
+      #expect(editor.selectedRange() == proseRange)
+      try clickCell(row: 0, column: 0)
+      _ = try await fieldEditor(show: "", in: window)
+      try #require(window.makeFirstResponder(editor))
+      #expect(
+        editor.selectedRange() == proseRange,
+        "Focusing the grid must not disturb the editor's prose selection"
+      )
+      try clickCell(row: 0, column: 0)
+      let firstField = try await fieldEditor(show: "", in: window)
+      append("42", to: firstField)
+      #expect(firstField.string == "42")
+      try #require(window.makeFirstResponder(editor))
+      editor.setSelectedRange(NSRange(location: 0, length: 0))
+      try #require(commands.beginFocusedDictation())
+      commands.updateFocusedDictation(provisionalText: "Temporary dictation")
+      commands.cancelFocusedDictation()
+      try await waitForBody(expectedBody, in: state)
+      let restoredDraftGrid = try await waitForGrid(in: document, host: host)
+      #expect(restoredDraftGrid === gridHost)
+      try await waitForCell("42", in: restoredDraftGrid, row: 0, column: 0)
+      let prefix = "Prefix "
+      try #require(window.makeFirstResponder(editor))
+      editor.setSelectedRange(NSRange(location: 0, length: 0))
+      editor.insertText(prefix, replacementRange: NSRange(location: 0, length: 0))
+      try await waitForBody(prefix + expectedBody, in: state)
+      #expect(
+        tableGrids(in: document).contains { $0 === gridHost },
+        "A prose edit before the table must keep the mounted grid host"
+      )
+      try await waitForCell("42", in: gridHost, row: 0, column: 0)
+      commands.undo()
+      try await waitForBody(expectedBody, in: state)
+      #expect(
+        tableGrids(in: document).contains { $0 === gridHost },
+        "Restoring the prose must keep the mounted grid host"
+      )
+      try await waitForCell("42", in: gridHost, row: 0, column: 0)
+
+      let tableStart = parsed.sourceRange.location
+      let tableEnd = NSMaxRange(parsed.sourceRange)
+      let bodyText = expectedBody as NSString
+      let duplicateBefore = bodyText.replacingCharacters(
+        in: NSRange(location: tableStart, length: 0), with: tableMarkdown + "\n\n")
+      let duplicateAfter = bodyText.replacingCharacters(
+        in: NSRange(location: tableEnd, length: 0), with: "\n\n" + tableMarkdown)
+      func mountedGrids(in document: NativeEditorDocumentView) -> [NSView] {
+        tableGrids(in: document).filter { !$0.isHidden && $0.frame.width > 0 && $0.frame.height > 0 }
+      }
+      func waitForTwoGrids(
+        in document: NativeEditorDocumentView, host: NSView
+      ) async throws -> (dirty: NSView, copy: NSView) {
+        for _ in 0..<40 {
+          host.layoutSubtreeIfNeeded()
+          let grids = mountedGrids(in: document)
+          if let dirty = grids.first(where: { $0 === gridHost }),
+            let copy = grids.first(where: { $0 !== dirty })
+          {
+            return (dirty, copy)
+          }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("The duplicate table never mounted alongside the original grid")
+        throw CocoaError(.featureUnsupported)
+      }
+      func waitForSingleGrid(
+        in document: NativeEditorDocumentView, host: NSView
+      ) async throws -> NSView {
+        for _ in 0..<40 {
+          host.layoutSubtreeIfNeeded()
+          let grids = mountedGrids(in: document)
+          if grids.count == 1, let only = grids.first { return only }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("The duplicate table's grid never unmounted")
+        throw CocoaError(.featureUnsupported)
+      }
+      func expectDuplicateGrid(copyAbove: Bool) async throws {
+        let grids = try await waitForTwoGrids(in: document, host: host)
+        _ = grids.dirty.scrollToVisible(grids.dirty.bounds)
+        try await waitForCell("42", in: grids.dirty, row: 0, column: 0)
+        if copyAbove {
+          #expect(
+            grids.copy.frame.minY < grids.dirty.frame.minY,
+            "The dirty grid followed the inserted copy instead of the original table"
+          )
+        } else {
+          #expect(
+            grids.dirty.frame.minY < grids.copy.frame.minY,
+            "The dirty grid left the original table"
+          )
+        }
+        _ = grids.copy.scrollToVisible(grids.copy.bounds)
+        try await Self.settle(host)
+        try clickCell(row: 0, column: 0, in: grids.copy)
+        _ = try await fieldEditor(show: "", in: window)
+      }
+      func pasteCopy(_ markdown: String, at location: Int) throws {
+        try #require(window.makeFirstResponder(editor))
+        editor.breakUndoCoalescing()
+        let insertion = NSRange(location: location, length: 0)
+        editor.setSelectedRange(insertion)
+        try #require(editor.selectedRange() == insertion)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        try #require(pasteboard.setString(markdown, forType: .string))
+        try #require(editor.readSelection(from: pasteboard))
+        editor.breakUndoCoalescing()
+      }
+      func undoCopy() throws {
+        try #require(window.makeFirstResponder(editor))
+        try #require(commands.canPerformEditorHistoryCommand)
+        let manager = try #require(editor.undoManager)
+        try #require(commands.activeUndoManager === manager && manager.canUndo)
+        commands.undo()
+        try #require(editor.string == expectedBody, "Native Undo must remove only the duplicate table")
+      }
+
+      try pasteCopy(tableMarkdown + "\n\n", at: tableStart)
+      try await waitForBody(duplicateBefore, in: state)
+      try await expectDuplicateGrid(copyAbove: true)
+      #expect(state.selectedNote?.body == duplicateBefore)
+      try undoCopy()
+      try await waitForBody(expectedBody, in: state)
+      let afterLeadingCopyUndo = try await waitForSingleGrid(in: document, host: host)
+      #expect(afterLeadingCopyUndo === gridHost)
+      _ = gridHost.scrollToVisible(gridHost.bounds)
+      try await waitForCell("42", in: gridHost, row: 0, column: 0)
+
+      try pasteCopy("\n\n" + tableMarkdown, at: tableEnd)
+      try await waitForBody(duplicateAfter, in: state)
+      try await expectDuplicateGrid(copyAbove: false)
+      #expect(state.selectedNote?.body == duplicateAfter)
+      try undoCopy()
+      try await waitForBody(expectedBody, in: state)
+      let afterTrailingCopyUndo = try await waitForSingleGrid(in: document, host: host)
+      #expect(afterTrailingCopyUndo === gridHost)
+      _ = gridHost.scrollToVisible(gridHost.bounds)
+      try await waitForCell("42", in: gridHost, row: 0, column: 0)
+
+      try clickCell(row: 0, column: 0)
+      let resumedField = try await fieldEditor(show: "42", in: window)
+      #expect(resumedField.string == "42")
+      try Self.postKey("\t", code: 48, in: window)
+      let secondField = try await fieldEditor(show: "", in: window)
+      append("7", to: secondField)
+      #expect(secondField.string == "7")
+      try Self.postKey("\t", code: 48, modifiers: [.shift], in: window)
+      let returnedField = try await fieldEditor(show: "42", in: window)
+      append("!", to: returnedField)
+      #expect(returnedField.string == "42!")
+      #expect(Data((state.selectedNote?.body ?? "").utf8) == expectedBytes,
+        "Typing into the grid must not change the note until Apply")
+      let dirtyApply = try #require(applyControl(in: gridHost), "The Apply button disappeared")
+      #expect(axEnabled(dirtyApply) == true, "Apply must enable once the grid is dirty")
+      try Self.press("Apply", in: gridHost)
+      let editedTable = NoteMarkdownTable(
+        headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
+        rows: [["42!", "7", "", ""], ["", "", "", ""]],
+        alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
+      )
+      let editedMarkdown = try #require(editedTable.markdown(lineEnding: "\n"))
+      let editedBody = "\(opening)\n\n\(editedMarkdown)\n\n\(closing)"
+      try await waitForBody(editedBody, in: state)
+      #expect(
+        Data((state.workspace.notes.first { $0.id == neighbor.id }?.body ?? "").utf8) == neighborBytes,
+        "Editing the table changed its neighboring note"
+      )
+      let appliedGrid = try await waitForGrid(in: document, host: host)
+      try await waitForCell("42!", in: appliedGrid, row: 0, column: 0)
+      try await waitForCell("7", in: appliedGrid, row: 0, column: 1)
+      for column in 1...4 {
+        #expect(headerField(in: appliedGrid, column: column) != nil,
+          "Applying the table lost header field \(column)")
+      }
+
+      try #require(window.makeFirstResponder(editor))
+      commands.undo()
+      try await waitForBody(expectedBody, in: state)
+      commands.redo()
+      try await waitForBody(editedBody, in: state)
+
+      try await state.flushPendingPersistenceForAgent()
+      let reopened = AppState(store: store)
+      await reopened.waitUntilInitialLoad()
+      let reopenedBody = try #require(reopened.selectedNote?.body)
+      #expect(Data(reopenedBody.utf8) == Data(editedBody.utf8))
+      let reopenedTable = try #require(
+        NoteMarkdownTable.blocks(in: reopenedBody).first,
+        "The reopened note lost its Markdown table block"
+      )
+      #expect(reopenedTable.table.headers.count == 4)
+      #expect(reopenedTable.table.rows.count == 2)
+      #expect(reopenedTable.table.rows.first == ["42!", "7", "", ""])
+      #expect(reopenedTable.table.rows.last == ["", "", "", ""])
+      #expect(
+        Data((reopened.workspace.notes.first { $0.id == neighbor.id }?.body ?? "").utf8) == neighborBytes
+      )
+
+      let reopenedRuntime = DictationRuntime(
+        appState: reopened, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let reopenedCommands = EditorCommands()
+      let reopenedHost = NSHostingView(rootView: FleckThemeTestRoot(state: reopened) {
+        NotesPanel(dictationRuntime: reopenedRuntime, sizing: .container, editorCommands: reopenedCommands)
+      })
+      let reopenedWindow = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 460, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      reopenedWindow.isReleasedWhenClosed = false
+      reopenedWindow.appearance = NSAppearance(named: appearance == .light ? .aqua : .darkAqua)
+      reopenedWindow.contentView = reopenedHost
+      reopenedWindow.center()
+      defer {
+        reopenedWindow.contentView = nil
+        reopenedWindow.close()
+      }
+      try await Self.awaitKeyWindow(reopenedWindow)
+      for _ in 0..<20 {
+        reopenedHost.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      var restoredEditor: NSTextView?
+      for _ in 0..<40 where restoredEditor == nil {
+        reopenedHost.layoutSubtreeIfNeeded()
+        if let textView = reopenedCommands.textView, textView.window === reopenedWindow,
+          !textView.string.isEmpty
+        {
+          restoredEditor = textView
+        } else {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+      }
+      let reopenedEditor = try #require(
+        restoredEditor, "The reopened NotesPanel never showed its editor"
+      )
+      let reopenedDocument = try #require(reopenedEditor.superview as? NativeEditorDocumentView)
+      let restoredGrid = try await waitForGrid(in: reopenedDocument, host: reopenedHost)
+      try await Self.settle(reopenedHost)
+      try Self.captureIfRequested(
+        try #require(reopenedWindow.contentView), name: "inline-table-reopened-\(appearance.rawValue)"
+      )
+      let restoredScroll = try #require(reopenedEditor.enclosingScrollView)
+      #expect(
+        restoredScroll.documentVisibleRect.intersects(restoredGrid.frame),
+        "The reopened grid must be inside the editor viewport"
+      )
+      for column in 1...4 {
+        #expect(headerField(in: restoredGrid, column: column) != nil,
+          "The reopened grid lost header field \(column)")
+      }
+      try await waitForCell("42!", in: restoredGrid, row: 0, column: 0)
+      try await waitForCell("7", in: restoredGrid, row: 0, column: 1)
+      try expectGridBoundedBeforeLaterProse(restoredGrid, in: reopenedEditor, of: reopenedDocument)
+      #expect(Data((reopened.selectedNote?.body ?? "").utf8) == Data(editedBody.utf8))
+      await reopenedRuntime.shutdown()
+      await runtime.shutdown()
+    }
+
+    @Test(arguments: [AppTheme.dark, AppTheme.light])
+    func savedInlineChartStaysInItsOwnNoteWithoutTools(_ appearance: AppTheme) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let table = NoteMarkdownTable(
+        headers: ["Week", "Replies"], rows: [["Nov 4", "6"], ["Nov 4", "-9"], ["Nov 18", "0"]],
+        alignments: [.none, .trailing]
+      )
+      let chart = NoteTableChartSpec(
+        kind: appearance == .dark ? .bar : .line,
+        title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let marker = try #require(chart.markdownMarker())
+      let source = "Synthetic overview\n\n" + (try #require(table.markdown(lineEnding: "\n")))
+        + "\n\n" + marker + "\n\nSynthetic ending\n\n<!-- synthetic unrelated comment -->\n\n```\n"
+        + marker + "\n```"
+      let visibleText = ["Synthetic ending", "<!-- synthetic unrelated comment -->", marker]
+      let bytes = Data(source.utf8)
+      let note = Note(title: "Weekly newsletter", body: source)
+      let neighbor = Note(title: "Other note", body: "Keep this note unchanged.")
+      var preferences = Self.graphitePreferences
+      preferences.theme = appearance
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note, neighbor], selectedNoteID: note.id, folders: []),
+        preferences: preferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      defer { NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX) }
+
+      func openNotes(
+        width: CGFloat, state: AppState, runtime: DictationRuntime, commands: EditorCommands
+      ) async throws -> (NSWindow, NSView) {
+        let window = NSWindow(
+          contentRect: NSRect(x: 0, y: 0, width: width, height: 436),
+          styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: appearance == .light ? .aqua : .darkAqua)
+        let host = NSHostingView(rootView: AnyView(FleckThemeTestRoot(state: state) {
+          NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+        }))
+        window.contentView = host
+        window.center()
+        try await Self.awaitKeyWindow(window)
+        for _ in 0..<20 {
+          host.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        return (window, host)
+      }
+
+      func bodyBytes(_ note: Note?) -> Data { Data((note?.body ?? "").utf8) }
+
+      func lineRect(_ range: NSRange, in editor: NSTextView, of document: NSView) throws -> CGRect {
+        try #require(range.location != NSNotFound)
+        let manager = try #require(editor.layoutManager)
+        manager.ensureLayout(for: try #require(editor.textContainer))
+        let glyph = manager.glyphIndexForCharacter(at: range.location)
+        let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return editor.convert(
+          fragment.offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y),
+          to: document
+        )
+      }
+
+      for width in [CGFloat(686), CGFloat(460)] {
+        let (window, host) = try await openNotes(
+          width: width, state: state, runtime: runtime, commands: commands
+        )
+        defer {
+          window.contentView = nil
+          window.close()
+        }
+        let editor = try await Self.waitForEditor(
+          commands, in: window, host: host, body: source
+        )
+        let document = try #require(editor.superview as? NativeEditorDocumentView)
+        #expect(window.childWindows?.isEmpty ?? true)
+        let card = try await Self.waitForInlineChart(in: document, host: host)
+        #expect(Self.inlineChartHosts(in: document).count == 1)
+        #expect(card.isDescendant(of: document) && card !== document)
+        #expect(card.frame.height >= 120)
+        #expect(card.frame.width <= document.bounds.width + 0.5)
+        #expect(!Self.accessibilityElements(in: card, label: chart.title).isEmpty)
+        #expect(!Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
+        #expect(Self.accessibilityElements(in: card, label: "Hide Data").isEmpty)
+        #expect(!Self.accessibilityElements(in: card, label: "Edit Chart…").isEmpty)
+
+        let text = source as NSString
+        let tableRect = try lineRect(text.range(of: "| Nov 18 | 0 |"), in: editor, of: document)
+        let markerRect = try lineRect(text.range(of: marker), in: editor, of: document)
+        let proseRect = try lineRect(text.range(of: "Synthetic ending"), in: editor, of: document)
+        #expect(card.frame.minY > tableRect.minY, "The saved chart should sit below its table")
+        #expect(card.frame.minY >= markerRect.minY - 1 && card.frame.maxY <= markerRect.maxY + 1)
+        #expect(card.frame.maxY <= proseRect.minY + 1, "The saved chart should precede the prose")
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: visibleText)
+
+        _ = card.scrollToVisible(card.bounds)
+        try await Self.settle(host)
+        let scrollView = try #require(editor.enclosingScrollView)
+        #expect(scrollView.documentVisibleRect.intersects(card.frame))
+        if width == 686, try Self.evidenceDirectory() != nil {
+          try await Self.captureCompositedWindow(
+            window, name: "inline-chart-window-\(appearance.rawValue)-\(Int(width))"
+          )
+        }
+        try Self.captureIfRequested(card, name: "inline-chart-\(appearance.rawValue)-\(Int(width))")
+        try Self.press("Show Data", in: card)
+        try await Self.settle(host)
+        #expect(!Self.accessibilityElements(in: card, label: "Hide Data").isEmpty)
+        #expect(Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
+        #expect(!Self.accessibilityElements(in: card, label: "Row 1, Replies: 6").isEmpty)
+        #expect(!Self.accessibilityElements(in: card, label: "Row 2, Replies: -9").isEmpty)
+        #expect(!Self.accessibilityElements(in: card, label: "Row 3, Replies: 0").isEmpty)
+        try Self.captureIfRequested(
+          card, name: "inline-chart-\(appearance.rawValue)-\(Int(width))-data"
+        )
+        #expect(bodyBytes(state.selectedNote) == bytes)
+        try Self.press("Hide Data", in: card)
+        try await Self.settle(host)
+        #expect(!Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
+        #expect(Self.accessibilityElements(in: card, label: "Row 1, Replies: 6").isEmpty)
+        #expect(bodyBytes(state.selectedNote) == bytes)
+
+        state.select(neighbor.id)
+        let switchedEditor = try await Self.waitForEditor(
+          commands, in: window, host: host, body: neighbor.body
+        )
+        let switchedDocument = try #require(switchedEditor.superview as? NativeEditorDocumentView)
+        for _ in 0..<40 where !Self.inlineChartHosts(in: switchedDocument).isEmpty {
+          host.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(Self.inlineChartHosts(in: switchedDocument).isEmpty,
+          "The neighbor note kept the other note's chart card")
+        #expect(Self.accessibilityElements(in: switchedDocument, label: chart.title).isEmpty)
+        #expect(Self.accessibilityElements(in: switchedDocument, label: "Show Data").isEmpty)
+        #expect(Self.accessibilityElements(in: switchedDocument, label: "Edit Chart…").isEmpty)
+        let neighborNote = state.workspace.notes.first { $0.id == neighbor.id }
+        let storedNote = state.workspace.notes.first { $0.id == note.id }
+        #expect(neighborNote?.body == neighbor.body)
+        #expect(bodyBytes(storedNote) == bytes)
+
+        state.select(note.id)
+        let restoredEditor = try await Self.waitForEditor(
+          commands, in: window, host: host, body: source
+        )
+        let restoredDocument = try #require(restoredEditor.superview as? NativeEditorDocumentView)
+        let restoredCard = try await Self.waitForInlineChart(in: restoredDocument, host: host)
+        #expect(!Self.accessibilityElements(in: restoredCard, label: chart.title).isEmpty)
+        #expect(!Self.accessibilityElements(in: restoredCard, label: "Show Data").isEmpty)
+        #expect(Self.accessibilityElements(in: restoredCard, label: "Hide Data").isEmpty)
+        #expect(window.childWindows?.isEmpty ?? true)
+        #expect(bodyBytes(state.selectedNote) == bytes)
+      }
+
+      try await state.flushPendingPersistenceForAgent()
+      let reopened = AppState(store: store)
+      await reopened.waitUntilInitialLoad()
+      #expect(reopened.selectedNote?.id == note.id)
+      #expect(bodyBytes(reopened.selectedNote) == bytes)
+      let reopenedRuntime = DictationRuntime(
+        appState: reopened, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let reopenedCommands = EditorCommands()
+      let (window, host) = try await openNotes(
+        width: 460, state: reopened, runtime: reopenedRuntime, commands: reopenedCommands
+      )
+      defer {
+        window.contentView = nil
+        window.close()
+      }
+      let editor = try await Self.waitForEditor(
+        reopenedCommands, in: window, host: host, body: source
+      )
+      let document = try #require(editor.superview as? NativeEditorDocumentView)
+      let card = try await Self.waitForInlineChart(in: document, host: host)
+      #expect(!Self.accessibilityElements(in: card, label: chart.title).isEmpty)
+      #expect(!Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
+      #expect(Self.accessibilityElements(in: card, label: "Hide Data").isEmpty)
+      #expect(Self.accessibilityElements(in: card, label: "Row 1, Replies: 6").isEmpty)
+      #expect(window.childWindows?.isEmpty ?? true)
+      #expect(bodyBytes(reopened.selectedNote) == bytes)
+      try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: visibleText)
+      await reopenedRuntime.shutdown()
+      await runtime.shutdown()
+    }
+
+    @Test func insertedInlineChartHidesItsMetadataThroughTypingUndoAndReopen() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let table = NoteMarkdownTable(
+        headers: ["Week", "Replies"], rows: [["Nov 4", "6"], ["Nov 11", "-9"], ["Nov 18", "0"]],
+        alignments: [.none, .trailing]
+      )
+      let chart = NoteTableChartSpec(
+        kind: .bar, title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let marker = try #require(chart.markdownMarker())
+      let source = "Synthetic overview\n\n" + (try #require(table.markdown(lineEnding: "\n")))
+      let charted = source + "\n\n" + marker
+      let typed = charted + "\nNext"
+      let note = Note(title: "Weekly newsletter", body: source)
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: []),
+        preferences: Self.graphitePreferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      defer { NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX) }
+
+      func openNotes(_ state: AppState, _ runtime: DictationRuntime, _ commands: EditorCommands)
+        async throws -> (NSWindow, NSView)
+      {
+        let host = NSHostingView(rootView: AnyView(FleckThemeTestRoot(state: state) {
+          NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+        }))
+        let window = NSWindow(
+          contentRect: NSRect(x: 0, y: 0, width: 686, height: 436),
+          styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        window.center()
+        try await Self.awaitKeyWindow(window)
+        for _ in 0..<20 {
+          host.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        return (window, host)
+      }
+
+      func waitForText(_ expected: String, in editor: NSTextView, host: NSView) async throws {
+        for _ in 0..<40 where !(editor.string == expected && state.selectedNote?.body == expected) {
+          host.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(Data(editor.string.utf8) == Data(expected.utf8))
+        let storedBody = state.selectedNote?.body ?? ""
+        #expect(Data(storedBody.utf8) == Data(expected.utf8))
+      }
+
+      do {
+        let (window, host) = try await openNotes(state, runtime, commands)
+        defer {
+          window.contentView = nil
+          window.close()
+        }
+        let editor = try await Self.waitForEditor(commands, in: window, host: host, body: source)
+        let document = try #require(editor.superview as? NativeEditorDocumentView)
+        try await Self.settle(host)
+        try #require(window.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: (source as NSString).range(of: "Week").location, length: 0))
+        try await Self.settle(host)
+        let selected = try #require(state.selectedNote)
+        let target = try #require(
+          EditorNoteDataTarget(action: .chart, note: selected, commands: commands)
+        )
+        #expect(target.applyChart(chart, note: state.selectedNote, commands: commands))
+        let history = try #require(editor.undoManager)
+        let boundary = try #require(NSEvent.otherEvent(
+          with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, subtype: 0, data1: 0, data2: 0
+        ))
+        NSApp.postEvent(boundary, atStart: false)
+        for _ in 0..<40 where history.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(history.groupingLevel == 0, "The insertion's event should close its undo group")
+        try await Self.settle(host)
+        try await waitForText(charted, in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+
+        let markerRange = (charted as NSString).range(of: marker)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.setSelectedRange(NSRange(location: markerRange.location, length: 0))
+        #expect(editor.selectedRange() == NSRange(location: NSMaxRange(markerRange), length: 0))
+        editor.setSelectedRange(NSRange(location: markerRange.location + 4, length: 0))
+        #expect(editor.selectedRange() == NSRange(location: markerRange.location - 2, length: 0))
+
+        editor.setSelectedRange(NSRange(location: NSMaxRange(markerRange), length: 0))
+        for character in "Next" {
+          try Self.postKey(String(character), code: 0, in: window)
+        }
+        try await waitForText(typed, in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        #expect(Self.inlineChartHosts(in: document).count == 1)
+        #expect(NoteMarkdownTable.blocks(in: editor.string).first?.chart == chart)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview", "Next"])
+
+        history.undo()
+        try await waitForText(charted, in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+        #expect(history.undoActionName == "Insert Chart")
+        history.undo()
+        try await waitForText(source, in: editor, host: host)
+        for _ in 0..<40 where !Self.inlineChartHosts(in: document).isEmpty {
+          host.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(Self.inlineChartHosts(in: document).isEmpty)
+        history.redo()
+        try await waitForText(charted, in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+        if try Self.evidenceDirectory() != nil {
+          try await Self.captureCompositedWindow(window, name: "inline-chart-metadata-hidden-inserted")
+        }
+
+        let markerEnd = NSMaxRange(markerRange)
+        editor.setSelectedRange(NSRange(location: markerEnd - 1, length: 1))
+        #expect(editor.selectedRange() == NSRange(location: markerEnd, length: 0))
+        editor.deleteBackward(nil)
+        #expect(Data(editor.string.utf8) == Data(charted.utf8), "Backspace below the chart must not edit its metadata")
+        editor.insertText("X", replacementRange: NSRange(location: markerRange.location, length: 0))
+        #expect(Data(editor.string.utf8) == Data(charted.utf8), "Text joined before the marker must be refused")
+
+        let storage = try #require(editor.textStorage)
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: charted)
+        try await Self.settle(host)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("FleckChartMetadata-" + UUID().uuidString))
+        defer { pasteboard.releaseGlobally() }
+        let pasteEditor = try #require(editor as? ListAwareTextView)
+        editor.setSelectedRange(NSRange(location: markerEnd, length: 0))
+        let priorUndo = history.undoActionName
+        pasteboard.clearContents()
+        pasteboard.setData(Data([0]), forType: .png)
+        pasteEditor.pasteMatchedStyle(from: pasteboard)
+        #expect(Data(editor.string.utf8) == Data(charted.utf8))
+        #expect(history.undoActionName == priorUndo)
+        pasteboard.clearContents()
+        pasteboard.setString("Pasted", forType: .string)
+        pasteEditor.pasteMatchedStyle(from: pasteboard)
+        try await waitForText(charted + "\nPasted", in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview", "Pasted"])
+        NSApp.postEvent(boundary, atStart: false)
+        for _ in 0..<40 where history.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        history.undo()
+        try await waitForText(charted, in: editor, host: host)
+
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        let richPaste = NSAttributedString(string: "Rich", attributes: [.underlineStyle: 1])
+        let richData = try richPaste.data(
+          from: NSRange(location: 0, length: richPaste.length),
+          documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+        pasteboard.declareTypes([.string, .rtf], owner: nil)
+        try #require(pasteboard.setString("Pasted", forType: .string))
+        try #require(pasteboard.setData(richData, forType: .rtf))
+        editor.setSelectedRange(NSRange(location: markerEnd, length: 0))
+        #expect(pasteEditor.readSelection(from: pasteboard, type: .string))
+        try await waitForText(charted + "\nPasted", in: editor, host: host)
+        NSApp.postEvent(boundary, atStart: false)
+        for _ in 0..<40 where history.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        history.undo()
+        try await waitForText(charted, in: editor, host: host)
+
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        editor.setSelectedRange(NSRange(location: markerEnd, length: 0))
+        #expect(pasteEditor.readSelection(from: pasteboard, type: .rtf))
+        try await waitForText(charted + "\nRich", in: editor, host: host)
+        #expect(storage.attribute(.underlineStyle, at: markerEnd + 1, effectiveRange: nil) as? Int == 1)
+        NSApp.postEvent(boundary, atStart: false)
+        for _ in 0..<40 where history.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        history.undo()
+        try await waitForText(charted, in: editor, host: host)
+
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        let pixel = try #require(Data(
+          base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+        ))
+        let wrapper = FileWrapper(regularFileWithContents: pixel)
+        wrapper.preferredFilename = "pixel.png"
+        let attachment = NSTextAttachment()
+        attachment.fileWrapper = wrapper
+        let attached = NSAttributedString(attachment: attachment)
+        let rtfd = NSAttributedString.DocumentType.rtfd
+        let attachmentData = try attached.data(
+          from: NSRange(location: 0, length: attached.length), documentAttributes: [.documentType: rtfd]
+        )
+        let decoded = try NSAttributedString(
+          data: attachmentData, options: [.documentType: rtfd], documentAttributes: nil
+        )
+        try #require(decoded.length == 1)
+        try #require(decoded.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+        pasteboard.declareTypes([.rtfd], owner: nil)
+        try #require(pasteboard.setData(attachmentData, forType: .rtfd))
+        editor.setSelectedRange(NSRange(location: markerEnd, length: 0))
+        _ = pasteEditor.readSelection(from: pasteboard, type: .rtfd)
+        try await waitForText(charted, in: editor, host: host)
+
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        try #require(commands.beginFocusedDictation())
+        commands.updateFocusedDictation(provisionalText: "Draft ")
+        #expect(editor.string == "Draft " + charted)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+        commands.cancelFocusedDictation()
+        try await waitForText(charted, in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        editor.setSelectedRange(NSRange(location: markerEnd, length: 0))
+        try #require(commands.beginFocusedDictation())
+        commands.updateFocusedDictation(provisionalText: "Spok")
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Spok"])
+        #expect(commands.commitFocusedDictation(text: "Spoken") != nil)
+        try await waitForText(charted + "\nSpoken", in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview", "Spoken"])
+        history.undo()
+        try await waitForText(charted, in: editor, host: host)
+        _ = try await Self.waitForInlineChart(in: document, host: host)
+        try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+      }
+
+      try await state.flushPendingPersistenceForAgent()
+      let reopened = AppState(store: store)
+      await reopened.waitUntilInitialLoad()
+      let reopenedBody = reopened.selectedNote?.body ?? ""
+      #expect(Data(reopenedBody.utf8) == Data(charted.utf8))
+      let reopenedRuntime = DictationRuntime(
+        appState: reopened, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let reopenedCommands = EditorCommands()
+      let (window, host) = try await openNotes(reopened, reopenedRuntime, reopenedCommands)
+      defer {
+        window.contentView = nil
+        window.close()
+      }
+      let editor = try await Self.waitForEditor(reopenedCommands, in: window, host: host, body: charted)
+      let document = try #require(editor.superview as? NativeEditorDocumentView)
+      let reopenedCard = try await Self.waitForInlineChart(in: document, host: host)
+      try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+      if try Self.evidenceDirectory() != nil {
+        _ = reopenedCard.scrollToVisible(reopenedCard.bounds)
+        try await Self.settle(host)
+        try await Self.captureCompositedWindow(window, name: "inline-chart-metadata-hidden-reopened")
+      }
+
+      let reopenedMarker = (charted as NSString).range(of: marker)
+      let reopenedHistory = try #require(editor.undoManager)
+      #expect(window.makeFirstResponder(editor))
+      let separator = NSRange(location: reopenedMarker.location - 1, length: 0)
+      let hiddenPartial = NSRange(location: reopenedMarker.location + 2, length: 1)
+      editor.setSelectedRange(NSRange(location: 0, length: 0))
+      editor.setSelectedRange(separator)
+      #expect(editor.selectedRange() == NSRange(location: NSMaxRange(reopenedMarker), length: 0))
+      editor.setSelectedRange(separator)
+      #expect(editor.selectedRange() == NSRange(location: reopenedMarker.location - 2, length: 0))
+      #expect(!editor.shouldChangeText(in: separator, replacementString: "x"))
+      #expect(!editor.shouldChangeText(
+        inRanges: [NSValue(range: hiddenPartial)], replacementStrings: ["x"]
+      ))
+      try await Self.settle(host)
+      #expect(Data(editor.string.utf8) == Data(charted.utf8), "Edits to the blank line above a chart must be refused")
+      #expect(!reopenedHistory.canUndo)
+      reopenedHistory.undo()
+      try await Self.settle(host)
+      #expect(Data(editor.string.utf8) == Data(charted.utf8))
+      #expect(Self.inlineChartHosts(in: document).count == 1)
+      #expect(NoteMarkdownTable.blocks(in: editor.string).first?.chart == chart)
+      #expect(NoteMarkdownTable.blocks(in: editor.string).first?.table == table)
+      try Self.expectChartMetadataHidden(in: editor, marker: marker, visible: ["Synthetic overview"])
+      try await reopened.flushPendingPersistenceForAgent()
+      let reopenedAgain = AppState(store: store)
+      await reopenedAgain.waitUntilInitialLoad()
+      let reopenedAgainBody = reopenedAgain.selectedNote?.body ?? ""
+      #expect(Data(reopenedAgainBody.utf8) == Data(charted.utf8))
+      await reopenedRuntime.shutdown()
+      await runtime.shutdown()
+    }
+
+    @Test func savedInlineChartRenamesThroughItsOwnCardAndUndoesOnce() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let table = NoteMarkdownTable(
+        headers: ["Week", "Replies"], rows: [["Nov 4", "6"], ["Nov 4", "-9"], ["Nov 18", "0"]],
+        alignments: [.none, .trailing]
+      )
+      let chart = NoteTableChartSpec(
+        kind: .bar, title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let tableMarkdown = try #require(table.markdown(lineEnding: "\n"))
+      let marker = try #require(chart.markdownMarker())
+      let source = ["Synthetic overview", tableMarkdown, marker, "Synthetic ending"].joined(separator: "\n\n")
+      let bytes = Data(source.utf8)
+      let note = Note(title: "Weekly newsletter", body: source)
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: []),
+        preferences: Self.graphitePreferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      defer { NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX) }
+      let host = NSHostingView(rootView: AnyView(FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      }))
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 686, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+      }
+      try await Self.awaitKeyWindow(window)
+      for _ in 0..<20 {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let editor = try await Self.waitForEditor(commands, in: window, host: host, body: source)
+      let document = try #require(editor.superview as? NativeEditorDocumentView)
+      let card = try await Self.waitForInlineChart(in: document, host: host)
+      let prose = (source as NSString).range(of: "Synthetic overview")
+      try #require(window.makeFirstResponder(editor))
+      editor.setSelectedRange(prose)
+
+      let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+      try Self.press("Edit Chart…", in: card)
+      let panel = try await Self.visiblePopover(
+        owning: window, previouslyVisible: visible, contains: "Chart title", includeOwner: false
+      )
+      #expect(panel !== window && panel.parent === window)
+      let panelContent = try #require(panel.contentView)
+      #expect(!Self.accessibilityElements(in: panelContent, label: "Edit Chart").isEmpty)
+      for _ in 0..<40 where !panel.isKeyWindow {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(panel.isKeyWindow)
+      let field = try #require(
+        Self.accessibilityElements(in: panelContent, label: "Chart title").first
+      )
+      let fieldFrame = try #require(
+        (field.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
+      )
+      try Self.click(at: CGPoint(x: fieldFrame.midX, y: fieldFrame.midY), in: panel)
+      var fieldEditor: NSTextView?
+      for _ in 0..<40 {
+        if let current = panel.firstResponder as? NSTextView, current.isFieldEditor,
+          current.string == chart.title
+        {
+          fieldEditor = current
+          break
+        }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      let titleEditor = try #require(fieldEditor, "The card's chart title field never took focus")
+      titleEditor.selectAll(nil)
+      let newTitle = "Weekly replies"
+      for character in newTitle {
+        try Self.postKey(String(character), code: 0, in: panel)
+      }
+      for _ in 0..<40 where (panel.firstResponder as? NSTextView)?.string != newTitle {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect((panel.firstResponder as? NSTextView)?.string == newTitle)
+      try await Self.settle(panelContent)
+      try Self.press("Apply", in: panelContent)
+
+      let renamed = NoteTableChartSpec(
+        kind: .bar, title: newTitle, categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let renamedMarker = try #require(renamed.markdownMarker())
+      let expected = ["Synthetic overview", tableMarkdown, renamedMarker, "Synthetic ending"].joined(separator: "\n\n")
+      for _ in 0..<60 where state.selectedNote?.body != expected {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      let updated = try #require(
+        state.selectedNote?.body, "The chart rename never reached the note"
+      )
+      #expect(Data(updated.utf8) == Data(expected.utf8))
+      let block = try #require(NoteMarkdownTable.blocks(in: updated).first)
+      #expect(block.table == table)
+      #expect(block.chart == renamed)
+      let markerRange = try #require(block.chartRange)
+      #expect(
+        (updated as NSString).substring(with: markerRange)
+          == (try #require(renamed.markdownMarker()))
+      )
+      for _ in 0..<40 where !(window.childWindows ?? []).isEmpty || panel.isVisible {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(window.childWindows?.isEmpty ?? true)
+      #expect(!panel.isVisible)
+      for _ in 0..<40 where !window.isKeyWindow {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(window.isKeyWindow)
+      let renamedEditor = try await Self.waitForEditor(
+        commands, in: window, host: host, body: expected
+      )
+      #expect(renamedEditor.selectedRange() == prose)
+      let renamedDocument = try #require(renamedEditor.superview as? NativeEditorDocumentView)
+      let renamedCard = try await Self.waitForInlineChart(
+        in: renamedDocument, host: host, title: newTitle
+      )
+      #expect(Self.accessibilityElements(in: renamedCard, label: chart.title).isEmpty)
+      #expect(!Self.accessibilityElements(in: renamedCard, label: "Show Data").isEmpty)
+
+      try #require(window.makeFirstResponder(renamedEditor))
+      commands.undo()
+      for _ in 0..<60 where state.selectedNote?.body != source {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(Data((state.selectedNote?.body ?? "").utf8) == bytes)
+      let undoneEditor = try await Self.waitForEditor(
+        commands, in: window, host: host, body: source
+      )
+      #expect(undoneEditor.selectedRange() == prose)
+      let undoneDocument = try #require(undoneEditor.superview as? NativeEditorDocumentView)
+      let undoneCard = try await Self.waitForInlineChart(
+        in: undoneDocument, host: host, title: chart.title
+      )
+      #expect(Self.accessibilityElements(in: undoneCard, label: newTitle).isEmpty)
+      await runtime.shutdown()
+    }
+
     @Test func updateBannerUsesOneSessionAcrossNativeNotesAndSettings() async throws {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: root) }
@@ -1052,7 +2506,7 @@
           tools.update()
           let items = tools.items.filter { !$0.isHidden && !$0.isSeparatorItem }
           #expect(items.map(\.title) == [
-            "Web Link…", "Link to Note…",
+            "Web Link…", "Link to Note…", "Insert Table…", "Edit Table…", "Table Chart…",
             "Find in Note", "Replace in Note", "Find Next", "Find Previous",
           ])
           #expect(Array(items.suffix(4)).map(\.keyEquivalent) == ["f", "f", "g", "g"])
@@ -1160,7 +2614,7 @@
         let scroll = try #require(editor.enclosingScrollView)
         try #require(window.makeFirstResponder(editor))
         let actions = [
-          "Web Link…", "Link to Note…", "-",
+          "Web Link…", "Link to Note…", "-", "Insert Table…", "Edit Table…", "Table Chart…", "-",
           "Find in Note", "Replace in Note", "Find Next", "Find Previous",
         ]
         let captures = try Self.evidenceDirectory() != nil
@@ -1874,6 +3328,62 @@
       return nil
     }
 
+    private static func expectChartMetadataHidden(
+      in editor: NSTextView, marker: String, visible: [String]
+    ) throws {
+      let manager = try #require(editor.layoutManager)
+      manager.ensureLayout(for: try #require(editor.textContainer))
+      let text = editor.string as NSString
+      let markerRange = text.range(of: marker)
+      try #require(markerRange.location != NSNotFound)
+      let glyphs = manager.glyphRange(forCharacterRange: markerRange, actualCharacterRange: nil)
+      try #require(glyphs.length > 0)
+      #expect((glyphs.location..<NSMaxRange(glyphs)).allSatisfy {
+        manager.propertyForGlyph(at: $0) == .controlCharacter
+      }, "The saved chart metadata should not draw in the note")
+      let start = manager.location(forGlyphAt: glyphs.location).x
+      let end = manager.location(forGlyphAt: NSMaxRange(glyphs) - 1).x
+      #expect(abs(end - start) < 0.5, "The saved chart metadata should take no width")
+      let value = try #require(editor.accessibilityValue()) as NSString
+      #expect(value.length == text.length)
+      #expect(value.substring(with: markerRange).trimmingCharacters(in: .whitespaces).isEmpty)
+      #expect(
+        editor.accessibilityString(for: markerRange)?.trimmingCharacters(in: .whitespaces).isEmpty == true
+      )
+      #expect(!value.contains("fleck-table-chart v1") || visible.contains(marker))
+      for phrase in visible {
+        let range = text.range(of: phrase, options: .backwards)
+        try #require(range.location != NSNotFound && range != markerRange)
+        let phraseGlyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        #expect((phraseGlyphs.location..<NSMaxRange(phraseGlyphs)).allSatisfy {
+          manager.propertyForGlyph(at: $0) != .controlCharacter
+        }, "\(phrase) should stay visible")
+        #expect(value.substring(with: range) == phrase)
+      }
+    }
+
+    private static func inlineChartHosts(in view: NSView) -> [NSView] {
+      let identifier = accessibilityString(view, property: "accessibilityIdentifier")
+        ?? view.accessibilityAttributeValue(NSAccessibility.Attribute(rawValue: "AXIdentifier")) as? String
+      let own = identifier == "FleckInlineNoteChart" ? [view] : []
+      return own + view.subviews.flatMap { inlineChartHosts(in: $0) }
+    }
+
+    private static func waitForInlineChart(
+      in document: NativeEditorDocumentView, host: NSView, title: String? = nil
+    ) async throws -> NSView {
+      for _ in 0..<40 {
+        host.layoutSubtreeIfNeeded()
+        for card in inlineChartHosts(in: document) where !card.isHidden && card.frame.height > 0 {
+          if let title, accessibilityElements(in: card, label: title).isEmpty { continue }
+          return card
+        }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      Issue.record("No FleckInlineNoteChart host laid out in the editor document")
+      throw CocoaError(.featureUnsupported)
+    }
+
     private static func waitForEditor(
       _ commands: EditorCommands, in window: NSWindow, host: NSView, body: String
     ) async throws -> NSTextView {
@@ -2101,6 +3611,18 @@
     ) async throws -> NSMenu {
       try await trackNativeNotesMenu("Options", matchingItem: "Import Text or Markdown…",
         in: root, owner: owner, choosing: action)
+    }
+
+    private static func chooseNoteDataCommand(_ title: String, in root: NSObject, owner: NSWindow) async throws {
+      _ = try await trackNativeNotesMenu(
+        "More formatting", matchingItem: "Tools / Insert", in: root, owner: owner,
+        openWithAccessibility: true
+      ) { menu in
+        let tools = try #require(menu.items.first { $0.title == "Tools / Insert" }?.submenu)
+        tools.update()
+        let index = try #require(tools.items.firstIndex { $0.title == title && $0.isEnabled })
+        tools.performActionForItem(at: index)
+      }
     }
 
     static func trackNativeNotesMenu(

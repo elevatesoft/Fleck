@@ -3087,7 +3087,11 @@
               }
             },
             onOpenNoteLink: openNoteLink,
-            onUnavailableNoteLink: appState.reportUnavailableNoteLink
+            onUnavailableNoteLink: appState.reportUnavailableNoteLink,
+            noteDataContext: {
+              guard !isBlockingOverlayPresented, visibleSelectedNote?.id == note.id else { return nil }
+              return appState.selectedNote
+            }
           )
           .focused($editorFocus, equals: .body)
           .background(
@@ -4796,6 +4800,7 @@
       case foregroundColor
       case backgroundColor
       case webLink
+      case noteData
 
       var id: Int {
         switch self {
@@ -4804,6 +4809,7 @@
         case .foregroundColor: 3
         case .backgroundColor: 4
         case .webLink: 5
+        case .noteData: 6
         }
       }
     }
@@ -4821,6 +4827,17 @@
       let editorGeneration: UInt64
       let selection: NSRange
       var text: String?
+    }
+
+    private struct NoteDataPresentation {
+      enum Content {
+        case panel(NoteDataPanel.Mode)
+        case guidance(String)
+      }
+
+      let id = UUID()
+      let target: EditorNoteDataTarget
+      let content: Content
     }
 
     @FleckReduceMotion private var reduceMotion
@@ -4844,6 +4861,7 @@
     @State private var fontSizePickerNoteID: UUID?
     @State private var solidFontSizeEdit: SolidFontSizeEdit?
     @State private var webLinkTarget: EditorWebLinkTarget?
+    @State private var noteDataPresentation: NoteDataPresentation?
     @State private var presentedPopover: PresentedPopover?
     @State private var popoverOwner: PopoverOwner = .toolbar
     @State private var selectedVisibleCount: Int?
@@ -4958,6 +4976,7 @@
         dismissInvalidFontPicker()
         dismissInvalidFontSizePicker()
         dismissWebLinkEditor()
+        dismissStaleNoteDataPanel()
       }
       .onChange(of: isEditorVisible) { _, isVisible in
         if !isVisible { nativeOverflow.cancel() }
@@ -4967,6 +4986,7 @@
         dismissInvalidFontPicker()
         dismissInvalidFontSizePicker()
         dismissWebLinkEditor()
+        dismissStaleNoteDataPanel()
       }
       .onChange(of: presentedPopover) { oldPopover, newPopover in
         if oldPopover == .font, newPopover != .font {
@@ -4975,12 +4995,14 @@
         }
         if oldPopover == .fontSize, newPopover != .fontSize { fontSizePickerNoteID = nil }
         if oldPopover == .webLink, newPopover != .webLink { webLinkTarget = nil }
+        if oldPopover == .noteData, newPopover != .noteData { noteDataPresentation = nil }
       }
       .onChange(of: commands.areBodyCommandsBlocked) { _, blocked in
         guard blocked else { return }
         if !solidChrome.isActive { focusedFontSizeField = nil }
         webLinkTarget?.cancel()
         if presentedPopover == .webLink { presentedPopover = nil }
+        if presentedPopover == .noteData { presentedPopover = nil }
       }
       .onChange(of: bodyCommandDisabled) { _, _ in
         if solidChrome.isActive { dismissInvalidFontSizePicker() }
@@ -5409,6 +5431,8 @@
         backgroundColorPickerContent
       case .webLink:
         webLinkPickerContent
+      case .noteData:
+        noteDataContent
       }
     }
 
@@ -5521,7 +5545,7 @@
       case .textStyles, .text, .paragraph:
         return formattingBranch(item, fromOverflow: true)
       case .tools:
-        return NotesCascadeItem("Tools / Insert", icon: "link", help: "Links and find tools",
+        return NotesCascadeItem("Tools / Insert", icon: "link", help: "Links, tables, charts, and find tools",
           isEnabled: enabled, items: toolsInsertActions(fromOverflow: true, includesShortcuts: solidChrome.isActive))
       case .delete:
         return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
@@ -5678,6 +5702,10 @@
           }
         },
         nil,
+        NotesCascadeItem("Insert Table…") { presentNoteData(.insert, afterOverflow: fromOverflow) },
+        NotesCascadeItem("Edit Table…") { presentNoteData(.edit, afterOverflow: fromOverflow) },
+        NotesCascadeItem("Table Chart…") { presentNoteData(.chart, afterOverflow: fromOverflow) },
+        nil,
         NotesCascadeItem("Find in Note",
           shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option]) : nil
         ) { perform { _ = commands.performFind(.showFind) } },
@@ -5704,7 +5732,7 @@
       .menuIndicator(.hidden)
       .disabled(bodyCommandDisabled)
       .accessibilityLabel("Tools")
-      .help("Links and find tools")
+      .help("Links, tables, charts, and find tools")
     }
 
     private var bodyCommandDisabled: Bool {
@@ -5961,6 +5989,125 @@
         if presentedPopover == .webLink { presentedPopover = nil }
         webLinkTarget = nil
       }
+    }
+
+    private func presentNoteData(_ action: EditorNoteDataTarget.Action, afterOverflow: Bool) {
+      guard !bodyCommandDisabled, let note = appState.selectedNote,
+        let target = EditorNoteDataTarget(action: action, note: note, commands: commands)
+      else { return }
+      let open: @MainActor @Sendable () -> Void = {
+        guard target.isCurrent(note: appState.selectedNote, commands: commands) else { return }
+        let content: NoteDataPresentation.Content
+        switch (action, target.block) {
+        case (.insert, _):
+          content = .panel(.insert)
+        case (.edit, let block?) where target.canEditTable:
+          content = .panel(.edit(block.table))
+        case (.edit, _?):
+          content = .guidance(target.tableEditGuidance ?? "Edit the Markdown table in the note.")
+        case (.chart, let block?):
+          if block.chartRange != nil {
+            content = .panel(.chart(block.table, block.chart))
+          } else {
+            content = .panel(.configure(block.table, nil))
+          }
+        case (_, nil):
+          content = .guidance("Place the cursor in a Markdown table, then try again.")
+        }
+        noteDataPresentation = NoteDataPresentation(target: target, content: content)
+        showPopover(.noteData, from: afterOverflow ? .more : .control(.tools))
+      }
+      if afterOverflow {
+        presentOverflowPicker(open)
+      } else {
+        open()
+      }
+    }
+
+    @ViewBuilder
+    private var noteDataContent: some View {
+      if let presentation = noteDataPresentation {
+        let close = {
+          if noteDataPresentation?.id == presentation.id { presentedPopover = nil }
+        }
+        switch presentation.content {
+        case .guidance(let message):
+          VStack(alignment: .leading, spacing: 12) {
+            Text("Tables and Charts").font(.headline)
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            Button("Close", action: close).keyboardShortcut(.defaultAction)
+          }
+          .padding(12)
+          .frame(width: 290, alignment: .leading)
+          .id(presentation.id)
+        case .panel(let mode):
+          NoteDataPanel(
+            mode: mode, width: noteDataWidth(for: mode),
+            onTable: { table in
+              guard isEditorVisible, noteDataPresentation?.id == presentation.id else { return false }
+              return presentation.target.applyTable(table, note: appState.selectedNote, commands: commands)
+            },
+            onChart: { chart in
+              guard isEditorVisible, noteDataPresentation?.id == presentation.id,
+                presentation.target.applyChart(chart, note: appState.selectedNote, commands: commands)
+              else { return false }
+              guard let note = appState.selectedNote,
+                let next = EditorNoteDataTarget(action: .chart, note: note, commands: commands),
+                let block = next.block
+              else {
+                close()
+                return true
+              }
+              noteDataPresentation = NoteDataPresentation(target: next, content: .panel(.chart(block.table, chart)))
+              return true
+            },
+            onEditTable: {
+              guard noteDataPresentation?.id == presentation.id, let block = presentation.target.block
+              else { return }
+              let content: NoteDataPresentation.Content = presentation.target.canEditTable
+                ? .panel(.edit(block.table))
+                : .guidance(presentation.target.tableEditGuidance ?? "Edit the Markdown table in the note.")
+              noteDataPresentation = NoteDataPresentation(target: presentation.target, content: content)
+            },
+            onEditChart: {
+              guard noteDataPresentation?.id == presentation.id, let block = presentation.target.block
+              else { return }
+              noteDataPresentation = NoteDataPresentation(
+                target: presentation.target,
+                content: .panel(.configure(
+                  block.table, block.chart,
+                  repairing: EditorNoteDataTarget.chartNeedsRepair(block.chart, in: block.table)
+                ))
+              )
+            },
+            onRemoveChart: {
+              guard isEditorVisible, noteDataPresentation?.id == presentation.id,
+                presentation.target.removeChart(note: appState.selectedNote, commands: commands)
+              else { return false }
+              close()
+              return true
+            },
+            onClose: close
+          )
+          .id(presentation.id)
+        }
+      }
+    }
+
+    private func noteDataWidth(for mode: NoteDataPanel.Mode) -> CGFloat {
+      let available = (commands.textView?.window?.contentLayoutRect.width ?? 436) - 32
+      switch mode {
+      case .insert: return min(280, available)
+      case .configure: return min(680, available)
+      case .edit, .chart: return max(280, min(620, available))
+      }
+    }
+
+    private func dismissStaleNoteDataPanel() {
+      guard presentedPopover == .noteData, let presentation = noteDataPresentation,
+        !isEditorVisible || !presentation.target.isCurrent(note: appState.selectedNote, commands: commands)
+      else { return }
+      presentedPopover = nil
     }
 
     private var motion: AppMotion {
