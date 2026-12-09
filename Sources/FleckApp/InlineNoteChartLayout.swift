@@ -7,13 +7,13 @@
   final class InlineNoteChartLayout: NSObject {
     @MainActor
     private final class Entry {
-      let block: NoteMarkdownTable.Block
-      let marker: NSRange
+      var block: NoteMarkdownTable.Block
+      var marker: NSRange
       var width: CGFloat = 0
       var height: CGFloat = 0
       var host: NSHostingView<InlineNoteChartCard>?
       var hiddenMarker: NSRange?
-      let markerText: String
+      var markerText: String
 
       var anchor: Int { marker.location }
 
@@ -22,6 +22,32 @@
         self.marker = marker
         self.markerText = markerText
         hiddenMarker = marker
+      }
+    }
+
+    private struct SourceChange {
+      let prefix: Int
+      let previousSuffix: Int
+      let currentSuffix: Int
+
+      init(previous: String, current: String) {
+        let old = previous.utf16
+        let new = current.utf16
+        let oldCount = old.count
+        let newCount = new.count
+        prefix = zip(old, new).prefix(while: { $0 == $1 }).count
+        let sharedSuffix = zip(old.reversed(), new.reversed())
+          .prefix(min(oldCount, newCount) - prefix).prefix(while: { $0 == $1 }).count
+        previousSuffix = oldCount - sharedSuffix
+        currentSuffix = newCount - sharedSuffix
+      }
+
+      func previousStart(of range: NSRange) -> Int? {
+        if NSMaxRange(range) <= prefix { return range.location }
+        if range.location >= currentSuffix {
+          return previousSuffix + range.location - currentSuffix
+        }
+        return nil
       }
     }
 
@@ -119,8 +145,17 @@
       {
         return presentationChanged && !entries.isEmpty
       }
+      let previousSource = self.source
+      let change: SourceChange?
+      if let previousSource, let chartSource,
+        !previousSource.utf8.elementsEqual(chartSource.utf8)
+      {
+        change = SourceChange(previous: previousSource, current: chartSource)
+      } else {
+        change = nil
+      }
       self.source = chartSource
-      return reconcileEntries() || (presentationChanged && !entries.isEmpty)
+      return reconcileEntries(change: change) || (presentationChanged && !entries.isEmpty)
     }
 
     func focusedDictationStateChanged() {
@@ -135,15 +170,17 @@
           invalidate(at: entry.hiddenMarker?.location ?? entry.anchor)
         }
       } else {
-        _ = reconcileEntries()
+        _ = reconcileEntries(change: nil)
       }
       (document?.enclosingScrollView as? NativeEditorScrollView)?.relayoutDocument()
     }
 
-    private func reconcileEntries() -> Bool {
+    private func reconcileEntries(change: SourceChange?) -> Bool {
       guard let textView = document?.textView, let storage = textView.textStorage else { return false }
       if source != nil, commands?.isFocusedDictationActive == true { return false }
+      let oldEntries = Array(entries.values)
       var next: [Int: Entry] = [:]
+      var shifted = false
       if let chartSource = source, commands != nil {
         let displayString = storage.string
         let sourceIsDisplay = displayString.utf8.elementsEqual(chartSource.utf8)
@@ -161,24 +198,53 @@
             display.lineRange(for: NSRange(location: marker.location, length: 0)).location == marker.location,
             display.substring(with: marker).utf8.elementsEqual(raw.substring(with: sourceMarker).utf8)
           else { continue }
-          if let entry = entries[marker.location], entry.block == block, entry.marker == marker,
-            entry.hiddenMarker == marker
-          {
+          let markerText = display.substring(with: marker)
+          if let entry = reuseEntry(for: block, marker: marker, oldEntries: oldEntries, change: change) {
+            let previousAnchor = entry.anchor
+            if previousAnchor != marker.location {
+              textView.inlineChartHeights.removeValue(forKey: previousAnchor)
+              if entry.height > 0 {
+                textView.inlineChartHeights[marker.location] = entry.height + 8
+              }
+              invalidate(at: previousAnchor)
+              invalidate(at: marker.location)
+              shifted = true
+            }
+            entry.block = block
+            entry.marker = marker
+            entry.hiddenMarker = marker
+            entry.markerText = markerText
             next[marker.location] = entry
           } else {
-            next[marker.location] = Entry(block: block, marker: marker, markerText: display.substring(with: marker))
+            next[marker.location] = Entry(block: block, marker: marker, markerText: markerText)
           }
         }
       }
-      let removed = entries.values.filter { next[$0.anchor] !== $0 }
-      let added = next.values.filter { entries[$0.anchor] !== $0 }
+      let removed = oldEntries.filter { next[$0.anchor] !== $0 }
+      let added = next.values.filter { entry in !oldEntries.contains { $0 === entry } }
       entries = next
       for entry in removed {
         entry.host?.removeFromSuperview()
         textView.inlineChartHeights.removeValue(forKey: entry.anchor)
         invalidate(at: entry.hiddenMarker?.location ?? entry.anchor)
       }
-      return !added.isEmpty || !removed.isEmpty || entries.values.contains { $0.host == nil }
+      return !added.isEmpty || !removed.isEmpty || shifted || entries.values.contains { $0.host == nil }
+    }
+
+    private func reuseEntry(
+      for block: NoteMarkdownTable.Block, marker: NSRange, oldEntries: [Entry], change: SourceChange?
+    ) -> Entry? {
+      let matches = oldEntries.filter { $0.block.table == block.table && $0.block.chart == block.chart }
+      guard !matches.isEmpty else { return nil }
+      if let exact = matches.first(where: {
+        ($0.hiddenMarker?.location ?? $0.marker.location) == marker.location
+      }) { return exact }
+      if let change, let previous = change.previousStart(of: marker) {
+        return matches.first {
+          ($0.hiddenMarker?.location ?? $0.marker.location) == previous
+        }
+      }
+      return nil
     }
 
     func prepare(width: CGFloat) {

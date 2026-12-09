@@ -4,6 +4,30 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.3] - 2026-12-09
+
+### Changed
+
+- **Notes:** Tables read like typeset text at rest: hairline rules, tabular
+  numbers right-aligned, and no card, column letters, row numbers, or Apply
+  button. Pointing at a table shows one small bar (**Table**, **Chart**, the
+  Markdown source, and more), rails that add a row or column, and a grip for
+  each row. Click any cell to type in place; **Tab** and **Return** move like a
+  spreadsheet, and each change is one undo step.
+- **Notes:** Charts sit in the note like a figure: a title, the plot, and a
+  one-line source. Bars are narrower with rounded tops, the axis counts up in
+  four even steps, and **Signal** highlights the latest value. Pointing at a
+  chart shows a thin frame and one bar to edit it, switch its type, copy it as
+  an image or CSV, or remove it.
+- **Notes:** VoiceOver reaches every table and chart action without the
+  pointer: each table, column, row, and chart lists its actions.
+
+### Fixed
+
+- **Notes:** Typing next to tables and charts no longer lags. Typing above a
+  chart no longer rebuilds it, typing in a cell no longer redraws the whole
+  table, and a cell edit made while the note reloads is no longer lost.
+
 ## [1.14.2-beta.1] - 2026-12-08
 
 ### Fixed

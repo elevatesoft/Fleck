@@ -96,10 +96,15 @@
       let removed = markdown + "\n\nSummary"
       _ = try await Self.waitForEditor(commands, in: window, host: host, body: removed)
       #expect(NoteMarkdownTable.blocks(in: try #require(state.selectedNote?.body)).first?.table == table)
-      #expect(!Self.accessibilityElements(in: host, label: "Column A actions").isEmpty)
-      #expect(!Self.accessibilityElements(in: host, label: "Row 1 actions").isEmpty)
+      for _ in 0..<80 where !Self.hasChartAction("Chart…", in: host) {
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      #expect(Self.hasChartAction("Insert Column Right", in: host))
+      #expect(Self.hasChartAction("Chart This Column", in: host))
+      #expect(Self.hasChartAction("Delete Row", in: host))
 
-      try Self.press("Create Chart…", in: host)
+      #expect(Self.performChartAction("Chart…", in: host))
       let panel = try await Self.visiblePopover(
         owning: window, previouslyVisible: [], contains: "Chart preview", includeOwner: false
       )
@@ -265,7 +270,7 @@
       #expect(reopened.workspace.notes.first(where: { $0.id == neighbor.id })?.body == neighbor.body)
     }
 
-    @Test(arguments: [AppTheme.dark, AppTheme.light])
+    @Test(.serialized, arguments: [AppTheme.dark, AppTheme.light])
     func insertedTablesAppearAsEditableGridsInTheNote(_ appearance: AppTheme) async throws {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: root) }
@@ -431,17 +436,17 @@
         }
       }
       func headerField(in grid: NSView, column: Int) -> NSObject? {
-        Self.accessibilityElements(in: grid, label: "Header \(column), Markdown").first {
-          axFrame($0).width > 0 && axFrame($0).height > 0
+        let prefix = "header \(column),"
+        return Self.accessibilityElements(in: grid).first {
+          (Self.accessibilityString($0, property: "accessibilityLabel") ?? "")
+            .lowercased().hasPrefix(prefix) && axFrame($0).width > 0 && axFrame($0).height > 0
         }
-      }
-      func applyControl(in grid: NSView) -> NSObject? {
-        Self.accessibilityElements(in: grid, label: "Apply").first
       }
       func cellShows(_ text: String, in grid: NSView, row: Int, column: Int) -> Bool {
         guard let element = cellElement(in: grid, row: row, column: column) else { return false }
         if axValue(element) == text { return true }
-        return (Self.accessibilityString(element, property: "accessibilityLabel") ?? "").hasSuffix(text)
+        return (Self.accessibilityString(element, property: "accessibilityLabel") ?? "")
+          .hasSuffix(text)
       }
       func waitForCell(_ text: String, in grid: NSView, row: Int, column: Int) async throws {
         for _ in 0..<40 where !cellShows(text, in: grid, row: row, column: column) {
@@ -498,7 +503,8 @@
       }
       func expectGridModeLayout(_ grid: NSView) throws {
         let header = try usedLineHeight(at: tableLineStarts[0])
-        #expect(header >= grid.frame.height, "The grid line must occupy the mounted grid's height")
+        let reserved = grid.frame.height - InlineNoteTableLayoutMetrics.barStrip
+        #expect(header >= reserved, "The grid line must occupy the mounted table's height")
         for line in tableLineStarts.dropFirst() {
           let height = try usedLineHeight(at: line)
           #expect(height <= 1.5, "Hidden Markdown rows must collapse to one point")
@@ -535,7 +541,7 @@
         "All four headers need their own accessible field"
       )
       try expectGridModeLayout(mountedGrid)
-      try Self.press("Edit Markdown", in: mountedGrid)
+      #expect(Self.performChartAction("Edit Markdown", in: mountedGrid))
       try await Self.settle(host)
       try expectRawModeLayout()
       #expect(Data((state.selectedNote?.body ?? "").utf8) == expectedBytes,
@@ -550,10 +556,10 @@
         "Returning to the grid must not change the note")
       let gridHost = try await waitForGrid(in: document, host: host)
       try expectGridBoundedBeforeLaterProse(gridHost, in: editor, of: document)
-      let idleApply = try #require(
-        applyControl(in: gridHost), "The inline table grid exposes no Apply button"
+      #expect(
+        Self.accessibilityElements(in: gridHost, label: "Apply").isEmpty,
+        "The inline table grid must not expose an Apply button"
       )
-      #expect(axEnabled(idleApply) == false, "Apply must stay disabled until the grid is dirty")
 
       func fieldEditor(show text: String, in window: NSWindow) async throws -> NSTextView {
         for _ in 0..<40 {
@@ -576,6 +582,13 @@
         let frame = axFrame(try #require(cellElement(in: grid ?? gridHost, row: row, column: column)))
         try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window)
       }
+      let committedTable = NoteMarkdownTable(
+        headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
+        rows: [["42", "", "", ""], ["", "", "", ""]],
+        alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
+      )
+      let committedMarkdown = try #require(committedTable.markdown(lineEnding: "\n"))
+      let body42 = "\(opening)\n\n\(committedMarkdown)\n\n\(closing)"
       let proseRange = (editor.string as NSString).range(of: closing)
       editor.setSelectedRange(proseRange)
       #expect(editor.selectedRange() == proseRange)
@@ -591,11 +604,12 @@
       append("42", to: firstField)
       #expect(firstField.string == "42")
       try #require(window.makeFirstResponder(editor))
+      try await waitForBody(body42, in: state)
       editor.setSelectedRange(NSRange(location: 0, length: 0))
       try #require(commands.beginFocusedDictation())
       commands.updateFocusedDictation(provisionalText: "Temporary dictation")
       commands.cancelFocusedDictation()
-      try await waitForBody(expectedBody, in: state)
+      try await waitForBody(body42, in: state)
       let restoredDraftGrid = try await waitForGrid(in: document, host: host)
       #expect(restoredDraftGrid === gridHost)
       try await waitForCell("42", in: restoredDraftGrid, row: 0, column: 0)
@@ -603,23 +617,25 @@
       try #require(window.makeFirstResponder(editor))
       editor.setSelectedRange(NSRange(location: 0, length: 0))
       editor.insertText(prefix, replacementRange: NSRange(location: 0, length: 0))
-      try await waitForBody(prefix + expectedBody, in: state)
+      try await waitForBody(prefix + body42, in: state)
       #expect(
         tableGrids(in: document).contains { $0 === gridHost },
         "A prose edit before the table must keep the mounted grid host"
       )
       try await waitForCell("42", in: gridHost, row: 0, column: 0)
       commands.undo()
-      try await waitForBody(expectedBody, in: state)
+      try await waitForBody(body42, in: state)
       #expect(
         tableGrids(in: document).contains { $0 === gridHost },
         "Restoring the prose must keep the mounted grid host"
       )
       try await waitForCell("42", in: gridHost, row: 0, column: 0)
 
-      let tableStart = parsed.sourceRange.location
-      let tableEnd = NSMaxRange(parsed.sourceRange)
-      let bodyText = expectedBody as NSString
+      let table42Range = (body42 as NSString).range(of: committedMarkdown)
+      try #require(table42Range.location != NSNotFound)
+      let tableStart = table42Range.location
+      let tableEnd = NSMaxRange(table42Range)
+      let bodyText = body42 as NSString
       let duplicateBefore = bodyText.replacingCharacters(
         in: NSRange(location: tableStart, length: 0), with: tableMarkdown + "\n\n")
       let duplicateAfter = bodyText.replacingCharacters(
@@ -693,7 +709,7 @@
         let manager = try #require(editor.undoManager)
         try #require(commands.activeUndoManager === manager && manager.canUndo)
         commands.undo()
-        try #require(editor.string == expectedBody, "Native Undo must remove only the duplicate table")
+        try #require(editor.string == body42, "Native Undo must remove only the duplicate table")
       }
 
       try pasteCopy(tableMarkdown + "\n\n", at: tableStart)
@@ -701,7 +717,7 @@
       try await expectDuplicateGrid(copyAbove: true)
       #expect(state.selectedNote?.body == duplicateBefore)
       try undoCopy()
-      try await waitForBody(expectedBody, in: state)
+      try await waitForBody(body42, in: state)
       let afterLeadingCopyUndo = try await waitForSingleGrid(in: document, host: host)
       #expect(afterLeadingCopyUndo === gridHost)
       _ = gridHost.scrollToVisible(gridHost.bounds)
@@ -712,11 +728,26 @@
       try await expectDuplicateGrid(copyAbove: false)
       #expect(state.selectedNote?.body == duplicateAfter)
       try undoCopy()
-      try await waitForBody(expectedBody, in: state)
+      try await waitForBody(body42, in: state)
       let afterTrailingCopyUndo = try await waitForSingleGrid(in: document, host: host)
       #expect(afterTrailingCopyUndo === gridHost)
       _ = gridHost.scrollToVisible(gridHost.bounds)
       try await waitForCell("42", in: gridHost, row: 0, column: 0)
+
+      let sevenTable = NoteMarkdownTable(
+        headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
+        rows: [["42", "7", "", ""], ["", "", "", ""]],
+        alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
+      )
+      let sevenMarkdown = try #require(sevenTable.markdown(lineEnding: "\n"))
+      let sevenBody = "\(opening)\n\n\(sevenMarkdown)\n\n\(closing)"
+      let editedTable = NoteMarkdownTable(
+        headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
+        rows: [["42!", "7", "", ""], ["", "", "", ""]],
+        alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
+      )
+      let editedMarkdown = try #require(editedTable.markdown(lineEnding: "\n"))
+      let editedBody = "\(opening)\n\n\(editedMarkdown)\n\n\(closing)"
 
       try clickCell(row: 0, column: 0)
       let resumedField = try await fieldEditor(show: "42", in: window)
@@ -726,21 +757,12 @@
       append("7", to: secondField)
       #expect(secondField.string == "7")
       try Self.postKey("\t", code: 48, modifiers: [.shift], in: window)
+      try await waitForBody(sevenBody, in: state)
       let returnedField = try await fieldEditor(show: "42", in: window)
       append("!", to: returnedField)
       #expect(returnedField.string == "42!")
-      #expect(Data((state.selectedNote?.body ?? "").utf8) == expectedBytes,
-        "Typing into the grid must not change the note until Apply")
-      let dirtyApply = try #require(applyControl(in: gridHost), "The Apply button disappeared")
-      #expect(axEnabled(dirtyApply) == true, "Apply must enable once the grid is dirty")
-      try Self.press("Apply", in: gridHost)
-      let editedTable = NoteMarkdownTable(
-        headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
-        rows: [["42!", "7", "", ""], ["", "", "", ""]],
-        alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
-      )
-      let editedMarkdown = try #require(editedTable.markdown(lineEnding: "\n"))
-      let editedBody = "\(opening)\n\n\(editedMarkdown)\n\n\(closing)"
+      try Self.postKey("\r", code: 36, in: window)
+      _ = try await fieldEditor(show: "", in: window)
       try await waitForBody(editedBody, in: state)
       #expect(
         Data((state.workspace.notes.first { $0.id == neighbor.id }?.body ?? "").utf8) == neighborBytes,
@@ -751,12 +773,15 @@
       try await waitForCell("7", in: appliedGrid, row: 0, column: 1)
       for column in 1...4 {
         #expect(headerField(in: appliedGrid, column: column) != nil,
-          "Applying the table lost header field \(column)")
+          "Committing the table lost header field \(column)")
       }
 
       try #require(window.makeFirstResponder(editor))
       commands.undo()
-      try await waitForBody(expectedBody, in: state)
+      try await waitForBody(sevenBody, in: state)
+      commands.undo()
+      try await waitForBody(body42, in: state)
+      commands.redo()
       commands.redo()
       try await waitForBody(editedBody, in: state)
 
@@ -931,9 +956,9 @@
         #expect(card.frame.height >= 120)
         #expect(card.frame.width <= document.bounds.width + 0.5)
         #expect(!Self.accessibilityElements(in: card, label: chart.title).isEmpty)
-        #expect(!Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
-        #expect(Self.accessibilityElements(in: card, label: "Hide Data").isEmpty)
-        #expect(!Self.accessibilityElements(in: card, label: "Edit Chart…").isEmpty)
+        #expect(Self.hasChartAction("Show Data", in: card))
+        #expect(!Self.hasChartAction("Hide Data", in: card))
+        #expect(Self.hasChartAction("Edit Chart…", in: card))
 
         let text = source as NSString
         let tableRect = try lineRect(text.range(of: "| Nov 18 | 0 |"), in: editor, of: document)
@@ -954,10 +979,10 @@
           )
         }
         try Self.captureIfRequested(card, name: "inline-chart-\(appearance.rawValue)-\(Int(width))")
-        try Self.press("Show Data", in: card)
+        try #require(Self.performChartAction("Show Data", in: card))
         try await Self.settle(host)
-        #expect(!Self.accessibilityElements(in: card, label: "Hide Data").isEmpty)
-        #expect(Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
+        #expect(Self.hasChartAction("Hide Data", in: card))
+        #expect(!Self.hasChartAction("Show Data", in: card))
         #expect(!Self.accessibilityElements(in: card, label: "Row 1, Replies: 6").isEmpty)
         #expect(!Self.accessibilityElements(in: card, label: "Row 2, Replies: -9").isEmpty)
         #expect(!Self.accessibilityElements(in: card, label: "Row 3, Replies: 0").isEmpty)
@@ -965,9 +990,9 @@
           card, name: "inline-chart-\(appearance.rawValue)-\(Int(width))-data"
         )
         #expect(bodyBytes(state.selectedNote) == bytes)
-        try Self.press("Hide Data", in: card)
+        try #require(Self.performChartAction("Hide Data", in: card))
         try await Self.settle(host)
-        #expect(!Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
+        #expect(Self.hasChartAction("Show Data", in: card))
         #expect(Self.accessibilityElements(in: card, label: "Row 1, Replies: 6").isEmpty)
         #expect(bodyBytes(state.selectedNote) == bytes)
 
@@ -983,8 +1008,8 @@
         #expect(Self.inlineChartHosts(in: switchedDocument).isEmpty,
           "The neighbor note kept the other note's chart card")
         #expect(Self.accessibilityElements(in: switchedDocument, label: chart.title).isEmpty)
-        #expect(Self.accessibilityElements(in: switchedDocument, label: "Show Data").isEmpty)
-        #expect(Self.accessibilityElements(in: switchedDocument, label: "Edit Chart…").isEmpty)
+        #expect(!Self.hasChartAction("Show Data", in: switchedDocument))
+        #expect(!Self.hasChartAction("Edit Chart…", in: switchedDocument))
         let neighborNote = state.workspace.notes.first { $0.id == neighbor.id }
         let storedNote = state.workspace.notes.first { $0.id == note.id }
         #expect(neighborNote?.body == neighbor.body)
@@ -997,8 +1022,8 @@
         let restoredDocument = try #require(restoredEditor.superview as? NativeEditorDocumentView)
         let restoredCard = try await Self.waitForInlineChart(in: restoredDocument, host: host)
         #expect(!Self.accessibilityElements(in: restoredCard, label: chart.title).isEmpty)
-        #expect(!Self.accessibilityElements(in: restoredCard, label: "Show Data").isEmpty)
-        #expect(Self.accessibilityElements(in: restoredCard, label: "Hide Data").isEmpty)
+        #expect(Self.hasChartAction("Show Data", in: restoredCard))
+        #expect(!Self.hasChartAction("Hide Data", in: restoredCard))
         #expect(window.childWindows?.isEmpty ?? true)
         #expect(bodyBytes(state.selectedNote) == bytes)
       }
@@ -1025,8 +1050,8 @@
       let document = try #require(editor.superview as? NativeEditorDocumentView)
       let card = try await Self.waitForInlineChart(in: document, host: host)
       #expect(!Self.accessibilityElements(in: card, label: chart.title).isEmpty)
-      #expect(!Self.accessibilityElements(in: card, label: "Show Data").isEmpty)
-      #expect(Self.accessibilityElements(in: card, label: "Hide Data").isEmpty)
+      #expect(Self.hasChartAction("Show Data", in: card))
+      #expect(!Self.hasChartAction("Hide Data", in: card))
       #expect(Self.accessibilityElements(in: card, label: "Row 1, Replies: 6").isEmpty)
       #expect(window.childWindows?.isEmpty ?? true)
       #expect(bodyBytes(reopened.selectedNote) == bytes)
@@ -1388,7 +1413,7 @@
       editor.setSelectedRange(prose)
 
       let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
-      try Self.press("Edit Chart…", in: card)
+      try #require(Self.performChartAction("Edit Chart…", in: card))
       let panel = try await Self.visiblePopover(
         owning: window, previouslyVisible: visible, contains: "Chart title", includeOwner: false
       )
@@ -1468,7 +1493,7 @@
         in: renamedDocument, host: host, title: newTitle
       )
       #expect(Self.accessibilityElements(in: renamedCard, label: chart.title).isEmpty)
-      #expect(!Self.accessibilityElements(in: renamedCard, label: "Show Data").isEmpty)
+      #expect(Self.hasChartAction("Show Data", in: renamedCard))
 
       try #require(window.makeFirstResponder(renamedEditor))
       commands.undo()
@@ -3469,6 +3494,40 @@
         context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
       ))
       NSApp.postEvent(event, atStart: false)
+    }
+
+    private static func chartAccessibilityActions(in root: NSObject) -> [NSAccessibilityCustomAction] {
+      let actionsSelector = NSSelectorFromString("accessibilityCustomActions")
+      let childrenSelector = NSSelectorFromString("accessibilityChildren")
+      var result: [NSAccessibilityCustomAction] = []
+      var seen: Set<ObjectIdentifier> = []
+      func visit(_ element: NSObject) {
+        guard seen.insert(ObjectIdentifier(element)).inserted else { return }
+        if element.responds(to: actionsSelector),
+          let actions = element.perform(actionsSelector)?.takeUnretainedValue()
+            as? [NSAccessibilityCustomAction]
+        {
+          result.append(contentsOf: actions)
+        }
+        guard element.responds(to: childrenSelector),
+          let items = element.perform(childrenSelector)?.takeUnretainedValue() as? [NSObject]
+        else { return }
+        items.forEach(visit)
+      }
+      visit(root)
+      return result
+    }
+
+    private static func hasChartAction(_ name: String, in root: NSObject) -> Bool {
+      chartAccessibilityActions(in: root).contains { $0.name == name }
+    }
+
+    @discardableResult
+    private static func performChartAction(_ name: String, in root: NSObject) -> Bool {
+      guard let action = chartAccessibilityActions(in: root).first(where: { $0.name == name }),
+        let handler = action.handler
+      else { return false }
+      return handler()
     }
 
     private static func press(_ label: String, in root: NSObject) throws {

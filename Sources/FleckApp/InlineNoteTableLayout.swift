@@ -4,11 +4,36 @@
   import SwiftUI
 
   @MainActor
+  final class InlineNoteTableHostingView: NSHostingView<InlineNoteTableCard> {
+    var tableRect: CGRect = .zero
+    var chromeVisible = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      let local = superview.map { convert(point, from: $0) } ?? point
+      guard tableRect.contains(local) || (chromeVisible && bounds.contains(local)) else {
+        return nil
+      }
+      return super.hitTest(point)
+    }
+  }
+
+  @MainActor
   final class InlineNoteTableLayout: NSObject {
     enum LinePresentation {
       case grid(CGFloat)
       case markdown(CGFloat)
       case hidden
+    }
+
+    private struct RenderKey: Equatable {
+      let table: NoteMarkdownTable
+      let chart: NoteTableChartSpec?
+      let width: CGFloat
+      let showsMarkdown: Bool
+      let isEnabled: Bool
+      let canCreateChart: Bool
+      let theme: FleckThemeSnapshot
+      let appearance: FleckChromeAppearance
     }
 
     @MainActor
@@ -18,7 +43,8 @@
       var trackedRange: NSRange?
       var width: CGFloat = 0
       var height: CGFloat = 0
-      var host: NSHostingView<InlineNoteTableCard>?
+      var rendered: RenderKey?
+      var host: InlineNoteTableHostingView?
 
       init(block: NoteMarkdownTable.Block, range: NSRange) {
         self.block = block
@@ -73,6 +99,7 @@
     private var shownMarkdown: Int?
     private var hiddenCharacters = IndexSet()
     private var trackedCharacterEdit = false
+    private var trackedEditKeepsTables = false
 
     var hasHiddenCharacters: Bool { !hiddenCharacters.isEmpty }
 
@@ -99,16 +126,29 @@
       let edited = storage.editedRange
       let delta = storage.changeInLength
       let previousLength = edited.length - delta
+      let inserted = (storage.string as NSString).substring(
+        with: NSIntersectionRange(edited, NSRange(location: 0, length: (storage.string as NSString).length)))
+      let keepsTablesIntact =
+        !inserted.contains("|") && !inserted.contains("\n") && !inserted.contains("\r")
+      var outsideTables = true
       for entry in entries.values {
-        guard let range = entry.trackedRange else { continue }
+        guard let range = entry.trackedRange else {
+          outsideTables = false
+          continue
+        }
+        let previousEdit = NSRange(location: edited.location, length: max(previousLength, 0))
+        if NSIntersectionRange(previousEdit, range).length > 0 { outsideTables = false }
         if previousLength < 0 {
           entry.trackedRange = nil
+          outsideTables = false
         } else if edited.location + previousLength <= range.location {
           entry.trackedRange = NSRange(location: range.location + delta, length: range.length)
         } else if edited.location < NSMaxRange(range) {
           entry.trackedRange = nil
+          outsideTables = false
         }
       }
+      trackedEditKeepsTables = keepsTablesIntact && outsideTables
     }
 
     func update(
@@ -126,7 +166,7 @@
       self.appearance = appearance
       self.isEnabled = isEnabled
       if presentationChanged {
-        for entry in entries.values { entry.width = 0 }
+        for entry in entries.values { entry.rendered = nil }
       }
       let containsTableSyntax = source.contains("|") && source.contains("---")
       let keepsMarkdownAnchor = !noteChanged && shownMarkdown != nil && !source.isEmpty
@@ -139,8 +179,10 @@
       }
       let oldSource = self.source
       let useTrackedRanges = !noteChanged && usesLocalEditCoordinates && trackedCharacterEdit
+      let keepsTablesAndShiftsOnly =
+        !noteChanged && useTrackedRanges && trackedEditKeepsTables && shownMarkdown == nil
       let change: SourceChange?
-      if !noteChanged, let oldSource, let tableSource,
+      if !keepsTablesAndShiftsOnly, !noteChanged, let oldSource, let tableSource,
         shownMarkdown != nil || (!useTrackedRanges && !entries.isEmpty),
         !oldSource.utf8.elementsEqual(tableSource.utf8)
       {
@@ -161,7 +203,8 @@
       self.source = tableSource
       return reconcile(
         reuse: !noteChanged, change: change, oldSource: useTrackedRanges ? nil : oldSource,
-        useTrackedRanges: useTrackedRanges, rawDisplayLocation: rawDisplayLocation
+        useTrackedRanges: useTrackedRanges, rawDisplayLocation: rawDisplayLocation,
+        trustsTrackedRanges: keepsTablesAndShiftsOnly
       ) || (presentationChanged && !entries.isEmpty)
     }
 
@@ -184,54 +227,111 @@
 
     private func reconcile(
       reuse: Bool = true, change: SourceChange? = nil, oldSource: String? = nil,
-      useTrackedRanges: Bool = false, rawDisplayLocation: Int? = nil
+      useTrackedRanges: Bool = false, rawDisplayLocation: Int? = nil,
+      trustsTrackedRanges: Bool = false
     ) -> Bool {
       guard commands?.isFocusedDictationActive != true else { return false }
       guard let storage = document?.textView.textStorage else { return false }
       trackedCharacterEdit = false
       let oldEntries = entries.values.map { ($0, $0.range) }
-      let previous: [Int: Entry] = reuse ? Dictionary(uniqueKeysWithValues: oldEntries.compactMap { entry, _ in
-        let location = useTrackedRanges ? entry.trackedRange?.location : entry.block.sourceRange.location
-        return location.map { ($0, entry) }
-      }) : [:]
-      let previousBlocks = change == nil ? nil : oldSource.map(NoteMarkdownTable.blocks(in:))
+      let oldKeyed: [(entry: Entry, key: Int, range: NSRange)] = oldEntries.map { entry, range in
+        let key: Int = useTrackedRanges
+          ? entry.trackedRange?.location ?? entry.block.sourceRange.location
+          : entry.block.sourceRange.location
+        return (entry, key, range)
+      }
+      var previous: [Int: Entry] = [:]
+      if reuse {
+        if useTrackedRanges {
+          for record in oldKeyed where record.entry.trackedRange != nil {
+            if previous[record.key] == nil { previous[record.key] = record.entry }
+          }
+          for record in oldKeyed where record.entry.trackedRange == nil {
+            if previous[record.key] == nil { previous[record.key] = record.entry }
+          }
+        } else {
+          for record in oldKeyed where previous[record.key] == nil {
+            previous[record.key] = record.entry
+          }
+        }
+      }
       var next: [Int: Entry] = [:]
+      var reused: Set<ObjectIdentifier> = []
       var invalidated: [NSRange] = []
       var cells = 0
       if let source, commands != nil {
         let sourceIsDisplay = storage.string.utf8.elementsEqual(source.utf8)
-        if sourceIsDisplay || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(source.utf8) {
+        if sourceIsDisplay || trustsTrackedRanges
+          || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(source.utf8)
+        {
           let blocks = NoteMarkdownTable.blocks(in: source)
-          for block in blocks {
-            if next.count == Self.maximumCards { break }
-            let cellCount = block.table.headers.count * (block.table.rows.count + 1)
-            guard cellCount <= Self.maximumCells - cells else { continue }
+          struct Plan {
+            let block: NoteMarkdownTable.Block
+            let range: NSRange
+            let previousStart: Int?
+            let priority: Int
+            let order: Int
+          }
+          var plans: [Plan] = []
+          for (order, block) in blocks.enumerated() {
             guard let range = EditorNoteDataTarget.inlineDisplayRange(
               for: block, in: storage, source: source, sourceIsDisplay: sourceIsDisplay
             ) else { continue }
-            cells += cellCount
-            if rawDisplayLocation == range.location { shownMarkdown = block.sourceRange.location }
-            let previousStart: Int?
+            let shifted = useTrackedRanges ? nil : change?.previousStart(of: block.sourceRange)
+            var previousStart: Int?
+            var priority = 2
             if useTrackedRanges {
               previousStart = range.location
-            } else if let change {
-              previousStart = change.previousStart(of: block.sourceRange)
-            } else {
+              priority = 0
+            } else if let shifted {
+              previousStart = shifted
+              priority = 0
+            } else if change == nil {
               previousStart = block.sourceRange.location
-            }
-            if let previousStart, let entry = previous[previousStart], entry.block.table == block.table,
-              previousBlocks.map({ old in
-                old.lazy.filter { $0.table == block.table }.prefix(2).count == 1
-                  && blocks.lazy.filter { $0.table == block.table }.prefix(2).count == 1
-              }) ?? true
+              priority = 0
+            } else if let change, block.sourceRange.location <= change.prefix,
+              NSMaxRange(block.sourceRange) >= change.currentSuffix,
+              let match = oldKeyed.first(where: {
+                NSLocationInRange(change.prefix, $0.range) || NSMaxRange($0.range) == change.prefix
+              })
             {
-              if entry.range != range || (entry.block.chartRange == nil) != (block.chartRange == nil) {
-                entry.width = 0
+              previousStart = match.key
+              priority = 1
+            }
+            plans.append(
+              Plan(
+                block: block, range: range, previousStart: previousStart, priority: priority,
+                order: order
+              )
+            )
+          }
+          plans.sort { lhs, rhs in
+            lhs.priority == rhs.priority ? lhs.order < rhs.order : lhs.priority < rhs.priority
+          }
+          for plan in plans {
+            if next.count == Self.maximumCards { break }
+            let block = plan.block
+            let range = plan.range
+            let cellCount = block.table.headers.count * (block.table.rows.count + 1)
+            guard cellCount <= Self.maximumCells - cells else { continue }
+            cells += cellCount
+            if rawDisplayLocation == range.location { shownMarkdown = block.sourceRange.location }
+            if let previousStart = plan.previousStart, let entry = previous[previousStart],
+              !reused.contains(ObjectIdentifier(entry))
+            {
+              if entry.range != range {
                 invalidated.append(range)
+              }
+              if entry.block.table != block.table
+                || entry.block.chart != block.chart
+                || (entry.block.chartRange == nil) != (block.chartRange == nil)
+              {
+                entry.rendered = nil
               }
               entry.block = block
               entry.range = range
               entry.trackedRange = range
+              reused.insert(ObjectIdentifier(entry))
               next[range.location] = entry
             } else {
               next[range.location] = Entry(block: block, range: range)
@@ -251,7 +351,7 @@
       }
       guard !invalidated.isEmpty else { return false }
       refreshHiddenCharacters()
-      for range in invalidated { invalidate(range, glyphs: true) }
+      for range in invalidated { invalidate(range, glyphs: !trustsTrackedRanges) }
       return true
     }
 
@@ -259,12 +359,20 @@
       guard commands?.isFocusedDictationActive != true, width > 0, let document, let theme,
         let appearance else { return }
       let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
-      for entry in entries.values where entry.width != width {
+      for entry in entries.values {
+        let key = RenderKey(
+          table: entry.block.table, chart: entry.block.chart, width: width,
+          showsMarkdown: shownMarkdown == entry.block.sourceRange.location,
+          isEnabled: isEnabled, canCreateChart: entry.block.chartRange == nil,
+          theme: theme, appearance: appearance
+        )
+        guard entry.rendered != key else { continue }
         entry.width = width
+        entry.rendered = key
         let root = InlineNoteTableCard(
           table: entry.block.table, width: width, theme: theme, chrome: chrome,
-          isEnabled: isEnabled, showsMarkdown: shownMarkdown == entry.block.sourceRange.location,
-          canCreateChart: entry.block.chartRange == nil,
+          isEnabled: isEnabled, showsMarkdown: key.showsMarkdown,
+          canCreateChart: entry.block.chartRange == nil, chart: entry.block.chart,
           makeChartTarget: { [weak self, weak entry] in
             guard let self, let entry, self.entries[entry.range.location] === entry,
               let commands = self.commands, let currentNote = self.currentNote, let note = currentNote(),
@@ -290,6 +398,12 @@
               }
             }
           },
+          onExitToNote: { [weak self, weak entry] in
+            guard let self, let entry, self.entries[entry.range.location] === entry,
+              let textView = self.document?.textView
+            else { return }
+            textView.window?.makeFirstResponder(textView)
+          },
           onHeight: { [weak self, weak entry] height in
             DispatchQueue.main.async {
               guard let self, let entry, entry.width == width,
@@ -297,20 +411,30 @@
               else { return }
               self.relayout()
             }
+          },
+          onChromeVisible: { [weak entry] visible in
+            entry?.host?.chromeVisible = visible
+          },
+          onTableFrame: { [weak entry] frame in
+            entry?.host?.tableRect = frame
           }
         )
         if let host = entry.host {
-          host.rootView = root
+          DispatchQueue.main.async { [weak host, weak entry] in
+            guard let host, let entry, self.entries[entry.range.location] === entry,
+              entry.rendered == key
+            else { return }
+            host.rootView = root
+          }
         } else {
-          let host = NSHostingView(rootView: root)
+          let host = InlineNoteTableHostingView(rootView: root)
           host.setAccessibilityIdentifier("FleckInlineNoteTable")
           entry.host = host
           document.addSubview(host, positioned: .above, relativeTo: document.textView)
         }
-        if let host = entry.host {
-          let height = host.fittingSize.height
-          _ = setHeight(height > 0 ? height : 38, for: entry)
-        }
+        let estimate = InlineNoteTableLayoutMetrics.estimatedHeight(
+          rows: entry.block.table.rows.count, showsMarkdown: key.showsMarkdown)
+        _ = setHeight(estimate, for: entry)
       }
     }
 
@@ -328,9 +452,11 @@
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         guard fragment.height >= entry.height + 8 else { host.isHidden = true; continue }
         let frame = NSRect(
-          x: textView.frame.minX + origin.x,
-          y: textView.frame.minY + origin.y + fragment.minY + 4,
-          width: entry.width, height: entry.height
+          x: textView.frame.minX + origin.x - InlineNoteTableLayoutMetrics.leadingGutter,
+          y: textView.frame.minY + origin.y + fragment.minY
+            - InlineNoteTableLayoutMetrics.barStrip,
+          width: entry.width,
+          height: entry.height + InlineNoteTableLayoutMetrics.barStrip
         )
         if host.frame != frame { host.frame = frame }
         host.isHidden = false
@@ -379,13 +505,24 @@
     }
 
     private func apply(_ table: NoteMarkdownTable, to entry: Entry) -> Bool {
+      guard let textView = document?.textView, commands?.textView === textView else { return false }
+      if let editor = textView as? ListAwareTextView, editor.isApplyingExternalContent {
+        editor.performAfterExternalContent { [weak self, weak entry] in
+          guard let self, let entry, self.entries[entry.range.location] === entry else { return }
+          _ = self.applyNow(table, to: entry)
+        }
+        return true
+      }
+      return applyNow(table, to: entry)
+    }
+
+    private func applyNow(_ table: NoteMarkdownTable, to entry: Entry) -> Bool {
       guard entries[entry.range.location] === entry, let commands, let note = currentNote?(),
         note.id == noteID, let textView = document?.textView, commands.textView === textView,
-        let target = EditorNoteDataTarget(action: .edit, note: note, commands: commands, sourceBlock: entry.block),
-        target.applyTable(table, note: note, commands: commands)
+        let target = EditorNoteDataTarget(
+          action: .edit, note: note, commands: commands, sourceBlock: entry.block)
       else { return false }
-      textView.window?.makeFirstResponder(textView)
-      return true
+      return target.applyTable(table, note: note, commands: commands)
     }
 
     private func showMarkdown(_ location: Int?) {
@@ -395,7 +532,7 @@
       shownMarkdown = location
       refreshHiddenCharacters()
       for entry in affected {
-        entry.width = 0
+        entry.rendered = nil
         invalidate(entry.range, glyphs: true)
       }
       relayout()

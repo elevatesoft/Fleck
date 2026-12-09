@@ -5,14 +5,15 @@
 
   /// Draws a table-backed chart. Chrome stays in theme neutrals so the plotted
   /// data is the only emphasized element; Signal adds one warm accent.
-  struct NoteChartPlot: View {
+  struct NoteChartPlot: View, Equatable {
     @Environment(\.fleckThemeSnapshot) private var theme
-    let spec: NoteTableChartSpec
-    let data: NoteTableChartData
-    var height: CGFloat = 190
+    @State private var hoveredRow: Int?
+    let model: Model
+    var height: CGFloat = 200
     var compactLabels = false
+    var plotWidth: CGFloat = 420
 
-    private struct Mark: Identifiable {
+    struct Mark: Identifiable, Equatable {
       let id: String
       let row: Int
       let key: String
@@ -21,23 +22,103 @@
       let value: Double
     }
 
-    private var marks: [Mark] {
-      data.series.enumerated().flatMap { seriesIndex, series in
-        series.values.enumerated().compactMap { row, value in
-          value.map {
-            Mark(
-              id: "\(seriesIndex)#\(row)", row: row, key: String(row), seriesIndex: seriesIndex,
-              series: series.name, value: $0)
+    enum ValueFormat: Equatable {
+      case plain
+      case currency(String)
+      case percent
+
+      func value(_ number: Double) -> String {
+        switch self {
+        case .percent: return compact(number) + "%"
+        case .currency(let symbol): return symbol + compact(number)
+        case .plain: return compact(number)
+        }
+      }
+
+      func axis(_ number: Double) -> String {
+        switch self {
+        case .percent: return compact(number) + "%"
+        case .currency(let symbol): return symbol + compact(number)
+        case .plain: return compact(number)
+        }
+      }
+
+      private func compact(_ number: Double) -> String {
+        let magnitude = abs(number)
+        if magnitude >= 1_000_000_000 { return trimmed(number / 1_000_000_000) + "b" }
+        if magnitude >= 1_000_000 { return trimmed(number / 1_000_000) + "m" }
+        if magnitude >= 1_000 { return trimmed(number / 1_000) + "k" }
+        return number.formatted(.number.precision(.fractionLength(0...2)))
+      }
+
+      private func trimmed(_ number: Double) -> String {
+        number.formatted(.number.precision(.fractionLength(0...1)))
+      }
+    }
+
+    struct Model: Equatable {
+      let spec: NoteTableChartSpec
+      let data: NoteTableChartData
+      let marks: [Mark]
+      let keys: [String]
+      let format: ValueFormat
+
+      init(spec: NoteTableChartSpec, data: NoteTableChartData, format: ValueFormat = .plain) {
+        self.spec = spec
+        self.data = data
+        self.format = format
+        keys = data.categories.indices.map(String.init)
+        marks = data.series.enumerated().flatMap { seriesIndex, series in
+          series.values.enumerated().compactMap { row, value in
+            value.map {
+              Mark(
+                id: "\(seriesIndex)#\(row)", row: row, key: String(row),
+                seriesIndex: seriesIndex, series: series.name, value: $0)
+            }
           }
         }
       }
     }
 
-    private var keys: [String] { data.categories.indices.map(String.init) }
+    init(
+      spec: NoteTableChartSpec, data: NoteTableChartData, height: CGFloat = 200,
+      compactLabels: Bool = false, plotWidth: CGFloat = 420
+    ) {
+      self.init(
+        model: Model(spec: spec, data: data), height: height, compactLabels: compactLabels,
+        plotWidth: plotWidth)
+    }
+
+    init(model: Model, height: CGFloat = 200, compactLabels: Bool = false, plotWidth: CGFloat = 420) {
+      self.model = model
+      self.height = height
+      self.compactLabels = compactLabels
+      self.plotWidth = plotWidth
+    }
+
+    nonisolated static func == (left: NoteChartPlot, right: NoteChartPlot) -> Bool {
+      left.model == right.model && left.height == right.height
+        && left.compactLabels == right.compactLabels && left.plotWidth == right.plotWidth
+    }
+
+    nonisolated static func valueFormat(in table: NoteMarkdownTable, header: String) -> ValueFormat {
+      guard let column = table.headers.firstIndex(of: header) else { return .plain }
+      for row in table.rows.prefix(30) where row.indices.contains(column) {
+        let text = row[column].trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { continue }
+        if let first = text.first, "$€£¥".contains(first) { return .currency(String(first)) }
+        if text.hasSuffix("%") { return .percent }
+      }
+      return .plain
+    }
 
     private var ink: Color { theme.color(.textPrimary) }
 
+    private var secondary: Color { ink.opacity(0.45) }
+
     private var signal: Color { NoteChartPlot.signal(for: theme.colorScheme) }
+
+    private var background: Color { theme.color(.editorOpaque) }
 
     static func signal(for scheme: ColorScheme) -> Color {
       scheme == .dark
@@ -47,168 +128,366 @@
 
     var seriesColors: [Color] {
       NoteChartPlot.colors(
-        palette: spec.palette, count: data.series.count, ink: ink, signal: signal)
+        palette: model.spec.palette, count: model.data.series.count, ink: ink, signal: signal)
     }
 
     static func colors(
       palette: NoteTableChartSpec.Palette, count: Int, ink: Color, signal: Color
     ) -> [Color] {
-      let inks = [ink, ink.opacity(0.5), ink.opacity(0.28), ink.opacity(0.75)]
+      let inks = [ink, ink.opacity(0.45), ink.opacity(0.3), ink.opacity(0.62)]
       if palette == .signal && count > 1 { return Array(([signal] + inks).prefix(count)) }
       return Array(inks.prefix(max(count, 1)))
     }
 
-    private func color(_ mark: Mark) -> Color {
-      if spec.palette == .signal, data.series.count == 1 {
-        return mark.row == data.categories.count - 1 ? signal : ink
-      }
+    private func seriesColor(_ index: Int) -> Color {
       let colors = seriesColors
-      return colors[mark.seriesIndex % colors.count]
+      return colors[index % colors.count]
+    }
+
+    private func color(_ mark: Mark) -> Color {
+      if model.spec.kind == .stacked {
+        return mark.seriesIndex == model.data.series.count - 1 ? ink : secondary
+      }
+      if model.spec.palette == .signal, model.data.series.count == 1 {
+        return mark.row == model.data.categories.count - 1 ? signal : ink
+      }
+      return seriesColor(mark.seriesIndex)
     }
 
     private func label(_ row: Int) -> String {
-      guard data.categories.indices.contains(row) else { return "" }
-      let text = data.categories[row].isEmpty ? "Row \(row + 1)" : data.categories[row]
-      return text
+      guard model.data.categories.indices.contains(row) else { return "" }
+      let text = model.data.categories[row]
+      return text.isEmpty ? "Row \(row + 1)" : text
+    }
+
+    private func axisLabel(_ row: Int) -> String {
+      let text = label(row)
+      guard compactLabels, let first = text.first, NoteChartPlot.isMonthLike(text) else {
+        return text
+      }
+      return String(first)
+    }
+
+    static func isMonthLike(_ text: String) -> Bool {
+      let first = text.lowercased()
+        .split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "/" || $0 == "." })
+        .first.map(String.init) ?? text.lowercased()
+      return [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov",
+        "dec", "january", "february", "march", "april", "june", "july", "august", "september",
+        "october", "november", "december",
+      ].contains(first)
     }
 
     private var labelKeys: [String] {
-      let step = max(1, Int(ceil(Double(keys.count) / (compactLabels ? 6 : 8))))
-      var result = Array(stride(from: 0, to: keys.count, by: step)).map(String.init)
-      if let last = keys.last, result.last != last { result.append(last) }
+      let count = model.keys.count
+      guard count > 0 else { return [] }
+      let maximum = max(1, Int(plotWidth / 54))
+      let step = max(1, Int(ceil(Double(count) / Double(maximum))))
+      var result = Array(stride(from: 0, to: count, by: step)).map(String.init)
+      if let last = model.keys.last, result.last != last {
+        if let previous = result.last.flatMap(Int.init), count - 1 - previous < max(1, step / 2) {
+          result.removeLast()
+        }
+        result.append(model.keys[count - 1])
+      }
       return result
+    }
+
+    private var bandWidth: CGFloat {
+      let usable = max(120, plotWidth - 44)
+      return usable / CGFloat(max(model.keys.count, 1))
+    }
+
+    private var barWidth: CGFloat {
+      let series = model.data.series.count
+      if model.spec.kind == .stacked || series == 1 {
+        return min(28, max(4, bandWidth * 0.55))
+      }
+      let count = CGFloat(series)
+      let perBar = (bandWidth * 0.9 - 4 * (count - 1)) / count
+      return min(28, max(3, perBar))
     }
 
     var body: some View {
       Group {
-        if spec.kind == .donut {
+        if model.spec.kind == .donut {
           donut
         } else {
           cartesian
         }
       }
       .accessibilityElement(children: .contain)
-      .accessibilityLabel(NoteChartPlot.summary(spec: spec, data: data))
+      .accessibilityLabel(NoteChartPlot.summary(spec: model.spec, data: model.data))
+    }
+
+    private var yValues: [Double] {
+      if model.spec.kind == .stacked {
+        return model.data.categories.indices.map { row in
+          model.data.series.reduce(0) { $0 + max(0, $1.values[row] ?? 0) }
+        } + model.data.categories.indices.map { row in
+          model.data.series.reduce(0) { $0 + min(0, $1.values[row] ?? 0) }
+        }
+      }
+      return model.marks.map(\.value)
+    }
+
+    private var yTicks: [Double] {
+      let values = yValues
+      guard !values.isEmpty else { return [0, 1, 2, 3, 4] }
+      var lower = values.min() ?? 0
+      var upper = values.max() ?? 1
+      if model.spec.startsAtZero {
+        lower = min(lower, 0)
+        upper = max(upper, 0)
+      }
+      if lower == upper { upper = lower + 1 }
+      var step = NoteChartPlot.niceStep((upper - lower) / 4)
+      for _ in 0..<6 {
+        let low = floor(lower / step) * step
+        let high = low + step * 4
+        if high >= upper { return (0...4).map { low + Double($0) * step } }
+        step = NoteChartPlot.niceStep(step * 1.5)
+      }
+      let fallback = (upper - lower) / 4
+      return (0...4).map { lower + Double($0) * fallback }
     }
 
     private var yDomain: ClosedRange<Double> {
-      var values: [Double]
-      if spec.kind == .stacked {
-        values = data.categories.indices.map { row in
-          data.series.reduce(0) { $0 + max(0, $1.values[row] ?? 0) }
-        } + data.categories.indices.map { row in
-          data.series.reduce(0) { $0 + min(0, $1.values[row] ?? 0) }
-        }
-      } else {
-        values = marks.map(\.value)
+      (yTicks.first ?? 0)...(yTicks.last ?? 1)
+    }
+
+    static func niceStep(_ raw: Double) -> Double {
+      guard raw.isFinite, raw > 0 else { return 1 }
+      let base = pow(10, floor(log10(raw)))
+      for multiplier in [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+      where raw <= multiplier * base {
+        return multiplier * base
       }
-      var lower = values.min() ?? 0, upper = values.max() ?? 1
-      if spec.startsAtZero { lower = min(lower, 0); upper = max(upper, 0) }
-      if lower == upper { return (lower - 1)...(upper + 1) }
-      let room = (upper - lower) * (spec.showsValues ? 0.14 : 0.06)
-      return (spec.startsAtZero && lower == 0 ? 0 : lower - room)...(upper + room)
+      return 10 * base
+    }
+
+    private func valuePosition(_ mark: Mark) -> AnnotationPosition {
+      mark.value < 0 ? .bottom : .top
+    }
+
+    private func showsValue(_ mark: Mark) -> Bool {
+      guard model.spec.showsValues else { return false }
+      switch model.spec.kind {
+      case .bar: return true
+      case .stacked: return mark.seriesIndex == model.data.series.count - 1
+      case .line: return true
+      case .area, .donut: return false
+      }
+    }
+
+    private func valueText(_ mark: Mark) -> some View {
+      let highlighted = model.spec.palette == .signal && model.data.series.count == 1
+        && mark.row == model.data.categories.count - 1
+      return Text(model.format.value(mark.value))
+        .font(.system(size: 10, weight: .medium).monospacedDigit())
+        .foregroundStyle(highlighted ? signal : theme.color(.textSecondary))
+        .accessibilityHidden(true)
+    }
+
+    private var guideRow: Int? {
+      guard model.spec.kind == .line || model.spec.kind == .area else { return nil }
+      return hoveredRow
     }
 
     private var cartesian: some View {
-      Chart(marks) { mark in
-        switch spec.kind {
-        case .bar:
-          BarMark(
-            x: .value("Label", mark.key), y: .value("Value", mark.value),
-            width: .ratio(data.series.count > 1 ? 0.8 : 0.55)
-          )
+      Chart {
+        if model.spec.kind == .area {
+          ForEach(model.marks) { mark in
+            AreaMark(
+              x: .value("Label", mark.key), y: .value("Value", mark.value),
+              series: .value("Series", mark.series), stacking: .unstacked
+            )
+            .foregroundStyle(seriesColor(mark.seriesIndex).opacity(0.18))
+            .interpolationMethod(.catmullRom)
+            .accessibilityHidden(true)
+          }
+        }
+        ForEach(model.marks) { mark in
+          switch model.spec.kind {
+          case .bar:
+            if model.data.series.count > 1 {
+              BarMark(
+                x: .value("Label", mark.key), y: .value("Value", mark.value),
+                width: .fixed(barWidth)
+              )
+              .foregroundStyle(color(mark))
+              .position(by: .value("Series", String(mark.seriesIndex)))
+              .cornerRadius(3)
+              .accessibilityLabel("\(label(mark.row)), \(mark.series)")
+              .accessibilityValue(NoteChartPlot.format(mark.value))
+            } else {
+              BarMark(
+                x: .value("Label", mark.key), y: .value("Value", mark.value),
+                width: .fixed(barWidth)
+              )
+              .foregroundStyle(color(mark))
+              .cornerRadius(3)
+              .annotation(position: valuePosition(mark), spacing: 6) {
+                if showsValue(mark) { valueText(mark) }
+              }
+              .accessibilityLabel("\(label(mark.row)), \(mark.series)")
+              .accessibilityValue(NoteChartPlot.format(mark.value))
+            }
+          case .stacked:
+            BarMark(
+              x: .value("Label", mark.key), y: .value("Value", mark.value),
+              width: .fixed(barWidth)
+            )
             .foregroundStyle(color(mark))
-            .position(by: .value("Series", String(mark.seriesIndex)))
             .cornerRadius(3)
-            .annotation(position: mark.value < 0 ? .bottom : .top, spacing: 3) {
-              if spec.showsValues { valueText(mark.value, color: color(mark)) }
+            .annotation(position: .top, spacing: 6) {
+              if showsValue(mark) { valueText(mark) }
             }
             .accessibilityLabel("\(label(mark.row)), \(mark.series)")
             .accessibilityValue(NoteChartPlot.format(mark.value))
-        case .stacked:
-          BarMark(
-            x: .value("Label", mark.key), y: .value("Value", mark.value), width: .ratio(0.55)
-          )
-            .foregroundStyle(color(mark))
-            .cornerRadius(2)
+          case .area, .line, .donut:
+            LineMark(
+              x: .value("Label", mark.key), y: .value("Value", mark.value),
+              series: .value("Series", mark.series)
+            )
+            .foregroundStyle(seriesColor(mark.seriesIndex))
+            .interpolationMethod(.catmullRom)
+            .lineStyle(
+              StrokeStyle(
+                lineWidth: 2, dash: mark.seriesIndex == 0 ? [] : [4, 3]))
             .accessibilityLabel("\(label(mark.row)), \(mark.series)")
             .accessibilityValue(NoteChartPlot.format(mark.value))
-        case .area:
-          AreaMark(
-            x: .value("Label", mark.key), y: .value("Value", mark.value),
-            series: .value("Series", String(mark.seriesIndex)), stacking: .unstacked
-          )
-          .foregroundStyle(color(mark).opacity(mark.seriesIndex == 0 ? 0.16 : 0.1))
-          .interpolationMethod(.monotone)
-          LineMark(
-            x: .value("Label", mark.key), y: .value("Value", mark.value),
-            series: .value("Series", String(mark.seriesIndex))
-          )
-          .foregroundStyle(seriesColors[mark.seriesIndex % seriesColors.count])
-          .interpolationMethod(.monotone)
-          .lineStyle(StrokeStyle(lineWidth: 1.8))
-          .accessibilityLabel("\(label(mark.row)), \(mark.series)")
-          .accessibilityValue(NoteChartPlot.format(mark.value))
-        case .line, .donut:
-          LineMark(
-            x: .value("Label", mark.key), y: .value("Value", mark.value),
-            series: .value("Series", String(mark.seriesIndex))
-          )
-          .foregroundStyle(seriesColors[mark.seriesIndex % seriesColors.count])
-          .interpolationMethod(.monotone)
-          .lineStyle(StrokeStyle(lineWidth: mark.seriesIndex == 0 ? 2 : 1.6))
-          PointMark(x: .value("Label", mark.key), y: .value("Value", mark.value))
-            .foregroundStyle(color(mark))
-            .symbolSize(color(mark) == signal ? 48 : 24)
-            .annotation(position: .top, spacing: 4) {
-              if spec.showsValues { valueText(mark.value, color: color(mark)) }
+          }
+        }
+        if model.spec.kind == .line {
+          ForEach(model.marks) { mark in
+            PointMark(x: .value("Label", mark.key), y: .value("Value", mark.value))
+              .symbol(Circle())
+              .symbolSize(52)
+              .foregroundStyle(background)
+              .accessibilityHidden(true)
+            PointMark(x: .value("Label", mark.key), y: .value("Value", mark.value))
+              .symbol(Circle().strokeBorder(lineWidth: 1.5))
+              .symbolSize(52)
+              .foregroundStyle(seriesColor(mark.seriesIndex))
+              .accessibilityHidden(true)
+            if model.spec.kind == .line, showsValue(mark) {
+              PointMark(x: .value("Label", mark.key), y: .value("Value", mark.value))
+                .symbolSize(0)
+                .annotation(position: .top, spacing: 4) { valueText(mark) }
+                .accessibilityHidden(true)
             }
-            .accessibilityLabel("\(label(mark.row)), \(mark.series)")
-            .accessibilityValue(NoteChartPlot.format(mark.value))
+          }
+        }
+        if let row = guideRow, row < model.keys.count, let first = model.data.series.first,
+          first.values.indices.contains(row), let value = first.values[row]
+        {
+          RuleMark(x: .value("Label", model.keys[row]))
+            .foregroundStyle(ink.opacity(0.15))
+            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            .accessibilityHidden(true)
+          PointMark(x: .value("Label", model.keys[row]), y: .value("Value", value))
+            .symbol(Circle())
+            .symbolSize(64)
+            .foregroundStyle(signal)
+            .annotation(position: .top, spacing: 10) { hoverTooltip(row: row, value: value) }
+            .accessibilityHidden(true)
         }
       }
       .chartLegend(.hidden)
-      .chartXScale(domain: keys)
+      .chartXScale(domain: model.keys)
       .chartYScale(domain: yDomain)
       .chartXAxis {
         AxisMarks(values: labelKeys) { value in
-          AxisValueLabel {
-            Text(label(value.as(String.self).flatMap(Int.init) ?? -1))
-              .font(.system(size: 10))
-              .foregroundStyle(theme.color(.caption))
+          AxisValueLabel(anchor: .top) {
+            if let key = value.as(String.self).flatMap(Int.init) {
+              Text(axisLabel(key))
+                .font(.system(size: 10.5))
+                .foregroundStyle(theme.color(.caption))
+            }
           }
         }
       }
       .chartYAxis {
-        AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+        AxisMarks(position: .leading, values: yTicks) { value in
           AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
-            .foregroundStyle(ink.opacity(0.08))
-          AxisValueLabel {
+            .foregroundStyle(ink.opacity(0.07))
+          AxisValueLabel(anchor: .trailing) {
             if let number = value.as(Double.self) {
-              Text(NoteChartPlot.axisFormat(number))
+              Text(model.format.axis(number))
                 .font(.system(size: 10))
                 .foregroundStyle(theme.color(.caption))
             }
           }
         }
       }
+      .chartOverlay { proxy in
+        GeometryReader { geometry in
+          Rectangle()
+            .fill(Color.clear)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+              guard model.spec.kind == .line || model.spec.kind == .area,
+                let plotFrame = proxy.plotFrame
+              else { return }
+              let frame = geometry[plotFrame]
+              switch phase {
+              case .active(let point):
+                let x = point.x - frame.minX
+                guard x >= 0, x <= frame.width, frame.width > 0 else {
+                  if hoveredRow != nil { hoveredRow = nil }
+                  return
+                }
+                let row = min(
+                  max(Int(x / frame.width * CGFloat(model.keys.count)), 0),
+                  model.keys.count - 1)
+                if row != hoveredRow { hoveredRow = row }
+              case .ended:
+                if hoveredRow != nil { hoveredRow = nil }
+              }
+            }
+        }
+      }
       .frame(height: height)
     }
 
+    private func hoverTooltip(row: Int, value: Double) -> some View {
+      VStack(alignment: .leading, spacing: 1) {
+        Text("\(label(row)) · \(model.data.series.first?.name ?? "")")
+          .font(.system(size: 10.5))
+          .foregroundStyle(theme.color(.caption))
+        Text(model.format.value(value))
+          .font(.system(size: 12, weight: .semibold).monospacedDigit())
+          .foregroundStyle(ink)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 6)
+      .background(theme.color(.sidebar), in: RoundedRectangle(cornerRadius: 6))
+      .overlay {
+        RoundedRectangle(cornerRadius: 6).strokeBorder(ink.opacity(0.1), lineWidth: 1)
+      }
+      .accessibilityHidden(true)
+    }
+
     private var donut: some View {
-      let values = data.series.first?.values ?? []
+      let values = model.data.series.first?.values ?? []
       let slices = values.enumerated().compactMap { row, value in
         value.map {
-          Mark(id: String(row), row: row, key: String(row), seriesIndex: 0, series: label(row), value: $0)
+          Mark(
+            id: String(row), row: row, key: String(row), seriesIndex: 0,
+            series: label(row), value: $0)
         }
       }.filter { $0.value > 0 }
       let total = slices.reduce(0) { $0 + $1.value }
       let colors = donutColors(slices.count)
-      let size = max(90, height - 10)
+      let size = min(170, max(120, height))
+      let thickness = 1 - 56 / size
       return HStack(alignment: .center, spacing: 18) {
         Chart(Array(slices.enumerated()), id: \.element.id) { index, slice in
           SectorMark(
-            angle: .value("Value", slice.value), innerRadius: .ratio(0.64), angularInset: 1.5
+            angle: .value("Value", slice.value), innerRadius: .ratio(thickness),
+            angularInset: 1.35
           )
           .foregroundStyle(colors[index])
           .accessibilityLabel(label(slice.row))
@@ -217,11 +496,11 @@
         .chartLegend(.hidden)
         .chartBackground { _ in
           VStack(spacing: 1) {
-            Text(NoteChartPlot.axisFormat(total))
-              .font(.system(size: 17, weight: .semibold).monospacedDigit())
+            Text(model.format.axis(total))
+              .font(.system(size: 22, weight: .semibold).monospacedDigit())
               .foregroundStyle(ink)
-            Text(data.series.first?.name ?? "")
-              .font(.system(size: 10))
+            Text(model.data.series.first?.name ?? "")
+              .font(.system(size: 10.5))
               .foregroundStyle(theme.color(.caption))
               .lineLimit(1)
           }
@@ -231,14 +510,14 @@
         VStack(alignment: .leading, spacing: 7) {
           ForEach(Array(slices.prefix(8).enumerated()), id: \.element.id) { index, slice in
             HStack(spacing: 7) {
-              RoundedRectangle(cornerRadius: 2).fill(colors[index]).frame(width: 9, height: 9)
+              RoundedRectangle(cornerRadius: 2).fill(colors[index]).frame(width: 8, height: 8)
               Text(label(slice.row))
-                .font(.system(size: 12))
+                .font(.system(size: 12.5))
                 .foregroundStyle(ink)
                 .lineLimit(1)
               Spacer(minLength: 8)
               Text(NoteChartPlot.percent(slice.value, of: total))
-                .font(.system(size: 12).monospacedDigit())
+                .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(theme.color(.caption))
             }
           }
@@ -256,16 +535,10 @@
     }
 
     private func donutColors(_ count: Int) -> [Color] {
-      let base = spec.palette == .signal
-        ? [signal, ink, ink.opacity(0.62), ink.opacity(0.4), ink.opacity(0.24)]
-        : [ink, ink.opacity(0.7), ink.opacity(0.48), ink.opacity(0.3), ink.opacity(0.18)]
+      let base = model.spec.palette == .signal
+        ? [signal, ink, ink.opacity(0.55), ink.opacity(0.32), ink.opacity(0.2)]
+        : [ink, ink.opacity(0.7), ink.opacity(0.5), ink.opacity(0.32), ink.opacity(0.18)]
       return (0..<max(count, 1)).map { base[$0 % base.count] }
-    }
-
-    private func valueText(_ value: Double, color: Color) -> some View {
-      Text(NoteChartPlot.axisFormat(value))
-        .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-        .foregroundStyle(color == signal ? signal : theme.color(.caption))
     }
 
     static func format(_ value: Double) -> String {
@@ -316,22 +589,29 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     let names: [String]
     let colors: [Color]
+    var lineSeries = false
 
     var body: some View {
       HStack(spacing: 12) {
         ForEach(Array(names.enumerated()), id: \.offset) { index, name in
           HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 2)
-              .fill(colors.indices.contains(index) ? colors[index] : theme.color(.caption))
-              .frame(width: 9, height: 9)
+            if lineSeries {
+              Capsule()
+                .fill(colors.indices.contains(index) ? colors[index] : theme.color(.caption))
+                .frame(width: 10, height: 2)
+            } else {
+              RoundedRectangle(cornerRadius: 2)
+                .fill(colors.indices.contains(index) ? colors[index] : theme.color(.caption))
+                .frame(width: 8, height: 8)
+            }
             Text(name)
-              .font(.system(size: 11))
-              .foregroundStyle(theme.color(.caption))
+              .font(.system(size: 11.5))
+              .foregroundStyle(theme.color(.textSecondary))
               .lineLimit(1)
           }
         }
       }
-      .accessibilityElement(children: .combine)
+      .accessibilityElement(children: .ignore)
       .accessibilityLabel("Legend: " + names.joined(separator: ", "))
     }
   }

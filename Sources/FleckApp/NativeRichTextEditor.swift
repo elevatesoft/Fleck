@@ -2139,6 +2139,7 @@
       let scrollOffset = scrollView?.contentView.bounds.origin.y
       let caretWasVisible = scrollView?.isCaretVisible(in: textView) ?? false
       coordinator.isApplyingExternalContent = true
+      (textView as? ListAwareTextView)?.setApplyingExternalContent(true)
       defer {
         coordinator.isApplyingExternalContent = false
         coordinator.text = text
@@ -2151,6 +2152,7 @@
             revealingCaretIfNeeded: caretWasVisible
           )
         }
+        (textView as? ListAwareTextView)?.setApplyingExternalContent(false)
       }
       let content = resolvedContent()
       if let editor = textView as? ListAwareTextView,
@@ -2677,6 +2679,21 @@
   final class ListAwareTextView: NSTextView, @MainActor NSLayoutManagerDelegate {
     private lazy var imageEditing = InlineImageEditingController(textView: self)
     var inlineChartHeights: [Int: CGFloat] = [:]
+    private var afterExternalContentWork: [() -> Void] = []
+    private(set) var isApplyingExternalContent = false
+
+    func performAfterExternalContent(_ work: @escaping () -> Void) {
+      guard isApplyingExternalContent else { return work() }
+      afterExternalContentWork.append(work)
+    }
+
+    func setApplyingExternalContent(_ applying: Bool) {
+      isApplyingExternalContent = applying
+      guard !applying else { return }
+      let work = afterExternalContentWork
+      afterExternalContentWork = []
+      for action in work { action() }
+    }
 
     var configuredBodyFontFamily = EditorTypography.systemFamily
     var configuredBodyFontSize: CGFloat = 17
