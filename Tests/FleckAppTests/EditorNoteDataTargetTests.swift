@@ -357,6 +357,28 @@
       }
     }
 
+    @Test func insertingAColumnBeforeAPlottedColumnKeepsTheChartBinding() throws {
+      let chart = NoteTableChartSpec(
+        kind: .line, title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let marker = try #require(chart.markdownMarker())
+      let source = try #require(table.markdown(lineEnding: "\n")) + "\n\n" + marker
+      try withEditor(source) { view, commands in
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        let note = Note(title: "Fixture", body: source)
+        let target = try #require(EditorNoteDataTarget(action: .edit, note: note, commands: commands))
+        let revised = try #require(InlineNoteTableEdit.insertingColumn(
+          in: table, at: 1, title: "Notes"))
+        #expect(target.applyTable(revised, note: note, commands: commands))
+        let block = try #require(NoteMarkdownTable.blocks(in: view.string).first)
+        #expect(block.table == revised)
+        #expect(block.chart == chart)
+        #expect(view.string.hasSuffix(marker))
+        view.undoManager?.undo()
+        #expect(view.string == source)
+      }
+    }
+
     @Test func unboundHeaderRenameKeepsTheMarkerBytes() throws {
       let wide = NoteMarkdownTable(
         headers: ["Week", "Replies", "Notes"], rows: [["June", "4", "a"], ["July", "-2", "b"]],

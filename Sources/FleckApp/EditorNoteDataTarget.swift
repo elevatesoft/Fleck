@@ -255,6 +255,8 @@
       guard let spec = block.chart, block.chartRange != nil else { return .plain }
       guard let indices = boundIndices(spec, in: block.table.headers) else { return .legacy(spec) }
       let headers = persisted.headers
+      if boundIndices(spec, in: headers) != nil { return .preserve(spec) }
+      guard headers.count == block.table.headers.count else { return .legacy(spec) }
       guard ([indices.category] + indices.values).allSatisfy(headers.indices.contains) else {
         return .reject
       }

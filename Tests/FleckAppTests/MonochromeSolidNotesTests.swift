@@ -193,7 +193,12 @@
       let paragraph = (source as NSString).range(of: "Synthetic overview")
       editor.setSelectedRange(paragraph)
       let insert = try await open("Insert Table…", contains: "Insert Table")
-      try Self.captureIfRequested(try #require(insert.contentView), name: "table-insert-\(appearance.rawValue)")
+      let insertHost = try #require(insert.contentView)
+      try Self.captureIfRequested(insertHost, name: "table-insert-\(appearance.rawValue)")
+      try Self.press("Increase table columns", in: insertHost)
+      #expect(Self.accessibilityElements(in: insertHost, label: "Table columns").contains {
+        Self.accessibilityString($0, property: "accessibilityValue") == "4"
+      })
       try Self.postKey("\u{1b}", code: 53, in: insert)
       for _ in 0..<40 where !window.isKeyWindow || insert.isVisible {
         try await Task.sleep(for: .milliseconds(25))
@@ -337,20 +342,7 @@
         owning: window, previouslyVisible: visible, contains: "Insert Table", includeOwner: false
       )
       let insertHost = try #require(insert.contentView)
-      let incrementAction = NSSelectorFromString("accessibilityPerformIncrement")
-      let panelElements = Self.accessibilityElements(in: insertHost)
-      let incrementors = panelElements.filter {
-        Self.accessibilityString($0, property: "accessibilityRole")
-          == NSAccessibility.Role.incrementor.rawValue && $0.responds(to: incrementAction)
-      }
-      let columnStepper = try #require(
-        panelElements.first {
-          Self.accessibilityName($0) == "Table columns" && $0.responds(to: incrementAction)
-        } ?? incrementors.first { Self.accessibilityName($0)?.contains("Column") == true }
-          ?? incrementors.first,
-        "The Insert Table panel exposes no accessible column stepper"
-      )
-      _ = columnStepper.perform(incrementAction)
+      try Self.press("Increase table columns", in: insertHost)
       try await Task.sleep(for: .milliseconds(160))
       try Self.press("Insert", in: insertHost)
       for _ in 0..<40 where state.selectedNote?.body != expectedBody || insert.isVisible {
@@ -806,6 +798,18 @@
       commands.undo()
       try await waitForBody(body42, in: state)
       commands.redo()
+      try await waitForBody(editedBody, in: state)
+
+      let gridBeforeAdd = try await waitForGrid(in: document, host: host)
+      try #require(Self.performChartAction("Add Column", in: gridBeforeAdd))
+      let expanded = try #require(InlineNoteTableEdit.insertingColumn(
+        in: editedTable, at: 4, title: "Column 5"))
+      let expandedMarkdown = try #require(expanded.markdown(lineEnding: "\n"))
+      try await waitForBody("\(opening)\n\n\(expandedMarkdown)\n\n\(closing)", in: state)
+      let gridAfterAdd = try await waitForGrid(in: document, host: host)
+      try await waitForCell("", in: gridAfterAdd, row: 0, column: 4)
+      #expect(headerField(in: gridAfterAdd, column: 5) != nil)
+      commands.undo()
       try await waitForBody(editedBody, in: state)
 
       try await state.flushPendingPersistenceForAgent()

@@ -2,6 +2,37 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.15.0-beta.29",
+      "date": "2026-12-10",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Insert Table previews the table size, and chart configuration uses the same column selectors as Dictation settings. Redundant chart source captions are gone."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Adding a column beside the table header no longer crashes or rebinds a saved chart to the wrong column. Line and area chart tooltips follow the selected plot point, including at the right edge."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.15.0-beta.18",
       "date": "2026-12-10",
       "title": "",

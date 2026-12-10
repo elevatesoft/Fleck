@@ -402,75 +402,211 @@
           }
         }
       }
-      .overlay {
+      .chartOverlay { proxy in
         if model.spec.kind == .line || model.spec.kind == .area {
-          NoteChartGuide(model: model)
+          NoteChartGuide(model: model, colors: seriesColors, proxy: proxy)
         }
       }
       .frame(height: height)
     }
 
+    /// Resolves a pointer position against the plot's real key positions. The
+    /// returned index is the key whose plotted point is nearest the pointer.
+    static func hoverIndex(at point: CGPoint, plot: CGRect, positions: [CGFloat?]) -> Int? {
+      guard plot.width > 0, plot.contains(point) else { return nil }
+      var best: (index: Int, distance: CGFloat)?
+      for (index, position) in positions.enumerated() {
+        guard let position else { continue }
+        let distance = abs(position - (point.x - plot.minX))
+        if best.map({ distance < $0.distance }) ?? true { best = (index, distance) }
+      }
+      return best?.index
+    }
+
+    /// Places the tooltip above the anchored point, below it when the plot's top
+    /// leaves no room, and horizontally inside the plot's quiet margin.
+    static func tooltipCenter(
+      anchor: CGPoint, tooltipSize: CGSize, plot: CGRect, inset: CGFloat = 6, gap: CGFloat = 10
+    ) -> CGPoint {
+      guard plot.width > 0, plot.height > 0, tooltipSize.width > 0, tooltipSize.height > 0 else {
+        return anchor
+      }
+      let x: CGFloat
+      if tooltipSize.width + inset * 2 >= plot.width {
+        x = plot.midX
+      } else {
+        x = min(
+          max(anchor.x, plot.minX + inset + tooltipSize.width / 2),
+          plot.maxX - inset - tooltipSize.width / 2)
+      }
+      let y: CGFloat
+      if tooltipSize.height + inset * 2 >= plot.height {
+        y = plot.midY
+      } else if anchor.y - gap - tooltipSize.height >= plot.minY + inset {
+        y = anchor.y - gap - tooltipSize.height / 2
+      } else if anchor.y + gap + tooltipSize.height <= plot.maxY - inset {
+        y = anchor.y + gap + tooltipSize.height / 2
+      } else {
+        y = min(
+          max(anchor.y, plot.minY + inset + tooltipSize.height / 2),
+          plot.maxY - inset - tooltipSize.height / 2)
+      }
+      return CGPoint(x: x, y: y)
+    }
+
+    private struct TooltipPlacement: Layout {
+      let anchor: CGPoint
+      let plot: CGRect
+
+      func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+      }
+
+      func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let tooltip = subviews.first else { return }
+        let size = tooltip.sizeThatFits(.unspecified)
+        let center = NoteChartPlot.tooltipCenter(anchor: anchor, tooltipSize: size, plot: plot)
+        tooltip.place(
+          at: CGPoint(x: bounds.minX + center.x, y: bounds.minY + center.y),
+          anchor: .center, proposal: ProposedViewSize(size))
+      }
+    }
+
     private struct NoteChartGuide: View {
       @Environment(\.fleckThemeSnapshot) private var theme
       let model: Model
-      @State private var row: Int?
+      let colors: [Color]
+      let proxy: ChartProxy
+      @State private var selection: Selection?
+
+      struct Selection: Equatable {
+        var row: Int
+        var series: Int
+      }
 
       private var ink: Color { theme.color(.textPrimary) }
 
       var body: some View {
         GeometryReader { geometry in
-          ZStack(alignment: .top) {
-            Color.clear
+          let plot = plotFrame(in: geometry)
+          let positions = model.keys.map { proxy.position(forX: $0) }
+          ZStack(alignment: .topLeading) {
+            Rectangle()
+              .fill(.clear)
               .contentShape(Rectangle())
               .onContinuousHover { phase in
                 switch phase {
                 case .active(let point):
-                  let next = row(at: point, in: geometry.size)
-                  if next != row { row = next }
+                  let next = hoverSelection(at: point, positions: positions, in: plot)
+                  if next != selection { selection = next }
                 case .ended:
-                  if row != nil { row = nil }
+                  if selection != nil { selection = nil }
                 }
               }
-            if let row {
-              pill(row: row)
-                .padding(.top, 2)
+            if let selection, let anchorPoint = anchor(for: selection, in: plot) {
+              Rectangle()
+                .fill(ink.opacity(0.1))
+                .frame(width: 1, height: plot.height)
+                .position(x: anchorPoint.x, y: plot.midY)
+                .allowsHitTesting(false)
+              TooltipPlacement(anchor: anchorPoint, plot: plot) {
+                tooltip(row: selection.row)
+              }
+              .allowsHitTesting(false)
             }
           }
         }
         .accessibilityHidden(true)
       }
 
-      private func row(at point: CGPoint, in size: CGSize) -> Int? {
-        let count = model.keys.count
-        guard count > 0, size.width > 0 else { return nil }
-        let leading = min(44, size.width * 0.2)
-        let width = size.width - leading - 8
-        guard width > 0, point.x >= leading, point.x <= leading + width else { return nil }
-        let offset = (point.x - leading) / width * CGFloat(count)
-        return min(max(Int(offset), 0), count - 1)
+      private func plotFrame(in geometry: GeometryProxy) -> CGRect {
+        proxy.plotFrame.map { geometry[$0] } ?? .zero
       }
 
-      private func pill(row: Int) -> some View {
-        let value = model.data.series.first.flatMap { series in
-          series.values.indices.contains(row) ? series.values[row] : nil
+      private func hoverSelection(
+        at point: CGPoint, positions: [CGFloat?], in plot: CGRect
+      ) -> Selection? {
+        guard let row = NoteChartPlot.hoverIndex(at: point, plot: plot, positions: positions)
+        else { return nil }
+        let target = point.y - plot.minY
+        var nearest: (series: Int, distance: CGFloat)?
+        for (index, series) in model.data.series.enumerated() {
+          guard series.values.indices.contains(row), let value = series.values[row],
+            let y = proxy.position(forY: value)
+          else { continue }
+          let distance = abs(y - target)
+          if nearest.map({ distance < $0.distance }) ?? true {
+            nearest = (index, distance)
+          }
         }
-        return VStack(alignment: .leading, spacing: 1) {
-          Text("\(label(row)) · \(model.data.series.first?.name ?? "")")
+        return Selection(row: row, series: nearest?.series ?? 0)
+      }
+
+      private func anchor(for selection: Selection, in plot: CGRect) -> CGPoint? {
+        guard plot.width > 0, model.keys.indices.contains(selection.row),
+          let x = proxy.position(forX: model.keys[selection.row])
+        else { return nil }
+        var value: Double?
+        if model.data.series.indices.contains(selection.series) {
+          let values = model.data.series[selection.series].values
+          if values.indices.contains(selection.row) { value = values[selection.row] }
+        }
+        if value == nil {
+          value = model.data.series.lazy.compactMap {
+            $0.values.indices.contains(selection.row) ? $0.values[selection.row] : nil
+          }.first
+        }
+        guard let value, let y = proxy.position(forY: value) else { return nil }
+        return CGPoint(x: plot.minX + x, y: plot.minY + y)
+      }
+
+      private struct TooltipEntry: Identifiable {
+        let id: Int
+        let name: String
+        let value: Double
+      }
+
+      private func tooltip(row: Int) -> some View {
+        let entries: [TooltipEntry] = model.data.series.enumerated().compactMap {
+          index, series in
+          guard series.values.indices.contains(row), let value = series.values[row] else {
+            return nil
+          }
+          return TooltipEntry(id: index, name: series.name, value: value)
+        }
+        return VStack(alignment: .leading, spacing: entries.count > 1 ? 3 : 1) {
+          Text(label(row))
             .font(.system(size: 10.5))
             .foregroundStyle(theme.color(.caption))
-          if let value {
-            Text(model.format.value(value))
+          if entries.count > 1 {
+            ForEach(entries) { entry in
+              HStack(spacing: 6) {
+                Capsule()
+                  .fill(colors[entry.id % colors.count])
+                  .frame(width: 8, height: 2)
+                Text(entry.name)
+                  .font(.system(size: 10.5))
+                  .foregroundStyle(theme.color(.textSecondary))
+                  .lineLimit(1)
+                  .frame(maxWidth: 130, alignment: .leading)
+                Text(model.format.value(entry.value))
+                  .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                  .foregroundStyle(ink)
+              }
+            }
+          } else if let entry = entries.first {
+            Text(model.format.value(entry.value))
               .font(.system(size: 12, weight: .semibold).monospacedDigit())
               .foregroundStyle(ink)
           }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(theme.color(.sidebar), in: RoundedRectangle(cornerRadius: 6))
+        .background(theme.color(.raised), in: RoundedRectangle(cornerRadius: 6))
         .overlay {
-          RoundedRectangle(cornerRadius: 6).strokeBorder(ink.opacity(0.06), lineWidth: 1)
+          RoundedRectangle(cornerRadius: 6).strokeBorder(ink.opacity(0.08), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
+        .shadow(color: .black.opacity(0.13), radius: 6, y: 2)
       }
 
       private func label(_ row: Int) -> String {

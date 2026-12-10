@@ -4,6 +4,20 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.29] - 2026-12-10
+
+### Changed
+
+- **Notes:** Insert Table previews the table size, and chart configuration
+  uses the same column selectors as Dictation settings. Redundant chart
+  source captions are gone.
+
+### Fixed
+
+- **Notes:** Adding a column beside the table header no longer crashes or
+  rebinds a saved chart to the wrong column. Line and area chart tooltips
+  follow the selected plot point, including at the right edge.
+
 ## [1.15.0-beta.18] - 2026-12-10
 
 ### Added

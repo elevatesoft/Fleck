@@ -58,12 +58,19 @@
     @State private var failure: String?
     @State private var chartTarget: ((NoteTableChartSpec) -> Bool)?
     @State private var chartPreset: NoteTableChartSpec?
-    @State private var draft: NoteMarkdownTable?
+    @State private var tableDraft: Draft?
     @State private var handle = InlineTableCellFieldHandle()
     @FleckReduceMotion private var reduceMotion
 
-    private let metrics: InlineNoteTableMetrics
+    private let baseMetrics: InlineNoteTableMetrics
+    private let availableWidth: CGFloat
     private let flusher = InlineNoteFlushScheduler()
+
+    private struct Draft {
+      let table: NoteMarkdownTable
+      let metrics: InlineNoteTableMetrics?
+      let width: CGFloat
+    }
 
     init(
       table: NoteMarkdownTable, width: CGFloat, theme: FleckThemeSnapshot,
@@ -95,10 +102,18 @@
       self.onChromeVisible = onChromeVisible
       self.onTableFrame = onTableFrame
       self.session = session
-      metrics = InlineNoteTableMetrics(
-        table: table,
-        availableWidth: InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
-      )
+      availableWidth = InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
+      baseMetrics = InlineNoteTableMetrics(table: table, availableWidth: availableWidth)
+    }
+
+    private var draft: NoteMarkdownTable? { tableDraft?.table }
+
+    private var metrics: InlineNoteTableMetrics {
+      guard let tableDraft, tableDraft.table.headers.count != baseMetrics.columnWidths.count else {
+        return baseMetrics
+      }
+      if tableDraft.width == availableWidth, let metrics = tableDraft.metrics { return metrics }
+      return InlineNoteTableMetrics(table: tableDraft.table, availableWidth: availableWidth)
     }
 
     private var style: InlineNoteTableStyle { InlineNoteTableStyle(theme: theme, chrome: chrome) }
@@ -133,7 +148,7 @@
         failure = nil
         if let draft {
           if draft == next || draft == session.flushedTable {
-            self.draft = nil
+            setDraft(nil)
           } else {
             scheduleFlush(after: 0.05)
           }
@@ -858,7 +873,14 @@
     }
 
     private func setDraft(_ updated: NoteMarkdownTable?) {
-      draft = updated
+      tableDraft = updated.map {
+        Draft(
+          table: $0,
+          metrics: $0.headers.count == baseMetrics.columnWidths.count ? nil
+            : InlineNoteTableMetrics(table: $0, availableWidth: availableWidth),
+          width: availableWidth
+        )
+      }
       session.hasDraft = updated != nil
       session.shownTable = updated ?? table
     }

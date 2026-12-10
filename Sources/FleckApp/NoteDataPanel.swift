@@ -53,7 +53,7 @@
       Group {
         switch mode {
         case .insert:
-          NoteInsertPanel(width: width, chrome: chrome, onTable: onTable, onClose: onClose)
+          NoteInsertPanel(chrome: chrome, onTable: onTable, onClose: onClose)
         case .edit(let table):
           NoteEditPanel(
             table: table, width: width, chrome: chrome, onTable: onTable, onClose: onClose
@@ -124,7 +124,7 @@
 
   private struct NoteInsertPanel: View {
     @Environment(\.fleckThemeSnapshot) private var theme
-    let width: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
     let chrome: NotesSolidChrome
     let onTable: (NoteMarkdownTable) -> Bool
     let onClose: () -> Void
@@ -143,28 +143,96 @@
     }
 
     var body: some View {
-      VStack(alignment: .leading, spacing: 10) {
-        NoteDataHeading(title: "Insert Table", subtitle: "Starts with one header row.")
-        Stepper("Columns: \(columns)", value: $columns, in: 1...NoteDataMetrics.maxColumns)
-          .controlSize(.small)
-          .accessibilityLabel("Table columns")
-          .accessibilityValue("\(columns)")
-        Stepper("Data rows: \(rows)", value: $rows, in: 1...NoteDataMetrics.maxRows)
-          .controlSize(.small)
-          .accessibilityLabel("Table data rows")
-          .accessibilityValue("\(rows)")
+      VStack(alignment: .leading, spacing: 13) {
+        Label("Insert Table", systemImage: "tablecells")
+          .font(.system(.headline))
+          .foregroundStyle(theme.color(.textPrimary))
+          .accessibilityAddTraits(.isHeader)
+        preview
+        VStack(spacing: 6) {
+          sizeControl("Columns", accessibility: "Table columns", value: $columns, limit: NoteDataMetrics.maxColumns)
+          sizeControl("Data rows", accessibility: "Table data rows", value: $rows, limit: NoteDataMetrics.maxRows)
+        }
         if let failure {
           Text(failure).font(.system(size: 11)).foregroundStyle(theme.color(.error))
         }
+        Rectangle().fill(chrome.popoverOutline).frame(height: 1)
+          .accessibilityHidden(true)
         HStack(spacing: 7) {
           Spacer(minLength: 0)
-          NoteDataButton(chrome: chrome, title: "Cancel", action: onClose)
-          NoteDataButton(chrome: chrome, title: "Insert", emphasized: true) { insert() }
+          Button("Cancel", action: onClose)
+            .buttonStyle(NotesSolidActionStyle(width: 0, height: 28, ink: theme.color(.textSecondary)))
+            .keyboardShortcut(.cancelAction)
+          Button("Insert", action: insert)
+            .buttonStyle(NotesSolidActionStyle(
+              width: 0, height: 28, ink: theme.color(.sidebar), surface: theme.color(.textPrimary)
+            ))
             .keyboardShortcut(.defaultAction)
             .disabled(table.markdown(lineEnding: "\n") == nil)
         }
       }
-      .padding(NoteDataMetrics.padding)
+      .padding(14)
+    }
+
+    private var preview: some View {
+      let shape = RoundedRectangle(cornerRadius: 6)
+      return VStack(spacing: 1) {
+        ForEach(0...min(rows, 4), id: \.self) { row in
+          HStack(spacing: 1) {
+            ForEach(0..<min(columns, 8), id: \.self) { _ in
+              theme.color(.textPrimary).opacity(row == 0 ? 0.17 : 0.055)
+                .frame(height: row == 0 ? 11 : 8)
+            }
+          }
+        }
+      }
+      .padding(9)
+      .frame(height: 66)
+      .background(theme.color(.textPrimary).opacity(0.025), in: shape)
+      .overlay { shape.strokeBorder(chrome.popoverOutline).allowsHitTesting(false) }
+      .accessibilityHidden(true)
+    }
+
+    private func sizeControl(
+      _ label: String, accessibility: String, value: Binding<Int>, limit: Int
+    ) -> some View {
+      let layout = typeSize.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+      return layout {
+        Text(label).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 0) {
+          sizeButton("minus", label: "Decrease \(accessibility.lowercased())", enabled: value.wrappedValue > 1) {
+            value.wrappedValue -= 1
+          }
+          Text("\(value.wrappedValue)")
+            .font(.subheadline.monospacedDigit())
+            .frame(minWidth: 26)
+            .accessibilityLabel(accessibility)
+            .accessibilityValue("\(value.wrappedValue)")
+          sizeButton("plus", label: "Increase \(accessibility.lowercased())", enabled: value.wrappedValue < limit) {
+            value.wrappedValue += 1
+          }
+        }
+        .padding(2)
+        .background(theme.color(.textPrimary).opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+      }
+      .foregroundStyle(theme.color(.textPrimary))
+    }
+
+    private func sizeButton(
+      _ icon: String, label: String, enabled: Bool, action: @escaping () -> Void
+    ) -> some View {
+      Button(action: action) {
+        Image(systemName: icon)
+          .font(.system(size: 10, weight: .semibold))
+          .frame(width: 24, height: 24)
+          .fleckHoverFill(in: RoundedRectangle(cornerRadius: 4))
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!enabled)
+      .opacity(enabled ? 1 : 0.35)
+      .accessibilityLabel(label)
     }
 
     private func insert() {
@@ -368,6 +436,7 @@
     @State private var startsAtZero: Bool
     @State private var titleEdited: Bool
     @State private var failure: String?
+    @State private var addColumnAnchor = SettingsDropdownAnchor()
     private let isEditing: Bool
     private let repairing: Bool
 
@@ -551,12 +620,10 @@
           .background(theme.color(.textPrimary).opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
           .accessibilityLabel("Summary: \(sentence)")
         field("Colors") {
-          Picker("Colors", selection: $palette) {
-            ForEach(NoteTableChartSpec.Palette.allCases, id: \.self) { Text($0.title).tag($0) }
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .accessibilityLabel("Chart colors")
+          SettingsPaperSegmentPicker(
+            title: "Chart colors", selection: $palette,
+            options: NoteTableChartSpec.Palette.allCases.map { ($0, $0.title, 52) }
+          )
           .accessibilityHint("Ink follows the theme. Signal highlights one value in a warm color.")
         }
         VStack(alignment: .leading, spacing: 4) {
@@ -628,10 +695,12 @@
       VStack(alignment: .leading, spacing: 5) {
         ForEach(Array(plotted.enumerated()), id: \.offset) { position, column in
           HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 2)
-              .fill(seriesColor(position))
-              .frame(width: 9, height: 9)
-              .accessibilityHidden(true)
+            if plotted.count > 1 {
+              Capsule()
+                .fill(seriesColor(position))
+                .frame(width: 10, height: 3)
+                .accessibilityHidden(true)
+            }
             columnPicker(
               position == 0 ? "Numbers to plot" : "Also plot",
               selection: Binding(
@@ -657,15 +726,23 @@
         }
         if kind.allowsMultipleSeries {
           let available = table.headers.indices.filter { $0 != category && !values.contains($0) }
-          Menu {
-            ForEach(available, id: \.self) { column in
-              Button(displayName(column)) { values.append(column) }
+          Button {
+            let items = available.map { column in
+              SettingsDropdownItem(title: displayName(column)) {
+                guard column != category, !values.contains(column),
+                  values.count < NoteTableChartSpec.maxSeries else { return }
+                values.append(column)
+              }
             }
+            DispatchQueue.main.async { addColumnAnchor.present(items, edge: .leading) }
           } label: {
-            Label("Add column", systemImage: "plus").font(.system(size: 11.5))
+            Label("Add column", systemImage: "plus")
           }
-          .menuStyle(.borderlessButton)
-          .fixedSize()
+          .buttonStyle(NotesSolidActionStyle(
+            width: 0, height: 25, ink: theme.color(.textSecondary),
+            outline: chrome.popoverOutline, fontSize: 11
+          ))
+          .background(SettingsDropdownAnchorView(anchor: addColumnAnchor).accessibilityHidden(true))
           .disabled(available.isEmpty || values.count >= NoteTableChartSpec.maxSeries)
           .accessibilityLabel("Add a number column")
         }
@@ -682,14 +759,19 @@
     private func columnPicker(
       _ label: String, selection: Binding<Int>, excluding: [Int]
     ) -> some View {
-      Picker(label, selection: selection) {
-        ForEach(table.headers.indices, id: \.self) { index in
-          Text(displayName(index)).tag(index)
-            .disabled(excluding.contains(index) && index != selection.wrappedValue)
-        }
+      HStack(spacing: 8) {
+        Text(label)
+          .font(.system(size: 12))
+          .foregroundStyle(theme.color(.textSecondary))
+          .accessibilityHidden(true)
+        Spacer(minLength: 0)
+        SettingsPaperMenuSelector(
+          title: label, selection: selection,
+          options: table.headers.indices.map { ($0, displayName($0)) },
+          disabledValues: Set(excluding.filter { $0 != selection.wrappedValue }),
+          menuEdge: .trailing, maximumLabelWidth: 98
+        )
       }
-      .pickerStyle(.menu)
-      .font(.system(size: 12))
     }
 
     private var sentence: String {
@@ -723,10 +805,6 @@
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         HStack(spacing: 7) {
-          Label("Stays linked to the table", systemImage: "link")
-            .font(.system(size: 11))
-            .foregroundStyle(theme.color(.caption))
-            .lineLimit(1)
           Spacer(minLength: 0)
           NoteDataButton(chrome: chrome, title: "Cancel", action: onClose)
             .keyboardShortcut(.cancelAction)
@@ -898,10 +976,6 @@
         header
         content
           .padding(.top, 16)
-        if let spec, prepared.model != nil, !showsData {
-          sourceLine(spec)
-            .padding(.top, 8)
-        }
         if let actionFailed {
           Text(actionFailed)
             .font(.system(size: 11))
@@ -1096,23 +1170,6 @@
           }
         }
       }
-    }
-
-    private func sourceLine(_ spec: NoteTableChartSpec) -> some View {
-      let columns = spec.valueHeaders
-        .prefix(spec.kind.allowsMultipleSeries ? spec.valueHeaders.count : 1)
-        .joined(separator: ", ")
-      return HStack(spacing: 5) {
-        Image(systemName: "link")
-          .font(.system(size: 9))
-          .accessibilityHidden(true)
-        Text("Table above · " + columns)
-          .font(.system(size: 11))
-          .lineLimit(1)
-      }
-      .foregroundStyle(theme.color(.caption))
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel("Table above, columns " + columns)
     }
 
     private func recoveryBox<Actions: View>(
