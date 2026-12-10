@@ -1538,6 +1538,26 @@
         in: undoneDocument, host: host, title: chart.title
       )
       #expect(Self.accessibilityElements(in: undoneCard, label: newTitle).isEmpty)
+      let grid = try #require(undoneDocument.subviews.first {
+        $0.accessibilityIdentifier() == "FleckInlineNoteTable"
+      })
+      let header = try #require(Self.accessibilityElements(in: grid, label: "Header 2, Replies").first)
+      let headerFrame = try #require((header.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+      try Self.click(at: CGPoint(x: headerFrame.midX, y: headerFrame.midY), in: window)
+      for _ in 0..<40 where (window.firstResponder as? NSTextView)?.isFieldEditor != true {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      let cellEditor = try #require(window.firstResponder as? NSTextView)
+      try #require(cellEditor.isFieldEditor)
+      cellEditor.insertText("Responses", replacementRange: NSRange(location: 0, length: cellEditor.string.utf16.count))
+      try #require(Self.performChartAction("Add Column", in: grid))
+      for _ in 0..<40 where NoteMarkdownTable.blocks(in: state.selectedNote?.body ?? "")
+        .first?.table.headers.count != 3 {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      let expanded = try #require(NoteMarkdownTable.blocks(in: state.selectedNote?.body ?? "").first)
+      #expect(expanded.table.headers == ["Week", "Responses", "Column 3"])
+      #expect(expanded.chart?.valueHeader == "Responses")
       await runtime.shutdown()
     }
 

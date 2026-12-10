@@ -1058,6 +1058,7 @@
         failure = "This table already has the most columns it supports."
         return
       }
+      guard flushDraft() else { return }
       commit(updated, fallback: base)
     }
 
@@ -1069,6 +1070,7 @@
         failure = "This table already has the most columns it supports."
         return
       }
+      guard flushDraft() else { return }
       commit(updated, fallback: base)
     }
 
@@ -1078,6 +1080,7 @@
         failure = "A table needs at least one column."
         return
       }
+      guard flushDraft() else { return }
       commit(updated, fallback: base)
     }
 
