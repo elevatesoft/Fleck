@@ -292,6 +292,97 @@ func menuWindowDropRoutesBetweenTabFolderAndOutsideWithOnePerform() throws {
   #expect(performs == 1)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = try Folder(name: "Destination")
+  let initialFolderID = toUnfiled ? folder.id : nil
+  let targetFolderID = toUnfiled ? nil : folder.id
+  let note = Note(title: "Move me", folderID: initialFolderID)
+  let selected = Note(title: "Stay selected", folderID: initialFolderID)
+  let state = AppState(store: LocalStore(rootURL: root), saveOperation: { _, _, _, _ in .committed })
+  await state.waitUntilInitialLoad()
+  state.workspace = Workspace(notes: [note, selected], selectedNoteID: selected.id, folders: [folder])
+  let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+  let host = NSHostingView(rootView: NotesPanel(
+    dictationRuntime: runtime, isPinned: true, sizing: .container
+  ).environmentObject(state))
+  let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 680, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+  NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+  window.contentView = host
+  window.makeKeyAndOrderFront(nil)
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+    window.close()
+    NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX)
+  }
+  for _ in 0..<40 {
+    host.layoutSubtreeIfNeeded()
+    await Task.yield()
+  }
+  #expect(!(window.delegate is MenuWindowDropProxy))
+
+  func findSource(_ view: NSView) -> ReorderSourceHostingView? {
+    if let source = view as? ReorderSourceHostingView, source.noteID == note.id { return source }
+    return view.subviews.lazy.compactMap(findSource).first
+  }
+  func findRow(_ item: Any, identifier: String) -> NSRect? {
+    guard let item = item as? NSObject else { return nil }
+    let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
+    if item.responds(to: identifierSelector),
+      item.perform(identifierSelector)?.takeUnretainedValue() as? String == identifier {
+      return (item.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
+    }
+    let childrenSelector = NSSelectorFromString("accessibilityChildren")
+    guard item.responds(to: childrenSelector),
+      let children = item.perform(childrenSelector)?.takeUnretainedValue() as? [Any]
+    else { return nil }
+    return children.lazy.compactMap { findRow($0, identifier: identifier) }.first
+  }
+  let rowID = toUnfiled ? "folder-unfiled" : "folder-\(folder.id.uuidString)"
+  let frame = try #require(findRow(host, identifier: rowID))
+  let dropPoint = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+  let type = NSPasteboard.PasteboardType(FolderDragPayload.noteType.identifier)
+  func findDestination(_ view: NSView) -> NSView? {
+    if view.registeredDraggedTypes == [type],
+      MenuWindowDropGeometry.targetRect(for: view, in: window)?.contains(dropPoint) == true {
+      return view
+    }
+    return view.subviews.lazy.compactMap(findDestination).first
+  }
+  let destination = try #require(findDestination(host))
+  #expect(destination.hitTest(NSPoint(x: destination.bounds.midX, y: destination.bounds.midY)) == nil)
+  let source = try #require(findSource(host))
+  let begin = try #require(source.onNativeBegin)
+  let (_, writer, end) = begin()
+  let item = try #require(writer as? NSPasteboardItem)
+  let data = try #require(item.data(forType: type))
+  let pasteboard = NSPasteboard(name: .init("pinned-folder-drop-" + UUID().uuidString))
+  pasteboard.declareTypes([type], owner: nil)
+  pasteboard.setData(data, forType: type)
+  let nativeSource = ReorderNativeSource(id: UUID(), source: nil, began: nil, end: end)
+  let info = DraggingInfoProbe(window: window, location: dropPoint, pasteboard: pasteboard,
+    source: nativeSource)
+
+  #expect(destination.draggingEntered(info) == .move)
+  #expect(destination.prepareForDragOperation(info))
+  #expect(!info.animatesToDestination)
+  #expect(destination.performDragOperation(info))
+  #expect(!destination.performDragOperation(info))
+  #expect(state.folderID(for: note.id) == initialFolderID)
+  nativeSource.end(.move)
+  #expect(state.folderID(for: note.id) == targetFolderID)
+  #expect(state.workspace.selectedNoteID == selected.id)
+  await state.quiescePersistenceForTesting()
+  await runtime.shutdown()
+}
+
 @Test @MainActor
 func menuWindowDropRejectsForeignSourceAndForgedOrMalformedActivePayload() throws {
   let source = NoteDropSource(noteID: UUID(), sourceFolderID: nil)
@@ -491,6 +582,99 @@ private func reconstructedReorderProvider(data: Data, typeIdentifier: String) ->
     return nil
   }
   return provider
+}
+
+private final class DropLoadProbe: NSItemProvider, @unchecked Sendable {
+  private let load: @MainActor @Sendable () -> Data
+
+  init(load: @escaping @MainActor @Sendable () -> Data) {
+    self.load = load
+    super.init()
+    registerDataRepresentation(
+      forTypeIdentifier: FolderDragPayload.noteType.identifier, visibility: .ownProcess
+    ) { completion in
+      completion(nil, nil)
+      return nil
+    }
+  }
+
+  override func loadDataRepresentation(
+    forTypeIdentifier typeIdentifier: String,
+    completionHandler: @escaping @Sendable (Data?, (any Error)?) -> Void
+  ) -> Progress {
+    completionHandler(MainActor.assumeIsolated { [load] in load() }, nil)
+    return Progress(totalUnitCount: 1)
+  }
+}
+
+@Test @MainActor
+func folderTransferRequestsProviderDataBeforeReturningFromDrop() async throws {
+  let folder = try Folder(name: "Destination")
+  let note = Note(title: "Move me")
+  let source = NoteDropSource(noteID: note.id, sourceFolderID: nil)
+  let data = try JSONEncoder().encode(source)
+  let session = ReorderDropSession(source: source)
+  var requested = false
+  let provider = DropLoadProbe {
+    requested = true
+    return data
+  }
+  var moves = 0
+  let task = try #require(session.acceptNoteTransfer(from: [provider], source: source,
+    targetFolderID: folder.id, currentSourceNotes: { [note] },
+    validTargetFolderIDs: { [folder.id] }) { _, _ in
+      moves += 1
+      return true
+    })
+
+  #expect(requested)
+  #expect(moves == 0)
+  await task.value
+  #expect(moves == 0)
+  session.end(operation: .move)
+  #expect(moves == 1)
+}
+
+@Test @MainActor
+func folderTransferDismissesPreviewAfterValidationBeforeNativeEnd() async throws {
+  let note = Note(title: "Move me")
+  let destination = try Folder(name: "Destination")
+  let source = NoteDropSource(noteID: note.id, sourceFolderID: nil)
+  let mismatched = NoteDropSource(noteID: note.id, sourceFolderID: nil)
+
+  for usesProvider in [false, true] {
+    for operation in [NSDragOperation.move, []] {
+      for payload in [source, mismatched] {
+        var dismissals = 0
+        var moves = 0
+        let session = ReorderDropSession(source: source, onNoteTransferStaged: { dismissals += 1 })
+        let data = try JSONEncoder().encode(payload)
+        let notes = { [note] }
+        let folders: () -> Set<UUID> = { [destination.id] }
+        let move: (NoteDropSource, UUID?) -> Bool = { _, _ in
+          moves += 1
+          return true
+        }
+        if usesProvider {
+          let provider = reconstructedReorderProvider(data: data,
+            typeIdentifier: FolderDragPayload.noteType.identifier)
+          let task = try #require(session.acceptNoteTransfer(from: [provider], source: source,
+            targetFolderID: destination.id, currentSourceNotes: notes,
+            validTargetFolderIDs: folders, move: move))
+          await task.value
+        } else {
+          #expect(session.acceptNoteTransfer(data: data, source: source,
+            targetFolderID: destination.id, currentSourceNotes: notes,
+            validTargetFolderIDs: folders, move: move) == (payload == source))
+        }
+        #expect(dismissals == (payload == source ? 1 : 0))
+        #expect(moves == 0)
+        session.end(operation: operation)
+        #expect(dismissals == (payload == source ? 1 : 0))
+        #expect(moves == (operation == .move && payload == source ? 1 : 0))
+      }
+    }
+  }
 }
 
 @Test @MainActor

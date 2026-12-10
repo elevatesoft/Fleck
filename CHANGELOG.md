@@ -4,6 +4,14 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.27] - 2026-12-10
+
+### Fixed
+
+- **Notes:** The floating preview disappears promptly after dropping a note
+  into another folder, and the pinned Notes window updates the note's folder
+  without waiting for a drop animation.
+
 ## [1.15.0-beta.26] - 2026-12-10
 
 ### Fixed
