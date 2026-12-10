@@ -153,7 +153,7 @@
     #expect(notes.contains("Text(\"Smart Capture\")\n                    .fleckUIFont(.headline)"))
     #expect(notes.contains(".font(uiFont.font(.caption).monospacedDigit())"))
     #expect(notes.contains(".font(.caption2.monospaced())"))
-    #expect(notes.contains("Image(systemName: \"pin.fill\")\n                    .font(.caption2)"))
+    #expect(notesWithoutIndentation.contains("if note.isPinned {\nImage(systemName: \"pin.fill\")\n.font(.caption2)"))
     #expect(notes.contains("Image(systemName: \"externaldrive.badge.exclamationmark\")\n          .font(.system(size: 28))"))
     #expect(settings.contains("Image(systemName: systemImage)\n          .font(.system(size: 13, weight: .medium))"))
   }
