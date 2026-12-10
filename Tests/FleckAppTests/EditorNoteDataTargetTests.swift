@@ -379,6 +379,28 @@
       }
     }
 
+    @Test func renamingAndAppendingFromTheTablePanelKeepsTheChartBoundThroughUndo() throws {
+      let chart = NoteTableChartSpec(
+        kind: .line, title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let source = try #require(table.markdown(lineEnding: "\n")) + "\n\n"
+        + #require(chart.markdownMarker())
+      try withEditor(source) { view, commands in
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        let note = Note(title: "Fixture", body: source)
+        let target = try #require(EditorNoteDataTarget(action: .edit, note: note, commands: commands))
+        var revised = try #require(InlineNoteTableEdit.insertingColumn(
+          in: table, at: table.headers.count, title: "Notes"))
+        revised.headers[1] = "Responses"
+        #expect(target.applyTable(revised, note: note, commands: commands, preservesColumnPositions: true))
+        let block = try #require(NoteMarkdownTable.blocks(in: view.string).first)
+        #expect(block.table == revised)
+        #expect(block.chart?.valueHeader == "Responses")
+        view.undoManager?.undo()
+        #expect(view.string == source)
+      }
+    }
+
     @Test func unboundHeaderRenameKeepsTheMarkerBytes() throws {
       let wide = NoteMarkdownTable(
         headers: ["Week", "Replies", "Notes"], rows: [["June", "4", "a"], ["July", "-2", "b"]],

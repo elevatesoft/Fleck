@@ -133,3 +133,19 @@ func lineAndAreaChartsResolveHoverAtTheTrailingMonth(
     anchor: CGPoint(x: 30, y: 40), tooltipSize: .zero, plot: plot)
   #expect(unmeasured == CGPoint(x: 30, y: 40))
 }
+
+@MainActor
+@Test func tooltipValuesUseTheFormatOfEachSeries() throws {
+  let table = NoteMarkdownTable(
+    headers: ["Month", "Revenue", "Margin"],
+    rows: [["Jul", "$100", "20%"], ["Aug", "", "30%"]],
+    alignments: [.none, .trailing, .trailing]
+  )
+  let spec = NoteTableChartSpec(
+    kind: .line, title: "Performance", categoryHeader: "Month", valueHeaders: ["Revenue", "Margin"]
+  )
+  let model = NoteChartPlot.Model(spec: spec, data: try spec.data(in: table).get(), table: table)
+  #expect(model.formattedValue(100, series: 0) == "$100")
+  #expect(model.formattedValue(20, series: 1) == "20%")
+  #expect(model.formattedValue(30, series: 1) == "30%")
+}

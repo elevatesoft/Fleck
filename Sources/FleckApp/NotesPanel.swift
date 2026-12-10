@@ -6045,7 +6045,9 @@
             mode: mode, width: noteDataWidth(for: mode),
             onTable: { table in
               guard isEditorVisible, noteDataPresentation?.id == presentation.id else { return false }
-              return presentation.target.applyTable(table, note: appState.selectedNote, commands: commands)
+              return presentation.target.applyTable(
+                table, note: appState.selectedNote, commands: commands, preservesColumnPositions: true
+              )
             },
             onChart: { chart in
               guard isEditorVisible, noteDataPresentation?.id == presentation.id,

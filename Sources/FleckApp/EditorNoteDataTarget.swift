@@ -74,7 +74,10 @@
       return Self.matchesSource(storage, source)
     }
 
-    func applyTable(_ table: NoteMarkdownTable, note: Note?, commands: EditorCommands) -> Bool {
+    func applyTable(
+      _ table: NoteMarkdownTable, note: Note?, commands: EditorCommands,
+      preservesColumnPositions: Bool = false
+    ) -> Bool {
       guard isCurrent(note: note, commands: commands), NoteDataPanel.canEdit(table),
         let editor, let storage
       else { return false }
@@ -89,7 +92,9 @@
         else { return false }
         let expectedTable = NSRange(
           location: block.sourceRange.location, length: updated.utf16.count)
-        switch Self.chartBinding(for: block, persisting: persisted) {
+        switch Self.chartBinding(
+          for: block, persisting: persisted, preservesColumnPositions: preservesColumnPositions
+        ) {
         case .reject:
           return false
         case .plain:
@@ -250,13 +255,15 @@
     }
 
     private static func chartBinding(
-      for block: NoteMarkdownTable.Block, persisting persisted: NoteMarkdownTable
+      for block: NoteMarkdownTable.Block, persisting persisted: NoteMarkdownTable,
+      preservesColumnPositions: Bool
     ) -> ChartBinding {
       guard let spec = block.chart, block.chartRange != nil else { return .plain }
       guard let indices = boundIndices(spec, in: block.table.headers) else { return .legacy(spec) }
       let headers = persisted.headers
-      if boundIndices(spec, in: headers) != nil { return .preserve(spec) }
-      guard headers.count == block.table.headers.count else { return .legacy(spec) }
+      if !preservesColumnPositions, headers.count != block.table.headers.count {
+        return isBound(spec, in: headers) ? .preserve(spec) : .legacy(spec)
+      }
       guard ([indices.category] + indices.values).allSatisfy(headers.indices.contains) else {
         return .reject
       }

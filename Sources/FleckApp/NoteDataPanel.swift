@@ -574,7 +574,9 @@
         case .success(let data)?:
           if let proposed {
             NoteChartPlot(
-              spec: proposed, data: data, height: isWide ? 220 : 160, compactLabels: !isWide)
+              model: NoteChartPlot.Model(spec: proposed, data: data, table: table),
+              height: isWide ? 220 : 160, compactLabels: !isWide
+            )
             if let skipped = data.skipped.first {
               NoteChartSkippedNotice(skipped: skipped, count: data.skipped.count)
             }
@@ -901,9 +903,7 @@
         }
         switch spec.data(in: table) {
         case .success(let data):
-          model = NoteChartPlot.Model(
-            spec: spec, data: data,
-            format: NoteChartPlot.valueFormat(in: table, header: spec.valueHeader))
+          model = NoteChartPlot.Model(spec: spec, data: data, table: table)
           skipped = data.skipped
         case .failure(let error):
           failure = error.localizedDescription
@@ -1256,9 +1256,7 @@
     private func ghostChart(for spec: NoteTableChartSpec) -> NoteChartPlot? {
       guard case .success(let data) = spec.data(in: table) else { return nil }
       return NoteChartPlot(
-        model: NoteChartPlot.Model(
-          spec: spec, data: data,
-          format: NoteChartPlot.valueFormat(in: table, header: spec.valueHeader)),
+        model: NoteChartPlot.Model(spec: spec, data: data, table: table),
         height: 110, compactLabels: isNarrow, plotWidth: contentWidth)
     }
 

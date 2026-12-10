@@ -411,7 +411,11 @@
                 table, spec, repairing: EditorNoteDataTarget.chartNeedsRepair(spec, in: table)
               ),
               width: max(300, min(680, width)),
-              onTable: { edit.target.applyTable($0, note: edit.currentNote(), commands: edit.commands) },
+              onTable: {
+                edit.target.applyTable(
+                  $0, note: edit.currentNote(), commands: edit.commands, preservesColumnPositions: true
+                )
+              },
               onChart: { chart in
                 guard edit.target.applyChart(chart, note: edit.currentNote(), commands: edit.commands)
                 else { return false }

@@ -61,11 +61,16 @@
       let marks: [Mark]
       let keys: [String]
       let format: ValueFormat
+      let seriesFormats: [ValueFormat]
 
-      init(spec: NoteTableChartSpec, data: NoteTableChartData, format: ValueFormat = .plain) {
+      init(
+        spec: NoteTableChartSpec, data: NoteTableChartData, format: ValueFormat = .plain,
+        seriesFormats: [ValueFormat] = []
+      ) {
         self.spec = spec
         self.data = data
         self.format = format
+        self.seriesFormats = seriesFormats
         keys = data.categories.indices.map(String.init)
         marks = data.series.enumerated().flatMap { seriesIndex, series in
           series.values.enumerated().compactMap { row, value in
@@ -76,6 +81,15 @@
             }
           }
         }
+      }
+
+      init(spec: NoteTableChartSpec, data: NoteTableChartData, table: NoteMarkdownTable) {
+        let formats = data.series.map { NoteChartPlot.valueFormat(in: table, header: $0.name) }
+        self.init(spec: spec, data: data, format: formats.first ?? .plain, seriesFormats: formats)
+      }
+
+      func formattedValue(_ value: Double, series: Int) -> String {
+        (seriesFormats.indices.contains(series) ? seriesFormats[series] : format).value(value)
       }
     }
 
@@ -425,7 +439,7 @@
 
     /// Places the tooltip above the anchored point, below it when the plot's top
     /// leaves no room, and horizontally inside the plot's quiet margin.
-    static func tooltipCenter(
+    nonisolated static func tooltipCenter(
       anchor: CGPoint, tooltipSize: CGSize, plot: CGRect, inset: CGFloat = 6, gap: CGFloat = 10
     ) -> CGPoint {
       guard plot.width > 0, plot.height > 0, tooltipSize.width > 0, tooltipSize.height > 0 else {
@@ -464,7 +478,9 @@
 
       func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let tooltip = subviews.first else { return }
-        let size = tooltip.sizeThatFits(.unspecified)
+        let ideal = tooltip.sizeThatFits(.unspecified)
+        let width = min(ideal.width, max(0, plot.width - 12))
+        let size = tooltip.sizeThatFits(ProposedViewSize(width: width, height: nil))
         let center = NoteChartPlot.tooltipCenter(anchor: anchor, tooltipSize: size, plot: plot)
         tooltip.place(
           at: CGPoint(x: bounds.minX + center.x, y: bounds.minY + center.y),
@@ -574,11 +590,13 @@
           }
           return TooltipEntry(id: index, name: series.name, value: value)
         }
-        return VStack(alignment: .leading, spacing: entries.count > 1 ? 3 : 1) {
+        let showsSeriesNames = model.data.series.count > 1
+        return VStack(alignment: .leading, spacing: showsSeriesNames ? 3 : 1) {
           Text(label(row))
             .font(.system(size: 10.5))
             .foregroundStyle(theme.color(.caption))
-          if entries.count > 1 {
+            .lineLimit(1)
+          if showsSeriesNames {
             ForEach(entries) { entry in
               HStack(spacing: 6) {
                 Capsule()
@@ -589,15 +607,17 @@
                   .foregroundStyle(theme.color(.textSecondary))
                   .lineLimit(1)
                   .frame(maxWidth: 130, alignment: .leading)
-                Text(model.format.value(entry.value))
+                Text(model.formattedValue(entry.value, series: entry.id))
                   .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                   .foregroundStyle(ink)
+                  .lineLimit(1)
               }
             }
           } else if let entry = entries.first {
-            Text(model.format.value(entry.value))
+            Text(model.formattedValue(entry.value, series: entry.id))
               .font(.system(size: 12, weight: .semibold).monospacedDigit())
               .foregroundStyle(ink)
+              .lineLimit(1)
           }
         }
         .padding(.horizontal, 8)
