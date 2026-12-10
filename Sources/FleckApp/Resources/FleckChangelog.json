@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.15.0-beta.26",
+      "date": "2026-12-10",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Existing folder chips no longer briefly dim when the inline Add Folder editor opens or closes."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.14.2-beta.1",
       "date": "2026-12-08",
       "title": "",

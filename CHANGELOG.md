@@ -4,6 +4,13 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.26] - 2026-12-10
+
+### Fixed
+
+- **Notes:** Existing folder chips no longer briefly dim when the inline Add
+  Folder editor opens or closes.
+
 ## [1.14.2-beta.1] - 2026-12-08
 
 ### Fixed

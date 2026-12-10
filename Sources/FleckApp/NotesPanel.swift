@@ -3329,19 +3329,19 @@
           .frame(maxWidth: .infinity)
           .frame(height: folderNavigatorMaxHeight)
           .mask(alignment: .leading) {
-            if isCreatingFolder {
+            GeometryReader { band in
+              let width = band.size.width
+              let mask = FolderNavigatorMaskPresentation(bandWidth: width)
               HStack(spacing: 0) {
-                Color.white.frame(width: maskPresentation.opaqueWidth)
+                Color.white.frame(width: isCreatingFolder ? mask.opaqueWidth : width)
                 LinearGradient(
                   colors: [.white, .clear],
                   startPoint: .leading,
                   endPoint: .trailing
                 )
-                .frame(width: maskPresentation.fadeWidth)
-                Color.clear.frame(width: maskPresentation.composerWidth)
+                .frame(width: isCreatingFolder ? mask.fadeWidth : 0)
               }
-            } else {
-              Color.white
+              .frame(maxWidth: .infinity, alignment: .leading)
             }
           }
           .overlay(alignment: .trailing) {
