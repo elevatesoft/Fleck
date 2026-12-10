@@ -164,9 +164,7 @@
             .buttonStyle(NotesSolidActionStyle(width: 0, height: 28, ink: theme.color(.textSecondary)))
             .keyboardShortcut(.cancelAction)
           Button("Insert", action: insert)
-            .buttonStyle(NotesSolidActionStyle(
-              width: 0, height: 28, ink: theme.color(.sidebar), surface: theme.color(.textPrimary)
-            ))
+            .buttonStyle(NoteInsertActionStyle())
             .keyboardShortcut(.defaultAction)
             .disabled(table.markdown(lineEnding: "\n") == nil)
         }
@@ -246,6 +244,40 @@
       }
       failure = nil
       onClose()
+    }
+  }
+
+  private struct NoteInsertActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      Label(configuration: configuration)
+    }
+
+    private struct Label: View {
+      @Environment(\.fleckThemeSnapshot) private var theme
+      @Environment(\.isEnabled) private var isEnabled
+      @State private var hovered = false
+      let configuration: ButtonStyleConfiguration
+
+      var body: some View {
+        let colors = SettingsPaperStyle.primaryButtonColors(
+          theme, highlighted: isEnabled && hovered, pressed: isEnabled && configuration.isPressed
+        )
+        let shape = RoundedRectangle(cornerRadius: 6)
+        configuration.label
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(Color(nsColor: colors.ink))
+          .padding(.horizontal, 8)
+          .frame(minHeight: 28)
+          .background(Color(nsColor: colors.fill), in: shape)
+          .overlay {
+            if theme.increasedContrast {
+              shape.strokeBorder(theme.color(.border)).allowsHitTesting(false)
+            }
+          }
+          .contentShape(shape)
+          .opacity(isEnabled ? 1 : 0.5)
+          .onHover { hovered = $0 }
+      }
     }
   }
 
