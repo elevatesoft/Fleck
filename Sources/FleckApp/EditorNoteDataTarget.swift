@@ -74,7 +74,10 @@
       return Self.matchesSource(storage, source)
     }
 
-    func applyTable(_ table: NoteMarkdownTable, note: Note?, commands: EditorCommands) -> Bool {
+    func applyTable(
+      _ table: NoteMarkdownTable, note: Note?, commands: EditorCommands,
+      preservesColumnPositions: Bool = false
+    ) -> Bool {
       guard isCurrent(note: note, commands: commands), NoteDataPanel.canEdit(table),
         let editor, let storage
       else { return false }
@@ -89,7 +92,9 @@
         else { return false }
         let expectedTable = NSRange(
           location: block.sourceRange.location, length: updated.utf16.count)
-        switch Self.chartBinding(for: block, persisting: persisted) {
+        switch Self.chartBinding(
+          for: block, persisting: persisted, preservesColumnPositions: preservesColumnPositions
+        ) {
         case .reject:
           return false
         case .plain:
@@ -200,6 +205,29 @@
       return replace(removal, with: NSAttributedString(string: ""), actionName: "Remove Chart")
     }
 
+    func removeTable(note: Note?, commands: EditorCommands) -> Bool {
+      guard isCurrent(note: note, commands: commands), let block else { return false }
+      let body = source as NSString
+      let lineEnding = block.lineEnding
+      let gap = (lineEnding as NSString).length * 2
+      let contentEnd = NSMaxRange(block.chartRange ?? block.sourceRange)
+      var removal = NSRange(
+        location: block.sourceRange.location, length: contentEnd - block.sourceRange.location)
+      if body.substring(from: min(contentEnd, body.length)).hasPrefix(lineEnding + lineEnding) {
+        removal.length += gap
+      } else if removal.location >= gap,
+        body.substring(to: removal.location).hasSuffix(lineEnding + lineEnding)
+      {
+        removal.location -= gap
+        removal.length += gap
+      }
+      guard NSMaxRange(removal) <= body.length else { return false }
+      let result = body.replacingCharacters(in: removal, with: "")
+      let expected = NoteMarkdownTable.blocks(in: source).filter { $0 != block }.map(\.table)
+      guard NoteMarkdownTable.blocks(in: result).map(\.table) == expected else { return false }
+      return replace(removal, with: NSAttributedString(string: ""), actionName: "Delete Table")
+    }
+
     static func chartNeedsRepair(_ spec: NoteTableChartSpec?, in table: NoteMarkdownTable) -> Bool {
       guard let spec else { return true }
       guard case .failure(let error) = spec.data(in: table) else { return false }
@@ -227,11 +255,15 @@
     }
 
     private static func chartBinding(
-      for block: NoteMarkdownTable.Block, persisting persisted: NoteMarkdownTable
+      for block: NoteMarkdownTable.Block, persisting persisted: NoteMarkdownTable,
+      preservesColumnPositions: Bool
     ) -> ChartBinding {
       guard let spec = block.chart, block.chartRange != nil else { return .plain }
       guard let indices = boundIndices(spec, in: block.table.headers) else { return .legacy(spec) }
       let headers = persisted.headers
+      if !preservesColumnPositions, headers.count != block.table.headers.count {
+        return isBound(spec, in: headers) ? .preserve(spec) : .legacy(spec)
+      }
       guard ([indices.category] + indices.values).allSatisfy(headers.indices.contains) else {
         return .reject
       }

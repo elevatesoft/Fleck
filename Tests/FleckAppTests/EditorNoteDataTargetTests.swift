@@ -40,6 +40,35 @@
       }
     }
 
+    @Test(arguments: ["\n", "\r\n"], [true, false])
+    func deletingATableTakesItsChartLeavesProseAndUndoesOnce(
+      ending: String, hasChart: Bool
+    ) throws {
+      let spec = NoteTableChartSpec(
+        kind: .bar, title: "Replies", categoryHeader: "Week", valueHeader: "Replies")
+      let markdown = try #require(table.markdown(lineEnding: ending))
+      let gap = ending + ending
+      let before = "Before 👩🏽‍💻"
+      let after = "After"
+      let block = hasChart
+        ? markdown + gap + (try #require(spec.markdownMarker()))
+        : markdown
+      let source = before + gap + block + gap + after
+      try withEditor(source) { view, commands in
+        let note = Note(title: "Fixture", body: source)
+        let table = try #require(NoteMarkdownTable.blocks(in: source).first)
+        let target = try #require(EditorNoteDataTarget(
+          action: .edit, note: note, commands: commands, sourceBlock: table
+        ))
+        #expect(target.removeTable(note: note, commands: commands))
+        #expect(view.string.utf8.elementsEqual((before + gap + after).utf8))
+        #expect(NoteMarkdownTable.blocks(in: view.string).isEmpty)
+        #expect(view.undoManager?.undoActionName == "Delete Table")
+        view.undoManager?.undo()
+        #expect(view.string.utf8.elementsEqual(source.utf8))
+      }
+    }
+
     @Test func repairReplacesOnlyDamagedMetadataAndUndoesOnce() throws {
       let markdown = try #require(table.markdown(lineEnding: "\n"))
       let damaged = "<!-- fleck-table-chart v1 not-base64 -->"
@@ -325,6 +354,50 @@
         #expect(history.undoActionName == "Edit Table")
         history.undo()
         #expect(view.string.utf8.elementsEqual(source.utf8))
+      }
+    }
+
+    @Test func insertingAColumnBeforeAPlottedColumnKeepsTheChartBinding() throws {
+      let chart = NoteTableChartSpec(
+        kind: .line, title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let marker = try #require(chart.markdownMarker())
+      let source = try #require(table.markdown(lineEnding: "\n")) + "\n\n" + marker
+      try withEditor(source) { view, commands in
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        let note = Note(title: "Fixture", body: source)
+        let target = try #require(EditorNoteDataTarget(action: .edit, note: note, commands: commands))
+        let revised = try #require(InlineNoteTableEdit.insertingColumn(
+          in: table, at: 1, title: "Notes"))
+        #expect(target.applyTable(revised, note: note, commands: commands))
+        let block = try #require(NoteMarkdownTable.blocks(in: view.string).first)
+        #expect(block.table == revised)
+        #expect(block.chart == chart)
+        #expect(view.string.hasSuffix(marker))
+        view.undoManager?.undo()
+        #expect(view.string == source)
+      }
+    }
+
+    @Test func renamingAndAppendingFromTheTablePanelKeepsTheChartBoundThroughUndo() throws {
+      let chart = NoteTableChartSpec(
+        kind: .line, title: "Replies by week", categoryHeader: "Week", valueHeader: "Replies"
+      )
+      let source = try #require(table.markdown(lineEnding: "\n")) + "\n\n"
+        + #require(chart.markdownMarker())
+      try withEditor(source) { view, commands in
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        let note = Note(title: "Fixture", body: source)
+        let target = try #require(EditorNoteDataTarget(action: .edit, note: note, commands: commands))
+        var revised = try #require(InlineNoteTableEdit.insertingColumn(
+          in: table, at: table.headers.count, title: "Notes"))
+        revised.headers[1] = "Responses"
+        #expect(target.applyTable(revised, note: note, commands: commands, preservesColumnPositions: true))
+        let block = try #require(NoteMarkdownTable.blocks(in: view.string).first)
+        #expect(block.table == revised)
+        #expect(block.chart?.valueHeader == "Responses")
+        view.undoManager?.undo()
+        #expect(view.string == source)
       }
     }
 

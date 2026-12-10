@@ -4,6 +4,28 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.37] - 2026-12-10
+
+### Fixed
+
+- **Notes:** The add-column button no longer overlaps the last header menu.
+  The chart options icon uses neutral ink, and primary table and chart
+  buttons use the same theme-aware contrast as Settings.
+
+## [1.15.0-beta.29] - 2026-12-10
+
+### Changed
+
+- **Notes:** Insert Table previews the table size, and chart configuration
+  uses the same column selectors as Dictation settings. Redundant chart
+  source captions are gone.
+
+### Fixed
+
+- **Notes:** Adding a column beside the table header no longer crashes or
+  rebinds a saved chart to the wrong column. Line and area chart tooltips
+  follow the selected plot point, including at the right edge.
+
 ## [1.15.0-beta.27] - 2026-12-10
 
 ### Fixed
@@ -18,6 +40,37 @@ add a changelog entry.
 
 - **Notes:** Existing folder chips no longer briefly dim when the inline Add
   Folder editor opens or closes.
+
+## [1.15.0-beta.18] - 2026-12-10
+
+### Added
+
+- **Notes:** **Delete Table** in a table's **···** menu removes the table and
+  its chart in one undo step.
+
+### Changed
+
+- **Notes:** Tables read like typeset text at rest: roomy rows, tabular
+  numbers right-aligned, one rule under the header, and no card, column
+  letters, row numbers, or Apply button. Pointing at a table shows one small
+  bar (**Table**, **Chart**, the Markdown source, and more), a quiet
+  **Add row** button, a **+** for a new column, and a grip for each row. Click
+  any cell to type in place; **Tab** and **Return** move like a spreadsheet.
+  Edits reach the note as one undo step when you leave the table or pause.
+- **Notes:** Charts sit in the note like a figure: a title, the plot, and a
+  one-line source. Bars are narrower with rounded tops, the axis counts up in
+  four even steps, and **Signal** highlights the latest value. Pointing at a
+  chart shows one bar to edit it, switch its type, copy it as an image or
+  CSV, or remove it.
+- **Notes:** VoiceOver reaches every table and chart action without the
+  pointer: each table, column, row, and chart lists its actions.
+
+### Fixed
+
+- **Notes:** Typing in and moving between table cells no longer lags, typing
+  above a chart no longer rebuilds it, and editing a column a chart doesn't
+  plot no longer redraws the chart. A cell edit made while the note reloads is
+  no longer lost.
 
 ## [1.14.2-beta.1] - 2026-12-08
 
