@@ -14,6 +14,21 @@ Stable release of the 1.14 development line. See
 - **Release:** Fleck 1.15.0 notes and artwork are bundled in the in-app
   Changelog.
 
+## [1.15.0-beta.27] - 2026-12-10
+
+### Fixed
+
+- **Notes:** The floating preview disappears promptly after dropping a note
+  into another folder, and the pinned Notes window updates the note's folder
+  without waiting for a drop animation.
+
+## [1.15.0-beta.26] - 2026-12-10
+
+### Fixed
+
+- **Notes:** Existing folder chips no longer briefly dim when the inline Add
+  Folder editor opens or closes.
+
 ## [1.14.2-beta.1] - 2026-12-08
 
 ### Fixed
