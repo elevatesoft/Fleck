@@ -82,6 +82,11 @@
               "type": "text",
               "lead": "Settings.",
               "text": "Primary buttons such as **Add entry** use white labels in dark themes, with fills adjusted so the label meets 5.5:1 contrast (7:1 with Increase Contrast)."
+            },
+            {
+              "type": "text",
+              "lead": "Folders.",
+              "text": "Existing folder chips no longer briefly dim when the inline **Add Folder** editor opens or closes."
             }
           ]
         }
