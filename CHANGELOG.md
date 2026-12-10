@@ -18,6 +18,13 @@ add a changelog entry.
   rebinds a saved chart to the wrong column. Line and area chart tooltips
   follow the selected plot point, including at the right edge.
 
+## [1.15.0-beta.26] - 2026-12-10
+
+### Fixed
+
+- **Notes:** Existing folder chips no longer briefly dim when the inline Add
+  Folder editor opens or closes.
+
 ## [1.15.0-beta.18] - 2026-12-10
 
 ### Added
