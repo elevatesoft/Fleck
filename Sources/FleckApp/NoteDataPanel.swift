@@ -107,18 +107,20 @@
     let action: () -> Void
 
     var body: some View {
-      Button(title, action: action)
-        .buttonStyle(
+      let button = Button(title, action: action).accessibilityLabel(title)
+      if emphasized {
+        button.buttonStyle(NoteDataPrimaryActionStyle())
+      } else {
+        button.buttonStyle(
           NotesSolidActionStyle(
             width: 0, height: 28,
-            ink: emphasized ? theme.color(.accentText) : theme.color(.textPrimary),
-            surface: emphasized ? theme.color(.accent) : Color.clear,
-            outline: emphasized ? Color.clear : chrome.popoverOutline,
+            ink: theme.color(.textPrimary),
+            outline: chrome.popoverOutline,
             fontSize: 12
           )
         )
         .opacity(isEnabled ? 1 : 0.45)
-        .accessibilityLabel(title)
+      }
     }
   }
 
@@ -164,7 +166,7 @@
             .buttonStyle(NotesSolidActionStyle(width: 0, height: 28, ink: theme.color(.textSecondary)))
             .keyboardShortcut(.cancelAction)
           Button("Insert", action: insert)
-            .buttonStyle(NoteInsertActionStyle())
+            .buttonStyle(NoteDataPrimaryActionStyle())
             .keyboardShortcut(.defaultAction)
             .disabled(table.markdown(lineEnding: "\n") == nil)
         }
@@ -247,7 +249,7 @@
     }
   }
 
-  private struct NoteInsertActionStyle: ButtonStyle {
+  private struct NoteDataPrimaryActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
       Label(configuration: configuration)
     }
@@ -1124,20 +1126,23 @@
           .accessibilityHint("Toggles the table values shown as text.")
         }
         divider
-        Menu("Chart actions", systemImage: "ellipsis") {
+        Menu {
           Button("Show source table") { onEditTable() }
           Button("Copy as image") { copyImage() }
           Button("Copy data as CSV") { copyCSV() }
           Divider()
           Button("Remove Chart", role: .destructive) { remove() }
+        } label: {
+          Image(systemName: "ellipsis")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(ink)
+            .frame(width: 24, height: 24)
+            .contentShape(RoundedRectangle(cornerRadius: 5))
+            .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), opacity: 0.06)
         }
-        .labelStyle(.iconOnly)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(theme.color(.textSecondary))
-        .frame(width: 24, height: 24)
-        .contentShape(RoundedRectangle(cornerRadius: 5))
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
         .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
         .help("Chart actions")
         .accessibilityLabel("Chart actions")
@@ -1292,20 +1297,18 @@
         height: 110, compactLabels: isNarrow, plotWidth: contentWidth)
     }
 
-    private func compactButton(
+    @ViewBuilder private func compactButton(
       _ title: String, primary: Bool = false, action: @escaping () -> Void
     ) -> some View {
-      Button(action: action) {
-        Text(title)
-          .font(.system(size: 12.5, weight: primary ? .semibold : .medium))
-          .foregroundStyle(primary ? theme.color(.editorOpaque) : ink)
-          .padding(.horizontal, 12)
-          .frame(height: 28)
-          .background(primary ? ink : ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-          .contentShape(RoundedRectangle(cornerRadius: 7))
+      if primary {
+        Button(title, action: action)
+          .buttonStyle(NoteDataPrimaryActionStyle())
+          .accessibilityLabel(title)
+      } else {
+        Button(title, action: action)
+          .buttonStyle(NotesSolidActionStyle(width: 0, height: 28, ink: ink, surface: ink.opacity(0.08)))
+          .accessibilityLabel(title)
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel(title)
     }
 
     private func apply(_ chart: NoteTableChartSpec, failure: String) {

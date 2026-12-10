@@ -4,6 +4,14 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.37] - 2026-12-10
+
+### Fixed
+
+- **Notes:** The add-column button no longer overlaps the last header menu.
+  The chart options icon uses neutral ink, and primary table and chart
+  buttons use the same theme-aware contrast as Settings.
+
 ## [1.15.0-beta.29] - 2026-12-10
 
 ### Changed

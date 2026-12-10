@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.15.0-beta.37",
+      "date": "2026-12-10",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "The add-column button no longer overlaps the last header menu. The chart options icon uses neutral ink, and primary table and chart buttons use the same theme-aware contrast as Settings."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.15.0-beta.29",
       "date": "2026-12-10",
       "title": "",

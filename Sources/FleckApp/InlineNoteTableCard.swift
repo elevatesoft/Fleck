@@ -259,25 +259,25 @@
       }
       .frame(width: metrics.tableWidth, alignment: .leading)
       .overlay(alignment: .topLeading) { activeCellEditor(style) }
-      .overlay(alignment: .topTrailing) {
+      let gridWithColumnControl = HStack(alignment: .top, spacing: InlineNoteTableLayoutMetrics.railGap) {
+        grid
         addColumnButton(style)
-          .offset(
-            x: InlineNoteTableLayoutMetrics.railGap,
-            y: (InlineNoteTableLayoutMetrics.headerHeight
-              - InlineNoteTableLayoutMetrics.addColumnSize) / 2
-          )
+          .frame(height: InlineNoteTableLayoutMetrics.headerHeight)
       }
       let available = InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
       if metrics.tableWidth > available {
         return AnyView(
           ScrollView(.horizontal) {
-            grid
+            gridWithColumnControl
           }
           .scrollIndicators(.hidden)
-          .frame(width: available, height: tableHeight, alignment: .leading)
+          .frame(
+            width: available + InlineNoteTableLayoutMetrics.trailingReserve,
+            height: tableHeight, alignment: .leading
+          )
         )
       }
-      return AnyView(grid)
+      return AnyView(gridWithColumnControl)
     }
 
     private func headerRow(_ style: InlineNoteTableStyle) -> some View {
