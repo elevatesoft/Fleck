@@ -29,11 +29,11 @@
     static let minimumColumnWidth: CGFloat = 56
     static let maximumColumnWidth: CGFloat = 260
     static let leadingGutter: CGFloat = 26
-    static let trailingReserve: CGFloat = 20
     static let topReserve: CGFloat = 12
     static let bottomReserve: CGFloat = 24
     static let railGap: CGFloat = 6
     static let addColumnSize: CGFloat = 20
+    static let trailingReserve = railGap + addColumnSize
     static let barHeight: CGFloat = 32
     static let barStrip: CGFloat = 32
     static let chevronSlot: CGFloat = 14
