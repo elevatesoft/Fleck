@@ -87,6 +87,11 @@
               "type": "text",
               "lead": "Folders.",
               "text": "Existing folder chips no longer briefly dim when the inline **Add Folder** editor opens or closes."
+            },
+            {
+              "type": "text",
+              "lead": "Moving notes into folders.",
+              "text": "Dropping a note on a folder or **Unfiled** moves it right away, and the drag preview disappears as soon as you let go, including in a pinned Notes window."
             }
           ]
         }
