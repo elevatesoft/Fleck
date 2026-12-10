@@ -7,7 +7,6 @@
   /// data is the only emphasized element; Signal adds one warm accent.
   struct NoteChartPlot: View, Equatable {
     @Environment(\.fleckThemeSnapshot) private var theme
-    @State private var hoveredRow: Int?
     let model: Model
     var height: CGFloat = 200
     var compactLabels = false
@@ -290,11 +289,6 @@
         .accessibilityHidden(true)
     }
 
-    private var guideRow: Int? {
-      guard model.spec.kind == .line || model.spec.kind == .area else { return nil }
-      return hoveredRow
-    }
-
     private var cartesian: some View {
       Chart {
         if model.spec.kind == .area {
@@ -380,20 +374,6 @@
             }
           }
         }
-        if let row = guideRow, row < model.keys.count, let first = model.data.series.first,
-          first.values.indices.contains(row), let value = first.values[row]
-        {
-          RuleMark(x: .value("Label", model.keys[row]))
-            .foregroundStyle(ink.opacity(0.15))
-            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            .accessibilityHidden(true)
-          PointMark(x: .value("Label", model.keys[row]), y: .value("Value", value))
-            .symbol(Circle())
-            .symbolSize(64)
-            .foregroundStyle(signal)
-            .annotation(position: .top, spacing: 10) { hoverTooltip(row: row, value: value) }
-            .accessibilityHidden(true)
-        }
       }
       .chartLegend(.hidden)
       .chartXScale(domain: model.keys)
@@ -412,7 +392,7 @@
       .chartYAxis {
         AxisMarks(position: .leading, values: yTicks) { value in
           AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
-            .foregroundStyle(ink.opacity(0.07))
+            .foregroundStyle(ink.opacity(0.05))
           AxisValueLabel(anchor: .trailing) {
             if let number = value.as(Double.self) {
               Text(model.format.axis(number))
@@ -422,52 +402,82 @@
           }
         }
       }
-      .chartOverlay { proxy in
-        GeometryReader { geometry in
-          Rectangle()
-            .fill(Color.clear)
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-              guard model.spec.kind == .line || model.spec.kind == .area,
-                let plotFrame = proxy.plotFrame
-              else { return }
-              let frame = geometry[plotFrame]
-              switch phase {
-              case .active(let point):
-                let x = point.x - frame.minX
-                guard x >= 0, x <= frame.width, frame.width > 0 else {
-                  if hoveredRow != nil { hoveredRow = nil }
-                  return
-                }
-                let row = min(
-                  max(Int(x / frame.width * CGFloat(model.keys.count)), 0),
-                  model.keys.count - 1)
-                if row != hoveredRow { hoveredRow = row }
-              case .ended:
-                if hoveredRow != nil { hoveredRow = nil }
-              }
-            }
+      .overlay {
+        if model.spec.kind == .line || model.spec.kind == .area {
+          NoteChartGuide(model: model)
         }
       }
       .frame(height: height)
     }
 
-    private func hoverTooltip(row: Int, value: Double) -> some View {
-      VStack(alignment: .leading, spacing: 1) {
-        Text("\(label(row)) · \(model.data.series.first?.name ?? "")")
-          .font(.system(size: 10.5))
-          .foregroundStyle(theme.color(.caption))
-        Text(model.format.value(value))
-          .font(.system(size: 12, weight: .semibold).monospacedDigit())
-          .foregroundStyle(ink)
+    private struct NoteChartGuide: View {
+      @Environment(\.fleckThemeSnapshot) private var theme
+      let model: Model
+      @State private var row: Int?
+
+      private var ink: Color { theme.color(.textPrimary) }
+
+      var body: some View {
+        GeometryReader { geometry in
+          ZStack(alignment: .top) {
+            Color.clear
+              .contentShape(Rectangle())
+              .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                  let next = row(at: point, in: geometry.size)
+                  if next != row { row = next }
+                case .ended:
+                  if row != nil { row = nil }
+                }
+              }
+            if let row {
+              pill(row: row)
+                .padding(.top, 2)
+            }
+          }
+        }
+        .accessibilityHidden(true)
       }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 6)
-      .background(theme.color(.sidebar), in: RoundedRectangle(cornerRadius: 6))
-      .overlay {
-        RoundedRectangle(cornerRadius: 6).strokeBorder(ink.opacity(0.1), lineWidth: 1)
+
+      private func row(at point: CGPoint, in size: CGSize) -> Int? {
+        let count = model.keys.count
+        guard count > 0, size.width > 0 else { return nil }
+        let leading = min(44, size.width * 0.2)
+        let width = size.width - leading - 8
+        guard width > 0, point.x >= leading, point.x <= leading + width else { return nil }
+        let offset = (point.x - leading) / width * CGFloat(count)
+        return min(max(Int(offset), 0), count - 1)
       }
-      .accessibilityHidden(true)
+
+      private func pill(row: Int) -> some View {
+        let value = model.data.series.first.flatMap { series in
+          series.values.indices.contains(row) ? series.values[row] : nil
+        }
+        return VStack(alignment: .leading, spacing: 1) {
+          Text("\(label(row)) · \(model.data.series.first?.name ?? "")")
+            .font(.system(size: 10.5))
+            .foregroundStyle(theme.color(.caption))
+          if let value {
+            Text(model.format.value(value))
+              .font(.system(size: 12, weight: .semibold).monospacedDigit())
+              .foregroundStyle(ink)
+          }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(theme.color(.sidebar), in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+          RoundedRectangle(cornerRadius: 6).strokeBorder(ink.opacity(0.06), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
+      }
+
+      private func label(_ row: Int) -> String {
+        guard model.data.categories.indices.contains(row) else { return "" }
+        let text = model.data.categories[row]
+        return text.isEmpty ? "Row \(row + 1)" : text
+      }
     }
 
     private var donut: some View {

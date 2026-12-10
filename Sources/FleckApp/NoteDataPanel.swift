@@ -799,13 +799,14 @@
     let onApplyChart: ((NoteTableChartSpec) -> Bool)?
     let isInline: Bool
     let showsChrome: Bool?
+    let currentTable: (() -> NoteMarkdownTable)?
     @State private var prepared: Prepared
     @State private var showsData = false
     @State private var actionFailed: String?
     @State private var isHovering = false
     @FocusState private var isFocused: Bool
 
-    private struct Prepared: Equatable {
+    struct Prepared: Equatable {
       var model: NoteChartPlot.Model?
       var failure: String?
       var failureRow: Int?
@@ -838,7 +839,8 @@
       chrome: NotesSolidChrome, onEditTable: @escaping () -> Void,
       onEditChart: @escaping () -> Void, onRemoveChart: @escaping () -> Bool,
       onApplyChart: ((NoteTableChartSpec) -> Bool)? = nil,
-      isInline: Bool = false, showsChrome: Bool? = nil
+      isInline: Bool = false, showsChrome: Bool? = nil, prepared: Prepared? = nil,
+      currentTable: (() -> NoteMarkdownTable)? = nil
     ) {
       self.table = table
       self.spec = spec
@@ -850,7 +852,8 @@
       self.onApplyChart = onApplyChart
       self.isInline = isInline
       self.showsChrome = showsChrome
-      _prepared = State(initialValue: Prepared(table: table, spec: spec))
+      self.currentTable = currentTable
+      _prepared = State(initialValue: prepared ?? Prepared(table: table, spec: spec))
     }
 
     static func symbol(for kind: NoteTableChartSpec.Kind) -> String {
@@ -891,30 +894,30 @@
     }
 
     var body: some View {
-      VStack(alignment: .leading, spacing: 10) {
+      VStack(alignment: .leading, spacing: 0) {
         header
         content
+          .padding(.top, 16)
         if let spec, prepared.model != nil, !showsData {
           sourceLine(spec)
+            .padding(.top, 8)
         }
         if let actionFailed {
           Text(actionFailed)
             .font(.system(size: 11))
             .foregroundStyle(theme.color(.error))
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 8)
         }
       }
       .padding(14)
       .frame(width: width, alignment: .leading)
-      .overlay {
-        if isInline {
-          RoundedRectangle(cornerRadius: 10)
-            .strokeBorder(ink.opacity(isActive ? 0.22 : 0), lineWidth: 1)
-            .allowsHitTesting(false)
-        }
-      }
+      .background(
+        isInline && isActive ? ink.opacity(0.025) : Color.clear,
+        in: RoundedRectangle(cornerRadius: 12)
+      )
       .overlay(alignment: .topTrailing) { toolbar }
-      .contentShape(RoundedRectangle(cornerRadius: 10))
+      .contentShape(RoundedRectangle(cornerRadius: 12))
       .onHover { hovering in
         guard isInline else { return }
         isHovering = hovering
@@ -1036,9 +1039,9 @@
       .padding(3)
       .background(chrome.popoverSurface, in: RoundedRectangle(cornerRadius: 8))
       .overlay {
-        RoundedRectangle(cornerRadius: 8).strokeBorder(chrome.popoverOutline, lineWidth: 1)
+        RoundedRectangle(cornerRadius: 8).strokeBorder(ink.opacity(0.06), lineWidth: 1)
       }
-      .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+      .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
       .opacity(isActive ? 1 : 0)
       .allowsHitTesting(isActive)
       .accessibilityHidden(isInline)
@@ -1145,11 +1148,7 @@
       }
       .padding(14)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .overlay {
-        RoundedRectangle(cornerRadius: 10)
-          .strokeBorder(ink.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-          .allowsHitTesting(false)
-      }
+      .background(ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
       .accessibilityElement(children: .contain)
     }
 
@@ -1238,8 +1237,15 @@
         ? nil : "The chart couldn’t be removed. Try again after the note finishes updating."
     }
 
+    private func liveModel() -> NoteChartPlot.Model? {
+      guard let currentTable, let spec else { return prepared.model }
+      let table = currentTable()
+      guard table != self.table else { return prepared.model }
+      return Prepared(table: table, spec: spec).model ?? prepared.model
+    }
+
     private func copyImage() {
-      guard let model = prepared.model else { return }
+      guard let model = liveModel() else { return }
       let content = NoteChartPlot(
         model: model, height: plotHeight, compactLabels: isNarrow, plotWidth: contentWidth
       )
@@ -1266,7 +1272,7 @@
     }
 
     private func copyCSV() {
-      guard let model = prepared.model else { return }
+      guard let model = liveModel() else { return }
       var lines = [
         csvRow([model.spec.categoryHeader] + model.data.series.map(\.name))
       ]
@@ -1305,15 +1311,17 @@
       .accessibilityLabel("Chart unavailable")
     }
 
+    private var liveTable: NoteMarkdownTable { currentTable?() ?? table }
+
     private func dataGrid(highlightedRow: Int?, visibleRowLimit: Int? = nil) -> some View {
       Group {
-        if table.headers.isEmpty {
+        if liveTable.headers.isEmpty {
           Text("The source table has no columns.")
             .font(.system(size: 11))
             .foregroundStyle(theme.color(.caption))
         } else {
           NoteDataGrid(
-            table: .constant(table), editable: false, highlightedRow: highlightedRow,
+            table: .constant(liveTable), editable: false, highlightedRow: highlightedRow,
             availableWidth: contentWidth, rowHeight: 26, headerHeight: 26, maxHeight: 260,
             visibleRowLimit: visibleRowLimit
           )

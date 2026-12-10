@@ -7,6 +7,12 @@
   final class InlineNoteChartLayout: NSObject {
     @MainActor
     private final class Entry {
+      struct Content: Equatable {
+        var prepared: NoteChartPanel.Prepared
+        var spec: NoteTableChartSpec?
+        var width: CGFloat
+      }
+
       var block: NoteMarkdownTable.Block
       var marker: NSRange
       var width: CGFloat = 0
@@ -14,6 +20,8 @@
       var host: NSHostingView<InlineNoteChartCard>?
       var hiddenMarker: NSRange?
       var markerText: String
+      var prepared: NoteChartPanel.Prepared
+      var content: Content?
 
       var anchor: Int { marker.location }
 
@@ -21,6 +29,7 @@
         self.block = block
         self.marker = marker
         self.markerText = markerText
+        prepared = NoteChartPanel.Prepared(table: block.table, spec: block.chart)
         hiddenMarker = marker
       }
     }
@@ -210,6 +219,9 @@
               invalidate(at: marker.location)
               shifted = true
             }
+            if entry.block.table != block.table || entry.block.chart != block.chart {
+              entry.prepared = NoteChartPanel.Prepared(table: block.table, spec: block.chart)
+            }
             entry.block = block
             entry.marker = marker
             entry.hiddenMarker = marker
@@ -234,13 +246,11 @@
     private func reuseEntry(
       for block: NoteMarkdownTable.Block, marker: NSRange, oldEntries: [Entry], change: SourceChange?
     ) -> Entry? {
-      let matches = oldEntries.filter { $0.block.table == block.table && $0.block.chart == block.chart }
-      guard !matches.isEmpty else { return nil }
-      if let exact = matches.first(where: {
+      if let exact = oldEntries.first(where: {
         ($0.hiddenMarker?.location ?? $0.marker.location) == marker.location
       }) { return exact }
       if let change, let previous = change.previousStart(of: marker) {
-        return matches.first {
+        return oldEntries.first {
           ($0.hiddenMarker?.location ?? $0.marker.location) == previous
         }
       }
@@ -251,11 +261,18 @@
       guard commands?.isFocusedDictationActive != true, width > 0, let document, let theme, let appearance
       else { return }
       let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
-      for entry in entries.values where entry.width != width {
+      for entry in entries.values {
+        let content = Entry.Content(prepared: entry.prepared, spec: entry.block.chart, width: width)
+        let isNew = entry.host == nil
+        let widthChanged = entry.width != width
+        guard isNew || widthChanged || entry.content != content else { continue }
         entry.width = width
+        entry.content = content
+        let table = entry.block.table
         let root = InlineNoteChartCard(
-          table: entry.block.table, spec: entry.block.chart, width: width, theme: theme, chrome: chrome,
-          isEnabled: isEnabled,
+          table: table, prepared: entry.prepared, spec: entry.block.chart, width: width,
+          theme: theme, chrome: chrome, isEnabled: isEnabled,
+          currentTable: { [weak entry] in entry?.block.table ?? table },
           onEdit: { [weak self, weak entry] action in
             guard let self, let entry, self.entries[entry.anchor] === entry,
               let commands = self.commands, let currentNote = self.currentNote,
@@ -286,7 +303,7 @@
           entry.host = host
           document.addSubview(host, positioned: .above, relativeTo: document.textView)
         }
-        if let host = entry.host {
+        if isNew || widthChanged || entry.height <= 0, let host = entry.host {
           let height = host.fittingSize.height
           _ = setHeight(height > 0 ? height : 180, for: entry)
         }
@@ -348,11 +365,13 @@
     }
 
     let table: NoteMarkdownTable
+    let prepared: NoteChartPanel.Prepared
     let spec: NoteTableChartSpec?
     let width: CGFloat
     let theme: FleckThemeSnapshot
     let chrome: NotesSolidChrome
     let isEnabled: Bool
+    let currentTable: () -> NoteMarkdownTable
     let onEdit: (EditorNoteDataTarget.Action) -> Edit?
     let onHeight: (CGFloat) -> Void
     @State private var edit: Edit?
@@ -370,7 +389,7 @@
           guard let request = onEdit(.chart) else { return false }
           return request.target.applyChart(chart, note: request.currentNote(), commands: request.commands)
         },
-        isInline: true
+        isInline: true, prepared: prepared, currentTable: currentTable
       )
       .fixedSize(horizontal: false, vertical: true)
       .disabled(!isEnabled)

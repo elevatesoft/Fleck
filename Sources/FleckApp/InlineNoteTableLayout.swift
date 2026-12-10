@@ -34,6 +34,12 @@
       let canCreateChart: Bool
       let theme: FleckThemeSnapshot
       let appearance: FleckChromeAppearance
+
+      func matchesLayout(of other: RenderKey) -> Bool {
+        chart == other.chart && width == other.width && showsMarkdown == other.showsMarkdown
+          && isEnabled == other.isEnabled && canCreateChart == other.canCreateChart
+          && theme == other.theme && appearance == other.appearance
+      }
     }
 
     @MainActor
@@ -45,6 +51,7 @@
       var height: CGFloat = 0
       var rendered: RenderKey?
       var host: InlineNoteTableHostingView?
+      let session = InlineNoteTableSession()
 
       init(block: NoteMarkdownTable.Block, range: NSRange) {
         self.block = block
@@ -159,6 +166,9 @@
       self.commands = commands
       self.currentNote = currentNote
       let noteChanged = self.noteID != noteID
+      if !noteChanged, let previous = self.source, !previous.utf8.elementsEqual(source.utf8) {
+        flushPendingDrafts()
+      }
       let presentationChanged =
         self.theme != theme || self.appearance != appearance || self.isEnabled != isEnabled
       self.noteID = noteID
@@ -210,6 +220,7 @@
 
     func focusedDictationStateChanged() {
       guard source != nil else { return }
+      flushPendingDrafts()
       if commands?.isFocusedDictationActive == true {
         hiddenCharacters.removeAll()
         for entry in entries.values {
@@ -368,6 +379,20 @@
         )
         guard entry.rendered != key else { continue }
         entry.width = width
+        if let rendered = entry.rendered, key.table == entry.session.shownTable,
+          rendered.matchesLayout(of: key),
+          InlineNoteTableMetrics(
+            table: key.table,
+            availableWidth: InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
+          )
+            == InlineNoteTableMetrics(
+              table: rendered.table,
+              availableWidth: InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
+            )
+        {
+          entry.rendered = key
+          continue
+        }
         entry.rendered = key
         let root = InlineNoteTableCard(
           table: entry.block.table, width: width, theme: theme, chrome: chrome,
@@ -386,6 +411,15 @@
           onApply: { [weak self, weak entry] table in
             guard let self, let entry else { return false }
             return self.apply(table, to: entry)
+          },
+          onDeleteTable: { [weak self, weak entry] in
+            guard let self, let entry, self.entries[entry.range.location] === entry,
+              let commands = self.commands, let currentNote = self.currentNote, let note = currentNote(),
+              note.id == self.noteID,
+              let target = EditorNoteDataTarget(
+                action: .edit, note: note, commands: commands, sourceBlock: entry.block)
+            else { return false }
+            return target.removeTable(note: note, commands: commands)
           },
           onToggleMarkdown: { [weak self, weak entry] in
             guard let self, let entry, self.entries[entry.range.location] === entry else { return }
@@ -417,7 +451,8 @@
           },
           onTableFrame: { [weak entry] frame in
             entry?.host?.tableRect = frame
-          }
+          },
+          session: entry.session
         )
         if let host = entry.host {
           DispatchQueue.main.async { [weak host, weak entry] in
@@ -502,6 +537,14 @@
           && !(range.location <= start && NSMaxRange(range) >= end)
       }
       if let affected { showMarkdown(affected.block.sourceRange.location) }
+    }
+
+    private func flushPendingDrafts() {
+      let pending = entries.values.filter { $0.session.hasDraft }
+      guard !pending.isEmpty else { return }
+      DispatchQueue.main.async {
+        for entry in pending { entry.session.flush?() }
+      }
     }
 
     private func apply(_ table: NoteMarkdownTable, to entry: Entry) -> Bool {

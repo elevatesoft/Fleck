@@ -23,24 +23,24 @@
   }
 
   enum InlineNoteTableLayoutMetrics {
-    static let headerHeight: CGFloat = 34
-    static let rowHeight: CGFloat = 34
-    static let cellPadding: CGFloat = 10
+    static let headerHeight: CGFloat = 32
+    static let rowHeight: CGFloat = 38
+    static let cellPadding: CGFloat = 14
     static let minimumColumnWidth: CGFloat = 56
     static let maximumColumnWidth: CGFloat = 260
     static let leadingGutter: CGFloat = 26
     static let trailingReserve: CGFloat = 20
     static let topReserve: CGFloat = 12
-    static let bottomReserve: CGFloat = 22
+    static let bottomReserve: CGFloat = 24
     static let railGap: CGFloat = 6
-    static let railThickness: CGFloat = 14
+    static let addColumnSize: CGFloat = 20
     static let barHeight: CGFloat = 32
     static let barStrip: CGFloat = 32
     static let chevronSlot: CGFloat = 14
-    static var headerFont: NSFont { NSFont.systemFont(ofSize: 12, weight: .medium) }
-    static var bodyFont: NSFont { NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .regular) }
+    static var headerFont: NSFont { NSFont.systemFont(ofSize: 11.5, weight: .medium) }
+    static var bodyFont: NSFont { NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .regular) }
     static var leadingColumnFont: NSFont {
-      NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .medium)
+      NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .medium)
     }
 
     static func availableTableWidth(for width: CGFloat) -> CGFloat {

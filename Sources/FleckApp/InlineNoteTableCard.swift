@@ -4,6 +4,31 @@
   import SwiftUI
 
   @MainActor
+  final class InlineNoteFlushScheduler {
+    private var pending: DispatchWorkItem?
+
+    func schedule(after delay: TimeInterval, _ work: @escaping () -> Void) {
+      pending?.cancel()
+      let item = DispatchWorkItem(block: work)
+      pending = item
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func cancel() {
+      pending?.cancel()
+      pending = nil
+    }
+  }
+
+  @MainActor
+  final class InlineNoteTableSession {
+    var shownTable: NoteMarkdownTable?
+    var hasDraft = false
+    var isFlushing = false
+    var flush: (() -> Void)?
+  }
+
+  @MainActor
   struct InlineNoteTableCard: View {
     let table: NoteMarkdownTable
     let width: CGFloat
@@ -15,11 +40,13 @@
     let chart: NoteTableChartSpec?
     let makeChartTarget: () -> ((NoteTableChartSpec) -> Bool)?
     let onApply: (NoteMarkdownTable) -> Bool
+    let onDeleteTable: () -> Bool
     let onToggleMarkdown: () -> Void
     let onExitToNote: () -> Void
     let onHeight: (CGFloat) -> Void
     let onChromeVisible: (Bool) -> Void
     let onTableFrame: (CGRect) -> Void
+    let session: InlineNoteTableSession
 
     @State private var activeCell: InlineNoteTableCell?
     @State private var hovering = false
@@ -28,24 +55,28 @@
     @State private var gripRow: Int?
     @State private var menuColumn: Int?
     @State private var failure: String?
-    @State private var fallback: (cell: InlineNoteTableCell, text: String)?
     @State private var chartTarget: ((NoteTableChartSpec) -> Bool)?
     @State private var chartPreset: NoteTableChartSpec?
+    @State private var draft: NoteMarkdownTable?
+    @State private var flushed: NoteMarkdownTable?
     @State private var handle = InlineTableCellFieldHandle()
     @FleckReduceMotion private var reduceMotion
 
     private let metrics: InlineNoteTableMetrics
+    private let flusher = InlineNoteFlushScheduler()
 
     init(
       table: NoteMarkdownTable, width: CGFloat, theme: FleckThemeSnapshot,
       chrome: NotesSolidChrome, isEnabled: Bool, showsMarkdown: Bool, canCreateChart: Bool,
       chart: NoteTableChartSpec?, makeChartTarget: @escaping () -> ((NoteTableChartSpec) -> Bool)?,
       onApply: @escaping (NoteMarkdownTable) -> Bool,
+      onDeleteTable: @escaping () -> Bool,
       onToggleMarkdown: @escaping () -> Void,
       onExitToNote: @escaping () -> Void,
       onHeight: @escaping (CGFloat) -> Void,
       onChromeVisible: @escaping (Bool) -> Void,
-      onTableFrame: @escaping (CGRect) -> Void
+      onTableFrame: @escaping (CGRect) -> Void,
+      session: InlineNoteTableSession
     ) {
       self.table = table
       self.width = width
@@ -57,11 +88,13 @@
       self.chart = chart
       self.makeChartTarget = makeChartTarget
       self.onApply = onApply
+      self.onDeleteTable = onDeleteTable
       self.onToggleMarkdown = onToggleMarkdown
       self.onExitToNote = onExitToNote
       self.onHeight = onHeight
       self.onChromeVisible = onChromeVisible
       self.onTableFrame = onTableFrame
+      self.session = session
       metrics = InlineNoteTableMetrics(
         table: table,
         availableWidth: InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
@@ -72,11 +105,13 @@
 
     private var isChromeVisible: Bool { hovering || activeCell != nil || chartTarget != nil }
 
-    private var canChart: Bool { isEnabled && canCreateChart && table.headers.count >= 2 }
+    private var canChart: Bool { isEnabled && canCreateChart && displayed.headers.count >= 2 }
+
+    private var displayed: NoteMarkdownTable { draft ?? table }
 
     private var tableHeight: CGFloat {
       InlineNoteTableLayoutMetrics.headerHeight
-        + CGFloat(table.rows.count) * InlineNoteTableLayoutMetrics.rowHeight
+        + CGFloat(displayed.rows.count) * InlineNoteTableLayoutMetrics.rowHeight
     }
 
     var body: some View {
@@ -94,11 +129,23 @@
       .coordinateSpace(.named(Self.cardSpace))
       .environment(\.fleckThemeSnapshot, theme)
       .environment(\.colorScheme, theme.colorScheme)
-      .onChange(of: table) { _, _ in
-        fallback = nil
+      .onChange(of: table) { _, next in
         failure = nil
+        if let draft {
+          if draft == next || draft == flushed {
+            self.draft = nil
+          } else {
+            scheduleFlush(after: 0.05)
+          }
+        }
+        session.shownTable = self.draft ?? next
       }
-      .onAppear { onChromeVisible(isChromeVisible) }
+      .onAppear {
+        session.shownTable = displayed
+        session.flush = { flushDraft() }
+        onChromeVisible(isChromeVisible)
+      }
+      .onDisappear { session.flush = nil }
       .onChange(of: isChromeVisible) { _, visible in onChromeVisible(visible) }
       .onHover { isHovering in
         hovering = isHovering
@@ -115,22 +162,20 @@
         if !showsMarkdown {
           if canChart {
             Button("Chart…") {
-              commitPendingEdit()
+              guard flushDraft() else { return }
               openChart(column: nil)
             }
           }
-          if isEnabled, table.rows.count < NoteDataMetrics.maxRows {
+          if isEnabled, displayed.rows.count < NoteDataMetrics.maxRows {
             Button("Add Row") { addRow(focusColumn: nil) }
           }
-          if isEnabled, table.headers.count < NoteDataMetrics.maxColumns {
+          if isEnabled, displayed.headers.count < NoteDataMetrics.maxColumns {
             Button("Add Column") { addColumn() }
           }
-          Button("Edit Markdown") {
-            commitPendingEdit()
-            onToggleMarkdown()
-          }
+          Button("Edit Markdown") { showMarkdown() }
           Button("Copy as Markdown") { copyMarkdown() }
           Button("Copy as CSV") { copyCSV() }
+          Button("Delete Table") { deleteTable() }
         }
       }
     }
@@ -179,7 +224,7 @@
     private func bottomStrip(_ style: InlineNoteTableStyle) -> some View {
       ZStack(alignment: .topLeading) {
         if activeCell == nil {
-          addRowRail(style).padding(.top, InlineNoteTableLayoutMetrics.railGap)
+          addRowButton(style)
         } else {
           hintRow(style)
         }
@@ -193,15 +238,19 @@
     private func tableGrid(_ style: InlineNoteTableStyle) -> some View {
       let grid = VStack(alignment: .leading, spacing: 0) {
         headerRow(style)
-        ForEach(table.rows.indices, id: \.self) { row in
+        ForEach(displayed.rows.indices, id: \.self) { row in
           bodyRow(row, style)
         }
       }
       .frame(width: metrics.tableWidth, alignment: .leading)
+      .overlay(alignment: .topLeading) { activeCellEditor(style) }
       .overlay(alignment: .topTrailing) {
-        addColumnRail(style)
+        addColumnButton(style)
           .offset(
-            x: InlineNoteTableLayoutMetrics.railGap + InlineNoteTableLayoutMetrics.railThickness)
+            x: InlineNoteTableLayoutMetrics.railGap,
+            y: (InlineNoteTableLayoutMetrics.headerHeight
+              - InlineNoteTableLayoutMetrics.addColumnSize) / 2
+          )
       }
       let available = InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
       if metrics.tableWidth > available {
@@ -218,7 +267,7 @@
 
     private func headerRow(_ style: InlineNoteTableStyle) -> some View {
       HStack(spacing: 0) {
-        ForEach(table.headers.indices, id: \.self) { column in
+        ForEach(displayed.headers.indices, id: \.self) { column in
           headerCell(column, style)
         }
       }
@@ -230,38 +279,33 @@
 
     private func headerCell(_ column: Int, _ style: InlineNoteTableStyle) -> some View {
       let cell = InlineNoteTableCell.header(column)
-      let alignment = table.resolvedAlignment(for: column, metrics: metrics)
+      let alignment = displayed.resolvedAlignment(for: column, metrics: metrics)
       let isEditing = activeCell == cell
       let showsChevron = (hovering && hoverColumn == column) || menuColumn == column || isEditing
-      return ZStack {
-        if isEditing {
-          cellEditor(cell, alignment: alignment, style: style)
-        } else {
-          Text(displayText(cell))
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(style.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.leading, InlineNoteTableLayoutMetrics.cellPadding)
-            .padding(
-              .trailing,
-              showsChevron
-                ? InlineNoteTableLayoutMetrics.cellPadding + InlineNoteTableLayoutMetrics.chevronSlot
-                : InlineNoteTableLayoutMetrics.cellPadding
-            )
-            .frame(
-              width: metrics.columnWidths[column],
-              height: InlineNoteTableLayoutMetrics.headerHeight,
-              alignment: InlineNoteTableMetrics.swiftUIAlignment(alignment)
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { beginEditing(cell) }
-        }
-      }
-      .frame(width: metrics.columnWidths[column], height: InlineNoteTableLayoutMetrics.headerHeight)
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("Header \(column + 1), \(headerName(column))")
-      .accessibilityValue(displayText(cell))
+      return Text(displayText(cell))
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(style.secondary)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.leading, InlineNoteTableLayoutMetrics.cellPadding)
+        .padding(
+          .trailing,
+          showsChevron
+            ? InlineNoteTableLayoutMetrics.cellPadding + InlineNoteTableLayoutMetrics.chevronSlot
+            : InlineNoteTableLayoutMetrics.cellPadding
+        )
+        .frame(
+          width: metrics.columnWidths[column],
+          height: InlineNoteTableLayoutMetrics.headerHeight,
+          alignment: InlineNoteTableMetrics.swiftUIAlignment(alignment)
+        )
+        .contentShape(Rectangle())
+        .opacity(isEditing ? 0 : 1)
+        .onTapGesture { beginEditing(cell) }
+        .frame(width: metrics.columnWidths[column], height: InlineNoteTableLayoutMetrics.headerHeight)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Header \(column + 1), \(headerName(column))")
+        .accessibilityValue(displayText(cell))
       .accessibilityActions {
         if isEnabled {
           Button("Sort Low to High") { sort(column: column, ascending: true) }
@@ -269,17 +313,17 @@
           Button("Align Left") { align(column: column, to: .leading) }
           Button("Align Center") { align(column: column, to: .center) }
           Button("Align Right") { align(column: column, to: .trailing) }
-          if table.headers.count < NoteDataMetrics.maxColumns {
+          if displayed.headers.count < NoteDataMetrics.maxColumns {
             Button("Insert Column Left") { insertColumn(at: column) }
             Button("Insert Column Right") { insertColumn(at: column + 1) }
           }
           if canChart {
             Button("Chart This Column") {
-              commitPendingEdit()
+              guard flushDraft() else { return }
               openChart(column: column)
             }
           }
-          if table.headers.count > 1, !columnUsedByChart(column) {
+          if displayed.headers.count > 1, !columnUsedByChart(column) {
             Button("Delete Column") { deleteColumn(column) }
           }
         }
@@ -310,14 +354,19 @@
     private func bodyRow(_ row: Int, _ style: InlineNoteTableStyle) -> some View {
       let hovered = hoverRow == row
       return HStack(spacing: 0) {
-        ForEach(table.headers.indices, id: \.self) { column in
+        ForEach(displayed.headers.indices, id: \.self) { column in
           bodyCell(row: row, column: column, style)
         }
       }
       .frame(height: InlineNoteTableLayoutMetrics.rowHeight)
-      .background(hovered ? style.rowHover : Color.clear)
-      .overlay(alignment: .bottom) {
-        Rectangle().fill(style.rowHairline).frame(height: 1).allowsHitTesting(false)
+      .background {
+        if hovered {
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(style.rowHover)
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+            .allowsHitTesting(false)
+        }
       }
       .overlay(alignment: .leading) {
         Color.clear
@@ -333,44 +382,52 @@
       .accessibilityElement(children: .contain)
       .accessibilityLabel("Row \(row + 1)")
       .accessibilityActions {
-        if table.rows.count < NoteDataMetrics.maxRows {
+        if displayed.rows.count < NoteDataMetrics.maxRows {
           Button("Insert Row Above") { insertRow(at: row, below: false) }
           Button("Insert Row Below") { insertRow(at: row, below: true) }
         }
         if row > 0 { Button("Move Up") { moveRow(row, by: -1) } }
-        if row + 1 < table.rows.count { Button("Move Down") { moveRow(row, by: 1) } }
+        if row + 1 < displayed.rows.count { Button("Move Down") { moveRow(row, by: 1) } }
         Button("Delete Row") { deleteRow(row) }
       }
     }
 
     private func bodyCell(row: Int, column: Int, _ style: InlineNoteTableStyle) -> some View {
       let cell = InlineNoteTableCell.body(row: row, column: column)
-      let alignment = table.resolvedAlignment(for: column, metrics: metrics)
+      let alignment = displayed.resolvedAlignment(for: column, metrics: metrics)
       let font = column == 0
-        ? Font.system(size: 13.5, weight: .medium).monospacedDigit()
-        : Font.system(size: 13.5, weight: .regular).monospacedDigit()
-      return ZStack {
-        if activeCell == cell {
-          cellEditor(cell, alignment: alignment, style: style)
-        } else {
-          Text(displayText(cell))
-            .font(font)
-            .foregroundStyle(style.ink)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, InlineNoteTableLayoutMetrics.cellPadding)
-            .frame(
-              width: metrics.columnWidths[column],
-              height: InlineNoteTableLayoutMetrics.rowHeight,
-              alignment: InlineNoteTableMetrics.swiftUIAlignment(alignment)
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { beginEditing(cell) }
-        }
+        ? Font.system(size: 14, weight: .medium).monospacedDigit()
+        : Font.system(size: 14, weight: .regular).monospacedDigit()
+      return Text(displayText(cell))
+        .font(font)
+        .foregroundStyle(style.ink)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, InlineNoteTableLayoutMetrics.cellPadding)
+        .frame(
+          width: metrics.columnWidths[column],
+          height: InlineNoteTableLayoutMetrics.rowHeight,
+          alignment: InlineNoteTableMetrics.swiftUIAlignment(alignment)
+        )
+        .contentShape(Rectangle())
+        .opacity(activeCell == cell ? 0 : 1)
+        .onTapGesture { beginEditing(cell) }
+        .frame(width: metrics.columnWidths[column], height: InlineNoteTableLayoutMetrics.rowHeight)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(cellAccessibilityLabel(cell))
+    }
+
+    @ViewBuilder
+    private func activeCellEditor(_ style: InlineNoteTableStyle) -> some View {
+      if let cell = activeCell {
+        let alignment = displayed.resolvedAlignment(for: cell.column, metrics: metrics)
+        cellEditor(cell, alignment: alignment, style: style)
+          .offset(
+            x: metrics.columnWidths.prefix(cell.column).reduce(0, +),
+            y: cell.row.map { InlineNoteTableLayoutMetrics.headerHeight
+              + CGFloat($0) * InlineNoteTableLayoutMetrics.rowHeight } ?? 0
+          )
       }
-      .frame(width: metrics.columnWidths[column], height: InlineNoteTableLayoutMetrics.rowHeight)
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel(cellAccessibilityLabel(cell))
     }
 
     private func cellEditor(
@@ -379,8 +436,9 @@
     ) -> some View {
       let column = cell.column
       let font = column == 0
-        ? NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .medium)
-        : NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .regular)
+        ? NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .medium)
+        : NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .regular)
+      let inset = InlineNoteTableLayoutMetrics.cellPadding - 2
       return InlineNoteTableCellEditor(
         text: displayText(cell),
         font: font,
@@ -391,18 +449,20 @@
         onCommit: { text in finishEditing(cell, text: text, advance: nil) },
         onTab: { forward in finishEditing(cell, text: nil, advance: forward ? .tab : .backtab) },
         onReturn: { finishEditing(cell, text: nil, advance: .returnKey) },
-        onEscape: { finishEditing(cell, text: nil, advance: .escape) }
+        onEscape: { finishEditing(cell, text: nil, advance: .escape) },
+        onChange: { noteActivity() }
       )
-      .padding(.horizontal, 3)
+      .padding(.horizontal, inset + 2)
+      .padding(.vertical, 2)
       .frame(
-        width: metrics.columnWidths[column] - 6,
-        height: (cell.row == nil
-          ? InlineNoteTableLayoutMetrics.headerHeight : InlineNoteTableLayoutMetrics.rowHeight) - 6
+        width: metrics.columnWidths[column],
+        height: cell.row == nil
+          ? InlineNoteTableLayoutMetrics.headerHeight : InlineNoteTableLayoutMetrics.rowHeight
       )
-      .background(style.focusFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+      .background(style.focusFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
       .overlay {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-          .strokeBorder(style.focusInk, lineWidth: 1.5)
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .strokeBorder(style.focusInk, lineWidth: 1)
           .allowsHitTesting(false)
       }
       .accessibilityLabel("Editing \(cellName(cell))")
@@ -414,8 +474,7 @@
         Rectangle().fill(style.barSeparator).frame(width: 1, height: 16)
         chartButton(style)
         iconButton("Edit Markdown", symbol: "chevron.left.forwardslash.chevron.right", style: style) {
-          commitPendingEdit()
-          onToggleMarkdown()
+          showMarkdown()
         }
         moreMenu(style)
       }
@@ -433,24 +492,21 @@
     private func tableMenu(_ style: InlineNoteTableStyle) -> some View {
       Menu {
         Button("Insert Row Above") { insertRow(below: false) }
-          .disabled(!isEnabled || table.rows.count >= NoteDataMetrics.maxRows)
+          .disabled(!isEnabled || displayed.rows.count >= NoteDataMetrics.maxRows)
         Button("Insert Row Below") { insertRow(below: true) }
-          .disabled(!isEnabled || table.rows.count >= NoteDataMetrics.maxRows)
+          .disabled(!isEnabled || displayed.rows.count >= NoteDataMetrics.maxRows)
         Button("Add Column") { addColumn() }
-          .disabled(!isEnabled || table.headers.count >= NoteDataMetrics.maxColumns)
-        if !table.headers.isEmpty {
+          .disabled(!isEnabled || displayed.headers.count >= NoteDataMetrics.maxColumns)
+        if !displayed.headers.isEmpty {
           Menu("Sort…") {
-            ForEach(table.headers.indices, id: \.self) { column in
+            ForEach(displayed.headers.indices, id: \.self) { column in
               Button("Sort by \(headerName(column))") { sort(column: column) }
             }
           }
-          .disabled(!isEnabled || table.rows.count < 2)
+          .disabled(!isEnabled || displayed.rows.count < 2)
         }
         Divider()
-        Button("Show Markdown") {
-          commitPendingEdit()
-          onToggleMarkdown()
-        }
+        Button("Show Markdown") { showMarkdown() }
       } label: {
         barLabel("Table", symbol: "tablecells", style: style)
       }
@@ -464,7 +520,7 @@
 
     private func chartButton(_ style: InlineNoteTableStyle) -> some View {
       Button {
-        commitPendingEdit()
+        guard flushDraft() else { return }
         openChart(column: nil)
       } label: {
         barLabel("Chart", symbol: "chart.bar", style: style)
@@ -476,7 +532,7 @@
       .help(
         canChart
           ? "Charts this table"
-          : table.headers.count < 2
+          : displayed.headers.count < 2
             ? "A table needs at least two columns before it can be charted."
             : "This table already has a chart."
       )
@@ -486,7 +542,7 @@
       ) {
         if let chartTarget {
           NoteConfigurePanel(
-            table: table, spec: nil, preset: chartPreset,
+            table: displayed, spec: nil, preset: chartPreset,
             width: max(300, min(680, width)),
             chrome: chrome, repairing: false,
             onChart: { chart in
@@ -505,6 +561,9 @@
       Menu {
         Button("Copy as Markdown") { copyMarkdown() }
         Button("Copy as CSV") { copyCSV() }
+        Divider()
+        Button("Delete Table", role: .destructive) { deleteTable() }
+          .disabled(!isEnabled)
       } label: {
         Image(systemName: "ellipsis")
           .font(.system(size: 11, weight: .semibold))
@@ -518,7 +577,7 @@
       .buttonStyle(.plain)
       .fixedSize()
       .accessibilityLabel("Table options")
-      .help("Copy this table")
+      .help("Copy or delete this table")
     }
 
     private func barLabel(_ title: String, symbol: String, style: InlineNoteTableStyle) -> some View {
@@ -567,18 +626,18 @@
         .disabled(!isEnabled)
         Divider()
         Button("Insert Column Left") { insertColumn(at: column) }
-          .disabled(!isEnabled || table.headers.count >= NoteDataMetrics.maxColumns)
+          .disabled(!isEnabled || displayed.headers.count >= NoteDataMetrics.maxColumns)
         Button("Insert Column Right") { insertColumn(at: column + 1) }
-          .disabled(!isEnabled || table.headers.count >= NoteDataMetrics.maxColumns)
+          .disabled(!isEnabled || displayed.headers.count >= NoteDataMetrics.maxColumns)
         if chartColumn {
           Button("Chart This Column") {
-            commitPendingEdit()
+            guard flushDraft() else { return }
             openChart(column: column)
           }
         }
         Divider()
         Button("Delete Column", role: .destructive) { deleteColumn(column) }
-          .disabled(!isEnabled || table.headers.count <= 1 || columnUsedByChart(column))
+          .disabled(!isEnabled || displayed.headers.count <= 1 || columnUsedByChart(column))
       } label: {
         Image(systemName: "chevron.down")
           .font(.system(size: 9, weight: .semibold))
@@ -596,14 +655,14 @@
     private func rowMenu(_ row: Int, _ style: InlineNoteTableStyle) -> some View {
       Menu {
         Button("Insert Row Above") { insertRow(at: row, below: false) }
-          .disabled(table.rows.count >= NoteDataMetrics.maxRows)
+          .disabled(displayed.rows.count >= NoteDataMetrics.maxRows)
         Button("Insert Row Below") { insertRow(at: row, below: true) }
-          .disabled(table.rows.count >= NoteDataMetrics.maxRows)
+          .disabled(displayed.rows.count >= NoteDataMetrics.maxRows)
         Divider()
         Button("Move Up") { moveRow(row, by: -1) }
           .disabled(row == 0)
         Button("Move Down") { moveRow(row, by: 1) }
-          .disabled(row + 1 >= table.rows.count)
+          .disabled(row + 1 >= displayed.rows.count)
         Divider()
         Button("Delete Row", role: .destructive) { deleteRow(row) }
       } label: {
@@ -624,25 +683,27 @@
     }
 
     private func grip(_ style: InlineNoteTableStyle) -> some View {
-      VStack(spacing: 2.5) {
-        ForEach(0..<3, id: \.self) { _ in
-          HStack(spacing: 3) {
-            Circle().fill(style.secondary).frame(width: 2, height: 2)
-            Circle().fill(style.secondary).frame(width: 2, height: 2)
-          }
-        }
-      }
-      .frame(width: 18, height: 18)
-      .contentShape(RoundedRectangle(cornerRadius: 5))
-      .background(style.gripSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), opacity: 0.08)
+      Image(systemName: "line.3.horizontal")
+        .font(.system(size: 9, weight: .medium))
+        .foregroundStyle(style.secondary)
+        .frame(width: 18, height: 18)
+        .contentShape(RoundedRectangle(cornerRadius: 5))
+        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), opacity: 0.06)
     }
 
-    private func addColumnRail(_ style: InlineNoteTableStyle) -> some View {
+    private func addColumnButton(_ style: InlineNoteTableStyle) -> some View {
       Button {
         addColumn()
       } label: {
-        rail(width: InlineNoteTableLayoutMetrics.railThickness, height: tableHeight, style: style)
+        Image(systemName: "plus")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(style.secondary)
+          .frame(
+            width: InlineNoteTableLayoutMetrics.addColumnSize,
+            height: InlineNoteTableLayoutMetrics.addColumnSize
+          )
+          .contentShape(RoundedRectangle(cornerRadius: 6))
+          .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.05)
       }
       .buttonStyle(.plain)
       .disabled(!isEnabled)
@@ -653,14 +714,21 @@
       .help("Add a column at the end of the table")
     }
 
-    private func addRowRail(_ style: InlineNoteTableStyle) -> some View {
+    private func addRowButton(_ style: InlineNoteTableStyle) -> some View {
       Button {
         addRow(focusColumn: nil)
       } label: {
-        rail(
-          width: metrics.tableWidth,
-          height: InlineNoteTableLayoutMetrics.railThickness, style: style
-        )
+        HStack(spacing: 4) {
+          Image(systemName: "plus")
+            .font(.system(size: 9, weight: .semibold))
+          Text("Add row")
+            .font(.system(size: 11.5, weight: .medium))
+        }
+        .foregroundStyle(style.secondary)
+        .padding(.horizontal, 7)
+        .frame(height: 20)
+        .contentShape(RoundedRectangle(cornerRadius: 6))
+        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.05)
       }
       .buttonStyle(.plain)
       .disabled(!isEnabled)
@@ -671,26 +739,12 @@
       .help("Add a row at the end of the table")
     }
 
-    private func rail(width: CGFloat, height: CGFloat, style: InlineNoteTableStyle) -> some View {
-      ZStack {
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-          .strokeBorder(style.railStroke, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-          .allowsHitTesting(false)
-        Image(systemName: "plus")
-          .font(.system(size: 9, weight: .semibold))
-          .foregroundStyle(style.secondary)
-      }
-      .frame(width: width, height: height)
-      .contentShape(Rectangle())
-      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 4), opacity: 0.06)
-    }
-
     private func hintRow(_ style: InlineNoteTableStyle) -> some View {
       HStack(spacing: 12) {
         hint("Tab", "next cell", style)
         hint("↩", "next row", style)
       }
-      .padding(.top, 3)
+      .frame(height: 20)
       .frame(
         width: metrics.tableWidth, height: InlineNoteTableLayoutMetrics.bottomReserve,
         alignment: .topLeading
@@ -748,8 +802,7 @@
     }
 
     private func displayText(_ cell: InlineNoteTableCell) -> String {
-      if let fallback, fallback.cell == cell { return fallback.text }
-      return table.value(at: cell)
+      displayed.value(at: cell)
     }
 
     private func setRowHover(_ row: Int, _ isInside: Bool) {
@@ -761,10 +814,10 @@
     }
 
     private func headerName(_ column: Int) -> String {
-      guard table.headers.indices.contains(column),
-        !table.headers[column].isEmpty
+      guard displayed.headers.indices.contains(column),
+        !displayed.headers[column].isEmpty
       else { return "Column \(column + 1)" }
-      return table.headers[column]
+      return displayed.headers[column]
     }
 
     private func cellAccessibilityLabel(_ cell: InlineNoteTableCell) -> String {
@@ -790,41 +843,56 @@
     private func beginEditing(_ cell: InlineNoteTableCell) {
       guard isEnabled, !showsMarkdown else { return }
       if activeCell == cell { return }
-      commitPendingEdit()
+      absorbActiveEdit()
       failure = nil
-      if fallback?.cell != cell { fallback = nil }
       activeCell = cell
+      scheduleFlush(after: 1.2)
     }
 
-    @discardableResult
-    private func takePendingEdit() -> NoteMarkdownTable {
-      guard let cell = activeCell, !handle.isCommitting else { return table }
-      handle.isCommitting = true
-      let text = handle.cell == cell ? handle.currentText : table.value(at: cell)
-      activeCell = nil
-      handle.relinquish()
-      defer { handle.isCommitting = false }
-      guard text != table.value(at: cell), let updated = table.settingValue(text, at: cell) else {
-        return table
+    private func absorbActiveEdit() {
+      guard let cell = activeCell, !handle.isCommitting else { return }
+      let current = displayed.value(at: cell)
+      let text = handle.cell == cell ? handle.currentText : current
+      guard text != current, let updated = displayed.settingValue(text, at: cell) else { return }
+      setDraft(updated)
+    }
+
+    private func setDraft(_ updated: NoteMarkdownTable?) {
+      draft = updated
+      session.hasDraft = updated != nil
+      session.shownTable = updated ?? table
+    }
+
+    private func noteActivity() {
+      scheduleFlush(after: 1.2)
+    }
+
+    private func scheduleFlush(after delay: TimeInterval) {
+      flusher.schedule(after: delay) { flushDraft() }
+    }
+
+    private func scheduleFocusLossFlush() {
+      flusher.schedule(after: 0.04) {
+        guard activeCell == nil else { return }
+        flushDraft()
       }
-      return updated
     }
 
     @discardableResult
-    private func commitPendingEdit() -> NoteMarkdownTable {
-      let base = takePendingEdit()
-      return base == table ? base : commit(base)
-    }
-
-    @discardableResult
-    private func commit(_ updated: NoteMarkdownTable) -> NoteMarkdownTable {
-      guard onApply(updated) else {
+    private func flushDraft() -> Bool {
+      guard !session.isFlushing else { return true }
+      flusher.cancel()
+      guard let draft, draft != flushed else { return true }
+      session.isFlushing = true
+      let applied = onApply(draft)
+      session.isFlushing = false
+      guard applied else {
         failure = "This change couldn't be saved. The note may have changed."
-        return table
+        return false
       }
+      flushed = draft
       failure = nil
-      fallback = nil
-      return updated
+      return true
     }
 
     private func finishEditing(
@@ -832,17 +900,12 @@
     ) {
       guard activeCell == cell, !handle.isCommitting else { return }
       handle.isCommitting = true
-      let typed = text ?? (handle.cell == cell ? handle.currentText : table.value(at: cell))
-      activeCell = nil
-      handle.relinquish()
+      let typed = text ?? (handle.cell == cell ? handle.currentText : displayed.value(at: cell))
+      handle.endCell()
       handle.isCommitting = false
-      let changes = typed != table.value(at: cell)
-      if changes, let updated = table.settingValue(typed, at: cell) {
-        if commit(updated) == updated {
-          fallback = nil
-        } else {
-          fallback = (cell, typed)
-        }
+      if typed != displayed.value(at: cell), let updated = displayed.settingValue(typed, at: cell) {
+        setDraft(updated)
+        scheduleFlush(after: 1.2)
       }
       switch advance {
       case .tab:
@@ -852,18 +915,20 @@
       case .returnKey:
         returnToNextRow(after: cell)
       case .escape:
-        fallback = nil
+        activeCell = nil
+        flushDraft()
         onExitToNote()
       case nil:
-        break
+        activeCell = nil
+        scheduleFocusLossFlush()
       }
     }
 
     private func focusNeighbor(of cell: InlineNoteTableCell, forward: Bool) {
-      let columns = table.headers.count
+      let columns = displayed.headers.count
       guard columns > 0 else { return }
       let index = cell.row.map { ($0 + 1) * columns + cell.column } ?? cell.column
-      let total = (table.rows.count + 1) * columns
+      let total = (displayed.rows.count + 1) * columns
       var next = index + (forward ? 1 : -1)
       if next < 0 { next = total - 1 }
       if next >= total { next = 0 }
@@ -875,7 +940,7 @@
 
     private func returnToNextRow(after cell: InlineNoteTableCell) {
       guard let row = cell.row else {
-        if let first = table.rows.indices.first {
+        if let first = displayed.rows.indices.first {
           let target = InlineNoteTableCell.body(row: first, column: cell.column)
           DispatchQueue.main.async { activeCell = target }
         } else {
@@ -883,7 +948,7 @@
         }
         return
       }
-      if row + 1 < table.rows.count {
+      if row + 1 < displayed.rows.count {
         let target = InlineNoteTableCell.body(row: row + 1, column: cell.column)
         DispatchQueue.main.async { activeCell = target }
       } else {
@@ -891,30 +956,56 @@
       }
     }
 
+    private func absorbDraft() -> NoteMarkdownTable {
+      absorbActiveEdit()
+      let base = displayed
+      if !handle.isCommitting {
+        activeCell = nil
+        handle.endCell()
+      }
+      return base
+    }
+
+    @discardableResult
+    private func commit(
+      _ updated: NoteMarkdownTable, fallback base: NoteMarkdownTable
+    ) -> NoteMarkdownTable {
+      flusher.cancel()
+      setDraft(updated)
+      guard onApply(updated) else {
+        failure = "This change couldn't be saved. The note may have changed."
+        setDraft(base == table ? nil : base)
+        return base
+      }
+      flushed = updated
+      failure = nil
+      return updated
+    }
+
     private func insertRow(below: Bool) {
-      let row = hoverRow ?? activeCell?.row ?? max(table.rows.count - 1, 0)
+      let row = hoverRow ?? activeCell?.row ?? max(displayed.rows.count - 1, 0)
       insertRow(at: row, below: below)
     }
 
     private func insertRow(at row: Int, below: Bool) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.insertingRow(in: base, aboveOrBelow: row, below: below)
       else {
         failure = "This table already has the most rows it supports."
         return
       }
-      commit(updated)
+      commit(updated, fallback: base)
     }
 
     private func addRow(focusColumn: Int?) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.insertingRow(
         in: base, aboveOrBelow: base.rows.count - 1, below: true)
       else {
         failure = "This table already has the most rows it supports."
         return
       }
-      guard commit(updated) == updated else { return }
+      guard commit(updated, fallback: base) == updated else { return }
       if let focusColumn {
         let target = InlineNoteTableCell.body(
           row: base.rows.count,
@@ -925,103 +1016,118 @@
     }
 
     private func deleteRow(_ row: Int) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.removingRow(in: base, at: row) else {
         failure = "A table needs at least one row."
         return
       }
-      commit(updated)
+      commit(updated, fallback: base)
     }
 
     private func moveRow(_ row: Int, by offset: Int) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.movingRow(in: base, at: row, by: offset) else {
         return
       }
-      commit(updated)
+      commit(updated, fallback: base)
     }
 
     private func addColumn() {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.insertingColumn(
         in: base, at: base.headers.count, title: InlineNoteTableEdit.uniqueColumnTitle(in: base))
       else {
         failure = "This table already has the most columns it supports."
         return
       }
-      commit(updated)
+      commit(updated, fallback: base)
     }
 
     private func insertColumn(at index: Int) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.insertingColumn(
         in: base, at: index, title: InlineNoteTableEdit.uniqueColumnTitle(in: base))
       else {
         failure = "This table already has the most columns it supports."
         return
       }
-      commit(updated)
+      commit(updated, fallback: base)
     }
 
     private func deleteColumn(_ column: Int) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.removingColumn(in: base, at: column) else {
         failure = "A table needs at least one column."
         return
       }
-      commit(updated)
+      commit(updated, fallback: base)
     }
 
     private func sort(column: Int, ascending: Bool = true) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.sorting(base, by: column, ascending: ascending) else {
         return
       }
-      commit(updated)
+      commit(updated, fallback: base)
     }
 
     private func align(column: Int, to alignment: NoteMarkdownTable.Alignment) {
-      let base = takePendingEdit()
+      let base = absorbDraft()
       guard let updated = InlineNoteTableEdit.aligning(base, column: column, to: alignment),
-        commit(updated) == updated
+        commit(updated, fallback: base) == updated
       else { return }
     }
 
+    private func deleteTable() {
+      flushDraft()
+      guard onDeleteTable() else {
+        failure = "The note changed. Try deleting the table again."
+        return
+      }
+      setDraft(nil)
+      flushed = nil
+    }
+
+    private func showMarkdown() {
+      guard flushDraft() else { return }
+      onToggleMarkdown()
+    }
+
     private func columnUsedByChart(_ column: Int) -> Bool {
-      guard let chart, table.headers.indices.contains(column) else { return false }
-      let header = table.headers[column]
+      guard let chart, displayed.headers.indices.contains(column) else { return false }
+      let header = displayed.headers[column]
       return chart.categoryHeader == header || chart.valueHeaders.contains(header)
     }
 
     private func openChart(column: Int?) {
       chartPreset = column.flatMap { column -> NoteTableChartSpec? in
-        guard table.headers.indices.contains(column) else { return nil }
-        let suggested = NoteTableChartSpec.suggested(for: table)
+        guard displayed.headers.indices.contains(column) else { return nil }
+        let suggested = NoteTableChartSpec.suggested(for: displayed)
         let category = suggested.map(\.categoryHeader).flatMap { name -> String? in
-          name == table.headers[column] ? nil : name
-        } ?? table.headers.first { $0 != table.headers[column] }
+          name == displayed.headers[column] ? nil : name
+        } ?? displayed.headers.first { $0 != displayed.headers[column] }
         guard let category else { return nil }
         return NoteTableChartSpec(
-          kind: suggested?.kind ?? .bar, title: "\(table.headers[column]) by \(category)",
-          categoryHeader: category, valueHeader: table.headers[column])
+          kind: suggested?.kind ?? .bar, title: "\(displayed.headers[column]) by \(category)",
+          categoryHeader: category, valueHeader: displayed.headers[column])
       }
       chartTarget = makeChartTarget()
       if chartTarget == nil { failure = "The note changed. Try opening the chart editor again." }
     }
 
     private func copyMarkdown() {
-      let base = commitPendingEdit()
-      guard let markdown = base.markdown(lineEnding: "\n") else { return }
+      flushDraft()
+      guard let markdown = displayed.markdown(lineEnding: "\n") else { return }
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
       pasteboard.setString(markdown, forType: .string)
     }
 
     private func copyCSV() {
-      let base = commitPendingEdit()
+      flushDraft()
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
-      pasteboard.setString(InlineNoteTableEdit.csv(base), forType: .string)
+      pasteboard.setString(InlineNoteTableEdit.csv(displayed), forType: .string)
     }
   }
 
@@ -1029,13 +1135,10 @@
     let ink: Color
     let secondary: Color
     let headerHairline: Color
-    let rowHairline: Color
     let rowHover: Color
     let focusInk: Color
     let focusFill: Color
-    let railStroke: Color
     let keycapBorder: Color
-    let gripSurface: Color
     let barSurface: Color
     let barBorder: Color
     let barSeparator: Color
@@ -1046,16 +1149,13 @@
       let contrast = theme.increasedContrast
       self.ink = ink
       secondary = theme.color(.caption)
-      headerHairline = ink.opacity(contrast ? 0.28 : 0.13)
-      rowHairline = ink.opacity(contrast ? 0.16 : 0.07)
-      rowHover = ink.opacity(contrast ? 0.08 : 0.03)
-      focusInk = ink.opacity(0.85)
-      focusFill = ink.opacity(contrast ? 0.08 : 0.04)
-      railStroke = ink.opacity(contrast ? 0.3 : 0.13)
+      headerHairline = ink.opacity(contrast ? 0.28 : 0.10)
+      rowHover = ink.opacity(contrast ? 0.09 : 0.04)
+      focusInk = ink.opacity(contrast ? 0.55 : 0.30)
+      focusFill = ink.opacity(contrast ? 0.10 : 0.06)
       keycapBorder = ink.opacity(contrast ? 0.34 : 0.16)
-      gripSurface = ink.opacity(contrast ? 0.1 : 0.05)
       barSurface = chrome.popoverSurface
-      barBorder = chrome.popoverOutline
+      barBorder = ink.opacity(contrast ? 0.30 : 0.06)
       barSeparator = ink.opacity(contrast ? 0.28 : 0.13)
       error = theme.color(.error)
     }

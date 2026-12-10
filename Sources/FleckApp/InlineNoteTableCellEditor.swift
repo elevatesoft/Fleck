@@ -7,7 +7,6 @@
     weak var field: InlineTableCellTextField?
     var cell: InlineNoteTableCell?
     var liveText = ""
-    var editingCell: InlineNoteTableCell?
     var isCommitting = false
 
     var currentText: String {
@@ -15,10 +14,13 @@
       return field?.stringValue ?? liveText
     }
 
-    func relinquish() {
+    func endCell() {
       cell = nil
       liveText = ""
-      editingCell = nil
+    }
+
+    func relinquish() {
+      endCell()
       field = nil
     }
   }
@@ -44,6 +46,7 @@
     let onTab: (Bool) -> Void
     let onReturn: () -> Void
     let onEscape: () -> Void
+    let onChange: () -> Void
 
     func makeCoordinator() -> Coordinator {
       Coordinator(parent: self)
@@ -74,15 +77,29 @@
     }
 
     func updateNSView(_ field: InlineTableCellTextField, context: Context) {
+      let movedCell = context.coordinator.cell != cell
       context.coordinator.parent = self
+      context.coordinator.cell = cell
       field.alignment = alignment
       field.font = font
       field.textColor = ink
-      if field.currentEditor() == nil, field.stringValue != text {
+      handle.cell = cell
+      if movedCell {
+        handle.liveText = text
+        if let editor = field.currentEditor() as? NSTextView {
+          editor.string = text
+          editor.selectedRange = NSRange(location: 0, length: text.utf16.count)
+        } else {
+          field.stringValue = text
+        }
+      } else if field.currentEditor() == nil, field.stringValue != text {
         field.stringValue = text
       }
-      handle.cell = cell
-      context.coordinator.focusIfNeeded()
+      if movedCell, field.currentEditor() == nil {
+        context.coordinator.focusIfNeeded(force: true)
+      } else {
+        context.coordinator.focusIfNeeded()
+      }
     }
 
     static func dismantleNSView(_ field: InlineTableCellTextField, coordinator: Coordinator) {
@@ -93,6 +110,7 @@
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
       var parent: InlineNoteTableCellEditor
+      var cell: InlineNoteTableCell?
       weak var field: InlineTableCellTextField?
       private var hasFocused = false
       private var isEnding = false
@@ -103,16 +121,16 @@
 
       var handle: InlineTableCellFieldHandle { parent.handle }
 
-      func focusIfNeeded() {
-        guard !hasFocused, let field else { return }
+      func focusIfNeeded(force: Bool = false) {
+        guard force || !hasFocused, let field else { return }
         hasFocused = true
         attemptFocus(field, attempts: 12)
       }
 
       private func attemptFocus(_ field: InlineTableCellTextField, attempts: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self, weak field] in
-          guard let self, let field, field.superview != nil else { return }
-          guard let window = field.window else {
+          guard let self, let field else { return }
+          guard field.superview != nil, let window = field.window else {
             if attempts > 0 {
               self.attemptFocus(field, attempts: attempts - 1)
             } else {
@@ -140,17 +158,13 @@
         if let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView {
           handle.liveText = editor.string
         }
-      }
-
-      func controlTextDidBeginEditing(_ notification: Notification) {
-        handle.editingCell = parent.cell
+        parent.onChange()
       }
 
       func controlTextDidEndEditing(_ notification: Notification) {
-        guard !isEnding, handle.editingCell == parent.cell else { return }
+        guard !isEnding else { return }
         let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView
         let text = editor?.string ?? field?.stringValue ?? handle.liveText
-        handle.editingCell = nil
         isEnding = true
         parent.onCommit(text)
         isEnding = false

@@ -561,7 +561,9 @@
         "The inline table grid must not expose an Apply button"
       )
 
-      func fieldEditor(show text: String, in window: NSWindow) async throws -> NSTextView {
+      func fieldEditor(
+        show text: String, in window: NSWindow, line: Int = #line
+      ) async throws -> NSTextView {
         for _ in 0..<40 {
           if let field = window.firstResponder as? NSTextView, field !== editor,
             field.string == text
@@ -570,7 +572,28 @@
           }
           try await Task.sleep(for: .milliseconds(25))
         }
-        Issue.record("The inline table cell never became a field editor showing “\(text)”")
+        let responder = window.firstResponder
+        let showing = (responder as? NSTextView)?.string ?? "nil"
+        let responderText = String(describing: responder)
+        func fieldsIn(_ view: NSView) -> Int {
+          (view is NSTextField ? 1 : 0) + view.subviews.reduce(0) { $0 + fieldsIn($1) }
+        }
+        var fieldCount = 0
+        if let contentView = window.contentView { fieldCount = fieldsIn(contentView) }
+        var cells = 0
+        var editingCount = 0
+        let root: NSObject = window.contentView ?? window
+        for element in Self.accessibilityElements(in: root) {
+          let label = (Self.accessibilityString(element, property: "accessibilityLabel") ?? "")
+            .lowercased()
+          if label.hasPrefix("row ") { cells += 1 }
+          if label.hasPrefix("editing ") { editingCount += 1 }
+        }
+        var detail = "Cell field editor missing for “\(text)” at line \(line)"
+        detail += "; responder=\(responderText) string=\(showing)"
+        detail += " cells=\(cells) fields=\(fieldCount) editing=\(editingCount)"
+        detail += " key=\(window.isKeyWindow)"
+        Issue.record(Comment(rawValue: detail))
         throw CocoaError(.featureUnsupported)
       }
       func append(_ text: String, to field: NSTextView) {
@@ -734,13 +757,6 @@
       _ = gridHost.scrollToVisible(gridHost.bounds)
       try await waitForCell("42", in: gridHost, row: 0, column: 0)
 
-      let sevenTable = NoteMarkdownTable(
-        headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
-        rows: [["42", "7", "", ""], ["", "", "", ""]],
-        alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
-      )
-      let sevenMarkdown = try #require(sevenTable.markdown(lineEnding: "\n"))
-      let sevenBody = "\(opening)\n\n\(sevenMarkdown)\n\n\(closing)"
       let editedTable = NoteMarkdownTable(
         headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
         rows: [["42!", "7", "", ""], ["", "", "", ""]],
@@ -757,12 +773,22 @@
       append("7", to: secondField)
       #expect(secondField.string == "7")
       try Self.postKey("\t", code: 48, modifiers: [.shift], in: window)
-      try await waitForBody(sevenBody, in: state)
       let returnedField = try await fieldEditor(show: "42", in: window)
+      try await Self.settle(host)
+      #expect(
+        Data((state.selectedNote?.body ?? "").utf8) == Data(body42.utf8),
+        "Switching cells inside one edit session must not write the note"
+      )
       append("!", to: returnedField)
       #expect(returnedField.string == "42!")
       try Self.postKey("\r", code: 36, in: window)
       _ = try await fieldEditor(show: "", in: window)
+      try await Self.settle(host)
+      #expect(
+        Data((state.selectedNote?.body ?? "").utf8) == Data(body42.utf8),
+        "Moving to the next row must not write the note"
+      )
+      try #require(window.makeFirstResponder(editor))
       try await waitForBody(editedBody, in: state)
       #expect(
         Data((state.workspace.notes.first { $0.id == neighbor.id }?.body ?? "").utf8) == neighborBytes,
@@ -778,10 +804,7 @@
 
       try #require(window.makeFirstResponder(editor))
       commands.undo()
-      try await waitForBody(sevenBody, in: state)
-      commands.undo()
       try await waitForBody(body42, in: state)
-      commands.redo()
       commands.redo()
       try await waitForBody(editedBody, in: state)
 

@@ -40,6 +40,35 @@
       }
     }
 
+    @Test(arguments: ["\n", "\r\n"], [true, false])
+    func deletingATableTakesItsChartLeavesProseAndUndoesOnce(
+      ending: String, hasChart: Bool
+    ) throws {
+      let spec = NoteTableChartSpec(
+        kind: .bar, title: "Replies", categoryHeader: "Week", valueHeader: "Replies")
+      let markdown = try #require(table.markdown(lineEnding: ending))
+      let gap = ending + ending
+      let before = "Before 👩🏽‍💻"
+      let after = "After"
+      let block = hasChart
+        ? markdown + gap + (try #require(spec.markdownMarker()))
+        : markdown
+      let source = before + gap + block + gap + after
+      try withEditor(source) { view, commands in
+        let note = Note(title: "Fixture", body: source)
+        let table = try #require(NoteMarkdownTable.blocks(in: source).first)
+        let target = try #require(EditorNoteDataTarget(
+          action: .edit, note: note, commands: commands, sourceBlock: table
+        ))
+        #expect(target.removeTable(note: note, commands: commands))
+        #expect(view.string.utf8.elementsEqual((before + gap + after).utf8))
+        #expect(NoteMarkdownTable.blocks(in: view.string).isEmpty)
+        #expect(view.undoManager?.undoActionName == "Delete Table")
+        view.undoManager?.undo()
+        #expect(view.string.utf8.elementsEqual(source.utf8))
+      }
+    }
+
     @Test func repairReplacesOnlyDamagedMetadataAndUndoesOnce() throws {
       let markdown = try #require(table.markdown(lineEnding: "\n"))
       let damaged = "<!-- fleck-table-chart v1 not-base64 -->"

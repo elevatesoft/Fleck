@@ -3,22 +3,32 @@
   "releases": [
     {
       "version": "1.15.0-beta.18",
-      "date": "2026-12-09",
+      "date": "2026-12-10",
       "title": "",
       "intro": "",
       "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "**Delete Table** in a table's **···** menu removes the table and its chart in one undo step."
+            }
+          ]
+        },
         {
           "heading": "Changed",
           "items": [
             {
               "type": "text",
               "lead": "Notes:",
-              "text": "Tables read like typeset text at rest: hairline rules, tabular numbers right-aligned, and no card, column letters, row numbers, or Apply button. Pointing at a table shows one small bar (**Table**, **Chart**, the Markdown source, and more), rails that add a row or column, and a grip for each row. Click any cell to type in place; **Tab** and **Return** move like a spreadsheet, and each change is one undo step."
+              "text": "Tables read like typeset text at rest: roomy rows, tabular numbers right-aligned, one rule under the header, and no card, column letters, row numbers, or Apply button. Pointing at a table shows one small bar (**Table**, **Chart**, the Markdown source, and more), a quiet **Add row** button, a **+** for a new column, and a grip for each row. Click any cell to type in place; **Tab** and **Return** move like a spreadsheet. Edits reach the note as one undo step when you leave the table or pause."
             },
             {
               "type": "text",
               "lead": "Notes:",
-              "text": "Charts sit in the note like a figure: a title, the plot, and a one-line source. Bars are narrower with rounded tops, the axis counts up in four even steps, and **Signal** highlights the latest value. Pointing at a chart shows a thin frame and one bar to edit it, switch its type, copy it as an image or CSV, or remove it."
+              "text": "Charts sit in the note like a figure: a title, the plot, and a one-line source. Bars are narrower with rounded tops, the axis counts up in four even steps, and **Signal** highlights the latest value. Pointing at a chart shows one bar to edit it, switch its type, copy it as an image or CSV, or remove it."
             },
             {
               "type": "text",
@@ -33,7 +43,7 @@
             {
               "type": "text",
               "lead": "Notes:",
-              "text": "Typing next to tables and charts no longer lags. Typing above a chart no longer rebuilds it, typing in a cell no longer redraws the whole table, and a cell edit made while the note reloads is no longer lost."
+              "text": "Typing in and moving between table cells no longer lags, typing above a chart no longer rebuilds it, and editing a column a chart doesn't plot no longer redraws the chart. A cell edit made while the note reloads is no longer lost."
             }
           ]
         }

@@ -200,6 +200,29 @@
       return replace(removal, with: NSAttributedString(string: ""), actionName: "Remove Chart")
     }
 
+    func removeTable(note: Note?, commands: EditorCommands) -> Bool {
+      guard isCurrent(note: note, commands: commands), let block else { return false }
+      let body = source as NSString
+      let lineEnding = block.lineEnding
+      let gap = (lineEnding as NSString).length * 2
+      let contentEnd = NSMaxRange(block.chartRange ?? block.sourceRange)
+      var removal = NSRange(
+        location: block.sourceRange.location, length: contentEnd - block.sourceRange.location)
+      if body.substring(from: min(contentEnd, body.length)).hasPrefix(lineEnding + lineEnding) {
+        removal.length += gap
+      } else if removal.location >= gap,
+        body.substring(to: removal.location).hasSuffix(lineEnding + lineEnding)
+      {
+        removal.location -= gap
+        removal.length += gap
+      }
+      guard NSMaxRange(removal) <= body.length else { return false }
+      let result = body.replacingCharacters(in: removal, with: "")
+      let expected = NoteMarkdownTable.blocks(in: source).filter { $0 != block }.map(\.table)
+      guard NoteMarkdownTable.blocks(in: result).map(\.table) == expected else { return false }
+      return replace(removal, with: NSAttributedString(string: ""), actionName: "Delete Table")
+    }
+
     static func chartNeedsRepair(_ spec: NoteTableChartSpec?, in table: NoteMarkdownTable) -> Bool {
       guard let spec else { return true }
       guard case .failure(let error) = spec.data(in: table) else { return false }
