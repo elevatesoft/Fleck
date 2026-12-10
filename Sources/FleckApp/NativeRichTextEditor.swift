@@ -8080,9 +8080,13 @@
     }
 
     private func performUndoGroup(_ action: () -> Void) {
-      undoManager?.beginUndoGrouping()
+      guard let undoManager else { return action() }
+      let standalone = undoManager.groupingLevel == 0 && undoManager.groupsByEvent
+      if standalone { undoManager.groupsByEvent = false }
+      undoManager.beginUndoGrouping()
       action()
-      undoManager?.endUndoGrouping()
+      undoManager.endUndoGrouping()
+      if standalone { undoManager.groupsByEvent = true }
     }
 
     private func maskingChartMetadata(_ text: NSMutableString, from offset: Int) {
