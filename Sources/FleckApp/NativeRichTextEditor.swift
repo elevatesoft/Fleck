@@ -8054,7 +8054,7 @@
       breakUndoCoalescing()
       defer { breakUndoCoalescing() }
       var applied = false
-      performUndoGroup {
+      performStandaloneUndoGroup {
         registerSelectionUndo(selectedRange())
         applied = replaceAttributedText(in: range, with: replacement, selecting: selection)
         if applied { undoManager?.setActionName(actionName) }
@@ -8080,13 +8080,18 @@
     }
 
     private func performUndoGroup(_ action: () -> Void) {
-      guard let undoManager else { return action() }
-      let standalone = undoManager.groupingLevel == 0 && undoManager.groupsByEvent
-      if standalone { undoManager.groupsByEvent = false }
-      undoManager.beginUndoGrouping()
+      undoManager?.beginUndoGrouping()
       action()
-      undoManager.endUndoGrouping()
-      if standalone { undoManager.groupsByEvent = true }
+      undoManager?.endUndoGrouping()
+    }
+
+    private func performStandaloneUndoGroup(_ action: () -> Void) {
+      guard let undoManager, undoManager.groupsByEvent, undoManager.groupingLevel == 0 else {
+        return performUndoGroup(action)
+      }
+      undoManager.groupsByEvent = false
+      defer { undoManager.groupsByEvent = true }
+      performUndoGroup(action)
     }
 
     private func maskingChartMetadata(_ text: NSMutableString, from offset: Int) {
