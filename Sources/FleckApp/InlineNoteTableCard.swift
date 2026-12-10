@@ -23,6 +23,7 @@
   @MainActor
   final class InlineNoteTableSession {
     var shownTable: NoteMarkdownTable?
+    var flushedTable: NoteMarkdownTable?
     var hasDraft = false
     var isFlushing = false
     var flush: (() -> Void)?
@@ -58,7 +59,6 @@
     @State private var chartTarget: ((NoteTableChartSpec) -> Bool)?
     @State private var chartPreset: NoteTableChartSpec?
     @State private var draft: NoteMarkdownTable?
-    @State private var flushed: NoteMarkdownTable?
     @State private var handle = InlineTableCellFieldHandle()
     @FleckReduceMotion private var reduceMotion
 
@@ -132,7 +132,7 @@
       .onChange(of: table) { _, next in
         failure = nil
         if let draft {
-          if draft == next || draft == flushed {
+          if draft == next || draft == session.flushedTable {
             self.draft = nil
           } else {
             scheduleFlush(after: 0.05)
@@ -871,26 +871,22 @@
       flusher.schedule(after: delay) { flushDraft() }
     }
 
-    private func scheduleFocusLossFlush() {
-      flusher.schedule(after: 0.04) {
-        guard activeCell == nil else { return }
-        flushDraft()
-      }
-    }
-
     @discardableResult
-    private func flushDraft() -> Bool {
+    private func flushDraft(retries: Int = 2) -> Bool {
       guard !session.isFlushing else { return true }
       flusher.cancel()
-      guard let draft, draft != flushed else { return true }
+      guard let draft, draft != session.flushedTable else { return true }
       session.isFlushing = true
       let applied = onApply(draft)
       session.isFlushing = false
       guard applied else {
         failure = "This change couldn't be saved. The note may have changed."
+        if retries > 0 {
+          flusher.schedule(after: 0.2) { flushDraft(retries: retries - 1) }
+        }
         return false
       }
-      flushed = draft
+      session.flushedTable = draft
       failure = nil
       return true
     }
@@ -920,7 +916,7 @@
         onExitToNote()
       case nil:
         activeCell = nil
-        scheduleFocusLossFlush()
+        flushDraft()
       }
     }
 
@@ -977,7 +973,7 @@
         setDraft(base == table ? nil : base)
         return base
       }
-      flushed = updated
+      session.flushedTable = updated
       failure = nil
       return updated
     }
@@ -1085,7 +1081,7 @@
         return
       }
       setDraft(nil)
-      flushed = nil
+      session.flushedTable = nil
     }
 
     private func showMarkdown() {

@@ -166,7 +166,7 @@
       self.commands = commands
       self.currentNote = currentNote
       let noteChanged = self.noteID != noteID
-      if !noteChanged, let previous = self.source, !previous.utf8.elementsEqual(source.utf8) {
+      if noteChanged || self.source.map({ !$0.utf8.elementsEqual(source.utf8) }) == true {
         flushPendingDrafts()
       }
       let presentationChanged =
