@@ -26,7 +26,7 @@
             {
               "type": "text",
               "lead": "Editable tables.",
-              "text": "Click any cell of a table in a note to type in place. **Tab**, **Shift-Tab**, and **Return** move between cells, and **Esc** returns to the note. Your edits reach the note as one undo step when you leave the table or pause."
+              "text": "Choose the size in **Insert Table** and see a preview before inserting. Click any cell of a table in a note to type in place. **Tab**, **Shift-Tab**, and **Return** move between cells, and **Esc** returns to the note. Your edits reach the note as one undo step when you leave the table or pause."
             },
             {
               "type": "text",
@@ -56,7 +56,7 @@
             {
               "type": "text",
               "lead": "Charts in notes.",
-              "text": "A saved chart sits in the note like a figure: a title, the plot, and a one-line source. Pointing at it shows one bar to edit it, switch its type, copy it as an image or CSV, or remove it. Numbers written as `$8,240`, `1,284`, or `18%` are read correctly, and a cell that isn't a number is skipped with a note instead of hiding the chart."
+              "text": "A saved chart shows its title and plot. Pointing at the card shows one bar to edit it, switch its type, copy it as an image or CSV, or remove it. Numbers written as `$8,240`, `1,284`, or `18%` are read correctly, and a cell that isn't a number is skipped with a note instead of hiding the chart."
             },
             {
               "type": "text",
@@ -78,6 +78,11 @@
         {
           "heading": "Fixed",
           "items": [
+            {
+              "type": "text",
+              "lead": "Tables and charts.",
+              "text": "Adding a column keeps an existing chart pointed at the same data. Hovering over a line or area chart keeps the tooltip lined up with the selected point."
+            },
             {
               "type": "text",
               "lead": "Settings.",
