@@ -281,83 +281,83 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   #expect(navigator.contains("noteDropTarget = nil"))
 }
 
-@Test func tabStripAllocatesItsActualOverflowViewportAtSupportedWidths() throws {
-  #expect(!TabOverflowPresentation.overflows(contentWidth: 240, totalStripWidth: 240))
-  #expect(TabOverflowPresentation.overflows(contentWidth: 240.01, totalStripWidth: 240))
-  #expect(TabOverflowPresentation.tabViewportWidth(totalStripWidth: 380, showsOverflow: false) == 380)
-  #expect(TabOverflowPresentation.tabViewportWidth(totalStripWidth: 380, showsOverflow: true) == 324)
-  #expect(TabOverflowPresentation.tabViewportWidth(totalStripWidth: 520, showsOverflow: true) == 464)
+@Test func tabStripCompressesWithinAFixedHeightStripAndReservesTheOverflowTrigger() throws {
+  #expect(NoteTabCompression.minimumInactiveWidth == 56)
+  #expect(NoteTabCompression.minimumActiveWidth == 84)
+  #expect(NoteTabCompression.overflowWidth == 48)
+  #expect(NoteTabCompression.spacing == 4)
+  #expect(NoteTabCompression.horizontalInset == 10)
+  #expect(NoteTabCompression.stripHeight == 44)
+  #expect(NoteTabCompression.tabHeight == 28)
 
   let source = try tabNotesPanelSource()
   let tabStrip = try #require(
     source.components(separatedBy: "private var tabStrip").last?
       .components(separatedBy: "private var motion").first
   )
-  let scrollViewport = try #require(
-    tabStrip.components(separatedBy: "ScrollView(.horizontal, showsIndicators: false)").last
-  )
 
-  #expect(tabStrip.contains("GeometryReader { proxy in"))
-  #expect(tabStrip.contains("TabOverflowPresentation.overflows("))
-  #expect(tabStrip.contains("TabOverflowPresentation.tabViewportWidth("))
-  #expect(tabStrip.contains("TabStripContentWidthObserver { width in"))
-  #expect(tabStrip.contains("tabStripContentWidth = width"))
-  #expect(tabStrip.contains("if hasOverflow"))
-  #expect(tabStrip.contains(".frame(width: tabViewportWidth, alignment: .leading)"))
-  #expect(tabStrip.contains("let stripHeight: CGFloat = solidChrome.isActive ? 39 : 37"))
-  #expect(tabStrip.contains(".frame(height: stripHeight)"))
-  #expect(scrollViewport.contains("HStack(spacing: 6) {"))
-  #expect(scrollViewport.contains(".id(TabScrollTarget.leading)"))
-  #expect(scrollViewport.contains(".id(TabScrollTarget.trailing)"))
-  #expect(!tabStrip.contains("TabContentLeadingEdgePreferenceKey"))
-  #expect(!tabStrip.contains("TabContentTrailingEdgePreferenceKey"))
-  #expect(!tabStrip.contains(".coordinateSpace(name: \"tab-scroll-viewport\")"))
-  #expect(!tabStrip.contains(".coordinateSpace(name: \"tab-strip\")"))
-  #expect(!tabStrip.contains(".frame(maxWidth: .infinity, alignment: .leading)"))
+  #expect(tabStrip.contains("min(196, max(108,"))
+  #expect(tabStrip.contains("NoteTabCompression.layout("))
+  #expect(tabStrip.contains("NoteTabCompression.horizontalInset"))
+  #expect(tabStrip.contains("NoteTabOverflowButton("))
+  #expect(tabStrip.contains("if overflowing"))
+  #expect(tabStrip.contains(".frame(height: NoteTabCompression.stripHeight)"))
+  #expect(tabStrip.contains("NoteTabCompression.tabHeight"))
+  #expect(!tabStrip.contains("TabOverflowPresentation"))
+  #expect(!tabStrip.contains("TabStripContentWidthObserver"))
+  #expect(!tabStrip.contains("ScrollView(.horizontal"))
+  #expect(!tabStrip.contains("TabScrollTarget"))
+  #expect(!tabStrip.contains("chevron."))
 }
 
-@Test func tabStripUsesAStableBidirectionalControlRail() throws {
+@Test func tabStripUsesOneStableOverflowTriggerAndMenu() throws {
   let source = try tabNotesPanelSource()
   let tabStrip = try #require(
     source.components(separatedBy: "private var tabStrip").last?
       .components(separatedBy: "private var motion").first
   )
+  let menuSource = try tabAppSource("Sources/FleckApp/NoteTabOverflowMenu.swift")
 
-  #expect(tabStrip.contains("chevron.left"))
-  #expect(tabStrip.contains("chevron.right"))
-  #expect(tabStrip.contains("scrollProxy.scrollTo(TabScrollTarget.leading, anchor: .leading)"))
-  #expect(tabStrip.contains("scrollProxy.scrollTo(TabScrollTarget.trailing, anchor: .trailing)"))
-  #expect(!tabStrip.contains("scrollProxy.scrollTo(firstNoteID, anchor: .leading)"))
-  #expect(!tabStrip.contains("scrollProxy.scrollTo(lastNoteID, anchor: .trailing)"))
-  #expect(tabStrip.contains("accessibilityLabel(\"Reveal earlier tabs\")"))
-  #expect(tabStrip.contains("accessibilityLabel(\"Reveal later tabs\")"))
-  #expect(tabStrip.contains("accessibilityIdentifier(\"note-tab-overflow-earlier\")"))
-  #expect(tabStrip.contains("accessibilityIdentifier(\"note-tab-overflow-later\")"))
-  #expect(tabStrip.contains(".help(\"Show earlier tabs\")"))
-  #expect(tabStrip.contains(".help(\"Show later tabs\")"))
-  #expect(tabStrip.contains("width: TabOverflowPresentation.tabOverflowRailWidth,"))
-  #expect(tabStrip.components(separatedBy: ".frame(width: 28, height: stripHeight)").count - 1 == 2)
-  #expect(tabStrip.components(separatedBy: ".contentShape(Rectangle())").count - 1 == 2)
-  #expect(!tabStrip.contains("accessibilityHidden(!hasHidden"))
-  #expect(!tabStrip.contains(".opacity(hasHidden"))
+  #expect(tabStrip.contains("NoteTabOverflowButton("))
+  #expect(tabStrip.contains("if overflowing"))
+  #expect(!tabStrip.contains("note-tab-overflow-earlier"))
+  #expect(!tabStrip.contains("note-tab-overflow-later"))
+  #expect(!tabStrip.contains("scrollProxy"))
+  #expect(!tabStrip.contains("chevron.left"))
+  #expect(!tabStrip.contains("chevron.right"))
+  #expect(menuSource.contains("accessibilityIdentifier(\"note-tab-overflow\")"))
+  #expect(menuSource.contains("accessibilityIdentifier(\"note-tab-overflow-menu\")"))
+  #expect(menuSource.contains("accessibilityLabel(\"Show open notes\")"))
+  #expect(menuSource.contains("accessibilityValue(\"\\(hiddenCount) hidden\")"))
+  #expect(
+    menuSource.contains(
+      "accessibilityIdentifier(\"note-tab-overflow-item-\\(entry.id.uuidString)\")"
+    )
+  )
+  #expect(menuSource.contains("hiddenCount"))
+  #expect(tabStrip.contains("hiddenCount: layout.hiddenCount"))
+  #expect(menuSource.contains("NoteTabCompression.overflowWidth"))
+  #expect(menuSource.contains("NoteTabCompression.tabHeight"))
 }
 
-@Test func tabStripCentersItsContentAndAvoidsStaleGeometryGates() throws {
+@Test func tabStripKeepsAFixedHeightAndDropsStaleGeometryGates() throws {
   let source = try tabNotesPanelSource()
   let tabStrip = try #require(
     source.components(separatedBy: "private var tabStrip").last?
       .components(separatedBy: "private var motion").first
   )
 
-  #expect(tabStrip.contains(".frame(height: stripHeight, alignment: solidChrome.isActive ? .top : .center)"))
+  #expect(tabStrip.contains(".frame(height: NoteTabCompression.stripHeight)"))
+  #expect(tabStrip.contains("NoteTabCompression.horizontalInset"))
   #expect(!tabStrip.contains(".padding(.bottom, 9)"))
   #expect(!source.contains("@State private var tabContentLeadingEdge"))
   #expect(!source.contains("@State private var tabContentTrailingEdge"))
   #expect(!tabStrip.contains("hasHiddenLeadingTabs"))
   #expect(!tabStrip.contains("hasHiddenTrailingTabs"))
-  #expect(!tabStrip.contains("onPreferenceChange(TabContentLeadingEdgePreferenceKey"))
-  #expect(!tabStrip.contains("onPreferenceChange(TabContentTrailingEdgePreferenceKey"))
-  #expect(tabStrip.components(separatedBy: ".disabled(visibleNotes.isEmpty)").count - 1 == 2)
+  #expect(!tabStrip.contains("TabStripContentWidthObserver"))
+  #expect(!tabStrip.contains("tabStripContentWidth"))
+  #expect(!tabStrip.contains("PreferenceKey"))
+  #expect(!tabStrip.contains("tabViewportWidth"))
 }
 
 @Test func tabStripRemovesTheWindowBackgroundFade() throws {
@@ -369,39 +369,36 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
 
   #expect(!tabStrip.contains("LinearGradient"))
   #expect(!tabStrip.contains("windowBackgroundColor"))
+  #expect(!tabStrip.contains("NoteTabTitleFadeMask"))
+  #expect(!tabStrip.contains(".mask {"))
 }
 
-@Test func noteTabTitleFadeLeavesBadgesAndReorderHitAreaOutsideItsMask() throws {
+@Test func noteTabTitleTruncatesInsideTheCompressedCapsuleWithoutMaskingBadges() throws {
   let source = try tabNotesPanelSource()
   let tabStrip = try #require(
     source.components(separatedBy: "private var tabStrip").last?
       .components(separatedBy: "private var motion").first
   )
-  let titleLabelStart = try #require(source.range(of: "  private struct NoteTabTitleLabel"))
-  let titleLabelEnd = try #require(
-    source.range(of: "\n  enum FontSizeSubmission", range: titleLabelStart.upperBound..<source.endIndex)
-  )
-  let titleLabel = source[titleLabelStart.lowerBound..<titleLabelEnd.lowerBound]
   let pinBadge = try #require(tabStrip.range(of: "if note.isPinned"))
-  let title = try #require(tabStrip.range(of: "NoteTabTitleLabel(title: note.displayTitle)"))
-  let sharedBadge = try #require(
-    tabStrip.range(of: "if appState.isSharedWithAnyActiveProfile(note.id)")
-  )
+  let title = try #require(tabStrip.range(of: "Text(title)"))
+  let sharedBadge = try #require(tabStrip.range(of: "if shared {"))
 
   #expect(pinBadge.lowerBound < title.lowerBound)
   #expect(title.lowerBound < sharedBadge.lowerBound)
-  #expect(titleLabel.contains("ViewThatFits(in: .horizontal)"))
-  #expect(titleLabel.contains(".mask { NoteTabTitleFadeMask() }"))
-  #expect(titleLabel.contains(".accessibilityLabel(title)"))
-  #expect(!titleLabel.contains(".fleckUIFont"))
-  #expect(TabTitlePresentation.maximumWidth == 160)
-  #expect(TabTitlePresentation.fadeWidth == 12)
+  #expect(tabStrip.contains(".lineLimit(1)"))
+  #expect(tabStrip.contains(".truncationMode(.tail)"))
+  #expect(tabStrip.contains(".clipped()"))
+  #expect(tabStrip.contains("NoteTabCompression.tabHeight"))
+  #expect(!tabStrip.contains("ViewThatFits"))
+  #expect(!tabStrip.contains("NoteTabTitleFadeMask"))
+  #expect(!source.contains("enum TabTitlePresentation"))
   #expect(tabStrip.contains("AgentSharingPresentation.sharedBadgeAccessibilityLabel"))
-  #expect(tabStrip.contains(".contentShape(Capsule())"))
+  #expect(tabStrip.contains(".contentShape(capsule)"))
   #expect(tabStrip.contains(".modifier(ReorderDragSource(begin:"))
   #expect(tabStrip.contains(".accessibilityIdentifier(\"note-tab-\\(note.id.uuidString)\")"))
   #expect(tabStrip.contains("_ = activateNoteAndScope(note.id)"))
   #expect(tabStrip.contains(".contextMenu {"))
+  #expect(tabStrip.contains(".help(title)"))
 }
 
 @Test @MainActor
@@ -417,9 +414,11 @@ func noteTabLongTitleIsCappedWhileShortTitleAndActivationRemainNatural() async t
   let shortFrame = try #require(fixture.accessibilityFrame(for: shortIdentifier))
   let longFrame = try #require(fixture.accessibilityFrame(for: longIdentifier))
 
-  #expect(shortFrame.width < TabTitlePresentation.maximumWidth)
+  #expect(shortFrame.width < 196)
+  #expect(shortFrame.width >= NoteTabCompression.minimumActiveWidth)
   #expect(longFrame.width > shortFrame.width)
-  #expect(longFrame.width <= TabTitlePresentation.maximumWidth + 56)
+  #expect(longFrame.width <= 196)
+  #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
   #expect(fixture.accessibilityLabel(for: longIdentifier)?.contains(longNote.displayTitle) == true)
 
   fixture.state.workspace.selectedNoteID = shortNote.id
@@ -467,92 +466,90 @@ func noteTabLongTitleRemainsCappedAndAccessibleAtRTLAccessibilitySize() async th
 
   let identifier = "note-tab-\(notes[0].id.uuidString)"
   let narrowFrame = try #require(fixture.accessibilityFrame(for: identifier))
-  #expect(narrowFrame.width <= TabTitlePresentation.maximumWidth + 56)
+  #expect(narrowFrame.width <= 196)
+  #expect(narrowFrame.width >= NoteTabCompression.minimumActiveWidth)
+  #expect(abs(narrowFrame.height - NoteTabCompression.tabHeight) <= 0.5)
   #expect(fixture.accessibilityLabel(for: identifier)?.contains(notes[0].displayTitle) == true)
 
   await fixture.resize(to: 520)
   let wideFrame = try #require(fixture.accessibilityFrame(for: identifier))
-  #expect(wideFrame.width <= TabTitlePresentation.maximumWidth + 56)
+  #expect(wideFrame.width <= 196)
 
   await fixture.setEnvironment(layoutDirection: .rightToLeft, dynamicTypeSize: .accessibility2)
   let rtlAccessibilityFrame = try #require(fixture.accessibilityFrame(for: identifier))
-  #expect(rtlAccessibilityFrame.width <= TabTitlePresentation.maximumWidth + 56)
+  #expect(rtlAccessibilityFrame.width <= 196)
+  #expect(rtlAccessibilityFrame.width >= NoteTabCompression.minimumActiveWidth)
   #expect(fixture.accessibilityLabel(for: identifier)?.contains(notes[0].displayTitle) == true)
 }
 
 @Test @MainActor
-func noteTabFadeAlphaEndsAtSemanticTrailingEdgeInLTRAndRTL() throws {
-  let leadingX: CGFloat = 2
-  let trailingX = TabTitlePresentation.maximumWidth - 2
-  let ltrLeadingAlpha = try noteTabFadeAlpha(layoutDirection: .leftToRight, atX: leadingX)
-  let ltrTrailingAlpha = try noteTabFadeAlpha(layoutDirection: .leftToRight, atX: trailingX)
-  let rtlLeadingAlpha = try noteTabFadeAlpha(layoutDirection: .rightToLeft, atX: leadingX)
-  let rtlTrailingAlpha = try noteTabFadeAlpha(layoutDirection: .rightToLeft, atX: trailingX)
+func noteTabLongTitleStaysCappedInBothLayoutDirections() async throws {
+  let longTitle = String(repeating: "Long title ", count: 20)
+  for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+    let shortNote = Note(title: "Short")
+    let longNote = Note(title: longTitle)
+    let fixture = await NotesPanelTitleFixture(
+      notes: [shortNote, longNote],
+      width: 520,
+      layoutDirection: direction
+    )
+    defer { fixture.close() }
 
-  #expect(ltrLeadingAlpha > ltrTrailingAlpha + 0.5)
-  #expect(rtlTrailingAlpha > rtlLeadingAlpha + 0.5)
+    let shortIdentifier = "note-tab-\(shortNote.id.uuidString)"
+    let longIdentifier = "note-tab-\(longNote.id.uuidString)"
+    let shortFrame = try #require(fixture.accessibilityFrame(for: shortIdentifier))
+    let longFrame = try #require(fixture.accessibilityFrame(for: longIdentifier))
+    #expect(shortFrame.width < 196)
+    #expect(longFrame.width > shortFrame.width)
+    #expect(longFrame.width <= 196)
+    #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
+    #expect(
+      fixture.accessibilityLabel(for: longIdentifier)?.contains(longNote.displayTitle) == true
+    )
+  }
 }
 
 @Test @MainActor
-func hostedNotesPanelTabOverflowLeftControlReturnsFromTrailingOffset() async throws {
-  let root = FileManager.default.temporaryDirectory
-    .appendingPathComponent("tab-strip-left-control-" + UUID().uuidString, isDirectory: true)
-  defer { try? FileManager.default.removeItem(at: root) }
-
+func hostedNotesPanelOverflowMenuRevealsHiddenNotes() async throws {
   let notes = (0..<12).map { index in
     Note(title: "Note " + String(index) + " " + String(repeating: "Long title ", count: 8))
   }
-  let state = AppState(
-    store: LocalStore(rootURL: root),
-    saveOperation: { _, _, _, _ in .committed }
+  let fixture = await NotesPanelTitleFixture(
+    notes: notes,
+    width: 380,
+    origin: NSPoint(x: 40, y: 40)
   )
-  await state.waitUntilInitialLoad()
-  state.workspace = Workspace(notes: notes, selectedNoteID: notes[0].id)
-  let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
-  let host = NSHostingView(
-    rootView: NotesPanel(dictationRuntime: runtime, sizing: .container)
-      .environmentObject(state)
-  )
-  let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 380, height: 430),
-    styleMask: [.titled],
-    backing: .buffered,
-    defer: false
-  )
-  window.contentView = host
-  window.makeKeyAndOrderFront(nil)
-  await settleTabStripHost(host)
+  defer { fixture.close() }
 
-  let tabScrollView = try #require(hostedTabScrollView(in: host))
-  let clipView = tabScrollView.contentView
-  let documentView = try #require(tabScrollView.documentView)
-  let leadingOffset = clipView.bounds.origin.x
-  let maximumOffset = documentView.frame.maxX - clipView.bounds.width
-  let tabFrame = tabScrollView.convert(tabScrollView.bounds, to: host)
-  // The top two points of each rail half are outside the current 28-point button frame.
-  let offGlyphY = tabFrame.minY + 2
-  clickHostedTabControl(
-    at: NSPoint(x: tabFrame.maxX + 42, y: offGlyphY),
-    in: window,
-    root: host
+  #expect(fixture.hasOverflowControls)
+  #expect(hostedPointerElement(fixture.host, identifier: "note-tab-overflow-earlier") == nil)
+  #expect(hostedPointerElement(fixture.host, identifier: "note-tab-overflow-later") == nil)
+  let trigger = try #require(
+    hostedPointerElement(fixture.host, identifier: "note-tab-overflow")
   )
-  await settleTabStripHost(host)
-  let trailingOffset = clipView.bounds.origin.x
-  #expect(abs(trailingOffset - maximumOffset) <= 1)
-
-  clickHostedTabControl(
-    at: NSPoint(x: tabFrame.maxX + 14, y: offGlyphY),
-    in: window,
-    root: host
+  let hiddenValue = try #require(
+    trigger.value(forKey: "accessibilityValue") as? String
   )
-  await settleTabStripHost(host)
+  #expect(hiddenValue.hasSuffix(" hidden"))
 
-  #expect(clipView.bounds.origin.x < trailingOffset - 1)
-  #expect(abs(clipView.bounds.origin.x - leadingOffset) <= 1)
+  let panel = try await openHostedTabOverflowMenu(
+    in: fixture.host, owner: fixture.window
+  )
+  try #require(
+    hostedPointerElement(panel.contentView, identifier: "note-tab-overflow-menu") != nil
+  )
+  let lastItem = try #require(
+    hostedPointerElement(
+      panel.contentView,
+      identifier: "note-tab-overflow-item-\(notes[11].id.uuidString)"
+    )
+  )
+  #expect(hostedPress(lastItem))
+  await settleTabStripHost(fixture.host)
+  await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
 
-  window.contentView = nil
-  window.orderOut(nil)
-  await runtime.shutdown()
+  #expect(fixture.state.workspace.selectedNoteID == notes[11].id)
+  #expect(fixture.window.childWindows?.contains(where: { $0 === panel }) != true)
 }
 
 @Test(arguments: [0, 1, 3])
@@ -568,7 +565,7 @@ func noteTabOverflowControlsStayHiddenWhenShortCollectionsFit(noteCount: Int) as
 @Test @MainActor
 func noteTabOverflowRecalculatesForResizeAndTitleChanges() async {
   let longTitle = String(repeating: "Long title ", count: 4)
-  let notes = (0..<3).map { Note(title: "\($0) \(longTitle)") }
+  let notes = (0..<8).map { Note(title: "\($0) \(longTitle)") }
   let fixture = await NotesPanelTitleFixture(notes: notes, width: 380)
   defer { fixture.close() }
 
@@ -577,25 +574,27 @@ func noteTabOverflowRecalculatesForResizeAndTitleChanges() async {
   #expect(!fixture.hasOverflowControls)
   await fixture.resize(to: 380)
   #expect(fixture.hasOverflowControls)
-  await fixture.setNotes((0..<3).map { Note(title: "Note \($0)") })
+  await fixture.setNotes((0..<4).map { Note(title: "Note \($0)") })
   #expect(!fixture.hasOverflowControls)
 }
 
 @Test @MainActor
-func noteTabOverflowTracksDynamicTypeAndKeepsRTLControlsAccessible() async throws {
+func noteTabOverflowTracksDynamicTypeAndKeepsRTLTriggerMenuAccessible() async throws {
   let notes = (0..<6).map {
     Note(title: String(repeating: "i", count: 12) + String($0))
   }
   let fixture = await NotesPanelTitleFixture(
     notes: notes,
     width: 520,
-    dynamicTypeSize: .large
+    dynamicTypeSize: .large,
+    origin: NSPoint(x: 40, y: 40)
   )
   defer { fixture.close() }
 
   #expect(!fixture.hasOverflowControls)
   let firstTabIdentifier = "note-tab-\(notes[0].id.uuidString)"
   let largeSystemFrame = try #require(fixture.accessibilityFrame(for: firstTabIdentifier))
+  #expect(largeSystemFrame.width <= 196)
   await fixture.setEnvironment(layoutDirection: .rightToLeft, dynamicTypeSize: .accessibility2)
   #expect(!fixture.hasOverflowControls)
   let accessibilitySystemFrame = try #require(
@@ -617,67 +616,40 @@ func noteTabOverflowTracksDynamicTypeAndKeepsRTLControlsAccessible() async throw
   #expect(fixture.host.bounds.width == contentWidthBeforeFontChange)
   let menloFrame = try #require(fixture.accessibilityFrame(for: firstTabIdentifier))
   #expect(menloFrame.width > accessibilitySystemFrame.width)
+  #expect(menloFrame.width <= 196)
+  #expect(!fixture.hasOverflowControls)
+
+  await fixture.resize(to: 300)
   #expect(fixture.hasOverflowControls)
-  #expect(fixture.accessibilityLabel(for: "note-tab-overflow-earlier") == "Reveal earlier tabs")
-  #expect(fixture.accessibilityLabel(for: "note-tab-overflow-later") == "Reveal later tabs")
+  #expect(fixture.accessibilityLabel(for: "note-tab-overflow") == "Show open notes")
+  let visibleTabCount = notes.filter {
+    fixture.accessibilityFrame(for: "note-tab-\($0.id.uuidString)") != nil
+  }.count
+  #expect(visibleTabCount > 0)
+  #expect(visibleTabCount < notes.count)
+  #expect(fixture.overflowHiddenCount() == notes.count - visibleTabCount)
+
+  let panel = try await openHostedTabOverflowMenu(in: fixture.host, owner: fixture.window)
+  try #require(
+    hostedPointerElement(panel.contentView, identifier: "note-tab-overflow-menu") != nil
+  )
+  let firstItem = try #require(
+    hostedPointerElement(
+      panel.contentView,
+      identifier: "note-tab-overflow-item-\(notes[0].id.uuidString)"
+    )
+  )
+  #expect(hostedPress(firstItem))
+  await settleTabStripHost(fixture.host)
+  await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
+  #expect(fixture.state.workspace.selectedNoteID == notes[0].id)
+
   await fixture.resize(to: 1_400)
   #expect(!fixture.hasOverflowControls)
 }
 
 @Test @MainActor
-func hostedNotesPanelRTLTabOverflowControlsRevealSemanticEnds() async throws {
-  let notes = (0..<12).map { index in
-    Note(title: "Note " + String(index) + " " + String(repeating: "Long title ", count: 8))
-  }
-  let fixture = await NotesPanelTitleFixture(
-    notes: notes,
-    width: 380,
-    layoutDirection: .rightToLeft
-  )
-  defer { fixture.close() }
-
-  #expect(fixture.hasOverflowControls)
-  let scrollView = try #require(hostedTabScrollView(in: fixture.host))
-  let viewport = fixture.window.convertToScreen(
-    scrollView.contentView.convert(scrollView.contentView.bounds, to: nil)
-  )
-
-  func tabIsVisible(_ noteID: UUID) -> Bool {
-    guard let element = hostedPointerElement(
-      fixture.host,
-      identifier: "note-tab-\(noteID.uuidString)"
-    ),
-    let frame = (element.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
-    else { return false }
-    return viewport.intersects(frame)
-  }
-
-  func clickControl(_ identifier: String) async throws {
-    let element = try #require(hostedPointerElement(fixture.host, identifier: identifier))
-    let frame = try #require(element.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-    clickHostedPointer(
-      atScreen: NSPoint(x: frame.midX, y: frame.midY),
-      in: fixture.window
-    )
-    await settleTabStripHost(fixture.host)
-  }
-
-  try await clickControl("note-tab-overflow-later")
-  let laterOffset = scrollView.contentView.bounds.origin.x
-  #expect(tabIsVisible(notes[11].id))
-  try await clickControl("note-tab-overflow-earlier")
-  let earlierOffset = scrollView.contentView.bounds.origin.x
-  #expect(earlierOffset > laterOffset + 1)
-  #expect(tabIsVisible(notes[0].id))
-  try await clickControl("note-tab-overflow-later")
-  let returnedOffset = scrollView.contentView.bounds.origin.x
-  #expect(returnedOffset < earlierOffset - 1)
-  #expect(abs(returnedOffset - laterOffset) <= 1)
-  #expect(tabIsVisible(notes[11].id))
-}
-
-@Test @MainActor
-func hostedNotesPanelRTLTabOverflowControlsRevealSemanticEndsAtAccessibilitySize() async throws {
+func hostedNotesPanelRTLOverflowMenuSelectsSemanticEnds() async throws {
   let notes = (0..<12).map { index in
     Note(title: "Note " + String(index) + " " + String(repeating: "Long title ", count: 8))
   }
@@ -685,48 +657,65 @@ func hostedNotesPanelRTLTabOverflowControlsRevealSemanticEndsAtAccessibilitySize
     notes: notes,
     width: 380,
     layoutDirection: .rightToLeft,
-    dynamicTypeSize: .accessibility2
+    origin: NSPoint(x: 40, y: 40)
   )
   defer { fixture.close() }
 
-  #expect(fixture.hasOverflowControls)
-  let scrollView = try #require(hostedTabScrollView(in: fixture.host))
-  let viewport = fixture.window.convertToScreen(
-    scrollView.contentView.convert(scrollView.contentView.bounds, to: nil)
+  try await assertRTLTabOverflowMenuSelectsSemanticEnds(fixture: fixture, notes: notes)
+}
+
+@Test @MainActor
+func hostedNotesPanelRTLOverflowMenuSelectsSemanticEndsAtAccessibilitySize() async throws {
+  let notes = (0..<12).map { index in
+    Note(title: "Note " + String(index) + " " + String(repeating: "Long title ", count: 8))
+  }
+  let fixture = await NotesPanelTitleFixture(
+    notes: notes,
+    width: 380,
+    layoutDirection: .rightToLeft,
+    dynamicTypeSize: .accessibility2,
+    origin: NSPoint(x: 40, y: 40)
   )
+  defer { fixture.close() }
 
-  func tabIsVisible(_ noteID: UUID) -> Bool {
-    guard let element = hostedPointerElement(
-      fixture.host,
-      identifier: "note-tab-\(noteID.uuidString)"
-    ),
-    let frame = (element.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
-    else { return false }
-    return viewport.intersects(frame)
-  }
+  try await assertRTLTabOverflowMenuSelectsSemanticEnds(fixture: fixture, notes: notes)
+}
 
-  func clickControl(_ identifier: String) async throws {
-    let element = try #require(hostedPointerElement(fixture.host, identifier: identifier))
-    let frame = try #require(element.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-    clickHostedPointer(
-      atScreen: NSPoint(x: frame.midX, y: frame.midY),
-      in: fixture.window
+@MainActor
+private func assertRTLTabOverflowMenuSelectsSemanticEnds(
+  fixture: NotesPanelTitleFixture,
+  notes: [Note]
+) async throws {
+  #expect(fixture.hasOverflowControls)
+  #expect(fixture.accessibilityLabel(for: "note-tab-overflow") == "Show open notes")
+
+  let lastPanel = try await openHostedTabOverflowMenu(
+    in: fixture.host, owner: fixture.window
+  )
+  let lastItem = try #require(
+    hostedPointerElement(
+      lastPanel.contentView,
+      identifier: "note-tab-overflow-item-\(notes[11].id.uuidString)"
     )
-    await settleTabStripHost(fixture.host)
-  }
+  )
+  #expect(hostedPress(lastItem))
+  await settleTabStripHost(fixture.host)
+  await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
+  #expect(fixture.state.workspace.selectedNoteID == notes[11].id)
 
-  try await clickControl("note-tab-overflow-later")
-  let laterOffset = scrollView.contentView.bounds.origin.x
-  #expect(tabIsVisible(notes[11].id))
-  try await clickControl("note-tab-overflow-earlier")
-  let earlierOffset = scrollView.contentView.bounds.origin.x
-  #expect(earlierOffset > laterOffset + 1)
-  #expect(tabIsVisible(notes[0].id))
-  try await clickControl("note-tab-overflow-later")
-  let returnedOffset = scrollView.contentView.bounds.origin.x
-  #expect(returnedOffset < earlierOffset - 1)
-  #expect(abs(returnedOffset - laterOffset) <= 1)
-  #expect(tabIsVisible(notes[11].id))
+  let firstPanel = try await openHostedTabOverflowMenu(
+    in: fixture.host, owner: fixture.window
+  )
+  let firstItem = try #require(
+    hostedPointerElement(
+      firstPanel.contentView,
+      identifier: "note-tab-overflow-item-\(notes[0].id.uuidString)"
+    )
+  )
+  #expect(hostedPress(firstItem))
+  await settleTabStripHost(fixture.host)
+  await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
+  #expect(fixture.state.workspace.selectedNoteID == notes[0].id)
 }
 
 @Test func tabContextMenuExposesCurrentFolderMoveDestinations() throws {
@@ -805,7 +794,7 @@ private func assertContextMoves(folderID: UUID?, folders: [Folder]) async throws
   let source = try tabNotesPanelSource()
   let reorder = try #require(
     source.components(separatedBy: "enum TabDragReorder").last?
-      .components(separatedBy: "enum TabOverflowPresentation").first
+      .components(separatedBy: "enum FontSizeSubmission").first
   )
   let moveFunction = try #require(
     source.components(separatedBy: "private func move(_ note: Note, offset: Int)").last?
@@ -813,8 +802,8 @@ private func assertContextMoves(folderID: UUID?, folders: [Folder]) async throws
   )
 
   #expect(reorder.contains("partitionLocalDestination"))
-  #expect(source.contains("absoluteDestination: destination,"))
-  #expect(source.contains("visibleNotes: appState.visibleNotes(in: note.folderID)"))
+  #expect(source.contains("absoluteDestination: destination + visibleRange.lowerBound,"))
+  #expect(source.contains("visibleNotes: scopedNotes())"))
   #expect(moveFunction.contains("TabDragReorder.partitionLocalDestination"))
   #expect(moveFunction.contains("absoluteDestination: index + offset"))
   #expect(!moveFunction.contains("toVisibleIndex: index + offset"))
@@ -967,7 +956,8 @@ private func assertContextMoves(folderID: UUID?, folders: [Folder]) async throws
       .components(separatedBy: "private var motion").first
   )
 
-  #expect(tabStrip.contains("visibleNotes.map(\\.id)"))
+  #expect(tabStrip.contains("let notes = visibleNotes"))
+  #expect(tabStrip.contains("notes.indices.map"))
   #expect(tabStrip.contains("inFolderID: note.folderID"))
   #expect(tabStrip.contains("toVisibleIndex: localDestination"))
   #expect(!tabStrip.contains("modifiedAt"))
@@ -1019,51 +1009,22 @@ private func assertContextMoves(folderID: UUID?, folders: [Folder]) async throws
   )
 }
 
-private func tabNotesPanelSource() throws -> String {
-  let root = URL(fileURLWithPath: #filePath)
+private func tabAppSourceRoot() -> URL {
+  URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  return try String(
-    contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesPanel.swift"),
+}
+
+private func tabAppSource(_ relativePath: String) throws -> String {
+  try String(
+    contentsOf: tabAppSourceRoot().appendingPathComponent(relativePath),
     encoding: .utf8
   )
 }
 
-@MainActor
-private func hostedTabScrollView(in view: NSView) -> NSScrollView? {
-  if let scrollView = view as? NSScrollView,
-    let documentView = scrollView.documentView,
-    scrollView.frame.height <= 50,
-    documentView.frame.width > scrollView.contentView.bounds.width + 1
-  {
-    return scrollView
-  }
-  for subview in view.subviews {
-    if let scrollView = hostedTabScrollView(in: subview) {
-      return scrollView
-    }
-  }
-  return nil
-}
-
-@MainActor
-private func clickHostedTabControl(at point: NSPoint, in window: NSWindow, root: NSView) {
-  let location = root.convert(point, to: nil)
-  for eventType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-    guard let event = NSEvent.mouseEvent(
-      with: eventType,
-      location: location,
-      modifierFlags: [],
-      timestamp: ProcessInfo.processInfo.systemUptime,
-      windowNumber: window.windowNumber,
-      context: nil,
-      eventNumber: 0,
-      clickCount: 1,
-      pressure: eventType == .leftMouseDown ? 1 : 0
-    ) else { continue }
-    window.sendEvent(event)
-  }
+private func tabNotesPanelSource() throws -> String {
+  try tabAppSource("Sources/FleckApp/NotesPanel.swift")
 }
 
 @MainActor
@@ -1102,7 +1063,8 @@ private final class NotesPanelTitleFixture {
     width: CGFloat,
     layoutDirection: LayoutDirection = .leftToRight,
     dynamicTypeSize: DynamicTypeSize = .large,
-    interfaceFontFamily: String? = nil
+    interfaceFontFamily: String? = nil,
+    origin: NSPoint = NSPoint(x: -10_000, y: -10_000)
   ) async {
     let application = NSApplication.shared
     let accessibilityAttribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
@@ -1128,7 +1090,7 @@ private final class NotesPanelTitleFixture {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     host = NSHostingView(rootView: AnyView(rootView))
     window = NSWindow(
-      contentRect: NSRect(x: -10_000, y: -10_000, width: width, height: 430),
+      contentRect: NSRect(origin: origin, size: NSSize(width: width, height: 430)),
       styleMask: [.titled, .resizable],
       backing: .buffered,
       defer: false
@@ -1167,8 +1129,18 @@ private final class NotesPanelTitleFixture {
   }
 
   var hasOverflowControls: Bool {
-    hostedPointerElement(host, identifier: "note-tab-overflow-earlier") != nil
-      && hostedPointerElement(host, identifier: "note-tab-overflow-later") != nil
+    hostedPointerElement(host, identifier: "note-tab-overflow") != nil
+  }
+
+  func overflowHiddenCount() -> Int? {
+    guard let element = hostedPointerElement(host, identifier: "note-tab-overflow") else {
+      return nil
+    }
+    let selector = NSSelectorFromString("accessibilityValue")
+    guard element.responds(to: selector),
+      let value = element.perform(selector)?.takeUnretainedValue() as? String
+    else { return nil }
+    return value.split(separator: " ").first.flatMap { Int($0) }
   }
 
   func accessibilityLabel(for identifier: String) -> String? {
@@ -1219,35 +1191,6 @@ private final class NotesPanelTitleFixture {
 }
 
 @MainActor
-private func noteTabFadeAlpha(
-  layoutDirection: LayoutDirection,
-  atX position: CGFloat
-) throws -> CGFloat {
-  let width = TabTitlePresentation.maximumWidth
-  let height: CGFloat = 24
-  let renderer = ImageRenderer(content:
-    Color.white
-      .frame(width: width, height: height)
-      .mask { NoteTabTitleFadeMask() }
-      .environment(\.layoutDirection, layoutDirection)
-  )
-  renderer.scale = 1
-  renderer.isOpaque = false
-  let image = try #require(renderer.cgImage)
-  try #require(image.width > 0)
-  try #require(image.height > 0)
-  let bitmap = NSBitmapImageRep(cgImage: image)
-  try #require(bitmap.pixelsWide > 0)
-  try #require(bitmap.pixelsHigh > 0)
-  let scale = CGFloat(bitmap.pixelsWide) / width
-  let pixelX = min(bitmap.pixelsWide - 1, max(0, Int((position * scale).rounded(.down))))
-  let color = try #require(
-    bitmap.colorAt(x: pixelX, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
-  )
-  return color.alphaComponent
-}
-
-@MainActor
 private func hostedPointerElement(_ value: Any?, identifier: String) -> NSObject? {
   guard let element = value as? NSObject else { return nil }
   let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
@@ -1261,6 +1204,55 @@ private func hostedPointerElement(_ value: Any?, identifier: String) -> NSObject
     if let found = hostedPointerElement(child, identifier: identifier) { return found }
   }
   return nil
+}
+
+@MainActor
+private func hostedPress(_ element: NSObject) -> Bool {
+  let selector = NSSelectorFromString("accessibilityPerformPress")
+  guard element.responds(to: selector) else { return false }
+  _ = element.perform(selector)
+  return true
+}
+
+@MainActor
+private func drainHostedMainQueue() async {
+  await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+    DispatchQueue.main.async { continuation.resume() }
+  }
+}
+
+@MainActor
+private func hostedTabOverflowPanel(in window: NSWindow) -> NSWindow? {
+  window.childWindows?.first { panel in
+    guard let content = panel.contentView else { return false }
+    return hostedPointerElement(content, identifier: "note-tab-overflow-menu") != nil
+  }
+}
+
+@MainActor
+private func openHostedTabOverflowMenu(in host: NSView, owner: NSWindow) async throws -> NSWindow {
+  if let existing = hostedTabOverflowPanel(in: owner) { return existing }
+  let trigger = try #require(hostedPointerElement(host, identifier: "note-tab-overflow"))
+  try #require(hostedPress(trigger), "The overflow trigger must accept an accessibility press")
+  for _ in 0..<60 {
+    await drainHostedMainQueue()
+    host.layoutSubtreeIfNeeded()
+    if let panel = hostedTabOverflowPanel(in: owner) { return panel }
+    await advanceTabStripHostEventBoundary(host)
+  }
+  throw HostedTabOverflowMenuError.missingPanel
+}
+
+@MainActor
+private func waitForHostedTabOverflowMenuDismissal(owner: NSWindow) async {
+  for _ in 0..<60 where hostedTabOverflowPanel(in: owner) != nil {
+    await drainHostedMainQueue()
+    await Task.yield()
+  }
+}
+
+private enum HostedTabOverflowMenuError: Error {
+  case missingPanel
 }
 
 @MainActor
@@ -1294,14 +1286,18 @@ private func hostedTabReorderDiagnosticNumber(_ value: Double?) -> String {
   return String(format: "%.6f", value)
 }
 
-@Test func tabOverflowEndpointControlsStayEnabledForVisibleNotes() throws {
+@Test func tabOverflowTriggerStaysEnabledForVisibleNotes() throws {
   let source = try tabNotesPanelSource()
   let tabStrip = try #require(
     source.components(separatedBy: "private var tabStrip").last?
       .components(separatedBy: "private var motion").first
   )
 
-  #expect(tabStrip.components(separatedBy: ".disabled(visibleNotes.isEmpty)").count - 1 == 2)
+  #expect(tabStrip.contains("hiddenCount: layout.hiddenCount"))
+  #expect(tabStrip.contains("NoteTabOverflowButton("))
+  #expect(!tabStrip.contains(".disabled(visibleNotes.isEmpty)"))
+  #expect(!tabStrip.contains("note-tab-overflow-earlier"))
+  #expect(!tabStrip.contains("note-tab-overflow-later"))
 }
 
 @Test func reorderInteractionPreviewCancelsWithoutMutatingAndDropConsumesOnce() {
@@ -1380,20 +1376,23 @@ func reorderInteractionNativeLifetimeDoesNotEndBetweenPointerEvents() throws {
   }
   let destination = try #require(find(host))
   let controller = try #require(destination.controller)
-  let scroll = try #require(destination.enclosingScrollView)
-  #expect(destination.bounds.width >= scroll.contentView.bounds.width - 1)
+  let destinationWidth = destination.bounds.width
+  #expect(destinationWidth > 0)
+  #expect(destinationWidth <= host.bounds.width)
+  #expect(abs(destination.bounds.height - NoteTabCompression.stripHeight) <= 1)
   let interaction = ReorderInteraction(sourceID: notes[0].id, originalIDs: notes.map(\.id))
   let session = ReorderDropSession(source: .init(noteID: notes[0].id, sourceFolderID: nil,
     dragSessionID: interaction.sessionID))
   controller.prepare(interaction: interaction, session: session, currentIDs: { notes.map(\.id) },
-    currentPins: { [] }, move: { _, _ in Issue.record("Measuring a native row must not move notes") }, finish: {})
+    currentPins: { [] }, move: { _, _ in Issue.record("Measuring a native row must not move notes") },
+    finish: {}, spacing: NoteTabCompression.spacing)
   controller.began(at: window.convertPoint(toScreen: destination.convert(NSPoint(x: 25, y: 15), to: nil)))
   let preview = try #require(controller.preview)
   let first = try #require(preview.frames[notes[0].id])
   let second = try #require(preview.frames[notes[1].id])
   #expect(first.width > 20)
   #expect(second.width > first.width + 50)
-  #expect(abs(second.minX - first.maxX - 6) < 1)
+  #expect(abs(second.minX - first.maxX - NoteTabCompression.spacing) < 1)
   #expect(first.minX >= 0)
   #expect(destination.bounds.maxX - second.maxX > 30)
   func sourceView(_ view: NSView) -> ReorderSourceHostingView? {
@@ -1906,9 +1905,9 @@ func hostedUnselectedTabBuildsVisibleDragItemBeforeNativeWillBegin() async throw
     #expect(visiblePixels(in: previewImage) > 0)
     if captureCase.selected {
       let capsuleRect = source.labelCapsuleRect
-      #expect(capsuleRect.minY == 5)
-      #expect(capsuleRect.height == 28)
-      #expect(capsuleRect.midY == source.bounds.midY)
+      #expect(abs(capsuleRect.minY - source.bounds.minY) <= 0.5)
+      #expect(abs(capsuleRect.height - NoteTabCompression.tabHeight) <= 0.5)
+      #expect(abs(capsuleRect.midY - source.bounds.midY) <= 0.5)
       #expect(nativeTabDragMaximumPixelComponentDelta(
         from: renderedSource, to: previewImage, outside: capsuleRect.insetBy(dx: -1, dy: -1)
       ) < 0.02)

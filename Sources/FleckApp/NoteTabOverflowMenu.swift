@@ -3,18 +3,39 @@
   import FleckCore
   import SwiftUI
 
+  @MainActor
+  final class NoteTabTitleWidths {
+    private var font: FleckUIFont?
+    private var widths: [String: CGFloat] = [:]
+
+    func width(for title: String, font: FleckUIFont) -> CGFloat {
+      if self.font != font {
+        self.font = font
+        widths.removeAll(keepingCapacity: true)
+      }
+      if let width = widths[title] { return width }
+      if widths.count >= 4_096 { widths.removeAll(keepingCapacity: true) }
+      let width = font.textMetrics(title, size: 13).width
+      widths[title] = width
+      return width
+    }
+  }
+
   struct NoteTabPalette {
     let theme: FleckThemeSnapshot
+    var opaqueStrip = true
 
     private var matchesPaper: Bool {
       theme.appearance == .dark && theme.colorTheme == .oled
         && theme.notesSolidTheme == nil && !theme.increasedContrast
     }
 
-    var strip: Color { color("#09090B", .window) }
+    var strip: Color { opaqueStrip ? color("#09090B", .window) : .clear }
     var inactive: Color { color("#1C1C20", .capsuleSurface) }
     var inactiveInk: Color { color("#D2D3D9", .textPrimary) }
-    var outline: Color { color("#303038", .border) }
+    var outline: Color {
+      color("#303038", .border).opacity(matchesPaper || theme.increasedContrast ? 1 : 0.45)
+    }
     var selection: Color { color("#203252", .selectionFill) }
     var selectedInk: Color { color("#EAF1FF", .selectionText) }
     var menuSurface: Color { color("#1C1C20", .raised) }
@@ -28,6 +49,69 @@
 
     private func color(_ hex: String, _ role: FleckThemeColor) -> Color {
       matchesPaper ? Color(nsColor: NSColor(hex: hex)!) : theme.color(role)
+    }
+  }
+
+  struct NoteTabOverflowButton: View {
+    @Environment(\.fleckUIFont) private var uiFont
+    @State private var presented: Bool?
+
+    let hiddenCount: Int
+    let chrome: NotesSolidChrome
+    let palette: NoteTabPalette
+    let selectedID: UUID?
+    let entries: () -> [NoteTabOverflowMenu.Entry]
+    let select: (UUID) -> Void
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: 6)
+      let open = presented != nil
+      Button {
+        presented = open ? nil : true
+      } label: {
+        HStack(spacing: 5) {
+          Text("+\(hiddenCount)")
+            .font(uiFont.font(size: 12, weight: .semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+          Image(systemName: "chevron.down")
+            .font(.system(size: 9, weight: .semibold))
+            .accessibilityHidden(true)
+        }
+        .foregroundStyle(palette.menuInk)
+        .padding(.horizontal, 3)
+        .frame(width: NoteTabCompression.overflowWidth, height: NoteTabCompression.tabHeight)
+        .background(open ? palette.pressedTrigger : palette.trigger, in: shape)
+        .overlay { shape.strokeBorder(open ? palette.pressedOutline : palette.outline).allowsHitTesting(false) }
+        .contentShape(shape)
+      }
+      .buttonStyle(.plain)
+      .fleckHoverFill(in: shape, isAllowed: !open)
+      .background {
+        if open {
+          NotesAnchoredPanel(
+            item: $presented, chrome: chrome, theme: palette.theme,
+            followsThemeAppearance: true, surfaceColor: palette.menuSurface,
+            outlineColor: palette.menuOutline, placementGap: 18
+          ) { _ in
+            NoteTabOverflowMenu(entries: entries(), selectedID: selectedID) { id in
+              presented = nil
+              select(id)
+            }
+          }
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+        }
+      }
+      .onKeyPress(.downArrow) {
+        presented = true
+        return .handled
+      }
+      .accessibilityLabel("Show open notes")
+      .accessibilityValue("\(hiddenCount) hidden")
+      .accessibilityIdentifier("note-tab-overflow")
+      .help("Show open notes")
     }
   }
 
@@ -72,6 +156,9 @@
           }
           .scrollIndicators(entries.count > 8 ? .automatic : .hidden)
           .frame(height: CGFloat(min(entries.count, 8)) * 32 - (entries.isEmpty ? 0 : 2))
+          .onAppear {
+            if entries.count > 8, let selectedID { proxy.scrollTo(selectedID) }
+          }
           .onChange(of: focusedIndex) { _, index in
             if let index, entries.indices.contains(index) {
               proxy.scrollTo(entries[index].id)
@@ -112,7 +199,8 @@
           Text(entry.title)
             .font(uiFont.font(size: 13, weight: selected ? .medium : .regular))
             .foregroundStyle(selected ? palette.selectedInk : palette.menuInk)
-            .lineLimit(1)
+              .lineLimit(1)
+              .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 9)

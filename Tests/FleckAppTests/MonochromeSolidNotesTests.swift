@@ -1763,7 +1763,8 @@
       NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
       defer { NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX) }
       let folders = try ["School", "Dev", "Test"].map { try Folder(name: $0) }
-      let notes = ["Study schedule", "Working notes", "Reading list", "Open questions", "Weekly review"]
+      let notes = ["Study schedule", "Working notes", "Reading list", "Open questions", "Weekly review",
+        "Project ideas", "Release checklist"]
         .enumerated().map { index, title in
           Note(title: title, body: "Synthetic notes",
             tabColorHex: index < 2 ? "#763F64" : nil, folderID: folders[2].id)
@@ -1804,24 +1805,25 @@
         }
         let destination = try #require(tabDestination(in: host))
         let source = try #require(destination.sourceView(for: selected.id))
-        let labelFrame = destination.convert(source.labelCapsuleRect, from: source)
+        let backdrop = try #require(destination.dropRegion)
+        let labelFrame = backdrop.convert(source.labelCapsuleRect, from: source)
         let highlight = destination.selectionHighlightLayer
-        #expect(highlight.bounds.size == CGSize(width: labelFrame.width + 4, height: labelFrame.height + 4))
+        #expect(highlight.superlayer === backdrop.layer)
+        #expect(highlight.bounds.size == labelFrame.size)
         #expect(highlight.position == CGPoint(x: labelFrame.midX, y: labelFrame.midY))
-        #expect(labelFrame.height >= 28)
+        #expect(labelFrame.height == NoteTabCompression.tabHeight)
         #expect(!Self.accessibilityElements(in: host, label: "School").isEmpty)
         if !shouldOverflow {
           #expect(!Self.accessibilityElements(in: host, label: "Dev").isEmpty)
         }
-        #expect(!Self.accessibilityElements(in: host, label: "Reveal earlier tabs").isEmpty == shouldOverflow)
-        #expect(!Self.accessibilityElements(in: host, label: "Reveal later tabs").isEmpty == shouldOverflow)
+        #expect(!Self.accessibilityElements(in: host, label: "Show open notes").isEmpty == shouldOverflow)
         #expect(state.workspace.selectedNoteID == selected.id)
         let frames = destination.sourceFrames().values.sorted { $0.minX < $1.minX }
-        #expect(frames.count == notes.count)
+        #expect((frames.count < notes.count) == shouldOverflow)
+        #expect(frames.allSatisfy { destination.bounds.insetBy(dx: -1, dy: -1).contains($0) })
         let inactive = try #require(destination.sourceView(for: notes[1].id))
         let hover = destination.hoverHighlightLayer
         let expectedHover = destination.convert(inactive.labelCapsuleRect, from: inactive)
-          .insetBy(dx: -2, dy: -2)
         func movePointer(to point: NSPoint, in view: NSView) async throws {
           let windowPoint = view.convert(point, to: nil)
           let screenPoint = window.convertPoint(toScreen: windowPoint)

@@ -10,6 +10,9 @@
     let theme: FleckThemeSnapshot
     var glassSurface: FleckGlassSurface? = nil
     var followsThemeAppearance = false
+    var surfaceColor: Color? = nil
+    var outlineColor: Color? = nil
+    var placementGap: CGFloat = 4
     @ViewBuilder let content: (Item) -> Content
 
     private var panelAppearance: NSAppearance.Name {
@@ -28,7 +31,7 @@
 
     func updateNSView(_ view: Anchor, context: Context) {
       context.coordinator.source = self
-      context.coordinator.schedule()
+      context.coordinator.schedule(updatesContent: true)
     }
 
     static func dismantleNSView(_ view: Anchor, coordinator: Coordinator) {
@@ -63,8 +66,8 @@
       private var contentNeedsUpdate = true
       private var contentSize = NSSize.zero
 
-      func schedule() {
-        contentNeedsUpdate = true
+      func schedule(updatesContent: Bool = false) {
+        contentNeedsUpdate = contentNeedsUpdate || updatesContent
         guard !scheduled else { return }
         scheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -129,7 +132,8 @@
       private func surface(_ source: NotesAnchoredPanel, item: Item) -> Surface {
         Surface(
           content: source.content(item), chrome: source.chrome, theme: source.theme,
-          uiFont: source.uiFont, font: source.font, glassSurface: source.glassSurface
+          uiFont: source.uiFont, font: source.font, glassSurface: source.glassSurface,
+          surfaceColor: source.surfaceColor, outlineColor: source.outlineColor
         ) { [weak self] size in
           guard let self, shownItem == item, size.width > 0, size.height > 0, size != contentSize else { return }
           contentSize = size
@@ -138,12 +142,12 @@
       }
 
       private func place(relativeTo initialOwner: NSWindow? = nil) {
-        guard let panel, let anchor, let owner = initialOwner ?? panel.parent,
+        guard let source, let panel, let anchor, let owner = initialOwner ?? panel.parent,
           let screen = owner.screen
         else { return }
         let rect = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let frame = NotesMenuPlacement.belowTrailing.frame(
-          anchor: rect, menuSize: contentSize, screen: screen.visibleFrame
+          anchor: rect, menuSize: contentSize, screen: screen.visibleFrame, gap: source.placementGap
         )
         if panel.frame != frame { panel.setFrame(frame, display: true) }
       }
@@ -232,6 +236,8 @@
       let uiFont: FleckUIFont
       let font: Font?
       let glassSurface: FleckGlassSurface?
+      let surfaceColor: Color?
+      let outlineColor: Color?
       let onSize: (NSSize) -> Void
 
       var body: some View {
@@ -242,11 +248,11 @@
             if let glassSurface {
               glassSurface.fontPopover
             } else {
-              shape.fill(chrome.popoverSurface)
+              shape.fill(surfaceColor ?? chrome.popoverSurface)
             }
           }
           .clipShape(shape)
-          .overlay { shape.strokeBorder(chrome.popoverOutline).allowsHitTesting(false) }
+          .overlay { shape.strokeBorder(outlineColor ?? chrome.popoverOutline).allowsHitTesting(false) }
           .environment(\.fleckThemeSnapshot, theme)
           .environment(\.colorScheme, theme.colorScheme)
           .environment(\.fleckUIFont, uiFont)

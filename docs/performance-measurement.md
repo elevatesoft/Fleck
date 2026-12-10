@@ -85,6 +85,27 @@ Omit `FLECK_PERF_*` entirely for an ordinary run: the harness target then only
 executes its contract tests. Use `debug` and `release` builds separately; never
 compare across configurations.
 
+### Notes tab resize
+
+Run the synthetic native resize sweep on the Mac with other builds idle:
+
+```sh
+FLECK_TEST_SWIFT_TARGET=FleckPerformanceTests \
+FLECK_TEST_SWIFT_CONFIGURATION=release \
+FLECK_TEST_SWIFT_BUILD_SYSTEM=swiftbuild \
+FLECK_TAB_RESIZE_PERF=1 \
+Scripts/run-nonempty-swift-tests.sh '^FleckPerformanceTests[.]([^/]+[/])?notesTabHostedResize[(][^)]*[)]$'
+```
+
+`candidate-window` measures the synchronous resize and layout of all Notes chrome
+and the editor; `candidate-strip` measures the native tab host alone. Both cover
+five sweeps after warmup with 6, 24, and 100 synthetic notes. Use
+`FLECK_TAB_RESIZE_BASELINE=1` on a reference checkout carrying the same harness
+to compare window timing. Neither metric measures presented frames. For hitch
+profiling, supply `FLECK_TAB_RESIZE_PROFILE_PIPE` as an absolute path to a
+scratch FIFO and attach Instruments' Animation Hitches template to the test
+host PID emitted on it. The `note-tab-paced-resize` signpost bounds that pass.
+
 ## Baseline receipt
 
 A baseline receipt is the frozen budget a run is compared against. It must

@@ -15,9 +15,8 @@
 
     func frame(
       anchor: CGRect, menuSize: CGSize, screen: CGRect,
-      firstRowInset: CGFloat = 0, prefersLeft: Bool = false
+      firstRowInset: CGFloat = 0, prefersLeft: Bool = false, gap: CGFloat = 4
     ) -> CGRect {
-      let gap: CGFloat = 4
       let x: CGFloat
       let y: CGFloat
       switch self {

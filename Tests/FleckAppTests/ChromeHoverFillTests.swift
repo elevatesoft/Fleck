@@ -32,9 +32,6 @@ struct ChromeHoverFillTests {
       "accessibilityLabel(\"Cancel new folder\")",
       "accessibilityLabel(\"Reveal earlier folders\")",
       "accessibilityLabel(\"Reveal later folders\")",
-      "accessibilityLabel(\"Reveal earlier tabs\")",
-      "accessibilityLabel(\"Reveal later tabs\")",
-      "accessibilityIdentifier(\"note-tab-",
       #".help("Dismiss \(label)")"#,
       "isUnfiledCompact ? \"Expand Unfiled\" : \"Collapse Unfiled\"",
     ]
@@ -45,13 +42,16 @@ struct ChromeHoverFillTests {
         "missing hover fill for \(anchor)"
       )
     }
+    let overflow = try repositorySource("Sources/FleckApp/NoteTabOverflowMenu.swift")
+    #expect(overflow.contains(".fleckHoverFill(in: shape, isAllowed: !open)"))
+    #expect(overflow.contains("accessibilityIdentifier(\"note-tab-overflow\")"))
   }
 
   @Test func selectedNoteTabKeepsItsOwnCapsule() throws {
     let source = try notesPanelSource()
 
-    #expect(source.contains("in: Capsule().inset(by: -capsuleOutset)"))
-    #expect(source.contains("isAllowed: !solidChrome.isActive && note.id != appState.workspace.selectedNoteID"))
+    #expect(source.contains("let fill: Color = selected"))
+    #expect(source.contains(".background(fill, in: capsule)"))
     let nativeHover = try #require(
       source.components(separatedBy: "private func syncHoverFrame()").dropFirst().first?
         .components(separatedBy: "func updateSelection(").first
