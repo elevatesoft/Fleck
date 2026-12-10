@@ -6566,35 +6566,44 @@
     let frames: [UUID: CGRect]
     let grabOffset: CGFloat
     let spacing: CGFloat
+    private let axis: CGFloat
     private(set) var destination: Int
 
     init?(interaction: ReorderInteraction, frames: [UUID: CGRect], pointerX: CGFloat, spacing: CGFloat = 6) {
       guard let source = frames[interaction.sourceID], source.width > 0,
         interaction.originalIDs.allSatisfy({ frames[$0] != nil }),
+        let firstID = interaction.originalIDs.first, let first = frames[firstID],
+        let lastID = interaction.originalIDs.last, let last = frames[lastID],
         let index = interaction.originalIDs.firstIndex(of: interaction.sourceID)
       else { return nil }
       self.interaction = interaction
       self.frames = frames
       self.spacing = spacing
-      grabOffset = pointerX - source.minX
+      axis = first.midX > last.midX ? -1 : 1
+      grabOffset = axis * pointerX - (axis > 0 ? source.minX : -source.maxX)
       destination = index
     }
 
     private var remaining: [UUID] { interaction.originalIDs.filter { $0 != interaction.sourceID } }
     private var sourceFrame: CGRect { frames[interaction.sourceID]! }
+    private func leadingEdge(of frame: CGRect) -> CGFloat {
+      axis > 0 ? frame.minX : -frame.maxX
+    }
     private func slotX(_ index: Int) -> CGFloat {
-      frames[interaction.originalIDs[0]]!.minX
+      leadingEdge(of: frames[interaction.originalIDs[0]]!)
         + remaining.prefix(index).reduce(0) { $0 + frames[$1]!.width + spacing }
     }
     var slotFrame: CGRect {
-      CGRect(x: slotX(destination), y: sourceFrame.minY, width: sourceFrame.width, height: sourceFrame.height)
+      let leading = slotX(destination)
+      let x = axis > 0 ? leading : -leading - sourceFrame.width
+      return CGRect(x: x, y: sourceFrame.minY, width: sourceFrame.width, height: sourceFrame.height)
     }
     mutating func update(pointerX: CGFloat) {
       let pinned = interaction.pinnedIDs.contains(interaction.sourceID)
       let pinnedCount = remaining.filter { interaction.pinnedIDs.contains($0) }.count
       let allowed = pinned ? 0...pinnedCount : pinnedCount...remaining.count
-      let left = pointerX - grabOffset
-      destination = allowed.min { abs(slotX($0) - left) < abs(slotX($1) - left) }!
+      let leading = axis * pointerX - grabOffset
+      destination = allowed.min { abs(slotX($0) - leading) < abs(slotX($1) - leading) }!
       interaction.clearTarget()
       if destination < remaining.count,
         interaction.pinnedIDs.contains(remaining[destination]) == pinned {
@@ -6607,7 +6616,7 @@
       guard id != interaction.sourceID, let original = frames[id], let index = remaining.firstIndex(of: id)
       else { return 0 }
       let newX = slotX(index) + (index >= destination ? sourceFrame.width + spacing : 0)
-      return newX - original.minX
+      return axis * (newX - leadingEdge(of: original))
     }
     func isValid(ids: [UUID], pins: Set<UUID>, frames liveFrames: [UUID: CGRect],
       backingScaleFactor: CGFloat = 1) -> Bool {

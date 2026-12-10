@@ -115,6 +115,43 @@
     }
   }
 
+  struct NoteTabMenuFocus: Equatable {
+    var focusedID: UUID?
+
+    func index(in ids: [UUID]) -> Int? {
+      guard let focusedID else { return nil }
+      return ids.firstIndex(of: focusedID)
+    }
+
+    func activationTarget(in ids: [UUID], selectedID: UUID?) -> UUID? {
+      if let focusedID, ids.contains(focusedID) { return focusedID }
+      if let selectedID, ids.contains(selectedID) { return selectedID }
+      return nil
+    }
+
+    mutating func move(by offset: Int, in ids: [UUID], selectedID: UUID?) {
+      guard !ids.isEmpty else { return }
+      let origin: Int
+      if let index = index(in: ids) {
+        origin = index
+      } else if let selectedID, let index = ids.firstIndex(of: selectedID) {
+        origin = index
+      } else {
+        origin = offset > 0 ? -1 : ids.count
+      }
+      focusedID = ids[min(max(origin + offset, 0), ids.count - 1)]
+    }
+
+    mutating func reconcile(in ids: [UUID], selectedID: UUID?) {
+      guard let focusedID, !ids.contains(focusedID) else { return }
+      if let selectedID, ids.contains(selectedID) {
+        self.focusedID = selectedID
+      } else {
+        self.focusedID = nil
+      }
+    }
+  }
+
   struct NoteTabOverflowMenu: View {
     struct Entry: Identifiable {
       let id: UUID
@@ -124,7 +161,7 @@
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.fleckThemeSnapshot) private var theme
     @FocusState private var isFocused: Bool
-    @State private var focusedIndex: Int?
+    @State private var focus = NoteTabMenuFocus()
 
     let entries: [Entry]
     let selectedID: UUID?
@@ -149,19 +186,27 @@
         ScrollViewReader { proxy in
           ScrollView {
             LazyVStack(spacing: 2) {
-              ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                row(entry, focused: focusedIndex == index, palette: palette)
+              ForEach(entries) { entry in
+                row(entry, focused: focus.focusedID == entry.id, palette: palette)
               }
             }
           }
           .scrollIndicators(entries.count > 8 ? .automatic : .hidden)
           .frame(height: CGFloat(min(entries.count, 8)) * 32 - (entries.isEmpty ? 0 : 2))
           .onAppear {
-            if entries.count > 8, let selectedID { proxy.scrollTo(selectedID) }
+            if entries.count > 8, let id = focus.focusedID ?? selectedID {
+              proxy.scrollTo(id)
+            }
           }
-          .onChange(of: focusedIndex) { _, index in
-            if let index, entries.indices.contains(index) {
-              proxy.scrollTo(entries[index].id)
+          .onChange(of: focus.focusedID) { _, id in
+            if let id, entries.contains(where: { $0.id == id }) {
+              proxy.scrollTo(id)
+            }
+          }
+          .onChange(of: entryIDs) { _, ids in
+            focus.reconcile(in: ids, selectedID: selectedID)
+            if let id = focus.focusedID ?? selectedID, ids.contains(id) {
+              proxy.scrollTo(id)
             }
           }
         }
@@ -175,13 +220,16 @@
       .onKeyPress(.upArrow) { moveFocus(by: -1) }
       .onKeyPress(.downArrow) { moveFocus(by: 1) }
       .onKeyPress(.return) {
-        guard let index = focusedIndex ?? entries.firstIndex(where: { $0.id == selectedID }),
-          entries.indices.contains(index) else { return .ignored }
-        select(entries[index].id)
+        guard let id = focus.activationTarget(in: entryIDs, selectedID: selectedID) else {
+          return .ignored
+        }
+        select(id)
         return .handled
       }
       .accessibilityIdentifier("note-tab-overflow-menu")
     }
+
+    private var entryIDs: [UUID] { entries.map(\.id) }
 
     private func row(_ entry: Entry, focused: Bool, palette: NoteTabPalette) -> some View {
       let selected = entry.id == selectedID
@@ -224,9 +272,7 @@
 
     private func moveFocus(by offset: Int) -> KeyPress.Result {
       guard !entries.isEmpty else { return .ignored }
-      let origin = focusedIndex ?? entries.firstIndex(where: { $0.id == selectedID })
-        ?? (offset > 0 ? -1 : entries.count)
-      focusedIndex = min(max(origin + offset, 0), entries.count - 1)
+      focus.move(by: offset, in: entryIDs, selectedID: selectedID)
       return .handled
     }
   }

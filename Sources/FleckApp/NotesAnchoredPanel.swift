@@ -25,12 +25,14 @@
       let view = Anchor()
       let coordinator = context.coordinator
       coordinator.anchor = view
+      coordinator.setLayoutDirection(context.environment.layoutDirection)
       view.onLayout = { [weak coordinator] in coordinator?.schedule() }
       return view
     }
 
     func updateNSView(_ view: Anchor, context: Context) {
       context.coordinator.source = self
+      context.coordinator.setLayoutDirection(context.environment.layoutDirection)
       context.coordinator.schedule(updatesContent: true)
     }
 
@@ -65,6 +67,13 @@
       private var scheduled = false
       private var contentNeedsUpdate = true
       private var contentSize = NSSize.zero
+      private var layoutDirection: LayoutDirection = .leftToRight
+
+      func setLayoutDirection(_ direction: LayoutDirection) {
+        guard direction != layoutDirection else { return }
+        layoutDirection = direction
+        schedule(updatesContent: true)
+      }
 
       func schedule(updatesContent: Bool = false) {
         contentNeedsUpdate = contentNeedsUpdate || updatesContent
@@ -133,7 +142,8 @@
         Surface(
           content: source.content(item), chrome: source.chrome, theme: source.theme,
           uiFont: source.uiFont, font: source.font, glassSurface: source.glassSurface,
-          surfaceColor: source.surfaceColor, outlineColor: source.outlineColor
+          surfaceColor: source.surfaceColor, outlineColor: source.outlineColor,
+          layoutDirection: layoutDirection
         ) { [weak self] size in
           guard let self, shownItem == item, size.width > 0, size.height > 0, size != contentSize else { return }
           contentSize = size
@@ -147,7 +157,8 @@
         else { return }
         let rect = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let frame = NotesMenuPlacement.belowTrailing.frame(
-          anchor: rect, menuSize: contentSize, screen: screen.visibleFrame, gap: source.placementGap
+          anchor: rect, menuSize: contentSize, screen: screen.visibleFrame, gap: source.placementGap,
+          layoutDirection: layoutDirection
         )
         if panel.frame != frame { panel.setFrame(frame, display: true) }
       }
@@ -238,6 +249,7 @@
       let glassSurface: FleckGlassSurface?
       let surfaceColor: Color?
       let outlineColor: Color?
+      let layoutDirection: LayoutDirection
       let onSize: (NSSize) -> Void
 
       var body: some View {
@@ -257,6 +269,7 @@
           .environment(\.colorScheme, theme.colorScheme)
           .environment(\.fleckUIFont, uiFont)
           .environment(\.font, font)
+          .environment(\.layoutDirection, layoutDirection)
           .foregroundStyle(theme.color(.textPrimary))
           .tint(theme.color(.accent))
           .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
