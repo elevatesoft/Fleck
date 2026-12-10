@@ -79,6 +79,7 @@
     private let sourceID: UUID
     private let noteSource: NoteDropSource?
     private let matches: (Data) -> Bool
+    private let onNoteTransferStaged: (() -> Void)?
     private enum Phase { case dragging, ended, cancelled, committed }
     @Published private var phase = Phase.dragging
     private var accepted = false
@@ -87,12 +88,13 @@
     var canAcceptDrop: Bool { phase == .dragging && !accepted }
     var isDragging: Bool { phase == .dragging }
 
-    init(source: NoteDropSource) {
+    init(source: NoteDropSource, onNoteTransferStaged: (() -> Void)? = nil) {
       id = source.dragSessionID
       type = FolderDragPayload.noteType
       sourceID = source.noteID
       noteSource = source
       matches = { FolderDragPayload.noteValue(from: $0) == source }
+      self.onNoteTransferStaged = onNoteTransferStaged
     }
 
     init(folder: FolderDragPayload.FolderValue) {
@@ -101,33 +103,35 @@
       sourceID = folder.folderID
       noteSource = nil
       matches = { FolderDragPayload.folderValue(from: $0) == folder }
+      onNoteTransferStaged = nil
     }
 
-    func acceptDrop(from providers: [NSItemProvider], commit: @escaping () -> Void) -> Task<Void, Never>? {
+    func acceptDrop(from providers: [NSItemProvider], onStaged: (() -> Void)? = nil,
+      commit: @escaping () -> Void) -> Task<Void, Never>? {
       guard canAcceptDrop,
         let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(type.identifier) })
       else { return nil }
       accepted = true
+      let results = AsyncStream<Data?> { continuation in
+        provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
+          continuation.yield(error == nil ? data : nil)
+          continuation.finish()
+        }
+      }
       return Task { @MainActor in
         guard phase != .cancelled else { return }
-        let results = AsyncStream<Data?> { continuation in
-          provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
-            continuation.yield(error == nil ? data : nil)
-            continuation.finish()
-          }
-        }
         for await data in results {
           guard let data else { cancel(); return }
-          _ = stage(data: data, commit: commit)
+          _ = stage(data: data, onStaged: onStaged, commit: commit)
           return
         }
       }
     }
 
-    func acceptDrop(data: Data, commit: @escaping () -> Void) -> Bool {
+    func acceptDrop(data: Data, onStaged: (() -> Void)? = nil, commit: @escaping () -> Void) -> Bool {
       guard canAcceptDrop else { return false }
       accepted = true
-      return stage(data: data, commit: commit)
+      return stage(data: data, onStaged: onStaged, commit: commit)
     }
 
     func acceptReorder(from providers: [NSItemProvider], interaction: ReorderInteraction,
@@ -168,7 +172,7 @@
       guard let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
         currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs,
         move: move) else { return nil }
-      return acceptDrop(from: providers, commit: commit)
+      return acceptDrop(from: providers, onStaged: onNoteTransferStaged, commit: commit)
     }
 
     func acceptNoteTransfer(data: Data, source: NoteDropSource,
@@ -178,7 +182,7 @@
       guard let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
         currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs,
         move: move) else { return false }
-      return acceptDrop(data: data, commit: commit)
+      return acceptDrop(data: data, onStaged: onNoteTransferStaged, commit: commit)
     }
 
     private func noteTransferCommit(source: NoteDropSource, targetFolderID: UUID?,
@@ -215,10 +219,11 @@
       pendingCommit = nil
     }
 
-    private func stage(data: Data, commit: @escaping () -> Void) -> Bool {
+    private func stage(data: Data, onStaged: (() -> Void)?, commit: @escaping () -> Void) -> Bool {
       guard phase != .cancelled && phase != .committed else { return false }
       guard matches(data) else { cancel(); return false }
       pendingCommit = commit
+      onStaged?()
       commitIfReady()
       return true
     }
@@ -646,7 +651,7 @@
   }
 
   private struct MenuWindowFolderDropAnchor: NSViewRepresentable {
-    let coordinator: MenuWindowNoteDropCoordinator
+    let coordinator: MenuWindowNoteDropCoordinator?
     let canAccept: (Data) -> Bool
     let perform: (Data) -> Bool
     let setHovered: (Bool) -> Void
@@ -655,12 +660,16 @@
       let view = HostView()
       view.owner = coordinator
       view.update(canAccept: canAccept, perform: perform, setHovered: setHovered)
-      view.registrationID = coordinator.registerFolderTarget(
-        view: view,
-        canAccept: { [weak view] in view?.canAccept($0) ?? false },
-        perform: { [weak view] in view?.perform($0) ?? false },
-        setHovered: { [weak view] in view?.setHovered($0) }
-      )
+      if let coordinator {
+        view.registrationID = coordinator.registerFolderTarget(
+          view: view,
+          canAccept: { [weak view] in view?.canAccept($0) ?? false },
+          perform: { [weak view] in view?.perform($0) ?? false },
+          setHovered: { [weak view] in view?.setHovered($0) }
+        )
+      } else {
+        view.registerForDraggedTypes([.init(FolderDragPayload.noteType.identifier)])
+      }
       return view
     }
 
@@ -681,6 +690,43 @@
       var setHovered: (Bool) -> Void = { _ in }
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+      override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        draggingUpdated(sender)
+      }
+
+      override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let accepted = validNoteData(sender) != nil
+        setHovered(accepted)
+        return accepted ? .move : []
+      }
+
+      override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        setHovered(false)
+      }
+
+      override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard validNoteData(sender) != nil else { return false }
+        sender.animatesToDestination = false
+        return true
+      }
+
+      override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        defer { setHovered(false) }
+        guard let data = validNoteData(sender) else { return false }
+        return perform(data)
+      }
+
+      private func validNoteData(_ sender: any NSDraggingInfo) -> Data? {
+        guard let window, sender.draggingDestinationWindow === window,
+          sender.draggingSource is ReorderNativeSource,
+          sender.draggingSourceOperationMask.contains(.move),
+          MenuWindowDropGeometry.targetRect(for: self, in: window)?.contains(sender.draggingLocation) == true,
+          let data = sender.draggingPasteboard.data(forType: .init(FolderDragPayload.noteType.identifier)),
+          canAccept(data)
+        else { return nil }
+        return data
+      }
 
       func update(canAccept: @escaping (Data) -> Bool,
         perform: @escaping (Data) -> Bool, setHovered: @escaping (Bool) -> Void) {
@@ -1842,6 +1888,7 @@
         draggedSource: $noteDropSource,
         dragSession: $reorderDragSession,
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
+        usesDirectNoteDrop: isPinned && !isEmbedded,
         activeFolderID: activeFolderID,
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
@@ -2020,7 +2067,9 @@
           sourceFolderID: note.folderID,
           dragSessionID: interaction.sessionID
         )
-        let session = ReorderDropSession(source: source)
+        let session = ReorderDropSession(source: source, onNoteTransferStaged: { [weak fluidTabDrag] in
+          fluidTabDrag?.finishFolderTransferPreview(sessionID: source.dragSessionID)
+        })
         reorderDragSession?.cancel()
         reorderDragSession = session
         noteDropSource = source
@@ -3174,6 +3223,7 @@
     }
 
     let menuWindowDrop: MenuWindowNoteDropCoordinator?
+    let usesDirectNoteDrop: Bool
     let activeFolderID: UUID?
     let onSelect: (UUID?) -> Void
     let onDelete: (Folder) -> Void
@@ -3183,6 +3233,7 @@
       draggedSource: Binding<NoteDropSource?>,
       dragSession: Binding<ReorderDropSession?>,
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
+      usesDirectNoteDrop: Bool,
       activeFolderID: UUID?,
       onSelect: @escaping (UUID?) -> Void,
       onDelete: @escaping (Folder) -> Void,
@@ -3191,6 +3242,7 @@
       self._draggedSource = draggedSource
       self._dragSession = dragSession
       self.menuWindowDrop = menuWindowDrop
+      self.usesDirectNoteDrop = usesDirectNoteDrop
       self.activeFolderID = activeFolderID
       self.onSelect = onSelect
       self.onDelete = onDelete
@@ -3789,6 +3841,7 @@
         of: [FolderDragPayload.noteType],
         delegate: noteDropDelegate(.unfiled)
       )
+      .overlay { nativeNoteDropAnchor(.unfiled, direct: true) }
       .disabled(isCovered(.unfiled))
       .allowsHitTesting(!isCovered(.unfiled))
       .accessibilityHidden(isCovered(.unfiled))
@@ -3844,6 +3897,7 @@
             folderReorder = nil
           })
         }))
+        .overlay { nativeNoteDropAnchor(.folder(folder.id), direct: true) }
         .focusable()
         .focused($focusedRow, equals: .folder(folder.id))
         .focusEffectDisabled()
@@ -3981,10 +4035,10 @@
     }
 
     @ViewBuilder
-    private func nativeNoteDropAnchor(_ target: NoteDropTarget) -> some View {
-      if let menuWindowDrop {
+    private func nativeNoteDropAnchor(_ target: NoteDropTarget, direct: Bool = false) -> some View {
+      if direct ? usesDirectNoteDrop : menuWindowDrop != nil {
         MenuWindowFolderDropAnchor(
-          coordinator: menuWindowDrop,
+          coordinator: direct ? nil : menuWindowDrop,
           canAccept: { data in
             guard let source = FolderDragPayload.noteValue(from: data) else { return false }
             return canHighlightNoteDrop(
@@ -4002,7 +4056,7 @@
           },
           setHovered: { hovered in
             if hovered && !isCovered(target) {
-              noteDropTarget = target
+              if noteDropTarget != target { noteDropTarget = target }
             } else if noteDropTarget == target {
               noteDropTarget = nil
             }
@@ -6671,6 +6725,13 @@
     func exited() {
       setInside(false)
       stopTimer()
+    }
+
+    func finishFolderTransferPreview(sessionID: UUID) {
+      guard session?.id == sessionID else { return }
+      accepted = true
+      exited()
+      sourceView?.closeNativePreview()
     }
 
     func perform(_ sender: any NSDraggingInfo) -> Bool {

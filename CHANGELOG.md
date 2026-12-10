@@ -25,6 +25,14 @@ add a changelog entry.
   rebinds a saved chart to the wrong column. Line and area chart tooltips
   follow the selected plot point, including at the right edge.
 
+## [1.15.0-beta.27] - 2026-12-10
+
+### Fixed
+
+- **Notes:** The floating preview disappears promptly after dropping a note
+  into another folder, and the pinned Notes window updates the note's folder
+  without waiting for a drop animation.
+
 ## [1.15.0-beta.26] - 2026-12-10
 
 ### Fixed
