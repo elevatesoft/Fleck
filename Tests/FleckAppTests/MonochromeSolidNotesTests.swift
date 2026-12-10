@@ -1555,7 +1555,8 @@
         .first?.table.headers.count != 3 {
         try await Task.sleep(for: .milliseconds(25))
       }
-      let expanded = try #require(NoteMarkdownTable.blocks(in: state.selectedNote?.body ?? "").first)
+      let expandedBlocks = NoteMarkdownTable.blocks(in: state.selectedNote?.body ?? "")
+      let expanded = try #require(expandedBlocks.first)
       #expect(expanded.table.headers == ["Week", "Responses", "Column 3"])
       #expect(expanded.chart?.valueHeader == "Responses")
       await runtime.shutdown()
