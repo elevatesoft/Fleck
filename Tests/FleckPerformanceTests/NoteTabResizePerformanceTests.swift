@@ -2,6 +2,7 @@
   import AppKit
   import FleckCore
   import OSLog
+  import QuartzCore
   import SwiftUI
   import Testing
 
@@ -61,10 +62,15 @@
     let widths = descending + descending.reversed().dropFirst()
     if let profilePipe, noteCount == 24 {
       let signposter = FleckPerformanceSignposts.signposter
+      window.makeKeyAndOrderFront(nil)
       let handle = try FileHandle(forWritingTo: profilePipe)
       try handle.write(contentsOf: Data("\(ProcessInfo.processInfo.processIdentifier)\n".utf8))
       try handle.close()
       try await Task.sleep(for: .seconds(8))
+      let cadence = TabResizeDisplayCadence()
+      let link = host.displayLink(target: cadence, selector: #selector(TabResizeDisplayCadence.tick(_:)))
+      link.add(to: .main, forMode: .common)
+      defer { link.invalidate() }
       let sweep = signposter.beginInterval("note-tab-paced-resize", id: signposter.makeSignpostID())
       for width in widths {
         let step = signposter.beginInterval("note-tab-resize-step", id: signposter.makeSignpostID())
@@ -74,6 +80,8 @@
         try await Task.sleep(for: .milliseconds(12))
       }
       signposter.endInterval("note-tab-paced-resize", sweep)
+      link.invalidate()
+      cadence.report()
     }
     var samples: [Double] = []
     var changedLayouts = 0
@@ -137,7 +145,7 @@
 
     if let captureFolder, noteCount == 6, !baseline {
       try FileManager.default.createDirectory(at: captureFolder, withIntermediateDirectories: true)
-      for width in [768, 568, 416, 320] {
+      for width in [768, 568, 416, 380] {
         window.setContentSize(NSSize(width: width, height: 440))
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
@@ -154,6 +162,31 @@
       }
     }
     await runtime.shutdown()
+  }
+
+  @MainActor
+  private final class TabResizeDisplayCadence: NSObject {
+    private var previous: CFTimeInterval?
+    private var gaps: [Double] = []
+    private var delayedCallbacks = 0
+
+    @objc func tick(_ link: CADisplayLink) {
+      defer { previous = link.timestamp }
+      let interval = link.targetTimestamp - link.timestamp
+      guard let previous, interval > 0 else { return }
+      let gap = link.timestamp - previous
+      gaps.append(gap * 1_000)
+      if gap > interval * 1.5 { delayedCallbacks += 1 }
+    }
+
+    func report() {
+      guard let longest = gaps.max() else {
+        print("FLECK_TAB_DISPLAY_LINK callbacks=0")
+        return
+      }
+      print("FLECK_TAB_DISPLAY_LINK callbacks=\(gaps.count) delayed=\(delayedCallbacks)"
+        + String(format: " max_gap_ms=%.3f", longest))
+    }
   }
 
   private func printTabResizeSamples(

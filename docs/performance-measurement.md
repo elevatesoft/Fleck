@@ -105,6 +105,8 @@ to compare window timing. Neither metric measures presented frames. For hitch
 profiling, supply `FLECK_TAB_RESIZE_PROFILE_PIPE` as an absolute path to a
 scratch FIFO and attach Instruments' Animation Hitches template to the test
 host PID emitted on it. The `note-tab-paced-resize` signpost bounds that pass.
+The same pass reports main-run-loop display-link cadence separately. Delayed
+callbacks are a pacing signal, not a count of dropped compositor frames.
 
 ## Baseline receipt
 
