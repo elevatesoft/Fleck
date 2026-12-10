@@ -1541,6 +1541,8 @@
       let grid = try #require(undoneDocument.subviews.first {
         $0.accessibilityIdentifier() == "FleckInlineNoteTable"
       })
+      _ = grid.scrollToVisible(grid.bounds)
+      try await Self.settle(host)
       let header = try #require(Self.accessibilityElements(in: grid, label: "Header 2, Replies").first)
       let headerFrame = try #require((header.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
       try Self.click(at: CGPoint(x: headerFrame.midX, y: headerFrame.midY), in: window)
