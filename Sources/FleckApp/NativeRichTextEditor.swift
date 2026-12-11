@@ -2949,7 +2949,7 @@
     private var noteLinkPresentationLinks: [NoteLink] = []
     private var noteLinkAccentColorHex: String?
     private var noteLinkPresentationGeneration = -1
-    private var hiddenNoteLinkDestinationRanges: [NSRange] = []
+    private var hiddenNoteLinkDestinations = IndexSet()
     private var hiddenNoteLinkTokenRanges: [NSRange] = []
     private var temporaryChecklistSlices: [TemporaryAttributeSlice] = []
     private var checklistTrackingArea: NSTrackingArea?
@@ -3139,66 +3139,58 @@
       font aFont: NSFont,
       forGlyphRange glyphRange: NSRange
     ) -> Int {
-      var outputGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: glyphRange.length))
-      var outputProperties = Array(UnsafeBufferPointer(start: props, count: glyphRange.length))
-      let outputCharacterIndexes = Array(
-        UnsafeBufferPointer(start: charIndexes, count: glyphRange.length)
-      )
-      guard let firstCharacter = outputCharacterIndexes.min(),
-        let lastCharacter = outputCharacterIndexes.max()
-      else {
-        return 0
+      let characters = UnsafeBufferPointer(start: charIndexes, count: glyphRange.length)
+      guard let first = characters.first else { return 0 }
+      var firstCharacter = first
+      var lastCharacter = first
+      for character in characters.dropFirst() {
+        firstCharacter = min(firstCharacter, character)
+        lastCharacter = max(lastCharacter, character)
       }
       let prefixWidths = checklistPrefixWidths(
         in: NSRange(location: firstCharacter, length: lastCharacter - firstCharacter + 1)
       )
-      var changed = false
-      for index in outputCharacterIndexes.indices
-      where prefixWidths[outputCharacterIndexes[index]] != nil {
+      let document = superview as? NativeEditorDocumentView
+      let tables = document?.inlineTables
+      let charts = document?.inlineCharts
+      let hidesChartSource = charts?.hasHiddenCharacters == true
+      let tableText = tables?.hasHiddenCharacters == true ? string as NSString : nil
+      let hidesLinkSource = !hiddenNoteLinkDestinations.isEmpty
+      guard !prefixWidths.isEmpty || tableText != nil || hidesChartSource || hidesLinkSource
+      else { return 0 }
+
+      var outputGlyphs: [CGGlyph] = []
+      var outputProperties: [NSLayoutManager.GlyphProperty] = []
+      for (index, character) in characters.enumerated() {
+        let property: NSLayoutManager.GlyphProperty
+        if hidesChartSource, charts?.hidesCharacter(at: character) == true {
+          property = .controlCharacter
+        } else if let tableText, tables?.hidesCharacter(at: character, in: tableText) == true {
+          property = .controlCharacter
+        } else if hidesLinkSource, hiddenNoteLinkDestinations.contains(character) {
+          property = .null
+        } else if prefixWidths[character] != nil {
+          property = .controlCharacter
+        } else {
+          continue
+        }
+        if outputGlyphs.isEmpty {
+          outputGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: glyphRange.length))
+          outputProperties = Array(UnsafeBufferPointer(start: props, count: glyphRange.length))
+        }
         outputGlyphs[index] = 0
-        outputProperties[index] = .controlCharacter
-        changed = true
+        outputProperties[index] = property
       }
-      if !hiddenNoteLinkDestinationRanges.isEmpty {
-        for index in outputCharacterIndexes.indices {
-          let characterIndex = outputCharacterIndexes[index]
-          guard hiddenNoteLinkDestinationRanges.contains(where: {
-            characterIndex >= $0.location && characterIndex < NSMaxRange($0)
-          }) else { continue }
-          outputGlyphs[index] = 0
-          outputProperties[index] = .null
-          changed = true
-        }
-      }
-      if let tables = (superview as? NativeEditorDocumentView)?.inlineTables, tables.hasHiddenCharacters {
-        let text = string as NSString
-        for index in outputCharacterIndexes.indices
-        where tables.hidesCharacter(at: outputCharacterIndexes[index], in: text) {
-          outputGlyphs[index] = 0
-          outputProperties[index] = .controlCharacter
-          changed = true
-        }
-      }
-      if let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters {
-        for index in outputCharacterIndexes.indices
-        where charts.hidesCharacter(at: outputCharacterIndexes[index]) {
-          outputGlyphs[index] = 0
-          outputProperties[index] = .controlCharacter
-          changed = true
-        }
-      }
-      guard changed else { return 0 }
+      guard !outputGlyphs.isEmpty else { return 0 }
       outputGlyphs.withUnsafeBufferPointer { glyphBuffer in
         outputProperties.withUnsafeBufferPointer { propertyBuffer in
-          outputCharacterIndexes.withUnsafeBufferPointer { characterBuffer in
-            layoutManager.setGlyphs(
-              glyphBuffer.baseAddress!,
-              properties: propertyBuffer.baseAddress!,
-              characterIndexes: characterBuffer.baseAddress!,
-              font: aFont,
-              forGlyphRange: glyphRange
-            )
-          }
+          layoutManager.setGlyphs(
+            glyphBuffer.baseAddress!,
+            properties: propertyBuffer.baseAddress!,
+            characterIndexes: charIndexes,
+            font: aFont,
+            forGlyphRange: glyphRange
+          )
         }
       }
       return glyphRange.length
@@ -3426,7 +3418,7 @@
       clearChecklistPresentation()
       noteLinkPresentationGeneration = -1
       let collapsedTokens = hiddenNoteLinkTokenRanges
-      hiddenNoteLinkDestinationRanges = []
+      hiddenNoteLinkDestinations.removeAll()
       hiddenNoteLinkTokenRanges = []
       invalidateNoteLinkGlyphs(tokens: collapsedTokens, layoutManager: layoutManager)
       noteLinkPresentationLinks = []
@@ -3592,7 +3584,7 @@
       guard let layoutManager else { return }
       let selection = selectedRange()
       let textLength = (string as NSString).length
-      var destinations: [NSRange] = []
+      var destinations = IndexSet()
       var tokens: [NSRange] = []
       for link in noteLinkPresentationLinks {
         let intersects = selection.length == 0
@@ -3603,13 +3595,15 @@
           range.location >= 0 && NSMaxRange(range) <= textLength
         }
         guard !parts.isEmpty else { continue }
-        destinations.append(contentsOf: parts)
+        for part in parts {
+          destinations.insert(integersIn: part.location..<NSMaxRange(part))
+        }
         tokens.append(link.range)
       }
       guard tokens != hiddenNoteLinkTokenRanges else { return }
       let collapsed = tokens.filter { !hiddenNoteLinkTokenRanges.contains($0) }
       let revealed = hiddenNoteLinkTokenRanges.filter { !tokens.contains($0) }
-      hiddenNoteLinkDestinationRanges = destinations
+      hiddenNoteLinkDestinations = destinations
       hiddenNoteLinkTokenRanges = tokens
       invalidateNoteLinkGlyphs(tokens: collapsed + revealed, layoutManager: layoutManager)
       invalidateAttachedLinkDisplay()
