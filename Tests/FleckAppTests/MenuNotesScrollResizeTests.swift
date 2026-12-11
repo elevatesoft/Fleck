@@ -6,21 +6,23 @@ import Testing
 
 @testable import FleckApp
 
-// Hosted scroll control for ELV-106.
+// Hosted resize control for ELV-106.
 //
-// Drives the real `NotesPanel` hierarchy and reaches both horizontal SwiftUI
-// `ScrollView`s it owns: the note tab strip and the folder strip. It observes
-// only app-owned state (view geometry, the panel's own accessibility elements,
-// workspace selection) plus public AppKit. No global input, no system
-// accessibility API, no other process windows.
+// Drives the real `NotesPanel` hierarchy. The folder strip keeps its horizontal
+// `ScrollView`; the note strip is a fixed-height compression rail with a
+// single `+N` overflow menu, so tab geometry is read from the native
+// `FluidTabDestinationView` bounds and its measured source frames rather than
+// from scroll-view offsets. It observes only app-owned state (view geometry,
+// the panel's own accessibility elements, workspace selection) plus public
+// AppKit. No global input, no system accessibility API, no other process
+// windows.
 //
-// Content: 3 titles capped at 160pt (~576pt of tab strip content) and 5 short
-// folder chips by default. The container test measures both overflow crossings from the
-// app itself and derives its widths from them, so the tab-only state is proved
-// rather than assumed. The stored panel narrows to 480 (both strips must
-// overflow) and widens within its display budget (both must fit) before release.
+// Content: wide tab titles (preferred width capped at 196pt) and 5 short folder
+// chips by default. The container test measures both overflow crossings from
+// the app itself and derives its widths from them. The stored panel narrows
+// until both strips overflow and widens within its display budget until both
+// fit before release.
 
-private let menuScrollTabRail: CGFloat = 56
 private let menuScrollFolderRail: CGFloat = 56
 
 private let menuScrollHostedGeometry = ConditionTrait.enabled(
@@ -116,8 +118,8 @@ private func menuScrollDescendants<T: NSView>(in view: NSView, as type: T.Type) 
 }
 
 @MainActor
-private func menuScrollTabScrollView(in host: NSView) -> NSScrollView? {
-  menuScrollDescendants(in: host, as: FluidTabDestinationView.self).first?.enclosingScrollView
+private func menuScrollTabDestination(in host: NSView) -> FluidTabDestinationView? {
+  menuScrollDescendants(in: host, as: FluidTabDestinationView.self).first
 }
 
 @MainActor
@@ -230,6 +232,7 @@ private final class MenuNotesScrollFixture {
     statusButtonFrame: CGRect? = nil,
     panelWidth: CGFloat? = nil,
     panelHeight: CGFloat? = nil,
+    noteCount: Int = 3,
     folderCount: Int = 5
   ) async throws {
     let accessibilityAttribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
@@ -238,7 +241,7 @@ private final class MenuNotesScrollFixture {
     NSApplication.shared.accessibilitySetValue(true, forAttribute: accessibilityAttribute)
     root = FileManager.default.temporaryDirectory
       .appendingPathComponent("menu-notes-scroll-" + UUID().uuidString, isDirectory: true)
-    notes = menuScrollWideNotes(count: 3)
+    notes = menuScrollWideNotes(count: noteCount)
     folders = try menuScrollShortFolders(count: folderCount)
     let state = AppState(
       store: LocalStore(rootURL: root),
@@ -334,15 +337,24 @@ private final class MenuNotesScrollFixture {
     }
   }
 
-  var tabScrollView: NSScrollView? { menuScrollTabScrollView(in: host) }
+  var tabDestination: FluidTabDestinationView? { menuScrollTabDestination(in: host) }
 
   func folderScrollView() throws -> NSScrollView {
     try menuScrollFolderScrollView(in: host)
   }
 
   var hasTabOverflow: Bool {
-    menuScrollElement(host, identifier: "note-tab-overflow-earlier") != nil
-      && menuScrollElement(host, identifier: "note-tab-overflow-later") != nil
+    menuScrollElement(host, identifier: "note-tab-overflow") != nil
+  }
+
+  var tabOverflowHiddenCount: Int? {
+    guard
+      let element = menuScrollElement(host, identifier: "note-tab-overflow"),
+      element.responds(to: NSSelectorFromString("accessibilityValue")),
+      let value = element.perform(NSSelectorFromString("accessibilityValue"))?
+        .takeUnretainedValue() as? String
+    else { return nil }
+    return value.split(separator: " ").first.flatMap { Int($0) }
   }
 
   var hasFolderOverflow: Bool {
@@ -444,8 +456,7 @@ private func menuScrollRequireStripStates(
 @MainActor
 private func menuScrollAssertStrips(
   _ fixture: MenuNotesScrollFixture,
-  tab: NSScrollView,
-  tabDocument: NSView,
+  destination: FluidTabDestinationView,
   folder: NSScrollView,
   folderDocument: NSView,
   selected: UUID,
@@ -454,33 +465,52 @@ private func menuScrollAssertStrips(
   folderOverflow: Bool,
   previous: (width: CGFloat, tab: CGFloat, folder: CGFloat, tabOverflow: Bool, folderOverflow: Bool)
 ) throws {
-  let sameTabScroll = fixture.tabScrollView === tab
-  let sameTabDocument = tab.documentView === tabDocument
+  let sameDestination = fixture.tabDestination === destination
   let folderScroll = try? fixture.folderScrollView()
   let sameFolderScroll = folderScroll === folder
   let sameFolderDocument = folder.documentView === folderDocument
   let sameSelection = fixture.state.workspace.selectedNoteID == selected
   let sameBody = fixture.editorString == body
-  #expect(sameTabScroll, "Tab strip rebuilt its scroll view")
-  #expect(sameTabDocument, "Tab strip rebuilt its document view")
+  #expect(sameDestination, "Tab strip rebuilt its native destination view")
   #expect(sameFolderScroll, "Folder strip rebuilt its scroll view")
   #expect(sameFolderDocument, "Folder strip rebuilt its document view")
   #expect(sameSelection, "Selection changed")
   #expect(sameBody, "Editor body changed")
 
-  let earlierTab = menuScrollElement(fixture.host, identifier: "note-tab-overflow-earlier")
-  let laterTab = menuScrollElement(fixture.host, identifier: "note-tab-overflow-later")
+  let frames = destination.sourceFrames()
+  #expect(!frames.isEmpty, "The tab strip must publish measured tab frames")
+  for frame in frames.values {
+    #expect(abs(frame.height - NoteTabCompression.tabHeight) <= 0.5)
+    #expect(frame.width >= NoteTabCompression.minimumInactiveWidth - 0.5)
+    #expect(frame.width <= 196 + 0.5)
+    #expect(frame.minX >= -0.5)
+    #expect(frame.maxX <= destination.bounds.width + 0.5)
+  }
+  let orderedFrames = frames.values.sorted { $0.minX < $1.minX }
+  for (leading, trailing) in zip(orderedFrames, orderedFrames.dropFirst()) {
+    #expect(
+      leading.maxX <= trailing.minX + 0.5,
+      "Visible tab frames must not overlap inside the strip"
+    )
+  }
+  let selectedFrame = try #require(
+    frames[selected],
+    "The selected tab must stay visible while the strip compresses"
+  )
+  #expect(selectedFrame.width >= NoteTabCompression.minimumActiveWidth - 0.5)
+
+  let trigger = menuScrollElement(fixture.host, identifier: "note-tab-overflow")
+  if tabOverflow {
+    let trigger = try #require(trigger, "The +N trigger is missing while the tab strip overflows")
+    #expect(menuScrollAccessibilityLabel(trigger) == "Show open notes")
+    #expect(fixture.tabOverflowHiddenCount == fixture.notes.count - frames.count)
+  } else {
+    #expect(trigger == nil, "The +N trigger is shown while the tab strip fits")
+    #expect(frames.count == fixture.notes.count, "A fitting strip must show every tab")
+  }
+
   let earlierFolder = menuScrollElement(fixture.host, label: "Reveal earlier folders")
   let laterFolder = menuScrollElement(fixture.host, label: "Reveal later folders")
-  if tabOverflow {
-    try #require(earlierTab != nil, "Tab rail is missing while the tab strip overflows")
-    try #require(laterTab != nil, "Tab rail is missing while the tab strip overflows")
-    #expect(menuScrollAccessibilityLabel(earlierTab) == "Reveal earlier tabs")
-    #expect(menuScrollAccessibilityLabel(laterTab) == "Reveal later tabs")
-  } else {
-    #expect(earlierTab == nil, "Tab rail is shown while the tab strip fits")
-    #expect(laterTab == nil, "Tab rail is shown while the tab strip fits")
-  }
   if folderOverflow {
     try #require(earlierFolder != nil, "Folder rail is missing while the folder strip overflows")
     try #require(laterFolder != nil, "Folder rail is missing while the folder strip overflows")
@@ -491,20 +521,22 @@ private func menuScrollAssertStrips(
   }
 
   let deltaWidth = fixture.window.frame.width - previous.width
-  let expectedTabDelta =
-    deltaWidth - (tabOverflow ? menuScrollTabRail : 0)
-    + (previous.tabOverflow ? menuScrollTabRail : 0)
+  let expectedTabDelta = deltaWidth
   let expectedFolderDelta =
     deltaWidth - (folderOverflow ? menuScrollFolderRail : 0)
     + (previous.folderOverflow ? menuScrollFolderRail : 0)
   #expect(
-    abs((tab.contentView.bounds.width - previous.tab) - expectedTabDelta) <= 2,
-    "Tab viewport did not track the resize by one rail decision"
+    abs((destination.bounds.width - previous.tab) - expectedTabDelta) <= 2,
+    "The full-width tab strip did not track the resize"
   )
-  #expect(
-    abs((folder.contentView.bounds.width - previous.folder) - expectedFolderDelta) <= 2,
-    "Folder viewport did not track the resize by one rail decision"
-  )
+  // Below the folder chrome's own width the viewport clamps at zero, so a
+  // viewport delta is only meaningful while the band still has room.
+  if fixture.window.frame.width >= 320 {
+    #expect(
+      abs((folder.contentView.bounds.width - previous.folder) - expectedFolderDelta) <= 2,
+      "Folder viewport did not track the resize by one rail decision"
+    )
+  }
 }
 
 @MainActor
@@ -545,11 +577,15 @@ private func menuScrollMeasureThreshold(
 
 @Test @MainActor
 func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws {
-  let fixture = try await MenuNotesScrollFixture(width: 1_100, sizing: .container)
+  let fixture = try await MenuNotesScrollFixture(
+    width: 1_100, sizing: .container, noteCount: 6
+  )
   defer { fixture.close() }
 
-  let tab = try #require(fixture.tabScrollView, "The tab strip must host a scroll view")
-  let tabDocument = try #require(tab.documentView)
+  let destination = try #require(
+    fixture.tabDestination,
+    "The tab strip must host its native destination view"
+  )
   let folder = try fixture.folderScrollView()
   let folderDocument = try #require(folder.documentView)
   let selected = try #require(fixture.state.workspace.selectedNoteID)
@@ -560,7 +596,7 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
     fixture, from: 1_100, to: 560
   ) { $0.hasFolderOverflow }
   let tabThreshold = try await menuScrollMeasureThreshold(
-    fixture, from: 720, to: 400
+    fixture, from: 520, to: 300
   ) { $0.hasTabOverflow }
   let bothFit = max(folderThreshold, tabThreshold) + 60
   let folderOnly = folderThreshold - 40
@@ -576,7 +612,7 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
 
   var previous = (
     width: fixture.window.frame.width,
-    tab: tab.contentView.bounds.width,
+    tab: destination.bounds.width,
     folder: folder.contentView.bounds.width,
     tabOverflow: fixture.hasTabOverflow,
     folderOverflow: fixture.hasFolderOverflow
@@ -597,8 +633,7 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
     )
     try menuScrollAssertStrips(
       fixture,
-      tab: tab,
-      tabDocument: tabDocument,
+      destination: destination,
       folder: folder,
       folderDocument: folderDocument,
       selected: selected,
@@ -609,7 +644,7 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
     )
     previous = (
       width: fixture.window.frame.width,
-      tab: tab.contentView.bounds.width,
+      tab: destination.bounds.width,
       folder: folder.contentView.bounds.width,
       tabOverflow: state.tabOverflow,
       folderOverflow: state.folderOverflow
@@ -617,10 +652,10 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
   }
 
   // The folder rail's own scroll action must still work through local presses
-  // after the strips have crossed both thresholds.
-  await fixture.resize(to: bothOverflow)
+  // while the folder strip overflows and its band still has room.
+  await fixture.resize(to: folderOnly)
   try menuScrollRequireStripStates(
-    fixture, tabOverflow: true, folderOverflow: true, at: bothOverflow)
+    fixture, tabOverflow: false, folderOverflow: true, at: folderOnly)
   #expect(abs(folder.contentView.bounds.minX) <= 0.5)
   let later = try #require(menuScrollElement(fixture.host, label: "Reveal later folders"))
   #expect(menuScrollPress(later))
@@ -632,11 +667,15 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
   await fixture.settle()
   #expect(folder.contentView.bounds.minX < trailing - 1)
 
+  await fixture.resize(to: bothOverflow)
+  try menuScrollRequireStripStates(
+    fixture, tabOverflow: true, folderOverflow: true, at: bothOverflow)
+
   // Public AppKit safe-area change on the hosting view's window. The premise is
   // required: if the hosting view does not observe the inset, this control is
   // not exercising a safe-area change and must fail.
   let insetsBefore = fixture.host.safeAreaInsets.top
-  let tabViewport = tab.contentView.bounds.size
+  let tabViewport = destination.bounds.size
   let folderViewport = folder.contentView.bounds.size
   let folderOffset = folder.contentView.bounds.minX
   fixture.setWindowChromeSafeAreaProbe(true)
@@ -648,16 +687,14 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
   )
   try menuScrollRequireStripStates(
     fixture, tabOverflow: true, folderOverflow: true, at: bothOverflow)
-  let sameTabScroll = fixture.tabScrollView === tab
-  let sameTabDocument = tab.documentView === tabDocument
+  let sameDestination = fixture.tabDestination === destination
   let folderScroll = try? fixture.folderScrollView()
   let sameFolderScroll = folderScroll === folder
   let sameFolderDocument = folder.documentView === folderDocument
-  #expect(sameTabScroll, "Tab strip rebuilt its scroll view across a safe-area change")
-  #expect(sameTabDocument, "Tab strip rebuilt its document view across a safe-area change")
+  #expect(sameDestination, "Tab strip rebuilt its destination view across a safe-area change")
   #expect(sameFolderScroll, "Folder strip rebuilt its scroll view across a safe-area change")
   #expect(sameFolderDocument, "Folder strip rebuilt its document view across a safe-area change")
-  #expect(abs(tab.contentView.bounds.width - tabViewport.width) <= 0.5)
+  #expect(abs(destination.bounds.width - tabViewport.width) <= 0.5)
   #expect(abs(folder.contentView.bounds.width - folderViewport.width) <= 0.5)
   #expect(abs(folder.contentView.bounds.minX - folderOffset) <= 0.5)
   #expect(fixture.state.workspace.selectedNoteID == selected)
@@ -667,7 +704,7 @@ func hostedStripsCrossOverflowOneAtATimeAndSurviveASafeAreaChange() async throws
   await fixture.settle()
   try menuScrollRequireStripStates(
     fixture, tabOverflow: true, folderOverflow: true, at: bothOverflow)
-  #expect(abs(tab.contentView.bounds.width - tabViewport.width) <= 0.5)
+  #expect(abs(destination.bounds.width - tabViewport.width) <= 0.5)
   #expect(abs(folder.contentView.bounds.width - folderViewport.width) <= 0.5)
   await fixture.state.quiescePersistenceForTesting()
 }
@@ -687,12 +724,12 @@ func hostedMenuResizeReleaseAcrossBothThresholdsKeepsScrollGeometry(widthBudget:
     statusButtonFrame: buttonFrame,
     panelWidth: 720,
     panelHeight: 415,
+    noteCount: 8,
     folderCount: wideWidth < 1_040 ? 4 : 5
   )
   defer { fixture.close() }
 
-  let tab = try #require(fixture.tabScrollView)
-  let tabDocument = try #require(tab.documentView)
+  let tab = try #require(fixture.tabDestination)
   let folder = try fixture.folderScrollView()
   let folderDocument = try #require(folder.documentView)
   let selected = try #require(fixture.state.workspace.selectedNoteID)
@@ -730,7 +767,7 @@ func hostedMenuResizeReleaseAcrossBothThresholdsKeepsScrollGeometry(widthBudget:
 
   var previous = (
     width: fixture.window.frame.width,
-    tab: tab.contentView.bounds.width,
+    tab: tab.bounds.width,
     folder: folder.contentView.bounds.width,
     tabOverflow: fixture.hasTabOverflow,
     folderOverflow: fixture.hasFolderOverflow
@@ -742,8 +779,7 @@ func hostedMenuResizeReleaseAcrossBothThresholdsKeepsScrollGeometry(widthBudget:
   try menuScrollRequireStripStates(fixture, tabOverflow: true, folderOverflow: true, at: 480)
   try menuScrollAssertStrips(
     fixture,
-    tab: tab,
-    tabDocument: tabDocument,
+    destination: tab,
     folder: folder,
     folderDocument: folderDocument,
     selected: selected,
@@ -754,7 +790,7 @@ func hostedMenuResizeReleaseAcrossBothThresholdsKeepsScrollGeometry(widthBudget:
   )
   previous = (
     width: fixture.window.frame.width,
-    tab: tab.contentView.bounds.width,
+    tab: tab.bounds.width,
     folder: folder.contentView.bounds.width,
     tabOverflow: true,
     folderOverflow: true
@@ -764,8 +800,7 @@ func hostedMenuResizeReleaseAcrossBothThresholdsKeepsScrollGeometry(widthBudget:
   try menuScrollRequireStripStates(fixture, tabOverflow: false, folderOverflow: false, at: wideWidth)
   try menuScrollAssertStrips(
     fixture,
-    tab: tab,
-    tabDocument: tabDocument,
+    destination: tab,
     folder: folder,
     folderDocument: folderDocument,
     selected: selected,
@@ -774,7 +809,7 @@ func hostedMenuResizeReleaseAcrossBothThresholdsKeepsScrollGeometry(widthBudget:
     folderOverflow: false,
     previous: previous
   )
-  let releasedTabViewport = tab.contentView.bounds.width
+  let releasedTabViewport = tab.bounds.width
   let releasedFolderViewport = folder.contentView.bounds.width
 
   menuScrollSendMouse(
@@ -783,15 +818,13 @@ func hostedMenuResizeReleaseAcrossBothThresholdsKeepsScrollGeometry(widthBudget:
   await fixture.settle()
 
   try menuScrollRequireStripStates(fixture, tabOverflow: false, folderOverflow: false, at: wideWidth)
-  let sameTabScroll = fixture.tabScrollView === tab
-  let sameTabDocument = tab.documentView === tabDocument
+  let sameTabDestination = fixture.tabDestination === tab
   let folderScroll = try? fixture.folderScrollView()
   let sameFolderScroll = folderScroll === folder
   let sameFolderDocument = folder.documentView === folderDocument
-  let tabViewport = tab.contentView.bounds.width
+  let tabViewport = tab.bounds.width
   let folderViewport = folder.contentView.bounds.width
-  #expect(sameTabScroll, "A release must not rebuild the tab scroll view")
-  #expect(sameTabDocument, "A release must not rebuild the tab document view")
+  #expect(sameTabDestination, "A release must not rebuild the tab destination view")
   #expect(sameFolderScroll, "A release must not rebuild the folder scroll view")
   #expect(sameFolderDocument, "A release must not rebuild the folder document view")
   #expect(abs(tabViewport - releasedTabViewport) <= 0.5)
@@ -823,14 +856,14 @@ func hostedMenuResizeRepeatedReversalsAndCrossingsPreserveScrollGeometry(widthBu
     sizing: .storedPreferences,
     statusButtonFrame: button,
     panelWidth: initial,
-    panelHeight: 415
+    panelHeight: 415,
+    noteCount: 8
   )
   defer { fixture.close() }
 
   let resizeHost = try #require(fixture.resizeHost())
-  let tab = try #require(fixture.tabScrollView)
+  let tab = try #require(fixture.tabDestination)
   let folder = try fixture.folderScrollView()
-  let tabDocument = try #require(tab.documentView)
   let folderDocument = try #require(folder.documentView)
   let selected = try #require(fixture.state.workspace.selectedNoteID)
   let body = try #require(fixture.selectedBody)
@@ -854,14 +887,16 @@ func hostedMenuResizeRepeatedReversalsAndCrossingsPreserveScrollGeometry(widthBu
   func checkHostedViews() throws {
     let currentFolder = try fixture.folderScrollView()
     #expect(fixture.resizeHost() === resizeHost)
-    #expect(fixture.tabScrollView === tab)
+    #expect(fixture.tabDestination === tab)
     #expect(currentFolder === folder)
-    #expect(tab.documentView === tabDocument)
     #expect(folder.documentView === folderDocument)
-    #expect(tab.contentView.bounds.width > 0)
+    #expect(tab.bounds.width > 0)
     #expect(folder.contentView.bounds.width > 0)
-    #expect(tab.contentView.bounds.width <= fixture.window.frame.width)
+    #expect(tab.bounds.width <= fixture.window.frame.width)
     #expect(folder.contentView.bounds.width <= fixture.window.frame.width)
+    let frames = tab.sourceFrames()
+    #expect(!frames.isEmpty)
+    #expect(frames[selected] != nil)
     #expect(fixture.state.workspace.selectedNoteID == selected)
     #expect(fixture.editorString == body)
   }
@@ -909,7 +944,7 @@ func hostedMenuResizeRepeatedReversalsAndCrossingsPreserveScrollGeometry(widthBu
     let releaseX = releaseEdge + direction * (expectedWidth - 1)
     try await drag(to: releaseX, side: otherSide, width: expectedWidth)
     let releasedFrame = fixture.window.frame
-    let tabViewport = tab.contentView.bounds
+    let tabViewport = tab.bounds
     let folderViewport = folder.contentView.bounds
     eventNumber += 1
     menuScrollSendMouse(
@@ -919,7 +954,7 @@ func hostedMenuResizeRepeatedReversalsAndCrossingsPreserveScrollGeometry(widthBu
     try checkFrame(side: otherSide, width: expectedWidth)
     try checkHostedViews()
     #expect(fixture.window.frame == releasedFrame)
-    #expect(tab.contentView.bounds == tabViewport)
+    #expect(tab.bounds == tabViewport)
     #expect(folder.contentView.bounds == folderViewport)
     #expect(abs(CGFloat(fixture.state.preferences.panelWidth) - expectedWidth) <= 0.5)
   }

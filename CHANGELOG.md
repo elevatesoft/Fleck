@@ -4,6 +4,13 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.38] - 2026-12-10
+
+### Changed
+
+- **Notes:** Tabs compress before overflowing and give the active note more
+  room. When space runs out, the **+N** menu opens any note in tab order.
+
 ## [1.15.0-beta.37] - 2026-12-10
 
 ### Fixed

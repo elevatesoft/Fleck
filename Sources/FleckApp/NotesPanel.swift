@@ -774,97 +774,6 @@
 
   }
 
-  enum TabOverflowPresentation {
-    static let tabOverflowRailWidth: CGFloat = 56
-
-    static func overflows(contentWidth: CGFloat, totalStripWidth: CGFloat) -> Bool {
-      contentWidth > totalStripWidth
-    }
-
-    static func tabViewportWidth(totalStripWidth: CGFloat, showsOverflow: Bool) -> CGFloat {
-      max(0, totalStripWidth - (showsOverflow ? tabOverflowRailWidth : 0))
-    }
-  }
-
-  private struct TabStripContentWidthObserver: NSViewRepresentable {
-    let onWidthChange: (CGFloat) -> Void
-
-    func makeNSView(context: Context) -> WidthObserverView {
-      return WidthObserverView(onWidthChange: onWidthChange)
-    }
-
-    func updateNSView(_ view: WidthObserverView, context: Context) {
-      view.onWidthChange = onWidthChange
-    }
-
-    final class WidthObserverView: NSView {
-      var onWidthChange: (CGFloat) -> Void
-      private var measuredWidth: CGFloat?
-
-      init(onWidthChange: @escaping (CGFloat) -> Void) {
-        self.onWidthChange = onWidthChange
-        super.init(frame: .zero)
-      }
-
-      required init?(coder: NSCoder) { nil }
-
-      override func layout() {
-        super.layout()
-        let width = bounds.width
-        guard width.isFinite, measuredWidth != width else { return }
-        measuredWidth = width
-        DispatchQueue.main.async { [weak self] in
-          guard let self, self.measuredWidth == width else { return }
-          self.onWidthChange(width)
-        }
-      }
-    }
-  }
-
-  enum TabTitlePresentation {
-    static let maximumWidth: CGFloat = 160
-    static let fadeWidth: CGFloat = 12
-  }
-
-  struct NoteTabTitleFadeMask: View {
-    @Environment(\.layoutDirection) private var layoutDirection
-
-    var body: some View {
-      HStack(spacing: 0) {
-        Color.white
-        LinearGradient(
-          colors: [.white, .clear],
-          startPoint: UnitPoint(x: layoutDirection == .leftToRight ? 0 : 1, y: 0.5),
-          endPoint: UnitPoint(x: layoutDirection == .leftToRight ? 1 : 0, y: 0.5)
-        )
-        .environment(\.layoutDirection, .leftToRight)
-        .frame(width: TabTitlePresentation.fadeWidth)
-      }
-      .frame(width: TabTitlePresentation.maximumWidth, alignment: .leading)
-    }
-  }
-
-  private struct NoteTabTitleLabel: View {
-    let title: String
-
-    var body: some View {
-      ViewThatFits(in: .horizontal) {
-        Text(title)
-          .lineLimit(1)
-          .fixedSize(horizontal: true, vertical: false)
-        Text(title)
-          .lineLimit(1)
-          .fixedSize(horizontal: true, vertical: false)
-          .frame(width: TabTitlePresentation.maximumWidth, alignment: .leading)
-          .clipped()
-          .mask { NoteTabTitleFadeMask() }
-      }
-      .frame(maxWidth: TabTitlePresentation.maximumWidth, alignment: .leading)
-      .fixedSize(horizontal: true, vertical: false)
-      .accessibilityLabel(title)
-    }
-  }
-
   enum FontSizeSubmission {
     static func requestedSize(
       for text: String,
@@ -1016,11 +925,6 @@
       case body
     }
 
-    private enum TabScrollTarget: Hashable {
-      case leading
-      case trailing
-    }
-
     @EnvironmentObject private var appState: AppState
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
@@ -1029,6 +933,7 @@
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.fleckThemeSnapshot) private var appTheme
+    @Environment(\.fleckUIFont) private var tabFont
     @Environment(\.appUpdateController) private var updateController
     @Environment(\.menuPanelGeometryStore) private var menuPanelGeometryStore
     @ObservedObject var dictationRuntime: NotesDictationRuntime
@@ -1057,7 +962,7 @@
     @StateObject private var fluidTabDrag = FluidTabDragController()
     @StateObject private var menuWindowDrop = MenuWindowNoteDropCoordinator()
     @StateObject private var menuPanelResize = MenuPanelResizeController()
-    @State private var tabStripContentWidth: CGFloat = 0
+    @State private var tabTitleWidths = NoteTabTitleWidths()
     @State private var tabColorPickerNoteID: UUID?
     @State private var activeFolderID: UUID?
     @State private var bannerDismissalState = NotesPanelBannerDismissalState()
@@ -2038,269 +1943,238 @@
       deleteFolder(folder.id)
     }
 
+    private struct TabSlot: Identifiable {
+      let note: Note
+      let width: CGFloat
+      let shared: Bool
+      var id: UUID { note.id }
+    }
+
     private var tabStrip: some View {
-      // Paper’s 40-point strip includes its one-point bottom divider.
-      let stripHeight: CGFloat = solidChrome.isActive ? 39 : 37
-      let capsuleOutset = solidChrome.isActive ? NoteTabInk.solidCapsuleOutset : 0
-      return ScrollViewReader { scrollProxy in
+      let notes = visibleNotes
+      let selectedID = appState.workspace.selectedNoteID
+      let selectedIndex = notes.firstIndex { $0.id == selectedID }
+      let chrome = solidChrome
+      let palette = NoteTabPalette(theme: theme, opaqueStrip: chrome.isActive && backgroundPhoto == nil)
+      let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
+      let widths = notes.indices.map { index in
+        let note = notes[index]
+        let badgeWidth: CGFloat = (note.isPinned ? 14 : 0) + (shared[index] ? 16 : 0)
+        return min(196, max(108, tabTitleWidths.width(for: note.displayTitle, font: tabFont) + 36 + badgeWidth))
+      }
+      let selectedColor = selectedIndex.map { index in
+        let note = notes[index]
+        return note.tabColorHex == nil ? palette.selection : Color(nsColor: selectedTabCapsuleFill(for: note))
+      }
+      let outline = RoundedRectangle(cornerRadius: 8)
+      return FluidTabStripHost(
+        controller: fluidTabDrag, selectedID: selectedID, selectedColor: selectedColor,
+        hoverColor: Color.primary.opacity(palette.theme.increasedContrast ? 0.18 : 0.08),
+        reduceMotion: reduceMotion, capsuleOutset: 0
+      ) {
         GeometryReader { proxy in
-          let hasOverflow = TabOverflowPresentation.overflows(
-            contentWidth: tabStripContentWidth,
-            totalStripWidth: proxy.size.width
+          let layout = NoteTabCompression.layout(
+            preferredWidths: widths, selectedIndex: selectedIndex, availableWidth: proxy.size.width
           )
-          let tabViewportWidth = TabOverflowPresentation.tabViewportWidth(
-            totalStripWidth: proxy.size.width,
-            showsOverflow: hasOverflow
+          let overflowing = layout.hiddenCount > 0
+          let inset = min(NoteTabCompression.horizontalInset,
+            max(0, (proxy.size.width - NoteTabCompression.overflowWidth - NoteTabCompression.spacing) / 2))
+          let triggerReserve = overflowing ? NoteTabCompression.overflowWidth + NoteTabCompression.spacing : 0
+          let rowWidth = max(0, proxy.size.width - inset * 2 - triggerReserve)
+          let slots = layout.visibleRange.map { index in
+            TabSlot(note: notes[index], width: layout.widths[index - layout.visibleRange.lowerBound],
+              shared: shared[index])
+          }
+          HStack(spacing: NoteTabCompression.spacing) {
+            HStack(spacing: NoteTabCompression.spacing) {
+              ForEach(slots) { slot in
+                noteTab(slot.note, shared: slot.shared, selected: slot.id == selectedID,
+                  visibleRange: layout.visibleRange, palette: palette)
+                  .frame(width: slot.width, height: NoteTabCompression.tabHeight)
+              }
+            }
+            .frame(width: rowWidth, height: NoteTabCompression.stripHeight, alignment: .leading)
+            .background { NoteTabDropRegion().allowsHitTesting(false).accessibilityHidden(true) }
+
+            if overflowing, proxy.size.width >= NoteTabCompression.overflowWidth {
+              NoteTabOverflowButton(
+                hiddenCount: layout.hiddenCount, chrome: chrome, palette: palette, selectedID: selectedID,
+                entries: { notes.map { .init(id: $0.id, title: $0.displayTitle) } },
+                select: { _ = activateNoteAndScope($0) }
+              )
+            }
+          }
+          .padding(.horizontal, inset)
+        }
+      }
+      .frame(height: NoteTabCompression.stripHeight)
+      .background(palette.strip, in: outline)
+      .overlay { outline.strokeBorder(palette.outline).allowsHitTesting(false).accessibilityHidden(true) }
+    }
+
+    private func noteTab(
+      _ note: Note, shared: Bool, selected: Bool,
+      visibleRange: Range<Int>, palette: NoteTabPalette
+    ) -> some View {
+      let capsule = Capsule()
+      let title = note.displayTitle
+      let fill: Color = selected
+        ? .clear
+        : (note.tabColorHex == nil ? palette.inactive : tabColor(for: note, opacity: 0.10))
+      return Button {
+        _ = activateNoteAndScope(note.id)
+      } label: {
+        HStack(spacing: 4) {
+          if note.isPinned {
+            Image(systemName: "pin.fill")
+              .font(.caption2)
+          }
+          Text(title)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .layoutPriority(-1)
+          if shared {
+            Image(systemName: "point.3.connected.trianglepath.dotted")
+              .font(.caption2)
+              .accessibilityLabel(AgentSharingPresentation.sharedBadgeAccessibilityLabel)
+          }
+        }
+        .foregroundStyle(selected
+          ? (note.tabColorHex == nil ? palette.selectedInk : selectedTabLabelInk(for: note))
+          : palette.inactiveInk)
+        .font(tabFont.font(size: 13, weight: selected ? .medium : .regular))
+        .padding(.horizontal, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: NoteTabCompression.tabHeight)
+        .clipped()
+        .contentShape(capsule)
+        .background(fill, in: capsule)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(title)
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityValue(shared ? AgentSharingPresentation.sharedBadgeAccessibilityLabel : "")
+      .help(title)
+      .accessibilityIdentifier("note-tab-\(note.id.uuidString)")
+      .modifier(ReorderDragSource(begin: { [fluidTabDrag] in
+        let scopedNotes = { appState.visibleNotes(in: note.folderID) }
+        let displayedNotes = { scopedNotes().dropFirst(visibleRange.lowerBound).prefix(visibleRange.count) }
+        let displayed = displayedNotes()
+        let interaction = ReorderInteraction(sourceID: note.id, originalIDs: displayed.map(\.id),
+          pinnedIDs: Set(displayed.lazy.filter(\.isPinned).map(\.id)))
+        let source = NoteDropSource(
+          noteID: note.id,
+          sourceFolderID: note.folderID,
+          dragSessionID: interaction.sessionID
+        )
+        let session = ReorderDropSession(source: source, onNoteTransferStaged: { [weak fluidTabDrag] in
+          fluidTabDrag?.finishFolderTransferPreview(sessionID: source.dragSessionID)
+        })
+        reorderDragSession?.cancel()
+        reorderDragSession = session
+        noteDropSource = source
+        fluidTabDrag.prepare(interaction: interaction, session: session,
+          currentIDs: { displayedNotes().map(\.id) },
+          currentPins: { Set(displayedNotes().lazy.filter(\.isPinned).map(\.id)) },
+          move: { id, destination in
+            guard let localDestination = TabDragReorder.partitionLocalDestination(
+              draggedID: id, absoluteDestination: destination + visibleRange.lowerBound,
+              visibleNotes: scopedNotes()) else { return }
+            _ = appState.moveNote(id, inFolderID: note.folderID, toVisibleIndex: localDestination)
+          }, finish: { if noteDropSource == source { noteDropSource = nil } },
+          spacing: NoteTabCompression.spacing)
+        if !isPinned {
+          menuWindowDrop.activate(
+            source: source,
+            session: session,
+            tabController: fluidTabDrag
           )
-        HStack(spacing: 0) {
-          ZStack(alignment: .trailing) {
-            ScrollView(.horizontal, showsIndicators: false) {
-              HStack(spacing: 0) {
-                Color.clear
-                  .frame(width: 0, height: 0)
-                  .id(TabScrollTarget.leading)
-                FluidTabStripHost(
-                  controller: fluidTabDrag,
-                  selectedID: appState.workspace.selectedNoteID,
-                  selectedColor: visibleNotes.first(where: {
-                    $0.id == appState.workspace.selectedNoteID
-                  }).map { Color(nsColor: selectedTabCapsuleFill(for: $0)) },
-                  hoverColor: solidChrome.isActive
-                    ? Color.primary.opacity(theme.increasedContrast ? 0.18 : 0.08) : nil,
-                  reduceMotion: reduceMotion,
-                  capsuleOutset: capsuleOutset
-                ) {
-                HStack(spacing: 6) {
-                ForEach(visibleNotes) { note in
+        }
+        return (FolderDragPayload.noteProvider(source: source),
+          FolderDragPayload.notePasteboardItem(source: source), { operation in
+          session.end(operation: operation)
+          fluidTabDrag.ended(sessionID: session.id, operation: operation)
+          if !isPinned { menuWindowDrop.deactivate(sessionID: session.id) }
+          if noteDropSource == source { noteDropSource = nil }
+        })
+      }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
+        activate: { _ = activateNoteAndScope(note.id) }, noteID: note.id,
+        tabLabel: NoteTabLabelState(title: title, color: note.tabColorHex, selected: selected,
+          pinned: note.isPinned, shared: shared, theme: palette.theme, font: tabFont, reduceMotion: reduceMotion),
+        displacement: fluidTabDrag.inside ? fluidTabDrag.preview?.offset(for: note.id) ?? 0 : 0,
+        animatesDisplacement: !motion.reduceMotion && fluidTabDrag.animatesDisplacement))
+      .contextMenu {
+        Button(
+          note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin"
+        ) {
+          guard isNoteVisible(note.id) else { return }
+          appState.togglePinned(note.id)
+        }
+        Button("Move Left", systemImage: "arrow.left") {
+          move(note, offset: -1)
+        }
+        Button("Move Right", systemImage: "arrow.right") {
+          move(note, offset: 1)
+        }
+        let moveToFolder: (UUID?) -> Void = { destinationFolderID in
+          guard isNoteVisible(note.id),
+            let currentNote = appState.workspace.notes.first(where: { $0.id == note.id })
+          else { return }
+          _ = appState.moveNote(
+            note.id,
+            fromFolderID: currentNote.folderID,
+            toFolderID: destinationFolderID,
+            activeFolderID: activeFolderID
+          )
+        }
+        Menu("Move to Folder", systemImage: "folder") {
+          Button {
+            moveToFolder(nil)
+          } label: {
+            HStack {
+              Text("Unfiled")
+              if note.folderID == nil {
+                Spacer()
+                Image(systemName: "checkmark")
+              }
+            }
+          }
+          .disabled(note.folderID == nil)
+          ForEach(appState.workspace.folders, id: \.id) { folder in
             Button {
-              _ = activateNoteAndScope(note.id)
+              moveToFolder(folder.id)
             } label: {
-              HStack(spacing: 4) {
-                if note.isPinned {
-                  Image(systemName: "pin.fill")
-                    .font(.caption2)
-                }
-                NoteTabTitleLabel(title: note.displayTitle)
-                if appState.isSharedWithAnyActiveProfile(note.id) {
-                  Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.caption2)
-                    .accessibilityLabel(AgentSharingPresentation.sharedBadgeAccessibilityLabel)
-                }
-              }
-              .foregroundStyle(note.id == appState.workspace.selectedNoteID
-                ? selectedTabLabelInk(for: note)
-                : theme.color(.textPrimary))
-              .fleckUIFont(.body)
-              .padding(.horizontal, 10)
-              .padding(.vertical, 6)
-              .frame(minHeight: solidChrome.isActive ? 28 : nil)
-              .contentShape(Capsule())
-              .background {
-                if note.id != appState.workspace.selectedNoteID, note.tabColorHex != nil {
-                  Capsule()
-                    .inset(by: -capsuleOutset)
-                    .fill(tabColor(for: note, opacity: 0.10))
+              HStack {
+                Text(folder.name)
+                if note.folderID == folder.id {
+                  Spacer()
+                  Image(systemName: "checkmark")
                 }
               }
             }
-            .buttonStyle(.plain)
-            .fleckHoverFill(
-              in: Capsule().inset(by: -capsuleOutset),
-              isAllowed: !solidChrome.isActive && note.id != appState.workspace.selectedNoteID
-            )
-            .accessibilityIdentifier("note-tab-\(note.id.uuidString)")
-            .modifier(ReorderDragSource(begin: {
-              let interaction = ReorderInteraction(sourceID: note.id, originalIDs: visibleNotes.map(\.id),
-                pinnedIDs: Set(visibleNotes.filter(\.isPinned).map(\.id)))
-              let source = NoteDropSource(
-                noteID: note.id,
-                sourceFolderID: note.folderID,
-                dragSessionID: interaction.sessionID
-              )
-              let session = ReorderDropSession(source: source, onNoteTransferStaged: { [weak fluidTabDrag] in
-                fluidTabDrag?.finishFolderTransferPreview(sessionID: source.dragSessionID)
-              })
-              reorderDragSession?.cancel()
-              reorderDragSession = session
-              noteDropSource = source
-              fluidTabDrag.prepare(interaction: interaction, session: session,
-                currentIDs: { appState.visibleNotes(in: note.folderID).map(\.id) },
-                currentPins: { Set(appState.visibleNotes(in: note.folderID).filter(\.isPinned).map(\.id)) },
-                move: { id, destination in
-                  guard let localDestination = TabDragReorder.partitionLocalDestination(
-                    draggedID: id, absoluteDestination: destination,
-                    visibleNotes: appState.visibleNotes(in: note.folderID)) else { return }
-                  _ = appState.moveNote(id, inFolderID: note.folderID, toVisibleIndex: localDestination)
-                }, finish: { if noteDropSource == source { noteDropSource = nil } })
-              if !isPinned {
-                menuWindowDrop.activate(
-                  source: source,
-                  session: session,
-                  tabController: fluidTabDrag
-                )
-              }
-              return (FolderDragPayload.noteProvider(source: source),
-                FolderDragPayload.notePasteboardItem(source: source), { operation in
-                session.end(operation: operation)
-                fluidTabDrag.ended(sessionID: session.id, operation: operation)
-                if !isPinned { menuWindowDrop.deactivate(sessionID: session.id) }
-                if noteDropSource == source { noteDropSource = nil }
-              })
-            }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
-              activate: { _ = activateNoteAndScope(note.id) }, noteID: note.id,
-              displacement: fluidTabDrag.inside ? fluidTabDrag.preview?.offset(for: note.id) ?? 0 : 0,
-              animatesDisplacement: !motion.reduceMotion && fluidTabDrag.animatesDisplacement))
-            .transition(
-              .opacity.combined(
-                with: .offset(x: motion.offset)
-              )
-            )
-            .contextMenu {
-              Button(
-                note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin"
-              ) {
-                guard isNoteVisible(note.id) else { return }
-                appState.togglePinned(note.id)
-              }
-              Button("Move Left", systemImage: "arrow.left") {
-                move(note, offset: -1)
-              }
-              Button("Move Right", systemImage: "arrow.right") {
-                move(note, offset: 1)
-              }
-              let moveToFolder: (UUID?) -> Void = { destinationFolderID in
-                guard isNoteVisible(note.id),
-                  let currentNote = appState.workspace.notes.first(where: { $0.id == note.id })
-                else { return }
-                _ = appState.moveNote(
-                  note.id,
-                  fromFolderID: currentNote.folderID,
-                  toFolderID: destinationFolderID,
-                  activeFolderID: activeFolderID
-                )
-              }
-              Menu("Move to Folder", systemImage: "folder") {
-                Button {
-                  moveToFolder(nil)
-                } label: {
-                  HStack {
-                    Text("Unfiled")
-                    if note.folderID == nil {
-                      Spacer()
-                      Image(systemName: "checkmark")
-                    }
-                  }
-                }
-                .disabled(note.folderID == nil)
-                ForEach(appState.workspace.folders, id: \.id) { folder in
-                  Button {
-                    moveToFolder(folder.id)
-                  } label: {
-                    HStack {
-                      Text(folder.name)
-                      if note.folderID == folder.id {
-                        Spacer()
-                        Image(systemName: "checkmark")
-                      }
-                    }
-                  }
-                  .disabled(note.folderID == folder.id)
-                }
-              }
-              Button("Tab Color...", systemImage: "paintpalette") {
-                guard isNoteVisible(note.id) else { return }
-                tabColorPickerNoteID = note.id
-              }
-              .accessibilityValue(tabColorAccessibilityValue(for: note.tabColorHex))
-              Divider()
-              Button("Move to Trash", systemImage: "trash", role: .destructive) {
-                requestDeletion(note)
-              }
-            }
-            .notesAnchoredPanel(
-              isPresented: Binding(
-                get: { tabColorPickerNoteID == note.id },
-                set: { if !$0 { tabColorPickerNoteID = nil } }
-              ),
-              chrome: solidChrome,
-              theme: theme,
-              nativeEdge: .bottom
-            ) {
-              tabColorPicker(noteID: note.id)
-            }
-                }
-              }
-              .padding(.horizontal, solidChrome.isActive ? 13 : 12)
-              .fixedSize(horizontal: true, vertical: false)
-              .background {
-                TabStripContentWidthObserver { width in
-                  tabStripContentWidth = width
-                }
-              }
-              .padding(.top, solidChrome.isActive ? 1 : 0)
-              .frame(height: stripHeight, alignment: solidChrome.isActive ? .top : .center)
-              .animation(motion.spatial, value: visibleNotes.map(\.id))
-              .frame(minWidth: tabViewportWidth, alignment: .leading)
-              }
-              // The AppKit-hosted capsule otherwise sits three points below
-              // Paper's optically aligned position in this fixed-height rail.
-              .offset(y: solidChrome.isActive ? -3 : 0)
-                Color.clear
-                  .frame(width: 0, height: 0)
-                  .id(TabScrollTarget.trailing)
-              }
-            }
-          }
-          .frame(width: tabViewportWidth, alignment: .leading)
-
-          if hasOverflow {
-            HStack(spacing: 0) {
-              Button {
-                scrollProxy.scrollTo(TabScrollTarget.leading, anchor: .leading)
-              } label: {
-                Image(systemName: "chevron.left")
-                  .font(.caption)
-                  .frame(width: 28, height: 28)
-                  .frame(width: 28, height: stripHeight)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5))
-              .accessibilityLabel("Reveal earlier tabs")
-              .accessibilityIdentifier("note-tab-overflow-earlier")
-              .help("Show earlier tabs")
-              .disabled(visibleNotes.isEmpty)
-
-              Button {
-                scrollProxy.scrollTo(TabScrollTarget.trailing, anchor: .trailing)
-              } label: {
-                Image(systemName: "chevron.right")
-                  .font(.caption)
-                  .frame(width: 28, height: 28)
-                  .frame(width: 28, height: stripHeight)
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-              .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5))
-              .accessibilityLabel("Reveal later tabs")
-              .accessibilityIdentifier("note-tab-overflow-later")
-              .help("Show later tabs")
-              .disabled(visibleNotes.isEmpty)
-            }
-            .frame(
-              width: TabOverflowPresentation.tabOverflowRailWidth,
-              height: stripHeight,
-              alignment: .center
-            )
+            .disabled(note.folderID == folder.id)
           }
         }
-        .onChange(of: hasOverflow) { wasOverflowing, isOverflowing in
-          if wasOverflowing && !isOverflowing {
-            scrollProxy.scrollTo(TabScrollTarget.leading, anchor: .leading)
-          }
+        Button("Tab Color...", systemImage: "paintpalette") {
+          guard isNoteVisible(note.id) else { return }
+          tabColorPickerNoteID = note.id
         }
+        .accessibilityValue(tabColorAccessibilityValue(for: note.tabColorHex))
+        Divider()
+        Button("Move to Trash", systemImage: "trash", role: .destructive) {
+          requestDeletion(note)
         }
-        .frame(height: stripHeight)
+      }
+      .notesAnchoredPanel(
+        isPresented: Binding(
+          get: { tabColorPickerNoteID == note.id },
+          set: { if !$0 { tabColorPickerNoteID = nil } }
+        ),
+        chrome: solidChrome,
+        theme: theme,
+        nativeEdge: .bottom
+      ) {
+        tabColorPicker(noteID: note.id)
       }
     }
 
@@ -6691,35 +6565,45 @@
     var interaction: ReorderInteraction
     let frames: [UUID: CGRect]
     let grabOffset: CGFloat
-    let spacing: CGFloat = 6
+    let spacing: CGFloat
+    private let axis: CGFloat
     private(set) var destination: Int
 
-    init?(interaction: ReorderInteraction, frames: [UUID: CGRect], pointerX: CGFloat) {
+    init?(interaction: ReorderInteraction, frames: [UUID: CGRect], pointerX: CGFloat, spacing: CGFloat = 6) {
       guard let source = frames[interaction.sourceID], source.width > 0,
         interaction.originalIDs.allSatisfy({ frames[$0] != nil }),
+        let firstID = interaction.originalIDs.first, let first = frames[firstID],
+        let lastID = interaction.originalIDs.last, let last = frames[lastID],
         let index = interaction.originalIDs.firstIndex(of: interaction.sourceID)
       else { return nil }
       self.interaction = interaction
       self.frames = frames
-      grabOffset = pointerX - source.minX
+      self.spacing = spacing
+      axis = first.midX > last.midX ? -1 : 1
+      grabOffset = axis * pointerX - (axis > 0 ? source.minX : -source.maxX)
       destination = index
     }
 
     private var remaining: [UUID] { interaction.originalIDs.filter { $0 != interaction.sourceID } }
     private var sourceFrame: CGRect { frames[interaction.sourceID]! }
+    private func leadingEdge(of frame: CGRect) -> CGFloat {
+      axis > 0 ? frame.minX : -frame.maxX
+    }
     private func slotX(_ index: Int) -> CGFloat {
-      frames[interaction.originalIDs[0]]!.minX
+      leadingEdge(of: frames[interaction.originalIDs[0]]!)
         + remaining.prefix(index).reduce(0) { $0 + frames[$1]!.width + spacing }
     }
     var slotFrame: CGRect {
-      CGRect(x: slotX(destination), y: sourceFrame.minY, width: sourceFrame.width, height: sourceFrame.height)
+      let leading = slotX(destination)
+      let x = axis > 0 ? leading : -leading - sourceFrame.width
+      return CGRect(x: x, y: sourceFrame.minY, width: sourceFrame.width, height: sourceFrame.height)
     }
     mutating func update(pointerX: CGFloat) {
       let pinned = interaction.pinnedIDs.contains(interaction.sourceID)
       let pinnedCount = remaining.filter { interaction.pinnedIDs.contains($0) }.count
       let allowed = pinned ? 0...pinnedCount : pinnedCount...remaining.count
-      let left = pointerX - grabOffset
-      destination = allowed.min { abs(slotX($0) - left) < abs(slotX($1) - left) }!
+      let leading = axis * pointerX - grabOffset
+      destination = allowed.min { abs(slotX($0) - leading) < abs(slotX($1) - leading) }!
       interaction.clearTarget()
       if destination < remaining.count,
         interaction.pinnedIDs.contains(remaining[destination]) == pinned {
@@ -6732,7 +6616,7 @@
       guard id != interaction.sourceID, let original = frames[id], let index = remaining.firstIndex(of: id)
       else { return 0 }
       let newX = slotX(index) + (index >= destination ? sourceFrame.width + spacing : 0)
-      return newX - original.minX
+      return axis * (newX - leadingEdge(of: original))
     }
     func isValid(ids: [UUID], pins: Set<UUID>, frames liveFrames: [UUID: CGRect],
       backingScaleFactor: CGFloat = 1) -> Bool {
@@ -6766,6 +6650,7 @@
     private var timer: Timer?
     private var nativePoint: NSPoint?
     private var viewportSize: NSSize?
+    private var spacing: CGFloat = 6
     private var accepted = false
     private weak var sourceView: ReorderSourceHostingView?
 
@@ -6773,7 +6658,7 @@
 
     func prepare(interaction: ReorderInteraction, session: ReorderDropSession,
       currentIDs: @escaping () -> [UUID], currentPins: @escaping () -> Set<UUID>,
-      move: @escaping (UUID, Int) -> Void, finish: @escaping () -> Void) {
+      move: @escaping (UUID, Int) -> Void, finish: @escaping () -> Void, spacing: CGFloat = 6) {
       cancel()
       pendingInteraction = interaction
       self.session = session
@@ -6781,6 +6666,7 @@
       self.currentPins = currentPins
       self.move = move
       self.finish = finish
+      self.spacing = spacing
     }
 
     // Native dragging items already contain the visible tab snapshot here.
@@ -6788,10 +6674,12 @@
       guard let interaction = pendingInteraction, let view, let window = view.window else { return }
       let localPointer = view.convert(window.convertPoint(fromScreen: pointer), from: nil)
       let frames = view.sourceFrames()
-      guard let initial = FluidTabReorder(interaction: interaction, frames: frames, pointerX: localPointer.x)
+      guard let initial = FluidTabReorder(
+        interaction: interaction, frames: frames, pointerX: localPointer.x, spacing: spacing
+      )
       else { cancel(); return }
       guard let sourceView = view.sourceView(for: interaction.sourceID) else { cancel(); return }
-      viewportSize = view.enclosingScrollView?.contentView.bounds.size
+      viewportSize = viewport(for: view).bounds.size
       preview = initial
       self.sourceView = sourceView
       setInside(true)
@@ -6799,10 +6687,14 @@
     }
 
     private var valid: Bool {
-      guard let preview, let currentIDs, let currentPins else { return false }
-      return preview.isValid(ids: currentIDs(), pins: currentPins(), frames: view?.sourceFrames() ?? [:],
-        backingScaleFactor: view?.window?.backingScaleFactor ?? 1)
-        && viewportSize == view?.enclosingScrollView?.contentView.bounds.size
+      guard let preview, let currentIDs, let currentPins, let view else { return false }
+      return preview.isValid(ids: currentIDs(), pins: currentPins(), frames: view.sourceFrames(),
+        backingScaleFactor: view.window?.backingScaleFactor ?? 1)
+        && viewportSize == viewport(for: view).bounds.size
+    }
+
+    private func viewport(for view: FluidTabDestinationView) -> NSView {
+      view.dropRegion ?? (view.enclosingScrollView?.contentView as NSView?) ?? view
     }
 
     func moved(to point: NSPoint) {
@@ -6812,16 +6704,16 @@
         cancel()
         return
       }
-      guard let view, let window = view.window,
-        let clip = view.enclosingScrollView?.contentView else { return }
+      guard let view, let window = view.window else { return }
+      let viewport = viewport(for: view)
       let windowPoint = window.convertPoint(fromScreen: point)
-      let nextInside = clip.bounds.contains(clip.convert(windowPoint, from: nil))
+      let nextInside = viewport.bounds.contains(viewport.convert(windowPoint, from: nil))
       setInside(nextInside)
       if nextInside {
         var next = preview
         next?.update(pointerX: view.convert(windowPoint, from: nil).x)
         if preview != next { preview = next }
-        startTimer()
+        if view.enclosingScrollView != nil { startTimer() }
       } else {
         stopTimer()
       }
@@ -6947,6 +6839,26 @@
     }
   }
 
+  private struct NoteTabDropRegion: NSViewRepresentable {
+    func makeNSView(context: Context) -> Region {
+      let region = Region()
+      region.wantsLayer = true
+      return region
+    }
+    func updateNSView(_ view: Region, context: Context) {}
+
+    final class Region: NSView {
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        sequence(first: superview, next: { $0?.superview })
+          .compactMap { $0 as? FluidTabDestinationView }.first?.dropRegion = self
+      }
+
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+  }
+
   private struct FluidTabStripHost<Content: View>: NSViewRepresentable {
     @ObservedObject var controller: FluidTabDragController
     let selectedID: UUID?
@@ -6967,13 +6879,23 @@
     }
     func makeNSView(context: Context) -> FluidTabDestinationView {
       let view = FluidTabDestinationView(rootView: AnyView(EmptyView()))
-      view.sizingOptions = [.intrinsicContentSize]
+      view.sizingOptions = []
+      view.wantsLayer = true
       view.registerForDraggedTypes([.init(FolderDragPayload.noteType.identifier)])
       view.controller = controller
       controller.view = view
       return view
     }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FluidTabDestinationView, context: Context) -> CGSize? {
+      proposal.width.map { CGSize(width: $0, height: NoteTabCompression.stripHeight) }
+    }
     func updateNSView(_ view: FluidTabDestinationView, context: Context) {
+      let signposter = FleckPerformanceSignposts.signposter
+      let interval = signposter.isEnabled
+        ? signposter.beginInterval(FleckPerformanceSignposts.noteTabUpdate, id: signposter.makeSignpostID()) : nil
+      defer {
+        if let interval { signposter.endInterval(FleckPerformanceSignposts.noteTabUpdate, interval) }
+      }
       view.rootView = AnyView(content.environment(\.self, context.environment))
       view.updateSelection(
         noteID: selectedID,
@@ -6989,9 +6911,19 @@
 
   final class FluidTabDestinationView: NSHostingView<AnyView> {
     weak var controller: FluidTabDragController?
+    weak var dropRegion: NSView? {
+      didSet {
+        if oldValue !== dropRegion {
+          installSelectionLayer()
+          selectionTargetFrame = nil
+          syncSelectionFrame(animated: false)
+        }
+      }
+    }
     let selectionHighlightLayer = CALayer()
     private var selectedID: UUID?
     private var selectedColor: NSColor?
+    private weak var selectedSource: ReorderSourceHostingView?
     private var selectionTargetFrame: CGRect?
     private var reduceMotion = false
     private var capsuleOutset: CGFloat = 0
@@ -7012,7 +6944,7 @@
 
     func updateHoverColor(_ color: CGColor?) {
       if color != nil, hoverHighlightLayer.superlayer == nil {
-        hoverHighlightLayer.zPosition = -1
+        hoverHighlightLayer.zPosition = 1
         layer?.insertSublayer(hoverHighlightLayer, at: 0)
       }
       CATransaction.begin()
@@ -7092,24 +7024,28 @@
         hoverHighlightLayer.isHidden = true
         return
       }
-      let target = convert(
-        source.labelCapsuleRect.insetBy(dx: -capsuleOutset, dy: -capsuleOutset), from: source
-      )
+      let target = convert(source.labelCapsuleRect.insetBy(dx: -capsuleOutset, dy: -capsuleOutset), from: source)
       hoverHighlightLayer.frame = target
       hoverHighlightLayer.cornerRadius = target.height / 2
       hoverHighlightLayer.isHidden = false
     }
 
+    private func installSelectionLayer() {
+      let backdrop = dropRegion ?? self
+      backdrop.wantsLayer = true
+      guard let layer = backdrop.layer, selectionHighlightLayer.superlayer !== layer else { return }
+      selectionHighlightLayer.isHidden = true
+      selectionHighlightLayer.zPosition = -1
+      selectionHighlightLayer.removeFromSuperlayer()
+      layer.insertSublayer(selectionHighlightLayer, at: 0)
+    }
+
     func updateSelection(noteID: UUID?, color: NSColor?, reduceMotion: Bool, capsuleOutset: CGFloat = 0) {
-      wantsLayer = true
-      if selectionHighlightLayer.superlayer == nil {
-        selectionHighlightLayer.isHidden = true
-        selectionHighlightLayer.zPosition = -1
-        layer?.insertSublayer(selectionHighlightLayer, at: 0)
-      }
+      installSelectionLayer()
       let changed = selectedID != noteID
       let hadVisibleSelection = !selectionHighlightLayer.isHidden
         && selectionHighlightLayer.opacity != 0 && selectionTargetFrame != nil
+      if changed { selectedSource = nil }
       selectedID = noteID
       selectedColor = color
       self.reduceMotion = reduceMotion
@@ -7122,12 +7058,19 @@
         selectionHighlightLayer.removeAnimation(forKey: "fleck.tab-selection")
       }
       syncSelectionFrame(animated: changed && hadVisibleSelection && !reduceMotion)
+      syncHoverFrame()
     }
 
     override func layout() {
+      let signposter = FleckPerformanceSignposts.signposter
+      let interval = signposter.isEnabled
+        ? signposter.beginInterval(FleckPerformanceSignposts.noteTabLayout, id: signposter.makeSignpostID()) : nil
+      defer {
+        if let interval { signposter.endInterval(FleckPerformanceSignposts.noteTabLayout, interval) }
+      }
       super.layout()
       syncSelectionFrame(animated: false)
-      syncHoverFrame()
+      if hoveredSource != nil { syncHoverFrame() }
     }
 
     func selectionSourcePresentationDidChange(_ source: ReorderSourceHostingView, animated: Bool) {
@@ -7140,19 +7083,28 @@
     }
 
     private func syncSelectionFrame(animated: Bool) {
-      guard let selectedID, selectedColor != nil, let source = sourceView(for: selectedID) else {
+      if let selectedSource, selectedSource.noteID != selectedID || !selectedSource.isDescendant(of: self) {
+        self.selectedSource = nil
+      }
+      if selectedSource == nil, let selectedID { selectedSource = sourceView(for: selectedID) }
+      guard selectedColor != nil, let source = selectedSource else {
+        if selectionHighlightLayer.isHidden { return }
         selectionHighlightLayer.removeAnimation(forKey: "fleck.tab-selection")
         selectionTargetFrame = nil
         selectionHighlightLayer.isHidden = true
         return
       }
-      var target = convert(source.labelCapsuleRect.insetBy(dx: -capsuleOutset, dy: -capsuleOutset), from: source)
+      var target = (dropRegion ?? self).convert(
+        source.labelCapsuleRect.insetBy(dx: -capsuleOutset, dy: -capsuleOutset), from: source
+      )
       target.origin.x += source.layer?.transform.m41 ?? 0
-      let hidden = source.layer?.opacity == 0
+      let opacity: Float = source.layer?.opacity == 0 ? 0 : 1
+      if target == selectionTargetFrame,
+        selectionHighlightLayer.opacity == opacity, !selectionHighlightLayer.isHidden { return }
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       selectionHighlightLayer.isHidden = false
-      selectionHighlightLayer.opacity = hidden ? 0 : 1
+      selectionHighlightLayer.opacity = opacity
       CATransaction.commit()
       guard target != selectionTargetFrame else { return }
       let fromPosition = selectionHighlightLayer.presentation()?.position ?? selectionHighlightLayer.position
@@ -7332,18 +7284,30 @@
 
   // Folders keep SwiftUI's drag source. Note tabs own their left-pointer gesture
   // so AppKit receives the real threshold event and a snapshot captured before hiding.
+  struct NoteTabLabelState: Equatable {
+    let title: String
+    let color: String?
+    let selected: Bool
+    let pinned: Bool
+    let shared: Bool
+    let theme: FleckThemeSnapshot
+    let font: FleckUIFont
+    let reduceMotion: Bool
+  }
+
   private struct ReorderDragSource: ViewModifier {
     let begin: () -> (NSItemProvider, NSPasteboardWriting?, (NSDragOperation) -> Void)
     var began: ((NSPoint) -> Void)? = nil
     var moved: ((NSPoint) -> Void)? = nil
     var activate: (() -> Void)? = nil
     var noteID: UUID? = nil
+    var tabLabel: NoteTabLabelState? = nil
     var displacement: CGFloat? = nil
     var animatesDisplacement = false
 
     func body(content: Content) -> some View {
       let host = ReorderDragHost(content: content, begin: begin, began: began, moved: moved,
-        activate: activate, noteID: noteID, displacement: displacement,
+        activate: activate, noteID: noteID, tabLabel: tabLabel, displacement: displacement,
         animatesDisplacement: animatesDisplacement)
       if noteID != nil {
         host.accessibilityRepresentation { content }
@@ -7360,13 +7324,21 @@
     let moved: ((NSPoint) -> Void)?
     let activate: (() -> Void)?
     let noteID: UUID?
+    let tabLabel: NoteTabLabelState?
     let displacement: CGFloat?
     let animatesDisplacement: Bool
 
     func makeNSView(context: Context) -> ReorderSourceHostingView {
       let view = ReorderSourceHostingView(rootView: AnyView(EmptyView()))
-      view.sizingOptions = [.intrinsicContentSize]
+      view.sizingOptions = tabLabel == nil ? [.intrinsicContentSize] : []
       return view
+    }
+
+    func sizeThatFits(
+      _ proposal: ProposedViewSize, nsView: ReorderSourceHostingView, context: Context
+    ) -> CGSize? {
+      guard tabLabel != nil, let width = proposal.width else { return nil }
+      return CGSize(width: width, height: NoteTabCompression.tabHeight)
     }
 
     func updateNSView(_ view: ReorderSourceHostingView, context: Context) {
@@ -7375,8 +7347,8 @@
       view.onMoved = moved
       view.onNativeBegin = noteID == nil ? nil : begin
       view.onPrimaryClick = noteID == nil ? nil : activate
-      let dragContent = content.environment(\.self, context.environment)
       if noteID == nil {
+        let dragContent = content.environment(\.self, context.environment)
         view.rootView = AnyView(
           dragContent.onDrag({ [weak view] in
             let (provider, _, end) = begin()
@@ -7386,8 +7358,12 @@
             dragContent
           })
         )
-      } else {
-        view.rootView = AnyView(dragContent)
+      } else if view.tabLabel != tabLabel || view.tabLayoutDirection != context.environment.layoutDirection
+        || view.tabEnabled != context.environment.isEnabled {
+        view.tabLabel = tabLabel
+        view.tabLayoutDirection = context.environment.layoutDirection
+        view.tabEnabled = context.environment.isEnabled
+        view.rootView = AnyView(content.environment(\.self, context.environment))
       }
       if let displacement { view.setReorderDisplacement(displacement, animated: animatesDisplacement) }
     }
@@ -7395,8 +7371,12 @@
 
   final class ReorderSourceHostingView: NSHostingView<AnyView> {
     var noteID: UUID?
+    var tabLabel: NoteTabLabelState?
+    var tabLayoutDirection: LayoutDirection?
+    var tabEnabled: Bool?
 
     var labelCapsuleRect: CGRect {
+      if tabLabel != nil { return bounds }
       let fitting = fittingSize
       guard fitting.width > 0, fitting.height > 0 else { return bounds }
       let size = CGSize(width: min(bounds.width, fitting.width), height: min(bounds.height, fitting.height))
@@ -7415,7 +7395,10 @@
       wantsLayer = true
       guard let layer else { return }
       let key = "fleck.tab-reorder"
-      if layer.transform.m41 == offset && animated { return }
+      if layer.transform.m41 == offset {
+        if !animated { layer.removeAnimation(forKey: key) }
+        return
+      }
       let from = layer.presentation()?.transform.m41 ?? layer.transform.m41
       CATransaction.begin()
       CATransaction.setDisableActions(true)

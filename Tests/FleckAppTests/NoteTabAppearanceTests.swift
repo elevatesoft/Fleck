@@ -83,12 +83,22 @@ private func noteTabImageContainsInk(
   )
   let selectedLabelInk = try #require(
     source.components(separatedBy: "private func selectedTabLabelInk").last?
+      .components(separatedBy: "private func selectedTabCapsuleFill").first
+  )
+  let selectedCapsuleFill = try #require(
+    source.components(separatedBy: "private func selectedTabCapsuleFill").last?
       .components(separatedBy: "@ViewBuilder").first
   )
+  let tabStripWithoutIndentation = tabStrip.split(separator: "\n")
+    .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
 
-  #expect(tabStrip.contains("selectedTabLabelInk(for: note)"))
-  #expect(tabStrip.contains("selectedTabCapsuleFill(for: $0)"))
+  #expect(tabStrip.contains("selected: slot.id == selectedID"))
+  #expect(tabStripWithoutIndentation.contains(".foregroundStyle(selected\n? (note.tabColorHex == nil ? palette.selectedInk : selectedTabLabelInk(for: note))"))
+  #expect(tabStripWithoutIndentation.contains("let selectedColor = selectedIndex.map { index in\nlet note = notes[index]"))
+  #expect(tabStrip.contains("Color(nsColor: selectedTabCapsuleFill(for: note))"))
+  #expect(tabStrip.contains("selectedID: selectedID, selectedColor: selectedColor"))
   #expect(selectedLabelInk.contains("NoteTabInk.selectedLabelColor("))
+  #expect(selectedCapsuleFill.contains("NoteTabInk.selectedCapsuleFill("))
   #expect(!tabStrip.contains("note.id == appState.workspace.selectedNoteID || colorScheme == .dark"))
 }
 

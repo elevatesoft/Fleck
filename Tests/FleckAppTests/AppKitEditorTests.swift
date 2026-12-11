@@ -6183,7 +6183,8 @@ func hostedSelectedNoteTabUsesOpaqueTintFillAndPairedInkUnderGlass() async throw
         )
         #expect(FleckColorContrast.contrastRatio(expectedInk, against: expectedFill) >= 4.5)
         let image = try hostedThemeCapture(in: host)
-        let capsuleRect = tabHost.convert(tabHost.selectionHighlightLayer.frame, to: host)
+        let backdrop = try #require(tabHost.dropRegion)
+        let capsuleRect = backdrop.convert(tabHost.selectionHighlightLayer.frame, to: host)
         #expect(
           hostedThemePixelCount(
             in: image,
