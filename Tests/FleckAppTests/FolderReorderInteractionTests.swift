@@ -917,16 +917,17 @@ func nativeFolderDestinationCommitsAuthenticatedTransferBeforeSourceEnds() throw
   let source = NoteDropSource(noteID: note.id, sourceFolderID: nil)
   let data = try JSONEncoder().encode(source)
   let wrongSession = try JSONEncoder().encode(NoteDropSource(noteID: note.id, sourceFolderID: nil))
-  let live = ReorderDropSession(source: source)
   var moves = 0
-  func attempt(_ session: ReorderDropSession, data: Data, folders: Set<UUID>) -> Bool {
+  var dismissals = 0
+  let live = ReorderDropSession(source: source, onNoteTransferStaged: { dismissals += 1 })
+  func attempt(_ session: ReorderDropSession, data: Data, folders: Set<UUID>, moveSucceeds: Bool = true) -> Bool {
     session.commitNoteTransferFromDestination(data: data, source: source,
       targetFolderID: destination.id, currentSourceNotes: { [note] }, validTargetFolderIDs: { folders }
     ) { acceptedSource, target in
       #expect(acceptedSource == source)
       #expect(target == destination.id)
       moves += 1
-      return true
+      return moveSucceeds
     }
   }
 
@@ -938,13 +939,23 @@ func nativeFolderDestinationCommitsAuthenticatedTransferBeforeSourceEnds() throw
   #expect(!attempt(invalid, data: data, folders: [destination.id]))
   #expect(!attempt(live, data: data, folders: []))
   #expect(moves == 0)
+  #expect(dismissals == 0)
 
   #expect(attempt(live, data: data, folders: [destination.id]))
   #expect(moves == 1)
+  #expect(dismissals == 1)
   #expect(!attempt(live, data: data, folders: [destination.id]))
   live.end(operation: .move)
   live.cancel()
   #expect(moves == 1)
+  #expect(dismissals == 1)
+
+  let rejected = ReorderDropSession(source: source, onNoteTransferStaged: { dismissals += 1 })
+  #expect(!attempt(rejected, data: data, folders: [destination.id], moveSucceeds: false))
+  #expect(!attempt(rejected, data: data, folders: [destination.id]))
+  rejected.end(operation: .move)
+  #expect(moves == 2)
+  #expect(dismissals == 1)
 }
 
 @MainActor
