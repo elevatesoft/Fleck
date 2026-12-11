@@ -671,6 +671,7 @@ func appStateDefaultsAgentStoresToInjectedStoreRoot() async throws {
       atPath: agentDirectory.appendingPathComponent("capabilities.json").path
     )
   )
+  await state.waitForAgentActivityRefresh()
   #expect(
     FileManager.default.fileExists(
       atPath: root.appendingPathComponent("AgentActivity/Records", isDirectory: true).path
