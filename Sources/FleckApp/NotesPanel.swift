@@ -3953,7 +3953,7 @@
             systemImage: "folder",
             paperGlyph: .folder,
             count: count,
-            isSelected: isSelected,
+            isSelected: activeFolderID == folder.id,
             isEmpty: isEmpty,
             isDropTarget: isDropTarget,
             isFocused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id)
