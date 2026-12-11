@@ -1616,7 +1616,7 @@
       if cursorSetupTask != nil && status.isError { return .preparing }
       guard status == .requestSent else { return status }
       guard let request = appState.cursorInstallRequest,
-        activeProfiles.contains(where: request.awaitsContact(from:))
+        appState.agentProfiles.contains(where: { !$0.isRevoked && request.awaitsContact(from: $0) })
       else { return .idle }
       return .requestSent
     }
@@ -1625,7 +1625,7 @@
       let status = appState.visualStudioCodeSetupStatus
       guard status == .requestSent else { return status }
       guard let request = appState.visualStudioCodeInstallRequest,
-        activeProfiles.contains(where: request.awaitsContact(from:))
+        appState.agentProfiles.contains(where: { !$0.isRevoked && request.awaitsContact(from: $0) })
       else { return .idle }
       return .requestSent
     }
