@@ -1898,10 +1898,12 @@
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
         usesDirectNoteDrop: isPinned && !isEmbedded,
         activeFolderID: activeFolderID,
+        dragRenderRevision: reorderDragSession == nil && noteDropSource == nil ? nil : UUID(),
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
         onOpenTrash: { isShowingTrash = true }
       )
+      .equatable()
     }
 
     private func selectFolder(_ folderID: UUID?) {
@@ -3176,7 +3178,7 @@
     }
   }
 
-  private struct FolderNavigator: View {
+  private struct FolderNavigator: View, Equatable {
     private enum FocusedRow: Hashable {
       case unfiled
       case folder(UUID)
@@ -3266,6 +3268,7 @@
     let menuWindowDrop: MenuWindowNoteDropCoordinator?
     let usesDirectNoteDrop: Bool
     let activeFolderID: UUID?
+    let dragRenderRevision: UUID?
     let onSelect: (UUID?) -> Void
     let onDelete: (Folder) -> Void
     let onOpenTrash: () -> Void
@@ -3282,6 +3285,7 @@
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
       usesDirectNoteDrop: Bool,
       activeFolderID: UUID?,
+      dragRenderRevision: UUID?,
       onSelect: @escaping (UUID?) -> Void,
       onDelete: @escaping (Folder) -> Void,
       onOpenTrash: @escaping () -> Void
@@ -3297,9 +3301,23 @@
       self.menuWindowDrop = menuWindowDrop
       self.usesDirectNoteDrop = usesDirectNoteDrop
       self.activeFolderID = activeFolderID
+      self.dragRenderRevision = dragRenderRevision
       self.onSelect = onSelect
       self.onDelete = onDelete
       self.onOpenTrash = onOpenTrash
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.appState === rhs.appState
+        && lhs.menuWindowDrop === rhs.menuWindowDrop
+        && lhs.folders == rhs.folders
+        && lhs.noteCounts == rhs.noteCounts
+        && lhs.trashCount == rhs.trashCount
+        && lhs.isUnfiledCompact == rhs.isUnfiledCompact
+        && lhs.chromeAppearance == rhs.chromeAppearance
+        && lhs.usesDirectNoteDrop == rhs.usesDirectNoteDrop
+        && lhs.activeFolderID == rhs.activeFolderID
+        && lhs.dragRenderRevision == rhs.dragRenderRevision
     }
 
     var body: some View {
