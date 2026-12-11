@@ -40,6 +40,39 @@ func personalDictionarySettingsLoadsAllEntriesAndSuggestionsInStableOrder() asyn
 }
 
 @Test @MainActor
+func personalDictionaryVocabularyProjectionKeepsAccentSensitiveSearchAndRefreshesOnLoad() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  try await store.upsert(settingsEntry(1, "Café"))
+  try await store.upsert(settingsEntry(2, "Counter", aliases: ["CAFÉ STOP"]))
+  try await store.upsert(settingsEntry(3, "Cafe"))
+  try await store.recordSuggestion(settingsSuggestion(4, "Meeting", observed: ["Café table"]))
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+
+  viewModel.query = " \n CAFÉ \t"
+  #expect(viewModel.visibleEntries.map(\.id) == [settingsUUID(1), settingsUUID(2)])
+  #expect(viewModel.visibleSuggestions.isEmpty)
+
+  viewModel.filter = .suggestions
+  #expect(viewModel.visibleEntries.isEmpty)
+  #expect(viewModel.visibleSuggestions.map(\.id) == [settingsUUID(4)])
+  viewModel.query = "cafe"
+  #expect(viewModel.visibleSuggestions.isEmpty)
+
+  viewModel.filter = .all
+  #expect(viewModel.visibleEntries.map(\.id) == [settingsUUID(3)])
+  let revision = viewModel.revision
+  try await store.upsert(settingsEntry(3, "Library"))
+  await viewModel.load()
+  #expect(viewModel.revision > revision)
+  #expect(viewModel.visibleEntries.isEmpty)
+  viewModel.query = "\n \t"
+  #expect(viewModel.visibleEntries == viewModel.entries)
+}
+
+@Test @MainActor
 func personalDictionarySuggestionHeaderActionTracksQueueAndKeepsAnExitAfterDismissal() async throws {
   let root = temporarySettingsDictionaryRoot()
   defer { try? FileManager.default.removeItem(at: root) }
@@ -2286,6 +2319,44 @@ func personalDictionaryVocabularySortOrdersEntriesInBothDirections() {
     .map(\.id)
   #expect(ascendingTies == [settingsUUID(6), settingsUUID(5)])
   #expect(descendingTies == ascendingTies)
+}
+
+@Test
+func personalDictionaryVocabularySortProjectsKeysOnceAndKeepsAccentTieBreaks() {
+  let used = Date(timeIntervalSince1970: 200)
+  let recent = Date(timeIntervalSince1970: 300)
+  let entries = [
+    PersonalDictionaryEntry(
+      id: settingsUUID(1), preferredForm: "Café", usage: .init(useCount: 3, lastUsedAt: used)
+    ),
+    PersonalDictionaryEntry(
+      id: settingsUUID(2), preferredForm: "CAFE", usage: .init(useCount: 3, lastUsedAt: used)
+    ),
+    PersonalDictionaryEntry(
+      id: settingsUUID(3), preferredForm: "CAFE", usage: .init(useCount: 3, lastUsedAt: used)
+    ),
+    PersonalDictionaryEntry(id: settingsUUID(4), preferredForm: "Zulu", usage: .init(useCount: 7)),
+    PersonalDictionaryEntry(
+      id: settingsUUID(5), preferredForm: "Alpha", usage: .init(useCount: 3, lastUsedAt: recent)
+    ),
+    PersonalDictionaryEntry(id: settingsUUID(6), preferredForm: "Pinned", isPriority: true),
+  ]
+  let expected: [(SettingsVocabularySortOrder, [UInt8])] = [
+    (.aToZ, [6, 5, 2, 3, 1, 4]),
+    (.zToA, [6, 4, 2, 3, 1, 5]),
+    (.recentlyUsed, [6, 5, 1, 2, 3, 4]),
+    (.mostUsed, [6, 4, 5, 1, 2, 3]),
+  ]
+
+  for (mode, order) in expected {
+    var keyReads = 0
+    let result = mode.sorted(Array(entries.reversed()), by: {
+      keyReads += 1
+      return $0.preferredForm
+    }, id: \.id, priority: \.isPriority, usage: \.usage)
+    #expect(result.map(\.id) == order.map(settingsUUID))
+    #expect(keyReads == entries.count)
+  }
 }
 
 @Test
