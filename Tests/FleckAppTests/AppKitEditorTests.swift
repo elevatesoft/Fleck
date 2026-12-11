@@ -3953,7 +3953,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
       + ".onChange(of: isEditorVisible)"
   ))
 
-  let editorCommands = try #require(source.range(of: "@StateObject private var editorCommands = EditorCommands()"))
+  let editorCommands = try #require(source.range(of: "@State private var editorCommands: EditorCommands"))
   let formattingBar = try #require(source.range(of: "if showsFormattingBar {\n            FormattingBar("))
   #expect(editorCommands.lowerBound < formattingBar.lowerBound)
   #expect(!source.contains(".id(appState.preferences.showFormattingBar)"))
