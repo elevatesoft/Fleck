@@ -3,6 +3,140 @@ import Testing
 
 @testable import FleckCore
 
+@Test func WorkspaceSearchIndexMatchesUnindexedSearchThroughWorkspaceChanges() async throws {
+  let date = Date(timeIntervalSince1970: 100)
+  let duplicateID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
+  let otherID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
+  let duplicate = Note(id: duplicateID, title: "Mango", body: "Mango second, body hit", modifiedAt: date)
+  var notes = [
+    Note(id: duplicateID, title: "Mango", body: "Mango first, body hit", modifiedAt: date),
+    duplicate,
+    Note(id: otherID, title: "Mango", body: "same date; lower ID", modifiedAt: date),
+    Note(title: "Mango grove", body: "fruit"),
+    Note(title: "Green mango", body: "fruit"),
+    Note(title: "ASCII limits", body: String(repeating: "0123456789", count: 28) + "\nMANGO\u{B}\u{C}END"),
+    Note(title: "ASCII control boundaries", body: "X\r\nMANGO\0END\u{7F}"),
+    Note(title: "Crème brûlée", body: "α 👩‍💻 nai\u{308}ve ß ﬃ İ A\u{301}\u{327} 🇫🇷"),
+    Note(title: " \n ", body: "\r\n First café line\r\nfullwidth ＭＡＮＧＯ and ς"),
+  ]
+  let index = WorkspaceSearchIndex()
+  let engine = WorkspaceSearchEngine()
+  let queries = [
+    " mango ", "nosuchquery", "MÁNGO", "MＡNGO", "cafe", "CRÈME", "naïve", "ss", "s", "ffi",
+    "α", "👩", "👩‍💻", "i", "σ", "🇫🇷", "MANGO\u{B}", "X\r\nMANGO", "MANGO\0END", "",
+    "\n\t ", "\u{0301}", "mango\u{0}", "END\u{7F}", "body hit",
+  ]
+  func compare(_ queries: [String], limit: Int = 50) async {
+    for query in queries {
+      let expected = await engine.search(query: query, in: notes, limit: limit)
+      let actual = await index.search(query: query, in: notes, limit: limit)
+      #expect(actual == expected, "Exact result/rank/range parity for \(query.debugDescription)")
+      #expect(actual.map { Array($0.displayTitle.utf8) } == expected.map { Array($0.displayTitle.utf8) })
+      #expect(actual.map { Array($0.snippet.utf8) } == expected.map { Array($0.snippet.utf8) })
+    }
+  }
+  _ = await index.search(query: "", in: notes)
+  await compare(queries)
+  await compare(["mango"], limit: 2)
+  await compare(["mango"], limit: 0)
+
+  notes[1].modifiedAt += 100
+  notes[3].folderID = UUID()
+  notes[3].revision += 1
+  notes[4].title = "New title without the keyword"
+  notes[5].body = "edited match; same identity and timestamp"
+  notes[7].title = "Cre\u{300}me bru\u{302}le\u{301}e"
+  notes[7].body = "α 👩‍💻 naïve ß ﬃ İ A\u{301}\u{327} 🇫🇷"
+  notes[8].body = "Moved fallback title\nold title removed"
+  notes.remove(at: 2)
+  notes.insert(Note(title: "Mango picked today", body: "fresh fruit"), at: 0)
+  notes.reverse()
+  await compare(queries + ["new title", "edited match", "fallback title"])
+  notes.removeAll()
+  await compare(["mango", "cafe"])
+  notes = [duplicate]
+  await compare(["mango"])
+}
+
+@Test func WorkspaceSearchInputComparesOnlySearchDependenciesAndExactText() {
+  let original = Note(title: "Café", body: "naïve")
+  var metadata = original
+  metadata.richTextRTF = Data([0, 1, 2])
+  metadata.revision += 1
+  metadata.folderID = UUID()
+  metadata.isPinned.toggle()
+  metadata.agentAccess.toggle()
+  metadata.tabColorHex = "FF0000"
+  metadata.titleFontFamily = "Serif"
+  #expect(WorkspaceSearchInput([original]) == WorkspaceSearchInput([metadata]))
+
+  var canonicallyEqual = original
+  canonicallyEqual.body = "nai\u{308}ve"
+  #expect(original == canonicallyEqual)
+  #expect(WorkspaceSearchInput([original]) != WorkspaceSearchInput([canonicallyEqual]))
+  canonicallyEqual = original
+  canonicallyEqual.title = "Cafe\u{301}"
+  #expect(WorkspaceSearchInput([original]) != WorkspaceSearchInput([canonicallyEqual]))
+  metadata.modifiedAt += 1
+  #expect(WorkspaceSearchInput([original]) != WorkspaceSearchInput([metadata]))
+  let second = Note()
+  #expect(WorkspaceSearchInput([original, second]) != WorkspaceSearchInput([second, original]))
+}
+
+@Test func WorkspaceSearchIndexKeepsASCIIByteMatchesAndSnippetBoundaries() async {
+  let controls = String(String.UnicodeScalarView((0...127).compactMap { code in
+    code == 13 ? nil : UnicodeScalar(code)
+  }))
+  let notes = [
+    Note(title: "Controls", body: "begin" + controls + "finish"),
+    Note(title: "Embedded", body: "foo\u{0}bar foobar foo\u{7F}bar"),
+    Note(title: "120", body: String(repeating: "x", count: 116) + "TAIL"),
+    Note(title: "121", body: String(repeating: "x", count: 117) + "TAIL"),
+    Note(title: "Newlines", body: "start\u{B}MID\u{C}end\nDone"),
+  ]
+  let index = WorkspaceSearchIndex()
+  let legacy = WorkspaceSearchEngine()
+  for query in [
+    "tail", "xxtail", "xt", "foobar", "foo\u{0}bar", "foo\u{7F}bar", "Z[\\", "@aB",
+    "\u{9}\u{A}\u{B}\u{C}\u{E}", "start\u{B}mid", "MID\u{C}end", "end\nDONE", "finish",
+  ] {
+    let expected = await legacy.search(query: query, in: notes)
+    let actual = await index.search(query: query, in: notes)
+    #expect(actual == expected, "Literal matching and UTF-16 offsets for \(query.debugDescription)")
+  }
+}
+
+@Test func WorkspaceSearchIndexKeepsRangesAcrossSparseAndCappedUnicodeMaps() async {
+  let plain = "Visit café 👩🏽‍💻 appendix ß and ﬃ.\r\n"
+  let notes = [
+    Note(title: "Sparse", body: "prefix \(plain)" + String(repeating: "ordinary text ", count: 12) + "needle"),
+    Note(title: "Capped", body: String(repeating: plain, count: 135) + "needle 🧪\r\nlast"),
+  ]
+  let index = WorkspaceSearchIndex()
+  let legacy = WorkspaceSearchEngine()
+  for query in ["cafe", "👩", "ss", "ffi", "appendix", "needle", "🧪", "🧪\r\nlast", "unmatched"] {
+    let expected = await legacy.search(query: query, in: notes)
+    let actual = await index.search(query: query, in: notes)
+    #expect(actual == expected, "Original grapheme bounds and snippets for \(query.debugDescription)")
+    #expect(actual.map { Array($0.snippet.utf8) } == expected.map { Array($0.snippet.utf8) })
+  }
+}
+
+@Test func WorkspaceSearchIndexRejectsCancelledRequestsAndCanStillRefresh() async {
+  let index = WorkspaceSearchIndex()
+  let initial = Note(title: "Initial mango")
+  let fresh = Note(title: "Fresh mango")
+  _ = await index.search(query: "mango", in: [initial])
+  let cancelled = await Task {
+    withUnsafeCurrentTask { $0?.cancel() }
+    return await index.search(query: "mango", in: [fresh])
+  }.value
+  #expect(cancelled.isEmpty)
+  let actual = await index.search(query: "mango", in: [fresh])
+  let expected = await WorkspaceSearchEngine().search(query: "mango", in: [fresh])
+  #expect(actual == expected)
+}
+
 @Test func WorkspaceSearchRanksExactTitleBeforePrefixSubstringAndBody() async {
   let notes = [
     searchNote(
