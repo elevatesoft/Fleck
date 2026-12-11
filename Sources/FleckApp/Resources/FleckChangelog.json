@@ -2,6 +2,128 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.15.0",
+      "date": "2026-12-11",
+      "title": "Tables you can type in, charts from your tables, and softer backgrounds",
+      "intro": "Tables in a note now read like clean typeset text, and you type straight into any cell. Turn a table into a chart in one click, then restyle or repair it without touching your data. Background photos get blur, dimming, fade, and grain controls, and open-note tabs make better use of narrow windows.",
+      "sections": [
+        {
+          "heading": "",
+          "items": [
+            {
+              "type": "image",
+              "file": "1500f57b791e2b02.jpg",
+              "alt": "A Fleck note with a monthly revenue table and the bar chart drawn from it",
+              "width": 1400,
+              "height": 1400,
+              "sha256": "1500f57b791e2b023d144fa6a95f3825cc291fe175f14c72ad290c08d466404d"
+            }
+          ]
+        },
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Editable tables.",
+              "text": "Choose the size in **Insert Table** and see a preview before inserting. Click any cell of a table in a note to type in place. **Tab**, **Shift-Tab**, and **Return** move between cells, and **Esc** returns to the note. Your edits reach the note as one undo step when you leave the table or pause."
+            },
+            {
+              "type": "text",
+              "lead": "Table tools.",
+              "text": "Pointing at a table shows one small bar with **Table**, **Chart**, the Markdown source, and **···** (copy as Markdown or CSV, or **Delete Table**). **Add row** and a **+** for a new column appear under and beside the table, each row has a grip to insert, move, or delete it, and each column header has a menu to sort, align, insert, chart, or delete the column."
+            },
+            {
+              "type": "text",
+              "lead": "Charts.",
+              "text": "**Chart** on a table opens a live preview prefilled with the best fit: months become a line and categories become bars. Pick **Bar**, **Line**, **Area**, **Stacked**, or **Donut**, plot up to four number columns, and choose **Ink** or **Signal** colors, a legend, values on the chart, and whether the axis starts at zero."
+            },
+            {
+              "type": "text",
+              "lead": "Background photo controls.",
+              "text": "Settings → Appearance adds **Image blur**, **Image dimming**, **Image fade**, and **Image grain**, with **Reset** to return to the defaults. Dimming darkens the photo in Dark mode and lightens it in Light mode."
+            },
+            {
+              "type": "text",
+              "lead": "Optional usage reports.",
+              "text": "In builds configured for reporting, you can turn it on in Settings → General → Privacy to share daily activity and editing counts, a first-opt-in count, broad note-save timings and results, and Apple toolbar dictation outcomes. Reporting is off by default and requires a fresh opt-in after upgrading. Counts describe installations, not unique people. Fleck does not send your notes, search text, recordings, or persistent IDs."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Open-note tabs.",
+              "text": "Tabs get narrower without shrinking the text, and the active note gets more room. When they no longer fit, **+N** opens a list of all open notes in tab order. Choose a hidden note to bring it into view without moving it in the list."
+            },
+            {
+              "type": "text",
+              "lead": "Tables in notes.",
+              "text": "A table reads like typeset text: roomy rows, numbers right-aligned in tabular figures, and one rule under the header. Controls appear only when you point at or edit the table."
+            },
+            {
+              "type": "text",
+              "lead": "Charts in notes.",
+              "text": "A saved chart shows its title and plot. Pointing at the card shows one bar to edit it, switch its type, copy it as an image or CSV, or remove it. Numbers written as `$8,240`, `1,284`, or `18%` are read correctly, and a cell that isn't a number is skipped with a note instead of hiding the chart."
+            },
+            {
+              "type": "text",
+              "lead": "Chart recovery.",
+              "text": "A chart whose column was renamed or removed offers the closest matching column, and chart settings that can't be read offer **Rebuild Chart**. Neither changes a table cell, and every chart change is one undo."
+            },
+            {
+              "type": "text",
+              "lead": "Text over photos.",
+              "text": "Text no longer has an outline. Fleck measures how bright the photo is and adds only as much veil as the text needs, so dark photos keep their full strength. Image opacity no longer changes blur or shading, and the sliders stay smooth while you drag."
+            },
+            {
+              "type": "text",
+              "lead": "Accessibility.",
+              "text": "VoiceOver reaches every table and chart action without the pointer: each table, column, row, and chart lists its actions."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Tables and charts.",
+              "text": "Adding a column keeps an existing chart pointed at the same data. Hovering over a line or area chart keeps the tooltip lined up with the selected point. The last header menu and add-column button no longer overlap, and chart options and primary buttons are easier to read."
+            },
+            {
+              "type": "text",
+              "lead": "Changelog.",
+              "text": "Click anywhere in the **Technical details** row to expand or collapse it."
+            },
+            {
+              "type": "text",
+              "lead": "Settings.",
+              "text": "Primary buttons such as **Add entry** use white labels in dark themes, with fills adjusted so the label meets 5.5:1 contrast (7:1 with Increase Contrast)."
+            },
+            {
+              "type": "text",
+              "lead": "Folders.",
+              "text": "Existing folder chips no longer briefly dim when the inline **Add Folder** editor opens or closes."
+            },
+            {
+              "type": "text",
+              "lead": "Moving notes into folders.",
+              "text": "Dropping a note on a folder or **Unfiled** moves it right away, and the drag preview disappears as soon as you let go, including in a pinned Notes window."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [
+        "Tables stay plain Markdown. Charts are stored as an HTML comment after the table (`<!-- fleck-table-chart v2 … -->`), so other editors show the table unchanged. Older `v1` charts still open.",
+        "Optional reports go to PostHog, which receives the connection IP address and request time. Turning reporting off drops unsent counts but cannot retract reports already received."
+      ],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
       "version": "1.15.0-beta.41",
       "date": "2026-12-11",
       "title": "",

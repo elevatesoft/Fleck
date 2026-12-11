@@ -6,12 +6,15 @@
   @MainActor
   final class InlineNoteFlushScheduler {
     private var pending: DispatchWorkItem?
+    var enqueue: (TimeInterval, DispatchWorkItem) -> Void = { delay, item in
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
 
     func schedule(after delay: TimeInterval, _ work: @escaping () -> Void) {
       pending?.cancel()
       let item = DispatchWorkItem(block: work)
       pending = item
-      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+      enqueue(delay, item)
     }
 
     func cancel() {
@@ -22,6 +25,7 @@
 
   @MainActor
   final class InlineNoteTableSession {
+    let flusher = InlineNoteFlushScheduler()
     var shownTable: NoteMarkdownTable?
     var flushedTable: NoteMarkdownTable?
     var hasDraft = false
@@ -64,7 +68,7 @@
 
     private let baseMetrics: InlineNoteTableMetrics
     private let availableWidth: CGFloat
-    private let flusher = InlineNoteFlushScheduler()
+    private var flusher: InlineNoteFlushScheduler { session.flusher }
 
     private struct Draft {
       let table: NoteMarkdownTable

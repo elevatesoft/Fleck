@@ -4,6 +4,24 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0] - 2026-12-11
+
+Stable release of the 1.14 development line. See
+[the 1.15.0 release notes](docs/release-notes/1.15.0.md).
+
+### Added
+
+- **Release:** Fleck 1.15.0 notes and artwork are bundled in the in-app
+  Changelog.
+- **Optional usage reports:** After a fresh opt-in, share daily activity and
+  editing counts, a first-opt-in count, coarse save results and timings, and
+  Apple toolbar dictation outcomes. Reporting is off by default.
+
+### Fixed
+
+- **Notes:** Keep the native search field tall enough for its text at the
+  default font size.
+
 ## [1.15.0-beta.41] - 2026-12-11
 
 ### Fixed

@@ -57,3 +57,15 @@ under `source/` in the extracted tree.
 3. Sparkle signing is release behavior, so it needs the macOS packaging checks
    in `TESTING.md` and a maintainer decision on signing material. Do not add
    keys or credentials to the repository.
+
+## Remote MCP
+
+**Status:** held by the maintainer on 2026-12-10 for a later release, pending
+relay scalability and cost review. Do not add it to public release notes,
+artwork, or a public pull request without explicit approval.
+
+**Scope:** Settings → Agents **Remote MCP** (self-hosted relay pilot and the
+managed relay), its pairing and unpair flows, and the per-profile note grants
+it uses.
+
+**Source:** the Remote MCP owner retains the private integration history.

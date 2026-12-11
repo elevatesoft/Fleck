@@ -784,6 +784,18 @@
       let editedMarkdown = try #require(editedTable.markdown(lineEnding: "\n"))
       let editedBody = "\(opening)\n\n\(editedMarkdown)\n\n\(closing)"
 
+      let tableHost = try #require(gridHost as? InlineNoteTableHostingView)
+      let flusher = tableHost.rootView.session.flusher
+      let enqueue = flusher.enqueue
+      defer { flusher.enqueue = enqueue }
+      var idleCommit: DispatchWorkItem?
+      flusher.enqueue = { delay, item in
+        if delay == 1.2 {
+          idleCommit = item
+        } else {
+          enqueue(delay, item)
+        }
+      }
       try clickCell(row: 0, column: 0)
       let resumedField = try await fieldEditor(show: "42", in: window)
       #expect(resumedField.string == "42")
@@ -808,6 +820,7 @@
         "Moving to the next row must not write the note"
       )
       try #require(window.makeFirstResponder(editor))
+      #expect(idleCommit?.isCancelled == true, "Leaving the table must cancel its pending idle save")
       try await waitForBody(editedBody, in: state)
       #expect(
         Data((state.workspace.notes.first { $0.id == neighbor.id }?.body ?? "").utf8) == neighborBytes,

@@ -353,7 +353,9 @@ struct FleckChangelogWindowView: View {
       Text("Technical details")
         .font(uiFont.font(size: scaled(13), weight: .semibold))
         .foregroundStyle(palette.title)
+        .textSelection(.disabled)
     }
+    .disclosureGroupStyle(SettingsDisclosureGroupStyle())
     .padding(.vertical, 8)
     .transaction { transaction in
       if reduceMotion { transaction.animation = nil }
