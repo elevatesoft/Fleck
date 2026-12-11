@@ -468,9 +468,21 @@ jobs:
         env:
           FLECK_NATIVE_CAPTURE_QA: "0"
           FLECK_TEST_APPKIT_PREFLIGHT_SELECTOR: ${{ env.FLECK_EDITOR_PREFLIGHT_SELECTOR }}
+          FLECK_SEARCH_GEOMETRY_PROBE: ${{ github.head_ref == 'capy/stabilize-native-search-cursor-checks' }}
         run: |
+          if [[ "$FLECK_SEARCH_GEOMETRY_PROBE" == true ]]; then
+            export FLECK_SEARCH_TEST_CAPTURE_DIR="$RUNNER_TEMP/fleck-search-geometry"
+          fi
           Scripts/run-nonempty-enhanced-tests.sh '^.+$'
           git diff --exit-code -- Package.resolved
+      - name: Upload synthetic search geometry captures
+        if: ${{ always() && github.head_ref == 'capy/stabilize-native-search-cursor-checks' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-search-geometry
+          path: ${{ runner.temp }}/fleck-search-geometry/workspace-search-*-*-*.png
+          if-no-files-found: warn
+          retention-days: 3
       - name: Declare native capture boundary (candidate graph)
         if: always()
         run: |

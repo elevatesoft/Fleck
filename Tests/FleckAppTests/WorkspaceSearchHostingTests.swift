@@ -186,9 +186,19 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
         let frame = queryField.convert(queryField.bounds, to: host)
         let textRect = queryField.cell?.titleRect(forBounds: queryField.bounds) ?? .zero
         let editor = queryField.currentEditor() as? NSTextView
+        let font = queryField.font ?? .systemFont(ofSize: NSFont.systemFontSize)
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        let accessibility = NSWorkspace.shared
         return """
           \(snapshotPrefix) \(phase): frame \(frame), text rect \(textRect), \
-          native cell \(queryField.cell?.cellSize ?? .zero), font \(queryField.font?.pointSize ?? 0), \
+          native cell \(queryField.cell?.cellSize ?? .zero), \
+          font \(font.fontName) \(font.pointSize), line height \(lineHeight), \
+          window scale \(window.backingScaleFactor), screen \(window.screen?.frame ?? .zero), \
+          appearance \(queryField.effectiveAppearance.name.rawValue), \
+          increase contrast \(accessibility.accessibilityDisplayShouldIncreaseContrast), \
+          reduce transparency \(accessibility.accessibilityDisplayShouldReduceTransparency), \
+          reduce motion \(accessibility.accessibilityDisplayShouldReduceMotion), \
+          differentiate without color \(accessibility.accessibilityDisplayShouldDifferentiateWithoutColor), \
           responder \(String(describing: window.firstResponder.map { type(of: $0) })), \
           field editor \(editor != nil), field editor focused \(editor != nil && window.firstResponder === editor)
           """
