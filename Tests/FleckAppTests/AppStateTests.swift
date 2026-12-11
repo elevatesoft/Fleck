@@ -1032,6 +1032,7 @@ private func appStateProfileStore(root: URL) -> AgentProfileStore {
     continuation.yield(events)
   })
   defer { analytics.setEnabled(false) }
+  var iterator = batches.makeAsyncIterator()
   let work = try folder(named: "Work")
   let first = Note(title: "First", folderID: work.id)
   let second = Note(title: "Second", folderID: work.id)
@@ -1043,7 +1044,9 @@ private func appStateProfileStore(root: URL) -> AgentProfileStore {
   state.select(second.id, countsAsOpen: true)
   #expect(analytics.flush() == nil)
 
-  analytics.setEnabled(true)
+  analytics.setEnabled(true, on: Date(timeIntervalSince1970: 0))
+  await (try #require(analytics.flush())).value
+  #expect(await iterator.next() == [.newOptInInstall(date: "1970-01-01")])
   state.select(first.id)
   state.select(first.id, countsAsOpen: true)
   state.select(UUID(), countsAsOpen: true)
@@ -1054,7 +1057,6 @@ private func appStateProfileStore(root: URL) -> AgentProfileStore {
   #expect(state.workspace.selectedNoteID == second.id)
   await (try #require(analytics.flush())).value
   continuation.finish()
-  var iterator = batches.makeAsyncIterator()
   #expect(await iterator.next() == [.feature(.noteOpened, count: 2)])
 }
 

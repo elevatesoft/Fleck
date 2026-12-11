@@ -151,37 +151,40 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       )
       let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 420, height: 360),
-        styleMask: [.borderless],
+        styleMask: [.titled],
         backing: .buffered,
         defer: false
       )
       window.appearance = NSAppearance(named: windowAppearance)
       window.backgroundColor = mode == .light ? .black : .white
       window.contentView = host
-      window.makeKeyAndOrderFront(nil)
-      await settleWorkspaceSearchHost(host)
-      try await Task.sleep(for: .milliseconds(20))
-      await settleWorkspaceSearchHost(host)
-      #expect(controller.resultsAreCurrent)
-      var queryField = try #require(
-        hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-          .first { $0.placeholderString == "Search notes" }
-      )
-      var queryFrame = queryField.convert(queryField.bounds, to: host)
-      var layoutAttempts = 0
-      while queryFrame.height < 16, layoutAttempts < 20 {
-        layoutAttempts += 1
-        try await Task.sleep(for: .milliseconds(50))
-        await settleWorkspaceSearchHost(host)
-        queryField = try #require(
-          hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-            .first { $0.placeholderString == "Search notes" }
-        )
-        queryFrame = queryField.convert(queryField.bounds, to: host)
+      defer {
+        window.contentView = nil
+        window.orderOut(nil)
       }
+      window.makeKeyAndOrderFront(nil)
+      var editableFields: [NSTextField] = []
+      _ = try await waitForWorkspaceSearchActivationRestore {
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        host.displayIfNeeded()
+        editableFields = hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
+          .filter(\.isEditable)
+        guard editableFields.count == 1, let field = editableFields.first else { return false }
+        return field.convert(field.bounds, to: host).height >= 16
+          && window.isKeyWindow && controller.resultsAreCurrent
+      }
+      #expect(controller.resultsAreCurrent)
+      try #require(window.isKeyWindow)
+      try #require(editableFields.count == 1, "Expected one editable search field for \(palette) in \(mode)")
+      let queryField = try #require(editableFields.first)
+      let queryFrame = queryField.convert(queryField.bounds, to: host)
       #expect(queryField.stringValue == "Selected")
       #expect(queryFrame.width > 100)
-      #expect(queryFrame.height >= 16)
+      #expect(
+        queryFrame.height >= 16,
+        "Search field for \(palette) in \(mode): font \(queryField.font?.pointSize ?? 0), cell height \(queryField.cell?.cellSize.height ?? 0)"
+      )
       #expect(queryFrame.maxX <= host.bounds.maxX - 10)
       #expect(window.makeFirstResponder(queryField))
       let queryFieldEditor = try #require(window.firstResponder as? NSTextView)
@@ -212,9 +215,6 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       #expect(
         workspaceSearchThemePixelCount(in: image, matching: theme.nsColor(.selectionText)) > 0
       )
-
-      window.contentView = nil
-      window.orderOut(nil)
     }
   }
 }

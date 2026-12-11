@@ -148,7 +148,9 @@
     private(set) var agentCommitProofs: [AgentWorkspaceCommitProof] = []
     private var lastCommittedPersistenceGeneration: UInt64?
     private var presentationPendingGeneration: UInt64?
+    private var pendingHumanNoteSave: PendingHumanNoteSave?
     var isPersistenceBlocked: Bool { startupMigrationError != nil }
+    private var noteSaveAnalytics: UsageAnalytics { usageAnalytics ?? UsageAnalytics.shared }
 
     private let store: LocalStore
     private let notesGlassBackgroundStore: NotesGlassBackgroundStore
@@ -204,6 +206,17 @@
     private struct CommittedSmartCapture: Equatable {
       let receipt: DictationInsertionReceipt
       let noteRevision: UInt64
+    }
+    private final class PendingHumanNoteSave {
+      let measurement: UsageAnalytics.Measurement
+      let generation: UInt64
+      var recordedFailure = false
+      var recordedCommit = false
+
+      init(measurement: UsageAnalytics.Measurement, generation: UInt64) {
+        self.measurement = measurement
+        self.generation = generation
+      }
     }
     private struct SmartCaptureTransferBusy: Error {}
     private var noteAccessTransactionLocks: [UUID: NoteAccessTransactionLock] = [:]
@@ -2119,7 +2132,7 @@
       scheduleSave()
     }
 
-    func updateSelected(title: String? = nil, body: String? = nil) {
+    func updateSelected(title: String? = nil, body: String? = nil, recordsHumanEdit: Bool = true) {
       guard let id = workspace.selectedNoteID else { return }
       guard !smartCaptureTransferNoteIDs.contains(id) else { return }
       var changed = false
@@ -2145,7 +2158,10 @@
       }
       guard changed else { return }
       scheduleSave()
-      UsageAnalytics.shared.record(.noteEdited)
+      noteSaveAnalytics.record(.noteEdited)
+      if recordsHumanEdit {
+        beginHumanNoteSaveTracking()
+      }
     }
 
     func updateSelected(body: String, richTextRTF: Data?) {
@@ -2158,7 +2174,8 @@
       else { return }
       workspace = updatedWorkspace
       scheduleSave()
-      UsageAnalytics.shared.record(.noteEdited)
+      noteSaveAnalytics.record(.noteEdited)
+      beginHumanNoteSaveTracking()
     }
 
     func updateSelectedRichTextRTF(_ rtf: Data?) {
@@ -2531,6 +2548,9 @@
     private func persist(_ snapshot: SaveSnapshot, requiresCommit: Bool = false) async throws {
       activePersistCount += 1
       defer { activePersistCount -= 1 }
+      let humanSave = pendingHumanNoteSave.flatMap { pending in
+        snapshot.generation >= pending.generation ? pending : nil
+      }
       let saveErrorGenerationAtStart = saveErrorGeneration
       let clearsSaveErrorAtStart = canClearSaveError(ownedBy: .persistence)
       do {
@@ -2572,10 +2592,14 @@
         }
         if result == .committed {
           recordCommittedPersistenceGeneration(snapshot.generation)
+          recordCommittedHumanNoteSave(humanSave)
         }
       } catch {
         if Task.isCancelled || error is CancellationError {
           throw CancellationError()
+        }
+        if !(error is DictationFilingSaveError) {
+          recordFailedHumanNoteSave(humanSave)
         }
         recordSaveError(error.localizedDescription, owner: .persistence)
         markSaveFailed()
@@ -2618,6 +2642,33 @@
       {
         presentationPendingGeneration = nil
       }
+    }
+
+    private func beginHumanNoteSaveTracking() {
+      let analytics = noteSaveAnalytics
+      guard let measurement = analytics.beginMeasurement() else {
+        pendingHumanNoteSave = nil
+        return
+      }
+      pendingHumanNoteSave = PendingHumanNoteSave(
+        measurement: measurement,
+        generation: persistenceGeneration
+      )
+    }
+
+    private func recordCommittedHumanNoteSave(_ pending: PendingHumanNoteSave?) {
+      guard let pending, !pending.recordedCommit else { return }
+      pending.recordedCommit = true
+      if pendingHumanNoteSave === pending { pendingHumanNoteSave = nil }
+      let analytics = noteSaveAnalytics
+      analytics.recordHumanNoteSaved(during: pending.measurement)
+      analytics.recordNoteSaveOutcome(.saved, during: pending.measurement)
+    }
+
+    private func recordFailedHumanNoteSave(_ pending: PendingHumanNoteSave?) {
+      guard let pending, !pending.recordedFailure, !pending.recordedCommit else { return }
+      pending.recordedFailure = true
+      noteSaveAnalytics.recordNoteSaveOutcome(.failed, during: pending.measurement)
     }
 
     func flushPendingPersistenceForAgent() async throws {
