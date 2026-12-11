@@ -284,7 +284,8 @@
     private func isInstalledHelperCurrent() -> Bool {
       guard
         let installedReceipt = verifiedInstalledHelperReceipt(),
-        verifiedLegacyLauncherURL() == legacyLauncherURL,
+        verifiedLegacyLauncherURL(verifiedCanonicalSHA256: installedReceipt.sha256)
+          == legacyLauncherURL,
         let bundledData = try? fileSystem.data(at: bundledHelperURL),
         sha256(bundledData) == installedReceipt.sha256
       else { return false }
@@ -322,6 +323,10 @@
     }
 
     func verifiedLegacyLauncherURL() -> URL? {
+      verifiedLegacyLauncherURL(verifiedCanonicalSHA256: nil)
+    }
+
+    private func verifiedLegacyLauncherURL(verifiedCanonicalSHA256: String?) -> URL? {
       guard
         fileSystem.fileExists(at: legacyLauncherURL),
         fileSystem.fileExists(at: installedHelperURL),
@@ -335,9 +340,10 @@
         marker.launcherDestination == legacyLauncherURL.path,
         marker.installedVersion == installedVersion,
         marker.bundleIdentifier == Self.ownerBundleIdentifier,
-        let canonicalData = try? fileSystem.data(at: installedHelperURL),
+        let canonicalSHA256 =
+          verifiedCanonicalSHA256 ?? (try? fileSystem.data(at: installedHelperURL)).map(sha256),
         let launcherData = try? fileSystem.data(at: legacyLauncherURL),
-        marker.canonicalSHA256 == sha256(canonicalData),
+        marker.canonicalSHA256 == canonicalSHA256,
         marker.launcherSHA256 == sha256(launcherData)
       else { return nil }
       return legacyLauncherURL
