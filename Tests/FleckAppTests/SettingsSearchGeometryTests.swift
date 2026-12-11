@@ -142,8 +142,12 @@
       let rows = descendants(in: table).compactMap { $0 as? SettingsSearchProbe.ProbeView }.filter {
         $0.probeIdentifier.hasPrefix("settings-search-result-") && !$0.bounds.isEmpty
       }
-      let height: CGFloat = size == .large ? 44 : 76.56
-      try #require(!rows.isEmpty)
+      let height = try #require(rows.first).bounds.height
+      if size == .large {
+        #expect(height == 44)
+      } else {
+        #expect(height >= 76.56)
+      }
       #expect(rows.allSatisfy { abs($0.bounds.height - height) <= 1 })
       #expect(rows.count <= Int(ceil(table.visibleRect.height / height)) + 2,
         "Expected only the viewport plus native edge rows to be laid out")

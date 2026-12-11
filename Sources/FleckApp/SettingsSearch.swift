@@ -892,13 +892,27 @@
     private var titleSize: CGFloat { SettingsPaperStyle.scaled(12, for: typeSize) }
 
     static func railRowHeight(for typeSize: DynamicTypeSize, font: FleckUIFont) -> CGFloat {
-      font.pointSize(SettingsPaperStyle.scaled(44, for: typeSize))
+      if typeSize <= .large, font == .system {
+        return SettingsPaperStyle.scaled(44, for: typeSize)
+      }
+      return uniformRowHeight(base: 44, title: 13, detail: 11, spacing: 0, for: typeSize, font: font)
+    }
+
+    private static func uniformRowHeight(
+      base: CGFloat, title: CGFloat, detail: CGFloat, spacing: CGFloat, for typeSize: DynamicTypeSize,
+      font: FleckUIFont
+    ) -> CGFloat {
+      let titleLine = font.lineHeight("Hg", size: SettingsPaperStyle.scaled(title, for: typeSize))
+      let detailLine = font.lineHeight("Hg", size: SettingsPaperStyle.scaled(detail, for: typeSize))
+      return max(font.pointSize(SettingsPaperStyle.scaled(base, for: typeSize)),
+        2 * titleLine + detailLine + spacing + 1)
     }
 
     private var rowHeight: CGFloat {
       if fromIconRail { return Self.railRowHeight(for: typeSize, font: uiFont) }
       let darkSolid = SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
-      return uiFont.pointSize(SettingsPaperStyle.scaled(darkSolid ? 48 : 44, for: typeSize))
+      return Self.uniformRowHeight(base: darkSolid ? 48 : 44, title: darkSolid ? 12 : 14,
+        detail: 11, spacing: 2, for: typeSize, font: darkSolid ? uiFont : .system)
     }
 
     var body: some View {
