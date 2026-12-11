@@ -2409,7 +2409,6 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
   let initialDetailScroll = try #require(
     settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
   )
-  var previousDetailScroll = initialDetailScroll
   let initialDocument = try #require(initialDetailScroll.documentView)
   let initialBounds = initialDetailScroll.contentView.bounds
   let initialDocumentFrame = initialDocument.frame
@@ -2434,8 +2433,6 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
     let detailScroll = try #require(
       settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
     )
-    #expect(detailScroll !== previousDetailScroll)
-    previousDetailScroll = detailScroll
     let detailDocument = try #require(detailScroll.documentView)
     let pageTitle = try #require(
       settingsView(withAccessibilityIdentifier: "settings-page-header", in: detailDocument)
@@ -2444,6 +2441,35 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
     #expect(!pageTitleFrame.isEmpty)
     #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
   }
+
+  try await select(.appearance)
+  let appearanceScroll = try #require(
+    settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
+  )
+  let appearanceDocument = try #require(appearanceScroll.documentView)
+  let appearanceTop = appearanceScroll.contentView.bounds.origin
+  let appearanceBottom = max(
+    appearanceDocument.frame.minY,
+    appearanceDocument.frame.maxY - appearanceScroll.contentView.bounds.height
+  )
+  try #require(appearanceBottom > appearanceTop.y + 1)
+  appearanceScroll.contentView.scroll(to: NSPoint(x: appearanceTop.x, y: appearanceBottom))
+  appearanceScroll.reflectScrolledClipView(appearanceScroll.contentView)
+  await settleSettingsHost(host)
+  #expect(appearanceScroll.contentView.bounds.origin.y > appearanceTop.y + 1)
+
+  try await select(.editing)
+  #expect(appearanceScroll.window == nil)
+  try await select(.appearance)
+  let returnedScroll = try #require(
+    settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
+  )
+  #expect(abs(returnedScroll.contentView.bounds.origin.y - appearanceTop.y) <= 1)
+  let returnedDocument = try #require(returnedScroll.documentView)
+  let appearanceTheme = try #require(
+    settingsView(withAccessibilityIdentifier: "settings-search-target-appearance-theme", in: returnedDocument)
+  )
+  #expect(appearanceTheme.window === window)
 
   window.contentView = nil
   window.orderOut(nil)
