@@ -2591,7 +2591,8 @@
 
       fileprivate func refreshEditedBaseInk(in textView: NSTextView, allowDirtyInk: Bool) {
         let linkTextView = textView as? ListAwareTextView
-        if allowDirtyInk, let linkTextView, !parent.commands.isFocusedDictationActive,
+        if allowDirtyInk, let linkTextView, !linkTextView.hasRangeBoundInkPresentation,
+          !parent.commands.isFocusedDictationActive,
           let dirtyRange = linkTextView.defaultInkDirtyParagraphs(),
           let foreground = NSColor(hex: parent.theme.palette[.textPrimary]),
           foreground == linkTextView.defaultInkColor,
@@ -3413,11 +3414,15 @@
       refreshScaledListMarkers(items: items, storage: storage, layoutManager: layoutManager)
     }
 
-    func clearNoteLinkPresentation() {
-      let hadPresentation = !hiddenNoteLinkTokenRanges.isEmpty
+    fileprivate var hasRangeBoundInkPresentation: Bool {
+      !hiddenNoteLinkTokenRanges.isEmpty
         || !temporaryNoteLinkPresentations.isEmpty
         || !temporaryChecklistSlices.isEmpty
         || !scaledListMarkers.isEmpty
+    }
+
+    func clearNoteLinkPresentation() {
+      let hadPresentation = hasRangeBoundInkPresentation
       clearChecklistPresentation()
       noteLinkPresentationGeneration = -1
       let collapsedTokens = hiddenNoteLinkTokenRanges

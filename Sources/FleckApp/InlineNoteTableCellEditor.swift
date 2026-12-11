@@ -87,11 +87,11 @@
       if field.alignment != alignment { field.alignment = alignment }
       if field.font != font { field.font = font }
       if field.textColor != ink { field.textColor = ink }
+      handle.cell = cell
       if movedCell {
         context.coordinator.moveFocus(to: cell)
         field.needsEditingSession = false
         field.setAccessibilityIdentifier("\(cell.accessibilityIdentifier).editor")
-        handle.cell = cell
         handle.liveText = text
         if let editor = field.currentEditor() as? NSTextView {
           editor.string = text

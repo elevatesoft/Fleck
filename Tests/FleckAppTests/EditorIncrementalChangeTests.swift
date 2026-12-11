@@ -131,6 +131,41 @@ func localTextEditUpdatesDefaultInkWithoutClearingDistantTemporaryInk() throws {
 }
 
 @Test @MainActor
+func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind() throws {
+  let id = UUID()
+  let link = NoteLinkFormatter.markdown(label: "Linked", targetNoteID: id)
+  let body = "Above\n\n- [ ] Item\n\n\(link) tail"
+  let commands = EditorCommands()
+  let editor = incrementalEditor(body, commands: commands, liveNoteIDs: [id]) { _, _ in }
+  let coordinator = editor.makeCoordinator()
+  let view = ListAwareTextView(frame: .zero)
+  let storage = try #require(view.textStorage)
+  storage.setAttributedString(NSAttributedString(string: body))
+  view.delegate = coordinator
+  commands.textView = view
+  coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
+  let layout = try #require(view.layoutManager)
+
+  for replacement in ["Q", ""] {
+    storage.replaceCharacters(
+      in: NSRange(location: 1, length: replacement.isEmpty ? 1 : 0), with: replacement)
+    view.didChangeText()
+    let text = view.string as NSString
+    for word in ["Item", "tail"] {
+      let index = text.range(of: word).location
+      #expect(layout.temporaryAttribute(
+        .foregroundColor, atCharacterIndex: index, effectiveRange: nil
+      ) as? NSColor == view.defaultInkColor)
+    }
+    let found = try #require(NoteLinkParser.links(in: view.string).first)
+    #expect(layout.temporaryAttribute(
+      .underlineStyle, atCharacterIndex: found.labelRange.location, effectiveRange: nil
+    ) as? Int == NSUnderlineStyle.single.rawValue)
+  }
+  #expect(view.string == body)
+}
+
+@Test @MainActor
 func richLoadBatchesLegacyMigrationAndListRepairWithoutChangingTheResult() throws {
   let text = "Old body\n• list item\n"
   let family = "Helvetica"

@@ -92,9 +92,11 @@
 
       editor.insertText("Live", replacementRange: editor.selectedRange)
       let selection = editor.selectedRange
+      handle.cell = nil
       host.rootView = content(ink: .secondaryLabelColor)
       host.layoutSubtreeIfNeeded()
       #expect(window.firstResponder === editor)
+      #expect(handle.cell == .body(row: 0, column: 1))
       #expect(editor.selectedRange == selection)
       #expect(handle.currentText == "Live")
       #expect(committed == nil)
