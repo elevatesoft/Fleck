@@ -187,6 +187,7 @@
   struct ModelsBrowserView: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.settingsPaneIsActive) private var settingsPaneIsActive
     @ObservedObject private var speechViewModel: AdmittedModelSettingsViewModel
     @ObservedObject private var cleanupViewModel: AdmittedModelSettingsViewModel
     @Binding private var pinnedModelKeys: Set<String>
@@ -255,33 +256,6 @@
       )
     }
 
-    private var entries: [ModelLibraryEntry] {
-      ModelLibraryCatalog.entries(
-        speechViewModel: speechViewModel,
-        cleanupViewModel: cleanupViewModel
-      )
-    }
-
-    private var visibleEntries: [ModelLibraryEntry] {
-      ModelLibraryCatalog.filtered(
-        entries,
-        searchQuery: searchQuery,
-        provider: providerFilter,
-        type: modelTypeFilterBinding.wrappedValue,
-        pins: pinnedModelKeys,
-        ascending: sortAscending
-      )
-    }
-
-    private var providerOptions: [ModelLibraryProvider] {
-      ModelLibraryCatalog.providers(in: entries)
-    }
-
-    private var selectedEntry: ModelLibraryEntry? {
-      guard let selectedModelID else { return nil }
-      return visibleEntries.first { $0.id == selectedModelID }
-    }
-
     private var selectedModelID: String? {
       if let selectedModelIDOverride {
         return selectedModelIDOverride.wrappedValue
@@ -297,12 +271,6 @@
       }
     }
 
-    private var unavailableDetails: [String] {
-      [speechViewModel.presentation, cleanupViewModel.presentation]
-        .filter { $0.descriptor == nil && $0.showsDetail }
-        .map(\.detail)
-    }
-
     private var removalDialogIsPresented: Binding<Bool> {
       Binding(
         get: { pendingRemoval != nil },
@@ -315,12 +283,35 @@
     }
 
     var body: some View {
+      let entries = ModelLibraryCatalog.entries(
+        speechViewModel: speechViewModel,
+        cleanupViewModel: cleanupViewModel
+      )
+      let visibleEntries = entries.isEmpty ? [] : ModelLibraryCatalog.filtered(
+        entries,
+        searchQuery: searchQuery,
+        provider: providerFilter,
+        type: modelTypeFilterBinding.wrappedValue,
+        pins: pinnedModelKeys,
+        ascending: sortAscending
+      )
+      let providerOptions = ModelLibraryCatalog.providers(in: entries)
+      let selectedEntry = selectedModelID.flatMap { id in visibleEntries.first { $0.id == id } }
+      let unavailableDetails = [speechViewModel.presentation, cleanupViewModel.presentation]
+        .compactMap { $0.descriptor == nil && $0.showsDetail ? $0.detail : nil }
+
       GeometryReader { geometry in
         VStack(alignment: .leading, spacing: geometry.size.width < 680 ? 10 : 16) {
           header
-          filters
+          filters(providerOptions: providerOptions)
           GeometryReader { contentGeometry in
-            content(width: contentGeometry.size.width)
+            content(
+              width: contentGeometry.size.width,
+              hasEntries: !entries.isEmpty,
+              visibleEntries: visibleEntries,
+              selectedEntry: selectedEntry,
+              unavailableDetails: unavailableDetails
+            )
           }
           .frame(minHeight: 0)
         }
@@ -331,14 +322,26 @@
       .background(theme.color(.window))
       .background(ModelsAccessibilityProbe(identifier: "models-browser"))
       .accessibilityIdentifier("models-browser")
-      .onChange(of: entries.map(\.id)) { _, availableIDs in
-        guard let selectedModelID, !availableIDs.contains(selectedModelID) else { return }
+      .onChange(of: settingsPaneIsActive ? entries.map(\.id) : nil) { _, availableIDs in
+        guard let availableIDs, let selectedModelID, !availableIDs.contains(selectedModelID) else {
+          return
+        }
         setSelectedModelID(nil)
         focusedModelID = nil
       }
-      .onChange(of: visibleEntries.map(\.id)) { _, matchingIDs in
-        guard let selectedModelID, !matchingIDs.contains(selectedModelID) else { return }
+      .onChange(of: settingsPaneIsActive ? visibleEntries.map(\.id) : nil) { _, matchingIDs in
+        guard let matchingIDs, let selectedModelID, !matchingIDs.contains(selectedModelID) else {
+          return
+        }
         setSelectedModelID(nil)
+      }
+      .onChange(of: settingsPaneIsActive) { _, isActive in
+        guard !isActive else { return }
+        searchIsFocused = false
+        focusedModelID = nil
+        hoveredModelID = nil
+        pendingRemoval = nil
+        pendingInstallReview = nil
       }
       .onAppear {
         sortAscending = storedSortAscending
@@ -346,8 +349,10 @@
       .onChange(of: sortAscending) { _, value in
         storedSortAscending = value
       }
-      .task {
+      .task(id: settingsPaneIsActive) {
+        guard settingsPaneIsActive, !Task.isCancelled else { return }
         await speechViewModel.refresh()
+        guard !Task.isCancelled else { return }
         await cleanupViewModel.refresh()
       }
       .confirmationDialog(
@@ -424,8 +429,8 @@
       .accessibilityElement(children: .contain)
       .background(
         ModelsSearchFocusResigner(
-          isFocused: searchIsFocused,
-          hasDetails: selectedModelID != nil,
+          isFocused: settingsPaneIsActive && searchIsFocused,
+          hasDetails: settingsPaneIsActive && selectedModelID != nil,
           isModalPresented: pendingRemoval != nil || pendingInstallReview != nil,
           onFocusLoss: { searchIsFocused = false },
           onCloseDetails: closeDetails
@@ -433,7 +438,7 @@
       )
     }
 
-    private var filters: some View {
+    private func filters(providerOptions: [ModelLibraryProvider]) -> some View {
       HStack(spacing: 12) {
         Picker("Provider", selection: $providerFilter) {
           Text("All providers").tag("all")
@@ -463,15 +468,21 @@
     }
 
     @ViewBuilder
-    private func content(width: CGFloat) -> some View {
-      if entries.isEmpty {
-        emptyState
+    private func content(
+      width: CGFloat,
+      hasEntries: Bool,
+      visibleEntries: [ModelLibraryEntry],
+      selectedEntry: ModelLibraryEntry?,
+      unavailableDetails: [String]
+    ) -> some View {
+      if !hasEntries {
+        emptyState(unavailableDetails)
       } else if unavailableDetails.isEmpty {
-        admittedContent(width: width)
+        admittedContent(width: width, entries: visibleEntries, selectedEntry: selectedEntry)
       } else {
         VStack(alignment: .leading, spacing: 12) {
-          unavailableDetailsView(centered: false)
-          admittedContent(width: width)
+          unavailableDetailsView(unavailableDetails, centered: false)
+          admittedContent(width: width, entries: visibleEntries, selectedEntry: selectedEntry)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -479,15 +490,19 @@
     }
 
     @ViewBuilder
-    private func admittedContent(width: CGFloat) -> some View {
-      if visibleEntries.isEmpty {
+    private func admittedContent(
+      width: CGFloat,
+      entries: [ModelLibraryEntry],
+      selectedEntry: ModelLibraryEntry?
+    ) -> some View {
+      if entries.isEmpty {
         noMatchesState
       } else if let selectedEntry {
         if ModelLibraryLayout.stacksDetails(width: width, dynamicTypeSize: dynamicTypeSize) {
           detailView(selectedEntry)
         } else {
           HStack(alignment: .top, spacing: 20) {
-            compactList(visibleEntries)
+            compactList(entries)
               .frame(width: 292)
             Rectangle()
               .fill(theme.color(.border))
@@ -497,13 +512,13 @@
           }
         }
       } else if ModelLibraryLayout.stacksDetails(width: width, dynamicTypeSize: dynamicTypeSize) {
-        compactList(visibleEntries)
+        compactList(entries)
       } else {
-        fullTable(visibleEntries)
+        fullTable(entries)
       }
     }
 
-    private var emptyState: some View {
+    private func emptyState(_ unavailableDetails: [String]) -> some View {
       ScrollView {
         VStack(spacing: 12) {
           Image(systemName: "waveform")
@@ -518,7 +533,7 @@
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("models-empty-state")
           if !unavailableDetails.isEmpty {
-            unavailableDetailsView(centered: true)
+            unavailableDetailsView(unavailableDetails, centered: true)
           }
         }
         .frame(maxWidth: 560)
@@ -527,7 +542,7 @@
       }
     }
 
-    private func unavailableDetailsView(centered: Bool) -> some View {
+    private func unavailableDetailsView(_ unavailableDetails: [String], centered: Bool) -> some View {
       VStack(alignment: centered ? .center : .leading, spacing: 6) {
         ForEach(Array(unavailableDetails.enumerated()), id: \.offset) { index, detail in
           Text(detail)
@@ -634,7 +649,9 @@
     }
 
     private func tableRow(_ entry: ModelLibraryEntry) -> some View {
-      HStack(spacing: 12) {
+      let evidence = externalEvidence(for: entry)
+      let downloadSize = ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes)
+      return HStack(spacing: 12) {
         pinButton(entry)
           .frame(width: 28)
         Button {
@@ -678,16 +695,14 @@
               .font(.callout)
               .frame(width: 88, alignment: .leading)
 
-            externalMetricSummary(entry)
+            externalMetricSummary(entryID: entry.id, evidence: evidence)
               .frame(width: 230, alignment: .leading)
 
-            Text(ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes))
+            Text(downloadSize)
               .font(.callout)
               .monospacedDigit()
               .frame(width: 78, alignment: .trailing)
-              .accessibilityLabel(
-                "Download size, \(ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes))"
-              )
+              .accessibilityLabel("Download size, \(downloadSize)")
           }
           .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
           .contentShape(Rectangle())
@@ -695,7 +710,7 @@
         .buttonStyle(.plain)
         .focused($focusedModelID, equals: entry.id)
         .accessibilityLabel(entry.title)
-        .accessibilityValue(rowAccessibilityValue(entry))
+        .accessibilityValue(rowAccessibilityValue(entry, downloadSize: downloadSize, evidence: evidence))
         .accessibilityHint("Opens model details. This does not change which model Fleck uses.")
         .accessibilityIdentifier("models-row-\(entry.id)")
 
@@ -712,7 +727,9 @@
     }
 
     private func compactRow(_ entry: ModelLibraryEntry) -> some View {
-      HStack(alignment: .top, spacing: 7) {
+      let evidence = externalEvidence(for: entry)
+      let downloadSize = ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes)
+      return HStack(alignment: .top, spacing: 7) {
         pinButton(entry)
           .frame(width: 28)
         Button {
@@ -730,7 +747,7 @@
             .font(.caption)
             .foregroundStyle(theme.color(.textSecondary))
             .lineLimit(1)
-            externalMetricSummary(entry)
+            externalMetricSummary(entryID: entry.id, evidence: evidence)
           }
           .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
           .contentShape(Rectangle())
@@ -738,7 +755,7 @@
         .buttonStyle(.plain)
         .focused($focusedModelID, equals: entry.id)
         .accessibilityLabel(entry.title)
-        .accessibilityValue(rowAccessibilityValue(entry))
+        .accessibilityValue(rowAccessibilityValue(entry, downloadSize: downloadSize, evidence: evidence))
         .accessibilityHint("Opens model details. This does not change which model Fleck uses.")
         .accessibilityIdentifier("models-row-\(entry.id)")
         if selectedModelID != entry.id {
@@ -755,9 +772,11 @@
       .accessibilityElement(children: .contain)
     }
 
-    private func externalMetricSummary(_ entry: ModelLibraryEntry) -> some View {
-      let evidence = externalEvidence(for: entry)
-      return VStack(alignment: .leading, spacing: 4) {
+    private func externalMetricSummary(
+      entryID: String,
+      evidence: ModelLibraryExternalEvidence?
+    ) -> some View {
+      VStack(alignment: .leading, spacing: 4) {
         ForEach(evidence?.metrics ?? []) { metric in
           Text("\(metric.label): \(compactExternalMetricValue(metric.value))")
             .font(.caption.weight(.medium))
@@ -780,7 +799,7 @@
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("models-external-metrics-\(entry.id)")
+      .accessibilityIdentifier("models-external-metrics-\(entryID)")
     }
 
     private func pinButton(_ entry: ModelLibraryEntry) -> some View {
@@ -1089,8 +1108,11 @@
         )
     }
 
-    private func rowAccessibilityValue(_ entry: ModelLibraryEntry) -> String {
-      let evidence = externalEvidence(for: entry)
+    private func rowAccessibilityValue(
+      _ entry: ModelLibraryEntry,
+      downloadSize: String,
+      evidence: ModelLibraryExternalEvidence?
+    ) -> String {
       let externalResults: String
       if let evidence {
         let metrics = evidence.metrics
@@ -1106,7 +1128,6 @@
         externalResults = "No external results supplied"
       }
       let identity = "\(entry.provider.rawValue), \(entry.typeTitle), \(entry.presentation.compactStatus)"
-      let downloadSize = ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes)
       return "\(identity), download size \(downloadSize), \(externalResults)"
     }
 
@@ -1384,13 +1405,18 @@
     }
   }
 
+  @MainActor
   private enum ModelLibraryFormatting {
-    static func megabytes(_ bytes: Int64) -> String {
+    private static let megabyteFormatter: ByteCountFormatter = {
       let formatter = ByteCountFormatter()
       formatter.allowedUnits = [.useMB]
       formatter.countStyle = .decimal
       formatter.includesActualByteCount = false
-      return formatter.string(fromByteCount: bytes)
+      return formatter
+    }()
+
+    static func megabytes(_ bytes: Int64) -> String {
+      megabyteFormatter.string(fromByteCount: bytes)
     }
   }
 
