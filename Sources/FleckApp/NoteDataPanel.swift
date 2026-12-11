@@ -1463,15 +1463,6 @@
       case header(Int)
       case cell(row: Int, column: Int)
 
-      static let headerRowID = -1
-
-      var rowID: Int {
-        switch self {
-        case .header: Self.headerRowID
-        case .cell(let row, _): row
-        }
-      }
-
       func tabTarget(columns: Int, rows: Int, forward: Bool) -> Self? {
         guard columns > 0 else { return nil }
         let index = switch self {
@@ -1486,23 +1477,7 @@
       }
     }
 
-    struct FocusRequest: Equatable {
-      struct Scope: Equatable {
-        let columns: Int
-        let rows: Int
-      }
-
-      let cell: Cell
-      let scope: Scope
-      private let id = UUID()
-
-      func destination(matching pending: Self?, in scope: Scope?) -> Cell? {
-        pending == self && scope == self.scope ? cell : nil
-      }
-    }
-
     @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Binding var table: NoteMarkdownTable
     let editable: Bool
     var highlightedRow: Int?
@@ -1520,16 +1495,8 @@
     var showsStructureRails = false
     var onChartColumn: ((Int) -> Void)? = nil
     @FocusState private var focus: Cell?
-    @State private var requestedFocus: FocusRequest?
     private let railWidth: CGFloat = 28
     private let railHeight: CGFloat = 22
-
-    private var usesLazyEditing: Bool { editable && !showsStructureRails && !voiceOverEnabled }
-
-    private var focusScope: FocusRequest.Scope? {
-      guard usesLazyEditing else { return nil }
-      return .init(columns: table.headers.count, rows: table.rows.count)
-    }
 
     private var visibleRowCount: Int {
       guard !editable else { return table.rows.count }
@@ -1546,15 +1513,7 @@
         ScrollViewReader { proxy in
           ScrollView([.horizontal, .vertical]) {
             Group {
-              if usesLazyEditing {
-                LazyVStack(spacing: 0) {
-                  focusableRow(Cell.headerRowID) { headerRow(widths: widths) }
-                    .id(Cell.headerRowID)
-                  ForEach(0..<visibleRowCount, id: \.self) { row in
-                    focusableRow(row) { dataRow(row, widths: widths) }
-                  }
-                }
-              } else if editable {
+              if editable {
                 VStack(spacing: 0) { cells(widths: widths) }
               } else {
                 LazyVStack(spacing: 0) { cells(widths: widths) }
@@ -1572,19 +1531,9 @@
           .background(theme.color(.editorOpaque))
           .onChange(of: focus) { _, cell in
             if let cell {
-              requestedFocus = nil
               proxy.scrollTo(cell, anchor: .center)
             }
           }
-          .onChange(of: focusScope) { _, scope in
-            if requestedFocus?.scope != scope { requestedFocus = nil }
-          }
-          .onChange(of: requestedFocus) { _, request in
-            if let request, let cell = request.destination(matching: requestedFocus, in: focusScope) {
-              proxy.scrollTo(cell.rowID, anchor: .center)
-            }
-          }
-          .onDisappear { requestedFocus = nil }
         }
         if table.rows.count > visibleRowCount {
           Text(
@@ -1599,21 +1548,6 @@
         }
         if showsStructureRails && editable { addRowRail }
       }
-    }
-
-    private func focusableRow<Row: View>(
-      _ row: Int, @ViewBuilder content: () -> Row
-    ) -> some View {
-      let request = requestedFocus.flatMap { $0.cell.rowID == row ? $0 : nil }
-      return content()
-        .onChange(of: request, initial: true) { _, request in
-          guard let request else { return }
-          DispatchQueue.main.async {
-            guard let cell = request.destination(matching: requestedFocus, in: focusScope) else { return }
-            focus = cell
-            requestedFocus = nil
-          }
-        }
     }
 
     private var addRowRail: some View {
@@ -1936,16 +1870,8 @@
     private func moveFocus(from cell: Cell, forward: Bool) -> KeyPress.Result {
       guard let target = cell.tabTarget(
         columns: table.headers.count, rows: table.rows.count, forward: forward
-      ) else {
-        requestedFocus = nil
-        return .ignored
-      }
-      if let scope = focusScope, target.rowID != cell.rowID {
-        requestedFocus = FocusRequest(cell: target, scope: scope)
-      } else {
-        requestedFocus = nil
-        focus = target
-      }
+      ) else { return .ignored }
+      focus = target
       return .handled
     }
   }
