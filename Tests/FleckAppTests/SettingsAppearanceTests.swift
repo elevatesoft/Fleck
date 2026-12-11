@@ -1124,6 +1124,7 @@ func settingsGlassOpacityAccessibilityAdjustsOnePercent() async throws {
     return slider != nil
   }
   try #require(sliderReady)
+  #expect(host.fittingSize.height >= 18)
   let element = try #require(slider)
   try #require(settingsPerformAccessibilityAdjustment(element, "accessibilityPerformIncrement"))
   #expect(try await settingsAppearanceWait(in: host) { state.value == 0.69 })
