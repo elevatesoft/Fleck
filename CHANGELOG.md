@@ -4,6 +4,13 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [1.15.0-beta.41] - 2026-12-11
+
+### Fixed
+
+- **Notes:** Table cell edits save when you quickly return to a cell after
+  moving focus back to the note.
+
 ## [1.15.0-beta.40] - 2026-12-11
 
 ### Added

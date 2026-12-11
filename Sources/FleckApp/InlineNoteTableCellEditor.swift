@@ -27,6 +27,7 @@
 
   final class InlineTableCellTextField: NSTextField {
     var autoFocus = false
+    var needsEditingSession = false
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
@@ -42,6 +43,7 @@
     let alignment: NSTextAlignment
     let handle: InlineTableCellFieldHandle
     let cell: InlineNoteTableCell
+    let onRefocus: () -> Void
     let onCommit: (String) -> Void
     let onTab: (Bool) -> Void
     let onReturn: () -> Void
@@ -85,6 +87,7 @@
       field.textColor = ink
       handle.cell = cell
       if movedCell {
+        field.needsEditingSession = false
         handle.liveText = text
         if let editor = field.currentEditor() as? NSTextView {
           editor.string = text
@@ -155,6 +158,11 @@
       }
 
       func controlTextDidChange(_ notification: Notification) {
+        if let field, handle.field === field, field.needsEditingSession {
+          field.needsEditingSession = false
+          parent.onRefocus()
+          handle.cell = parent.cell
+        }
         if let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView {
           handle.liveText = editor.string
         }
@@ -162,9 +170,14 @@
       }
 
       func controlTextDidEndEditing(_ notification: Notification) {
-        guard !isEnding else { return }
+        guard !isEnding, let field, handle.field === field else { return }
         let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView
-        let text = editor?.string ?? field?.stringValue ?? handle.liveText
+        let text = editor?.string ?? field.stringValue
+        if field.needsEditingSession, text != parent.text {
+          parent.onRefocus()
+          handle.cell = parent.cell
+        }
+        field.needsEditingSession = true
         isEnding = true
         parent.onCommit(text)
         isEnding = false
