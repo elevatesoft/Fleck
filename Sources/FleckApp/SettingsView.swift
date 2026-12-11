@@ -2107,7 +2107,7 @@
     @State private var microphones: [DictationMicrophoneOption] = []
     @State private var recordingSelection = SettingsShortcutRecordingState()
     @State private var isSettingsSearchFieldFocused = false
-    @State private var searchQuery = ""
+    @State private var search = SettingsSearchQuery()
     @State private var isReadinessPopoverPresented = false
     @State private var isDictationPrivacyExpanded = false
     @State private var showsAgentPrivacy = false
@@ -2414,7 +2414,7 @@
     private var sidebarSearchField: some View {
       let onCancel: (() -> Void)? = isRailCollapsed ? { cancelSettingsSearch() } : nil
       return SettingsSearchField(
-        query: $searchQuery,
+        query: Binding(get: { searchQuery }, set: { searchQuery = $0 }),
         focusRequest: searchFocusRequest,
         onMove: moveSearchHighlight,
         onSubmit: submitHighlightedSearchResult,
@@ -2779,8 +2779,15 @@
       }
     }
 
+    private var searchQuery: String {
+      get { search.text }
+      nonmutating set {
+        if newValue != search.text { search = SettingsSearchQuery(newValue) }
+      }
+    }
+
     private var searchResults: [SettingsSearchResult] {
-      SettingsSearchIndex.results(for: searchQuery)
+      search.results
         .filter { usageAnalytics.isAvailable || $0.target != .generalUsageAnalytics }
     }
 

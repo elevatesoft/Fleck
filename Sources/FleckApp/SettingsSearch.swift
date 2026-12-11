@@ -201,6 +201,16 @@
     }
   }
 
+  struct SettingsSearchQuery {
+    let text: String
+    let results: [SettingsSearchResult]
+
+    init(_ text: String = "") {
+      self.text = text
+      results = SettingsSearchIndex.results(for: text)
+    }
+  }
+
   struct SettingsKeyboardFocusReturnRequest {
     let id = UUID()
     weak var window: NSWindow?
@@ -478,16 +488,32 @@
       return results
     }()
 
+    private struct IndexedResult {
+      let result: SettingsSearchResult
+      let title: String
+      let destinationTitle: String
+      let terms: [String]
+    }
+
+    private static let index = catalog.map { result in
+      let title = normalize(result.title)
+      let destinationTitle = normalize(result.destination.title)
+      return IndexedResult(
+        result: result, title: title, destinationTitle: destinationTitle,
+        terms: [title, destinationTitle] + result.aliases.map(normalize)
+      )
+    }
+
     static func results(for query: String) -> [SettingsSearchResult] {
       let normalizedQuery = normalize(query)
       guard !normalizedQuery.isEmpty else { return [] }
       let tokens = normalizedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
       let matches: [(rank: Int, index: Int, result: SettingsSearchResult)] =
-        catalog.enumerated().compactMap { index, result in
-          guard let rank = matchRank(for: result, query: normalizedQuery, tokens: tokens) else {
+        index.enumerated().compactMap { index, candidate in
+          guard let rank = matchRank(for: candidate, query: normalizedQuery, tokens: tokens) else {
             return nil
           }
-          return (rank: rank, index: index, result: result)
+          return (rank: rank, index: index, result: candidate.result)
         }
       return matches.sorted {
         $0.rank == $1.rank ? $0.index < $1.index : $0.rank < $1.rank
@@ -515,22 +541,22 @@
     }
 
     private static func matchRank(
-      for result: SettingsSearchResult,
+      for candidate: IndexedResult,
       query: String,
       tokens: [String]
     ) -> Int? {
-      let title = normalize(result.title)
+      let result = candidate.result
+      let title = candidate.title
       if title == query { return 0 }
       if result.target == .section(result.destination),
-        normalize(result.destination.title) == query
+        candidate.destinationTitle == query
       {
         return 0
       }
       if title.hasPrefix(query) { return 1 }
       if tokens.allSatisfy(title.contains) { return 2 }
 
-      let terms = [title, normalize(result.destination.title)] + result.aliases.map(normalize)
-      return tokens.allSatisfy { token in terms.contains(where: { $0.contains(token) }) }
+      return tokens.allSatisfy { token in candidate.terms.contains(where: { $0.contains(token) }) }
         ? 3
         : nil
     }
