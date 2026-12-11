@@ -296,6 +296,49 @@ enum NativeNoteDropSurface: CaseIterable, Sendable {
   case menu, pinned, embedded
 }
 
+@Test @MainActor
+func nativeFolderReorderAuthenticatesAndCommitsExactlyOnce() throws {
+  let original = [UUID(), UUID(), UUID()]
+  let source = original[2]
+  var proposal = ReorderInteraction(sourceID: source, originalIDs: original)
+  proposal.propose(over: original[0], after: false, currentIDs: original)
+  let folder = FolderDragPayload.FolderValue(folderID: source, sessionID: proposal.sessionID)
+  let data = try JSONEncoder().encode(folder)
+  let foreign = try JSONEncoder().encode(
+    FolderDragPayload.FolderValue(folderID: source, sessionID: UUID()))
+  var moves = 0
+  var order = original
+  func apply(_ id: UUID, _ destination: Int) -> Bool {
+    moves += 1
+    guard let previous = order.firstIndex(of: id), (0..<order.count).contains(destination)
+    else { return false }
+    order.remove(at: previous)
+    order.insert(id, at: destination)
+    return true
+  }
+
+  let forged = ReorderDropSession(folder: folder)
+  #expect(!forged.commitFolderReorderFromDestination(data: foreign, interaction: proposal,
+    currentIDs: original, move: apply))
+  forged.end(.move)
+  let cancelled = ReorderDropSession(folder: folder)
+  cancelled.end([])
+  #expect(!cancelled.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: original, move: apply))
+
+  let session = ReorderDropSession(folder: folder)
+  #expect(!session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: Array(original.reversed()), move: apply))
+  #expect(moves == 0)
+  #expect(session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: original, move: apply))
+  #expect(order == [source, original[0], original[1]])
+  #expect(!session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: original, move: apply))
+  session.end(.move)
+  #expect(moves == 1)
+}
+
 @Test(arguments: [false, true], NativeNoteDropSurface.allCases) @MainActor
 func notesFolderDropsCommitBeforeNativeSourceEnd(toUnfiled: Bool, surface: NativeNoteDropSurface) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
