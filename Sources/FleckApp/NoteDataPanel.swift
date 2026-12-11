@@ -342,7 +342,8 @@
     }
 
     var body: some View {
-      VStack(alignment: .leading, spacing: 8) {
+      let validation = validation
+      return VStack(alignment: .leading, spacing: 8) {
         HStack(spacing: 10) {
           Text("Edit Table")
             .font(.system(size: 14, weight: .semibold))
@@ -379,7 +380,7 @@
             .foregroundStyle(theme.color(.caption))
             .fixedSize(horizontal: false, vertical: true)
         }
-        footer
+        footer(canApply: validation == nil && supportsStructuredEditing)
         if let message = failure ?? validation {
           Text(message)
             .font(.system(size: 11))
@@ -410,7 +411,7 @@
       .disabled(!canAddColumn)
     }
 
-    private var applyButton: some View {
+    private func applyButton(enabled: Bool) -> some View {
       NoteDataButton(chrome: chrome, title: "Apply", emphasized: true) {
         guard validation == nil, supportsStructuredEditing else { return }
         guard onTable(draft) else {
@@ -421,18 +422,18 @@
         onClose()
       }
       .keyboardShortcut(.defaultAction)
-      .disabled(validation != nil || !supportsStructuredEditing)
+      .disabled(!enabled)
     }
 
     @ViewBuilder
-    private var footer: some View {
+    private func footer(canApply: Bool) -> some View {
       if width >= 460 {
         HStack(spacing: 7) {
           addRowButton
           addColumnButton
           Spacer(minLength: 8)
           NoteDataButton(chrome: chrome, title: "Cancel", action: onClose)
-          applyButton
+          applyButton(enabled: canApply)
         }
         .frame(height: 45)
       } else {
@@ -445,11 +446,62 @@
           HStack(spacing: 7) {
             Spacer(minLength: 0)
             NoteDataButton(chrome: chrome, title: "Cancel", action: onClose)
-            applyButton
+            applyButton(enabled: canApply)
           }
         }
         .padding(.vertical, 8)
       }
+    }
+  }
+
+  @MainActor
+  final class NoteChartConfigurationDerivation {
+    typealias DataResult = Result<NoteTableChartData, NoteTableChartSpec.DataError>
+
+    struct Evaluation {
+      let spec: NoteTableChartSpec
+      let model: NoteChartPlot.Model?
+      let error: NoteTableChartSpec.DataError?
+      let canApply: Bool
+    }
+
+    private struct DataInput: Equatable {
+      let table: NoteMarkdownTable
+      let kind: NoteTableChartSpec.Kind
+      let categoryHeader: String
+      let valueHeaders: [String]
+    }
+
+    private var cached: (input: DataInput, data: DataResult, result: Evaluation)?
+
+    func resolve(
+      _ spec: NoteTableChartSpec?, table: NoteMarkdownTable,
+      extract: (NoteTableChartSpec, NoteMarkdownTable) -> DataResult = { $0.data(in: $1) }
+    ) -> Evaluation? {
+      guard let spec else { return nil }
+      let input = DataInput(
+        table: table, kind: spec.kind, categoryHeader: spec.categoryHeader,
+        valueHeaders: spec.valueHeaders
+      )
+      let data: DataResult
+      if let cached, cached.input == input {
+        if cached.result.spec == spec { return cached.result }
+        data = cached.data
+      } else {
+        data = extract(spec, table)
+      }
+      let result: Evaluation
+      switch data {
+      case .success(let data):
+        result = Evaluation(
+          spec: spec, model: NoteChartPlot.Model(spec: spec, data: data, table: table),
+          error: nil, canApply: !spec.title.isEmpty && spec.markdownMarker() != nil
+        )
+      case .failure(let error):
+        result = Evaluation(spec: spec, model: nil, error: error, canApply: false)
+      }
+      cached = (input, data, result)
+      return result
     }
   }
 
@@ -470,6 +522,7 @@
     @State private var startsAtZero: Bool
     @State private var titleEdited: Bool
     @State private var failure: String?
+    @State private var derivation = NoteChartConfigurationDerivation()
     @State private var addColumnAnchor = SettingsDropdownAnchor()
     private let isEditing: Bool
     private let repairing: Bool
@@ -534,24 +587,14 @@
         showsLegend: showsLegend, showsValues: showsValues, startsAtZero: startsAtZero)
     }
 
-    private var result: Result<NoteTableChartData, NoteTableChartSpec.DataError>? {
-      proposed.map { $0.data(in: table) }
-    }
-
-    private var canApply: Bool {
-      guard !trimmedTitle.isEmpty, let proposed, proposed.markdownMarker() != nil,
-        case .success = proposed.data(in: table)
-      else { return false }
-      return true
-    }
-
     private var suggestedTitle: String {
       guard let first = plotted.first else { return "Chart" }
       return "\(displayName(first)) by \(displayName(category))"
     }
 
     var body: some View {
-      VStack(alignment: .leading, spacing: 0) {
+      let result = derivation.resolve(proposed, table: table)
+      return VStack(alignment: .leading, spacing: 0) {
         NoteDataHeading(
           title: repairing ? "Repair Chart" : (isEditing ? "Edit Chart" : "New Chart"),
           subtitle: repairing
@@ -562,19 +605,19 @@
         Rectangle().fill(chrome.popoverSeparator).frame(height: 1)
         if isWide {
           HStack(alignment: .top, spacing: 0) {
-            preview.padding(16).frame(maxWidth: .infinity, alignment: .topLeading)
+            preview(result).padding(16).frame(maxWidth: .infinity, alignment: .topLeading)
             Rectangle().fill(chrome.popoverSeparator).frame(width: 1)
             inspector.padding(14).frame(width: 272)
           }
         } else {
           VStack(alignment: .leading, spacing: 0) {
-            preview.padding(NoteDataMetrics.padding)
+            preview(result).padding(NoteDataMetrics.padding)
             Rectangle().fill(chrome.popoverSeparator).frame(height: 1)
             inspector.padding(NoteDataMetrics.padding)
           }
         }
         Rectangle().fill(chrome.popoverSeparator).frame(height: 1)
-        footer.padding(NoteDataMetrics.padding)
+        footer(canApply: result?.canApply == true).padding(NoteDataMetrics.padding)
       }
       .onChange(of: category) { _, _ in refreshTitle() }
       .onChange(of: values) { _, _ in refreshTitle() }
@@ -586,7 +629,7 @@
       title = suggestedTitle
     }
 
-    private var preview: some View {
+    private func preview(_ result: NoteChartConfigurationDerivation.Evaluation?) -> some View {
       VStack(alignment: .leading, spacing: 10) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           Text(trimmedTitle.isEmpty ? "Untitled chart" : trimmedTitle)
@@ -594,34 +637,29 @@
             .foregroundStyle(theme.color(trimmedTitle.isEmpty ? .caption : .textPrimary))
             .lineLimit(2)
           Spacer(minLength: 8)
-          if let proposed, case .success(let data)? = result, data.series.count > 1,
-            proposed.showsLegend, proposed.kind != .donut
+          if let model = result?.model, model.data.series.count > 1,
+            model.spec.showsLegend, model.spec.kind != .donut
           {
             NoteChartLegend(
-              names: data.series.map(\.name),
+              names: model.data.series.map(\.name),
               colors: NoteChartPlot.colors(
-                palette: palette, count: data.series.count, ink: theme.color(.textPrimary),
+                palette: model.spec.palette, count: model.data.series.count, ink: theme.color(.textPrimary),
                 signal: NoteChartPlot.signal(for: theme.colorScheme)))
           }
         }
-        switch result {
-        case .success(let data)?:
-          if let proposed {
-            NoteChartPlot(
-              model: NoteChartPlot.Model(spec: proposed, data: data, table: table),
-              height: isWide ? 220 : 160, compactLabels: !isWide
-            )
-            if let skipped = data.skipped.first {
-              NoteChartSkippedNotice(skipped: skipped, count: data.skipped.count)
-            }
+        if let model = result?.model {
+          NoteChartPlot(model: model, height: isWide ? 220 : 160, compactLabels: !isWide)
+            .equatable()
+          if let skipped = model.data.skipped.first {
+            NoteChartSkippedNotice(skipped: skipped, count: model.data.skipped.count)
           }
-        case .failure(let error)?:
+        } else if let error = result?.error {
           Text(error.localizedDescription)
             .font(.system(size: 12))
             .foregroundStyle(theme.color(.warning))
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
-        case nil:
+        } else {
           Text("Choose a label column and a number column.")
             .font(.system(size: 12))
             .foregroundStyle(theme.color(.caption))
@@ -831,7 +869,7 @@
       }
     }
 
-    private var footer: some View {
+    private func footer(canApply: Bool) -> some View {
       VStack(alignment: .trailing, spacing: 6) {
         if let failure {
           Text(failure)
@@ -854,8 +892,8 @@
     }
 
     private func apply() {
-      guard let proposed, canApply else { return }
-      guard onChart(proposed) else {
+      guard let result = derivation.resolve(proposed, table: table), result.canApply else { return }
+      guard onChart(result.spec) else {
         failure = "The chart could not be saved. The note may have changed; try again."
         return
       }
@@ -1421,12 +1459,50 @@
   }
 
   struct NoteDataGrid: View {
-    private enum Cell: Hashable {
+    enum Cell: Hashable {
       case header(Int)
       case cell(row: Int, column: Int)
+
+      static let headerRowID = -1
+
+      var rowID: Int {
+        switch self {
+        case .header: Self.headerRowID
+        case .cell(let row, _): row
+        }
+      }
+
+      func tabTarget(columns: Int, rows: Int, forward: Bool) -> Self? {
+        guard columns > 0 else { return nil }
+        let index = switch self {
+        case .header(let column): column
+        case .cell(let row, let column): (row + 1) * columns + column
+        }
+        let next = index + (forward ? 1 : -1)
+        guard next >= 0, next < (rows + 1) * columns else { return nil }
+        return next < columns
+          ? .header(next)
+          : .cell(row: next / columns - 1, column: next % columns)
+      }
+    }
+
+    struct FocusRequest: Equatable {
+      struct Scope: Equatable {
+        let columns: Int
+        let rows: Int
+      }
+
+      let cell: Cell
+      let scope: Scope
+      private let id = UUID()
+
+      func destination(matching pending: Self?, in scope: Scope?) -> Cell? {
+        pending == self && scope == self.scope ? cell : nil
+      }
     }
 
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Binding var table: NoteMarkdownTable
     let editable: Bool
     var highlightedRow: Int?
@@ -1444,8 +1520,16 @@
     var showsStructureRails = false
     var onChartColumn: ((Int) -> Void)? = nil
     @FocusState private var focus: Cell?
+    @State private var requestedFocus: FocusRequest?
     private let railWidth: CGFloat = 28
     private let railHeight: CGFloat = 22
+
+    private var usesLazyEditing: Bool { editable && !showsStructureRails && !voiceOverEnabled }
+
+    private var focusScope: FocusRequest.Scope? {
+      guard usesLazyEditing else { return nil }
+      return .init(columns: table.headers.count, rows: table.rows.count)
+    }
 
     private var visibleRowCount: Int {
       guard !editable else { return table.rows.count }
@@ -1462,7 +1546,15 @@
         ScrollViewReader { proxy in
           ScrollView([.horizontal, .vertical]) {
             Group {
-              if editable {
+              if usesLazyEditing {
+                LazyVStack(spacing: 0) {
+                  focusableRow(Cell.headerRowID) { headerRow(widths: widths) }
+                    .id(Cell.headerRowID)
+                  ForEach(0..<visibleRowCount, id: \.self) { row in
+                    focusableRow(row) { dataRow(row, widths: widths) }
+                  }
+                }
+              } else if editable {
                 VStack(spacing: 0) { cells(widths: widths) }
               } else {
                 LazyVStack(spacing: 0) { cells(widths: widths) }
@@ -1479,8 +1571,20 @@
           )
           .background(theme.color(.editorOpaque))
           .onChange(of: focus) { _, cell in
-            if let cell { proxy.scrollTo(cell, anchor: .center) }
+            if let cell {
+              requestedFocus = nil
+              proxy.scrollTo(cell, anchor: .center)
+            }
           }
+          .onChange(of: focusScope) { _, scope in
+            if requestedFocus?.scope != scope { requestedFocus = nil }
+          }
+          .onChange(of: requestedFocus) { _, request in
+            if let request, let cell = request.destination(matching: requestedFocus, in: focusScope) {
+              proxy.scrollTo(cell.rowID, anchor: .center)
+            }
+          }
+          .onDisappear { requestedFocus = nil }
         }
         if table.rows.count > visibleRowCount {
           Text(
@@ -1495,6 +1599,21 @@
         }
         if showsStructureRails && editable { addRowRail }
       }
+    }
+
+    private func focusableRow<Row: View>(
+      _ row: Int, @ViewBuilder content: () -> Row
+    ) -> some View {
+      let request = requestedFocus.flatMap { $0.cell.rowID == row ? $0 : nil }
+      return content()
+        .onChange(of: request, initial: true) { _, request in
+          guard let request else { return }
+          DispatchQueue.main.async {
+            guard let cell = request.destination(matching: requestedFocus, in: focusScope) else { return }
+            focus = cell
+            requestedFocus = nil
+          }
+        }
     }
 
     private var addRowRail: some View {
@@ -1815,17 +1934,18 @@
     }
 
     private func moveFocus(from cell: Cell, forward: Bool) -> KeyPress.Result {
-      let columns = table.headers.count
-      guard columns > 0 else { return .ignored }
-      let index = switch cell {
-      case .header(let column): column
-      case .cell(let row, let column): (row + 1) * columns + column
+      guard let target = cell.tabTarget(
+        columns: table.headers.count, rows: table.rows.count, forward: forward
+      ) else {
+        requestedFocus = nil
+        return .ignored
       }
-      let next = index + (forward ? 1 : -1)
-      guard next >= 0, next < (table.rows.count + 1) * columns else { return .ignored }
-      focus = next < columns
-        ? .header(next)
-        : .cell(row: next / columns - 1, column: next % columns)
+      if let scope = focusScope, target.rowID != cell.rowID {
+        requestedFocus = FocusRequest(cell: target, scope: scope)
+      } else {
+        requestedFocus = nil
+        focus = target
+      }
       return .handled
     }
   }
