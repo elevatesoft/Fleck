@@ -320,9 +320,9 @@ func nativeFolderReorderAuthenticatesAndCommitsExactlyOnce() throws {
   let forged = ReorderDropSession(folder: folder)
   #expect(!forged.commitFolderReorderFromDestination(data: foreign, interaction: proposal,
     currentIDs: original, move: apply))
-  forged.end(.move)
+  forged.end(operation: .move)
   let cancelled = ReorderDropSession(folder: folder)
-  cancelled.end([])
+  cancelled.end(operation: [])
   #expect(!cancelled.commitFolderReorderFromDestination(data: data, interaction: proposal,
     currentIDs: original, move: apply))
 
@@ -335,7 +335,7 @@ func nativeFolderReorderAuthenticatesAndCommitsExactlyOnce() throws {
   #expect(order == [source, original[0], original[1]])
   #expect(!session.commitFolderReorderFromDestination(data: data, interaction: proposal,
     currentIDs: original, move: apply))
-  session.end(.move)
+  session.end(operation: .move)
   #expect(moves == 1)
 }
 
