@@ -2581,38 +2581,44 @@
                 case (false, _), (true, .editing): 20
                 default: 18
                 }
-                VStack(alignment: .leading, spacing: sectionSpacing) {
-                  if selectedSection != .vocabulary && !(usesPaperPane && selectedSection == .agents) {
-                    SettingsPageHeader(
-                      section: selectedSection,
-                      searchRequest: searchRequest,
-                      accessory: settingsHeaderAccessory
-                    )
-                  }
-                  switch selectedSection {
-                  case .appearance:
-                    appearance
-                  case .editing:
-                    editing
-                  case .shortcuts:
-                    shortcuts
-                  case .dictation:
-                    dictation
-                  case .models:
-                    EmptyView()
-                  case .vocabulary:
+                Group {
+                  if selectedSection == .vocabulary {
                     #if FLECK_APPLE_DICTATION_ONLY
                     EmptyView()
                     #else
                     vocabulary
                     #endif
-                  case .agents:
-                    AgentSettingsView(glassWindow: glassSurface != nil)
-                  case .about:
-                    AboutSettingsView(
-                      identity: buildIdentity,
-                      updateController: updateController
-                    )
+                  } else {
+                    VStack(alignment: .leading, spacing: sectionSpacing) {
+                      if !(usesPaperPane && selectedSection == .agents) {
+                        SettingsPageHeader(
+                          section: selectedSection,
+                          searchRequest: searchRequest,
+                          accessory: settingsHeaderAccessory
+                        )
+                      }
+                      switch selectedSection {
+                      case .appearance:
+                        appearance
+                      case .editing:
+                        editing
+                      case .shortcuts:
+                        shortcuts
+                      case .dictation:
+                        dictation
+                      case .vocabulary:
+                        EmptyView()
+                      case .models:
+                        EmptyView()
+                      case .agents:
+                        AgentSettingsView(glassWindow: glassSurface != nil)
+                      case .about:
+                        AboutSettingsView(
+                          identity: buildIdentity,
+                          updateController: updateController
+                        )
+                      }
+                    }
                   }
                 }
                 .environment(\.settingsSearchRequest, searchRequest)
@@ -4038,48 +4044,44 @@
       priority: ((Element) -> Bool)? = nil,
       usage: ((Element) -> PersonalDictionaryUsage)? = nil
     ) -> [Element] {
-      values.sorted { lhs, rhs in
-        if let priority, priority(lhs) != priority(rhs) {
-          return priority(lhs)
-        }
+      let locale = Locale(identifier: "en_US_POSIX")
+      let ranked = values.map { value in
+        let raw = key(value)
+        return (
+          value: value,
+          raw: raw,
+          folded: raw.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale),
+          id: id(value),
+          isPriority: priority?(value) ?? false,
+          usage: isUsageBased ? usage?(value) : nil
+        )
+      }
+      return ranked.sorted { lhs, rhs in
+        if lhs.isPriority != rhs.isPriority { return lhs.isPriority }
         switch self {
         case .recentlyUsed:
-          if let usage {
-            let lhsDate = usage(lhs).lastUsedAt
-            let rhsDate = usage(rhs).lastUsedAt
-            if let lhsDate, let rhsDate, lhsDate != rhsDate {
-              return lhsDate > rhsDate
-            }
-            if lhsDate != nil, rhsDate == nil { return true }
-            if lhsDate == nil, rhsDate != nil { return false }
+          switch (lhs.usage?.lastUsedAt, rhs.usage?.lastUsedAt) {
+          case let (lhsDate?, rhsDate?) where lhsDate != rhsDate:
+            return lhsDate > rhsDate
+          case (_?, nil): return true
+          case (nil, _?): return false
+          default: break
           }
         case .mostUsed:
-          if let usage {
-            let lhsCount = usage(lhs).useCount
-            let rhsCount = usage(rhs).useCount
-            if lhsCount != rhsCount { return lhsCount > rhsCount }
+          if let lhsCount = lhs.usage?.useCount, let rhsCount = rhs.usage?.useCount,
+            lhsCount != rhsCount
+          {
+            return lhsCount > rhsCount
           }
         case .aToZ, .zToA:
           break
         }
-        let lhsKey = key(lhs).folding(
-          options: [.caseInsensitive, .diacriticInsensitive],
-          locale: Locale(identifier: "en_US_POSIX")
-        )
-        let rhsKey = key(rhs).folding(
-          options: [.caseInsensitive, .diacriticInsensitive],
-          locale: Locale(identifier: "en_US_POSIX")
-        )
-        if lhsKey != rhsKey {
-          return self == .zToA ? lhsKey > rhsKey : lhsKey < rhsKey
+        if lhs.folded != rhs.folded {
+          return self == .zToA ? lhs.folded > rhs.folded : lhs.folded < rhs.folded
         }
-        if !isUsageBased, key(lhs) != key(rhs) {
-          return key(lhs) < key(rhs)
-        }
-        let lhsID = id(lhs).uuidString
-        let rhsID = id(rhs).uuidString
-        return lhsID < rhsID
-      }
+        if !isUsageBased, lhs.raw != rhs.raw { return lhs.raw < rhs.raw }
+        return lhs.id.uuidString < rhs.id.uuidString
+      }.map(\.value)
     }
   }
 
@@ -4143,27 +4145,77 @@
     }
 
     var body: some View {
-      VStack(alignment: .leading, spacing: darkSolid ? 18 : 14) {
+      let isReview = viewModel.filter == .suggestions
+      let entries = isReview ? [] : sortedEntries
+      let suggestions = isReview ? sortedSuggestions : []
+      let revision = viewModel.revision
+      let count = entries.count + suggestions.count
+      let sectionSpacing: CGFloat = darkSolid ? 18 : 14
+      return VStack(alignment: .leading, spacing: 0) {
         vocabularyHeader
+          .padding(.bottom, sectionSpacing)
         dictionaryToolbar
-        if darkSolid {
-          VStack(alignment: .leading, spacing: 9) {
+          .padding(.bottom, sectionSpacing)
+        VStack(alignment: .leading, spacing: darkSolid ? 9 : sectionSpacing) {
+          if darkSolid {
             Text(listTitle)
               .modifier(DictionaryPaperText(size: 12, lineHeight: 17, weight: .semibold))
               .foregroundStyle(SettingsPaperStyle.section(theme))
               .accessibilityAddTraits(.isHeader)
               .background(SettingsSearchProbe(identifier: "settings-vocabulary-toolbar-divider"))
             if isReloading || viewModel.errorMessage != nil { messages }
-            listSurface
+          } else {
+            Divider()
+              .background(SettingsSearchProbe(identifier: "settings-vocabulary-toolbar-divider"))
+            messages
           }
-        } else {
-          Divider()
-            .background(SettingsSearchProbe(identifier: "settings-vocabulary-toolbar-divider"))
-          messages
-          listSurface
         }
-        transferFooter
-        if darkSolid && !isReloading && viewModel.errorMessage == nil { messages }
+        .padding(.bottom, darkSolid ? 9 : sectionSpacing)
+        LazyVStack(alignment: .leading, spacing: 0) {
+          if count == 0 {
+            listRowSurface(first: true, last: true) { emptyState }
+          } else if isReview {
+            ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
+              let last = index == count - 1
+              listRowSurface(first: index == 0, last: last) {
+                VStack(spacing: 0) {
+                  suggestionRow(suggestion, expectedRevision: revision)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                  if !last { Divider().padding(.leading, 12) }
+                }
+              }
+            }
+          } else {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+              let last = index == count - 1
+              listRowSurface(first: index == 0, last: last) {
+                VStack(spacing: 0) {
+                  entryRow(entry, expectedRevision: revision)
+                    .overlay(alignment: .bottom) {
+                      if darkSolid && !last { DictionaryPaper.divider(theme).allowsHitTesting(false) }
+                    }
+                  if !darkSolid && !last { Divider().padding(.leading, 12) }
+                }
+              }
+            }
+          }
+        }
+        HStack {
+          transferFooter
+          Spacer(minLength: 0)
+          if darkSolid {
+            Text(entryCount(count))
+              .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
+              .foregroundStyle(SettingsPaperStyle.secondary(theme))
+          }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, sectionSpacing)
+        .id(SettingsSearchTarget.vocabularyTransferFooter)
+        if darkSolid && !isReloading && viewModel.errorMessage == nil && viewModel.statusMessage != nil {
+          messages.padding(.top, sectionSpacing)
+        }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .onChange(of: searchRequest?.id, initial: true) { _, _ in
@@ -4485,43 +4537,33 @@
     private var transferFooter: some View {
       let size = SettingsPaperStyle.scaled(12, for: dynamicTypeSize)
       let shape = RoundedRectangle(cornerRadius: 5)
-      return HStack {
-        Menu {
-          Button("Import Vocabulary…") { showsImporter = true }
-            .accessibilityHint("Preview entries before importing")
-          Button("Export Vocabulary Backup…") { exportVocabularyBackup() }
-            .accessibilityHint("Includes saved entries and pending suggestions")
-          Button("Export Visible Entries as CSV…") { exportVocabularyCSV() }
-            .accessibilityHint("A CSV can’t restore your full vocabulary")
-        } label: {
-          Text("Import or export…").font(uiFont.font(size: size))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .menuOrder(.fixed)
-        .controlSize(.small)
-        .tint(DictionaryPaper.ink(theme))
-        .padding(.horizontal, 11)
-        .frame(minWidth: 133, minHeight: 27)
-        .background(DictionaryPaper.button(theme), in: shape)
-        .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
-        .focused($isOptionsTriggerFocused)
-        .accessibilityIdentifier("settings-vocabulary-options-trigger")
-        .accessibilityHint("Imports or exports your personal dictionary")
-        .id(SettingsSearchTarget.vocabularyTransferFooter)
-        .popover(isPresented: optionsPresentation, arrowEdge: .bottom) {
-          optionsPopover
-            .fleckPopoverTheme(theme)
-            .presentationBackground(darkSolid ? DictionaryPaper.menu(theme) : theme.color(.card))
-        }
-        Spacer(minLength: 0)
-        if darkSolid {
-          Text(entryCount)
-            .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-            .foregroundStyle(SettingsPaperStyle.secondary(theme))
-        }
+      return Menu {
+        Button("Import Vocabulary…") { showsImporter = true }
+          .accessibilityHint("Preview entries before importing")
+        Button("Export Vocabulary Backup…") { exportVocabularyBackup() }
+          .accessibilityHint("Includes saved entries and pending suggestions")
+        Button("Export Visible Entries as CSV…") { exportVocabularyCSV() }
+          .accessibilityHint("A CSV can’t restore your full vocabulary")
+      } label: {
+        Text("Import or export…").font(uiFont.font(size: size))
       }
-      .frame(maxWidth: .infinity)
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .menuOrder(.fixed)
+      .controlSize(.small)
+      .tint(DictionaryPaper.ink(theme))
+      .padding(.horizontal, 11)
+      .frame(minWidth: 133, minHeight: 27)
+      .background(DictionaryPaper.button(theme), in: shape)
+      .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
+      .focused($isOptionsTriggerFocused)
+      .accessibilityIdentifier("settings-vocabulary-options-trigger")
+      .accessibilityHint("Imports or exports your personal dictionary")
+      .popover(isPresented: optionsPresentation, arrowEdge: .bottom) {
+        optionsPopover
+          .fleckPopoverTheme(theme)
+          .presentationBackground(darkSolid ? DictionaryPaper.menu(theme) : theme.color(.card))
+      }
     }
 
     private func exportVocabularyBackup() {
@@ -4545,9 +4587,8 @@
       return viewModel.filter == .suggestions ? "Suggestions" : "Saved entries"
     }
 
-    private var entryCount: String {
+    private func entryCount(_ count: Int) -> String {
       let isReview = viewModel.filter == .suggestions
-      let count = isReview ? viewModel.visibleSuggestions.count : viewModel.visibleEntries.count
       let matching = listTitle == "Results" ? "matching " : ""
       let item = isReview ? (count == 1 ? "suggestion" : "suggestions")
         : (count == 1 ? "entry" : "entries")
@@ -4761,48 +4802,36 @@
       }
     }
 
-    private var listSurface: some View {
-      let card = RoundedRectangle(cornerRadius: darkSolid ? 9 : 12, style: .continuous)
-      return VStack(alignment: .leading, spacing: 0) {
-        if viewModel.filter == .suggestions {
-          if sortedSuggestions.isEmpty {
-            emptyState
-          } else {
-            ForEach(Array(sortedSuggestions.enumerated()), id: \.element.id) { index, suggestion in
-              suggestionRow(suggestion, expectedRevision: viewModel.revision)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-              if index < sortedSuggestions.count - 1 {
-                Divider().padding(.leading, 12)
-              }
-            }
-          }
-        } else if sortedEntries.isEmpty {
-          emptyState
-        } else {
-          ForEach(Array(sortedEntries.enumerated()), id: \.element.id) { index, entry in
-            entryRow(entry, expectedRevision: viewModel.revision)
-              .overlay(alignment: .bottom) {
-                if darkSolid && index < sortedEntries.count - 1 {
-                  DictionaryPaper.divider(theme).allowsHitTesting(false)
-                }
-              }
-            if !darkSolid && index < sortedEntries.count - 1 {
-              Divider().padding(.leading, 12)
-            }
-          }
+    private func listRowSurface<Content: View>(
+      first: Bool,
+      last: Bool,
+      @ViewBuilder content: () -> Content
+    ) -> some View {
+      let radius: CGFloat = darkSolid ? 9 : 12
+      let card = UnevenRoundedRectangle(
+        topLeadingRadius: first ? radius : 0,
+        bottomLeadingRadius: last ? radius : 0,
+        bottomTrailingRadius: last ? radius : 0,
+        topTrailingRadius: first ? radius : 0
+      )
+      let edgePadding: CGFloat = darkSolid && viewModel.filter == .all ? 1 : 0
+      let lineWidth: CGFloat = darkSolid ? 1 : 0.8
+      return content()
+        .padding(.top, first ? edgePadding : 0)
+        .padding(.bottom, last ? edgePadding : 0)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(darkSolid ? SettingsPaperStyle.group(theme) : Color(nsColor: .controlBackgroundColor),
+          in: card)
+        .overlay {
+          card.strokeBorder(darkSolid && !theme.increasedContrast ? SettingsPaperStyle.groupEdge(theme)
+            : Color(nsColor: .separatorColor).opacity(0.65), lineWidth: lineWidth)
+            .padding(.top, first ? 0 : -lineWidth)
+            .padding(.bottom, last ? 0 : -lineWidth)
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
-      }
-      .padding(.vertical, darkSolid && viewModel.filter == .all ? 1 : 0)
-      .frame(maxWidth: .infinity, alignment: .topLeading)
-      .background(darkSolid ? SettingsPaperStyle.group(theme) : Color(nsColor: .controlBackgroundColor),
-        in: card)
-      .overlay {
-        card.strokeBorder(darkSolid && !theme.increasedContrast ? SettingsPaperStyle.groupEdge(theme)
-          : Color(nsColor: .separatorColor).opacity(0.65), lineWidth: darkSolid ? 1 : 0.8)
-          .allowsHitTesting(false)
-      }
-      .clipShape(card)
+        .clipShape(card)
     }
 
     private var sortedEntries: [PersonalDictionaryEntry] {
