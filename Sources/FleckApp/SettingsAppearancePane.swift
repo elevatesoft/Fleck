@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Combine
   import FleckCore
   import SwiftUI
 
@@ -245,10 +246,35 @@
         && lhs.backgroundStyle == rhs.backgroundStyle
         && l.theme == r.theme && l.colorTheme == r.colorTheme && l.notesSolidTheme == r.notesSolidTheme
         && l.chromeAppearance == r.chromeAppearance && l.monochromeGlassStyle == r.monochromeGlassStyle
-        && l.panelOpacity == r.panelOpacity && l.reduceMotionInFleck == r.reduceMotionInFleck
-        && l.showScrollEdgeBlur == r.showScrollEdgeBlur && l.scrollEdgeBlurAmount == r.scrollEdgeBlurAmount
+        && l.panelOpacity == r.panelOpacity && l.scrollEdgeBlurAmount == r.scrollEdgeBlurAmount
         && l.uiFontFamily == r.uiFontFamily && l.uiFontSize == r.uiFontSize
         && l.panelWidth == r.panelWidth && l.panelHeight == r.panelHeight
+    }
+  }
+
+  private struct SettingsAppearanceToggleValue<Content: View>: View {
+    let appState: AppState
+    let keyPath: WritableKeyPath<AppPreferences, Bool>
+    let content: (Binding<Bool>) -> Content
+    @State private var isOn: Bool
+
+    init(
+      appState: AppState,
+      keyPath: WritableKeyPath<AppPreferences, Bool>,
+      @ViewBuilder content: @escaping (Binding<Bool>) -> Content
+    ) {
+      self.appState = appState
+      self.keyPath = keyPath
+      self.content = content
+      _isOn = State(initialValue: appState.preferences[keyPath: keyPath])
+    }
+
+    var body: some View {
+      content(Binding(
+        get: { isOn },
+        set: { proposed in appState.updatePreferences { $0[keyPath: keyPath] = proposed } }
+      ))
+      .onReceive(appState.$preferences.map { $0[keyPath: keyPath] }.removeDuplicates()) { isOn = $0 }
     }
   }
 
@@ -258,6 +284,7 @@
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.settingsPaneIsActive) private var settingsPaneIsActive
     @State private var isUIFontPickerPresented = false
     @State private var uiFontPickerIsSearching = false
     @State private var usableDisplayFrames = NSScreen.screens.map(\.visibleFrame)
@@ -298,12 +325,14 @@
       VStack(alignment: .leading, spacing: 18) {
         SettingsPaneRows(title: "Display", darkSolid: true) {
           appearanceMode
-          SettingsToggleRow(
-            title: "Reduce motion in Fleck",
-            detail: "Use fewer animations. Fleck always follows macOS Reduce Motion.",
-            isOn: preferenceBinding(\.reduceMotionInFleck),
-            preservesLayout: true
-          )
+          SettingsAppearanceToggleValue(appState: appState, keyPath: \.reduceMotionInFleck) { isOn in
+            SettingsToggleRow(
+              title: "Reduce motion in Fleck",
+              detail: "Use fewer animations. Fleck always follows macOS Reduce Motion.",
+              isOn: isOn,
+              preservesLayout: true
+            )
+          }
           .settingsSearchAnchor(.appearanceReduceMotion, request: searchRequest)
         }
         SettingsPaperPaletteGrid(
@@ -316,7 +345,9 @@
         }
 
         SettingsPaneRows(title: "Editor", darkSolid: true) {
-          appearanceEditorControls
+          SettingsAppearanceToggleValue(appState: appState, keyPath: \.showScrollEdgeBlur) { isOn in
+            appearanceEditorControls(scrollEdgeBlur: isOn)
+          }
         }
 
         SettingsPaneRows(title: "Interface font", darkSolid: true) {
@@ -329,6 +360,9 @@
       }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
         usableDisplayFrames = NSScreen.screens.map(\.visibleFrame)
+      }
+      .onChange(of: settingsPaneIsActive) { _, active in
+        if !active { isUIFontPickerPresented = false }
       }
     }
 
@@ -383,9 +417,9 @@
       .background(SettingsSearchProbe(identifier: "settings-appearance-mode-picker"))
     }
 
-    private var appearanceEditorControls: some View {
+    private func appearanceEditorControls(scrollEdgeBlur: Binding<Bool>) -> some View {
       Group {
-        appearanceScrollEdgeBlur
+        appearanceScrollEdgeBlur(isOn: scrollEdgeBlur)
           .settingsSearchAnchor(.appearanceScrollEdgeBlur, request: searchRequest)
         SettingsPaperRowSeparator(preservesLayout: true)
         let blurDetail = "Set how strongly note text softens at the top edge."
@@ -408,7 +442,7 @@
             SettingsNumericValue(label: "Blur amount", value: value, range: 0...1, percent: true)
           }
           .disabled(theme.reduceTransparency)
-          .disabled(!appState.preferences.showScrollEdgeBlur)
+          .disabled(!scrollEdgeBlur.wrappedValue)
         }
         .accessibilityElement(children: .contain)
         .settingsSearchAnchor(.appearanceScrollEdgeBlurAmount, request: searchRequest)
@@ -416,10 +450,10 @@
     }
 
     @ViewBuilder
-    private var appearanceScrollEdgeBlur: some View {
+    private func appearanceScrollEdgeBlur(isOn: Binding<Bool>) -> some View {
       let detail = "Soften note text as it scrolls under the top edge."
       SettingsPreferenceRow("Scroll edge blur", detail: detail, preservesLayout: true) {
-        Toggle("Scroll edge blur", isOn: preferenceBinding(\.showScrollEdgeBlur))
+        Toggle("Scroll edge blur", isOn: isOn)
           .labelsHidden()
           .toggleStyle(.switch)
           .controlSize(.small)
