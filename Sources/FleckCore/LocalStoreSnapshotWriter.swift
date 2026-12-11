@@ -799,8 +799,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       return nil
     }
 
-    var verifiedMarkdownBodies: [UUID: String] = [:]
-    var verifiedRTFData: [UUID: Data] = [:]
+    let integrityHashes: (markdown: [String: String], rtf: [String: String])?
     if Self.supportsIntegrity(manifest.snapshotIntegrityVersion) {
       guard
         let preferencesData,
@@ -811,29 +810,11 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       else {
         return nil
       }
-      for id in manifest.noteOrder {
-        let key = id.uuidString.lowercased()
-        guard
-          let expected = markdownSHA256[key],
-          let bodyData = try? Data(contentsOf: noteURL(id, in: directory)),
-          sha256(bodyData) == expected,
-          let body = String(data: bodyData, encoding: .utf8)
-        else {
-          return nil
-        }
-        verifiedMarkdownBodies[id] = body
-        if let expectedRTF = rtfSHA256[key] {
-          guard
-            let richTextData = try? Data(contentsOf: rtfURL(id, in: directory)),
-            sha256(richTextData) == expectedRTF
-          else {
-            return nil
-          }
-          verifiedRTFData[id] = richTextData
-        }
-      }
+      integrityHashes = (markdownSHA256, rtfSHA256)
     } else if manifest.snapshotIntegrityVersion != nil {
       return nil
+    } else {
+      integrityHashes = nil
     }
 
     if manifest.snapshotIntegrityVersion == Self.filingIntegrityVersion,
@@ -852,32 +833,41 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
     let folderRepair = repairFolders(manifest.folders)
     var folderMigrationWarnings = folderRepair.warnings
     let validFolderIDs = Set(folderRepair.folders.map(\.id))
-    let notes = manifest.noteOrder.compactMap { id -> Note? in
-      guard let metadata = manifest.metadata[id] else { return nil }
+    var notes: [Note] = []
+    notes.reserveCapacity(manifest.noteOrder.count)
+    for id in manifest.noteOrder {
+      guard let metadata = manifest.metadata[id] else {
+        if integrityHashes != nil { return nil }
+        continue
+      }
       let body: String
-      if let verifiedBody = verifiedMarkdownBodies[id] {
+      let richTextRTF: Data?
+      if let integrityHashes {
+        let key = id.uuidString.lowercased()
+        guard
+          let expected = integrityHashes.markdown[key],
+          let bodyData = try? Data(contentsOf: noteURL(id, in: directory)),
+          sha256(bodyData) == expected,
+          let verifiedBody = String(data: bodyData, encoding: .utf8)
+        else { return nil }
         body = verifiedBody
+        if let expectedRTF = integrityHashes.rtf[key] {
+          guard
+            let richTextData = try? Data(contentsOf: rtfURL(id, in: directory)),
+            sha256(richTextData) == expectedRTF
+          else { return nil }
+          richTextRTF = richTextData
+        } else {
+          richTextRTF = nil
+        }
       } else {
         guard
           let legacyBody = try? String(
             contentsOf: noteURL(id, in: directory),
             encoding: .utf8
           )
-        else {
-          return nil
-        }
+        else { continue }
         body = legacyBody
-      }
-      let key = id.uuidString.lowercased()
-      let shouldLoadRTF =
-        manifest.snapshotIntegrityVersion == nil
-        || manifest.rtfSHA256?[key] != nil
-      let richTextRTF: Data?
-      if !shouldLoadRTF {
-        richTextRTF = nil
-      } else if let verifiedRTF = verifiedRTFData[id] {
-        richTextRTF = verifiedRTF
-      } else {
         richTextRTF = try? Data(contentsOf: rtfURL(id, in: directory))
       }
       let folderID: UUID?
@@ -896,7 +886,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       } else {
         folderID = nil
       }
-      return Note(
+      notes.append(Note(
         id: id,
         title: metadata.title,
         body: body,
@@ -909,12 +899,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
         revision: metadata.revision ?? 0,
         folderID: folderID,
         titleFontFamily: metadata.titleFontFamily
-      )
-    }
-    if manifest.snapshotIntegrityVersion != nil,
-      notes.count != manifest.noteOrder.count
-    {
-      return nil
+      ))
     }
     var workspace = Workspace(
       notes: notes,

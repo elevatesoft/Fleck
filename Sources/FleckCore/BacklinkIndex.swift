@@ -56,6 +56,7 @@ public actor BacklinkIndexer {
     let folderID: UUID?
     let modifiedAt: Date
     let body: String
+    let links: [NoteLink]
   }
 
   private struct Group {
@@ -96,7 +97,7 @@ public actor BacklinkIndexer {
       if !links.isEmpty || sourcesByID[note.id] != nil {
         sourcesByID[note.id] = Source(
           title: note.displayTitle, folderID: note.folderID,
-          modifiedAt: note.modifiedAt, body: note.body
+          modifiedAt: note.modifiedAt, body: note.body, links: links
         )
       }
       for link in links where link.targetNoteID != note.id {
@@ -121,7 +122,8 @@ public actor BacklinkIndexer {
           excerpt: NoteLinkParser.excerpt(
             around: group.firstLink.range,
             in: source.body,
-            limit: 160
+            limit: 160,
+            parsedLinks: source.links
           ),
           referenceCount: group.referenceCount,
           sourceModifiedAt: source.modifiedAt
@@ -130,7 +132,7 @@ public actor BacklinkIndexer {
         if lhs.sourceModifiedAt != rhs.sourceModifiedAt {
           return lhs.sourceModifiedAt > rhs.sourceModifiedAt
         }
-        return lhs.sourceNoteID.uuidString.lowercased() < rhs.sourceNoteID.uuidString.lowercased()
+        return lhs.sourceNoteID < rhs.sourceNoteID
       }
       incomingByTarget[targetID] = sources
     }
