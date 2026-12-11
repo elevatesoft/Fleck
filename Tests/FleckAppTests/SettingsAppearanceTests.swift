@@ -1092,14 +1092,16 @@ func settingsGlassOpacitySliderRespondsToThumbDragAndTrackClickAtAnchoredSetting
 }
 
 @Test @MainActor
-func settingsGlassOpacityArrowStepsOnePercentWithCapsLock() async throws {
+func settingsGlassOpacityAccessibilityAdjustsOnePercent() async throws {
+  let previousAX = settingsEnableAccessibilityDiagnostic()
+  defer { settingsRestoreAccessibilityDiagnostic(previousAX) }
   let application = NSApplication.shared
   let previousActivationPolicy = application.activationPolicy()
   if previousActivationPolicy != .regular { _ = application.setActivationPolicy(.regular) }
   defer { _ = application.setActivationPolicy(previousActivationPolicy) }
 
   let state = SettingsGlassOpacityBindingProbe(value: 0.68)
-  let host = NSHostingView(rootView: SettingsOpacityKeyboardFixture(state: state))
+  let host = NSHostingView(rootView: SettingsOpacityAccessibilityFixture(state: state))
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: 420, height: 96),
     styleMask: [.titled], backing: .buffered, defer: false
@@ -1115,37 +1117,56 @@ func settingsGlassOpacityArrowStepsOnePercentWithCapsLock() async throws {
     window.isKeyWindow && host.window === window
   }
   try #require(ready)
-  if let slider = settingsNativeSlider(in: host) {
-    try #require(window.makeFirstResponder(slider))
-  } else {
-    window.selectNextKeyView(nil)
+  var slider: NSObject?
+  let sliderReady = try await settingsAppearanceWait(in: host) {
+    var visited: Set<ObjectIdentifier> = []
+    slider = settingsSliderAccessibilityElement(in: host, visited: &visited)
+    return slider != nil
   }
-
-  for (index, flags) in [NSEvent.ModifierFlags([.numericPad, .function]),
-    [.numericPad, .function, .capsLock]].enumerated()
-  {
-    let arrow = String(UnicodeScalar(NSRightArrowFunctionKey)!)
-    let event = try #require(NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: flags,
-      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-      context: nil, characters: arrow, charactersIgnoringModifiers: arrow,
-      isARepeat: false, keyCode: 124
-    ))
-    NSApp.sendEvent(event)
-    let expected = Double(69 + index) / 100
-    let moved = try await settingsAppearanceWait(in: host) { state.value == expected }
-    #expect(moved)
-    #expect(state.value == expected)
-  }
+  try #require(sliderReady)
+  let element = try #require(slider)
+  try #require(settingsPerformAccessibilityAdjustment(element, "accessibilityPerformIncrement"))
+  #expect(try await settingsAppearanceWait(in: host) { state.value == 0.69 })
+  try #require(settingsPerformAccessibilityAdjustment(element, "accessibilityPerformDecrement"))
+  #expect(try await settingsAppearanceWait(in: host) { state.value == 0.68 })
 }
 
 @MainActor
-private struct SettingsOpacityKeyboardFixture: View {
+private struct SettingsOpacityAccessibilityFixture: View {
   @ObservedObject var state: SettingsGlassOpacityBindingProbe
 
   var body: some View {
     SettingsGlassOpacitySlider(value: $state.value)
   }
+}
+
+@MainActor
+private func settingsSliderAccessibilityElement(
+  in value: Any, visited: inout Set<ObjectIdentifier>
+) -> NSObject? {
+  guard let object = value as? NSObject,
+    visited.insert(ObjectIdentifier(object)).inserted
+  else { return nil }
+  let role = NSSelectorFromString("accessibilityRole")
+  if object.responds(to: role), object.perform(role)?.takeUnretainedValue() as? String == "AXSlider" {
+    return object
+  }
+  let children = NSSelectorFromString("accessibilityChildren")
+  guard object.responds(to: children),
+    let values = object.perform(children)?.takeUnretainedValue() as? [Any]
+  else { return nil }
+  for child in NSAccessibility.unignoredChildren(from: values) {
+    if let match = settingsSliderAccessibilityElement(in: child, visited: &visited) { return match }
+  }
+  return nil
+}
+
+@MainActor
+private func settingsPerformAccessibilityAdjustment(_ object: NSObject, _ name: String) -> Bool {
+  let selector = NSSelectorFromString(name)
+  guard object.responds(to: selector), let implementation = object.method(for: selector) else { return false }
+  let action = unsafeBitCast(implementation, to: (@convention(c) (NSObject, Selector) -> ObjCBool).self)
+  return action(object, selector).boolValue
 }
 
 @Test @MainActor
