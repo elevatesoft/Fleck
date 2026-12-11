@@ -1350,16 +1350,20 @@
       isLayingOutDocument = true
       defer { isLayingOutDocument = false }
       let contentOrigin = contentView.bounds.origin
+      let viewportSize = contentView.bounds.size
       documentView.updateLayout(
-        width: contentView.bounds.width,
-        minimumHeight: contentView.bounds.height
+        width: viewportSize.width,
+        minimumHeight: viewportSize.height
       )
-      if let restore = pendingScrollRestore {
-        pendingScrollRestore = nil
+      if let restore = pendingScrollRestore,
+        viewportSize.width > documentView.textView.textContainerInset.width * 2,
+        viewportSize.height > 0
+      {
         contentView.scroll(to: scrollOrigin(restoring: restore.offset))
         if restore.revealsCaret {
           revealCaretIfHidden(in: documentView)
         }
+        pendingScrollRestore = nil
       } else {
         contentView.scroll(to: contentOrigin)
       }
@@ -1373,7 +1377,9 @@
       super.reflectScrolledClipView(cView)
       if cView === contentView {
         updateScrollEdgeEffect()
-        scrollMemory?.remember(contentView.bounds.origin.y, forNote: noteID)
+        if pendingScrollRestore == nil {
+          scrollMemory?.remember(contentView.bounds.origin.y, forNote: noteID)
+        }
       }
     }
 
@@ -1934,6 +1940,7 @@
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
       _ = updateInlineNoteData(in: documentView, source: text)
       documentView.autoresizingMask = [.width]
+      scrollView.scheduleScrollRestore(rememberedScrollOffset, revealingCaretIfNeeded: false)
       scrollView.scrollMemory = commands.scrollMemory
       scrollView.noteID = noteID
       context.coordinator.scrollView = scrollView
@@ -1946,7 +1953,6 @@
         commands.textView = textView
         commands.refreshFormattingState()
       }
-      scrollView.scheduleScrollRestore(rememberedScrollOffset, revealingCaretIfNeeded: false)
       scrollView.relayoutDocument()
       scrollView.reflectScrolledClipView(scrollView.contentView)
       context.coordinator.presentationInputs = presentationInputs(
