@@ -135,28 +135,35 @@ func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind() throws {
   let id = UUID()
   let link = NoteLinkFormatter.markdown(label: "Linked", targetNoteID: id)
   let body = "Above\n\n- [ ] Item\n\n\(link) tail"
-  let commands = EditorCommands()
-  let editor = incrementalEditor(body, commands: commands, liveNoteIDs: [id]) { _, _ in }
-  let coordinator = editor.makeCoordinator()
-  let view = ListAwareTextView(frame: .zero)
+  func mount(_ body: String) -> (ListAwareTextView, NativeRichTextEditor.Coordinator) {
+    let commands = EditorCommands()
+    let editor = incrementalEditor(body, commands: commands, liveNoteIDs: [id]) { _, _ in }
+    let coordinator = editor.makeCoordinator()
+    let view = ListAwareTextView(frame: .zero)
+    view.textStorage?.setAttributedString(NSAttributedString(string: body))
+    view.delegate = coordinator
+    commands.textView = view
+    coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
+    return (view, coordinator)
+  }
+  let (view, coordinator) = mount(body)
   let storage = try #require(view.textStorage)
-  storage.setAttributedString(NSAttributedString(string: body))
-  view.delegate = coordinator
-  commands.textView = view
-  coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
   let layout = try #require(view.layoutManager)
 
   for replacement in ["Q", ""] {
     storage.replaceCharacters(
       in: NSRange(location: 1, length: replacement.isEmpty ? 1 : 0), with: replacement)
-    view.didChangeText()
-    let text = view.string as NSString
-    for word in ["Item", "tail"] {
-      let index = text.range(of: word).location
-      #expect(layout.temporaryAttribute(
-        .foregroundColor, atCharacterIndex: index, effectiveRange: nil
-      ) as? NSColor == view.defaultInkColor)
+    coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
+    let (control, _) = mount(view.string)
+    let controlLayout = try #require(control.layoutManager)
+    let mismatchedIndices = (0..<storage.length).filter { index in
+      let editedInk = layout.temporaryAttribute(
+        .foregroundColor, atCharacterIndex: index, effectiveRange: nil) as? NSColor
+      let rebuiltInk = controlLayout.temporaryAttribute(
+        .foregroundColor, atCharacterIndex: index, effectiveRange: nil) as? NSColor
+      return editedInk != rebuiltInk
     }
+    #expect(mismatchedIndices.isEmpty)
     let found = try #require(NoteLinkParser.links(in: view.string).first)
     #expect(layout.temporaryAttribute(
       .underlineStyle, atCharacterIndex: found.labelRange.location, effectiveRange: nil
