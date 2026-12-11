@@ -1913,6 +1913,12 @@
         height: CGFloat.greatestFiniteMagnitude
       )
       textView.setAccessibilityLabel("Note body")
+      let documentView = NativeEditorDocumentView(
+        titleField: titleField,
+        textView: textView,
+        titleTextColor: titleTextColor
+      )
+      scrollView.documentView = documentView
       loadContent(into: textView)
       textView.automaticLists = automaticLists
       textView.checklistAccentColor = theme.nsColor(.accent)
@@ -1922,16 +1928,10 @@
       applyColors(to: textView)
       Self.applyAccentAppearance(to: textView, palette: theme.palette)
       configureNoteLinks(on: textView)
-      let documentView = NativeEditorDocumentView(
-        titleField: titleField,
-        textView: textView,
-        titleTextColor: titleTextColor,
-        canvasColor: theme.nsColor(.editorOpaque)
-      )
+      documentView.setCanvasColor(theme.nsColor(.editorOpaque), titleTextColor: titleTextColor)
       documentView.drawsCanvasBackground = !usesTranslucentCanvas
       documentView.photoInkHalo = usesTranslucentCanvas ? photoInkHalo : nil
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
-      scrollView.documentView = documentView
       _ = updateInlineNoteData(in: documentView, source: text)
       documentView.autoresizingMask = [.width]
       scrollView.scrollMemory = commands.scrollMemory
