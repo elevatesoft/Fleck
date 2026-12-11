@@ -3480,8 +3480,8 @@
             if usageAnalytics.isAvailable {
               SettingsPaperRowSeparator()
               SettingsToggleRow(
-                title: "Help improve Fleck by sharing anonymous usage data",
-                detail: "Send feature counts, timing ranges, and counts of issues such as empty searches to PostHog. No notes, search text, personal identifiers, or recordings. You can turn this off at any time.",
+                title: "Share optional usage reports",
+                detail: "Send feature counts, daily activity and editing counts, and grouped save and Apple dictation results to PostHog. No notes, search text, recordings, or persistent IDs. PostHog receives your IP address when the app connects.",
                 isOn: Binding(
                   get: { usageAnalytics.isEnabled },
                   set: { usageAnalytics.setEnabled($0) }

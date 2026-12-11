@@ -318,7 +318,7 @@
       add(.generalAgentPrivacy, "Agent privacy", to: .editing, aliases: ["global privacy", "private notes", "private folders", "event subscriptions"])
       add(
         .generalUsageAnalytics,
-        "Help improve Fleck by sharing anonymous usage data",
+        "Share optional usage reports",
         to: .editing,
         aliases: ["privacy", "analytics", "telemetry", "opt in"]
       )

@@ -37,7 +37,7 @@ Fleck lives in your menu bar. Open it to jot a note, dictate from the Notes tool
 | **Platform** | macOS 14 declared deployment target; see the release notes for the app's compatibility |
 | **Stack** | Swift 6, SwiftUI shell, AppKit `NSTextView` editor, Apple on-device speech, [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) for the agent bridge |
 | **Storage** | Readable Markdown notes, optional RTF sidecars, and JSON settings in Application Support; atomic writes plus a recovery snapshot |
-| **Network** | No account or cloud sync for ordinary note-taking. Agent note requests use a private same-user Unix socket, not an inbound HTTP listener. Anonymous usage data and outbound agent callbacks are separate opt-ins |
+| **Network** | No account or cloud sync for ordinary note-taking. Agent note requests use a private same-user Unix socket, not an inbound HTTP listener. Optional usage reports and outbound agent callbacks are separate opt-ins |
 | **License** | [MPL-2.0](LICENSE), with the boundaries in [NOTICE](NOTICE) and [Branding](BRANDING.md) |
 
 ## Download and launch Fleck
@@ -136,15 +136,29 @@ See [Implementation status](IMPLEMENTATION_STATUS.md) for the differences
 between the public source and the stable app, and [Architecture](ARCHITECTURE.md)
 for the system boundaries.
 
-## Optional anonymous usage data
+## Optional usage reports
 
 Usage reporting is off by default. In a build configured for reporting, you
-can turn it on or off under Settings → General → Privacy. Fleck sends feature
-counts, timing ranges, and broad failure categories to PostHog, along with the
-app version, macOS major version, and UTC date. It doesn't send your notes,
-search text, file paths, recordings, or a persistent device or user identifier.
-The reports disable PostHog's location lookup and person profiles. Turning
-reporting off discards unsent counts, but doesn't remove reports already sent.
+can turn it on or off under Settings → General → Privacy. If you opted in
+before this release, turn reporting on again to share the new reports.
+PostHog receives feature counts, timing ranges, broad failure categories,
+and these additional counts:
+
+- One active-install count per UTC day with app interaction or a saved edit,
+  one editing-install count per UTC day with a saved human edit, and one
+  first-opt-in count per installation. These are not counts of unique people.
+- Saved and failed human edits, with save time grouped into broad ranges.
+- Apple toolbar dictation attempts and outcomes grouped into fixed categories.
+
+Reports include the app version, macOS major version, and UTC date. They don't
+include notes, search text, file paths, transcripts, recordings, or persistent
+device or user IDs. Each report uses a new random ID and asks PostHog not to
+add location or create person profiles. PostHog receives the connection IP address
+and request time as part of delivery. Turning reporting off drops unsent counts
+and cancels pending uploads; it can't retract reports already received. Fleck
+keeps only the latest reported day for each daily count and a first-opt-in flag
+locally to avoid double-counting across restarts or consent changes. The
+first-opt-in date is kept only until the first send attempt or until you opt out.
 
 ## How it works
 

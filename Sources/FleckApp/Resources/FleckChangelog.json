@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.15.0-beta.40",
+      "date": "2026-12-11",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Optional usage reports:",
+              "text": "With fresh consent, Fleck reports daily activity and editing counts, save outcomes and broad timing ranges, and Apple toolbar dictation outcomes. Reporting is off by default."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.15.0-beta.38",
       "date": "2026-12-10",
       "title": "",
