@@ -23,6 +23,11 @@ func appearanceInputsIncludeVisualAndEditableValues() {
   let initial = SettingsAppearanceInputs(preferences: preferences, hasImage: true, backgroundIsBusy: false)
   var changed = preferences
   changed.showScrollEdgeBlur.toggle()
+  changed.reduceMotionInFleck.toggle()
+  #expect(initial == SettingsAppearanceInputs(preferences: changed, hasImage: true, backgroundIsBusy: false))
+
+  changed = preferences
+  changed.scrollEdgeBlurAmount = preferences.scrollEdgeBlurAmount == 0 ? 1 : 0
   #expect(initial != SettingsAppearanceInputs(preferences: changed, hasImage: true, backgroundIsBusy: false))
 
   changed = preferences

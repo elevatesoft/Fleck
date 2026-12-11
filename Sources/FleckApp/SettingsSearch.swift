@@ -254,7 +254,7 @@
     case down
   }
 
-  struct SettingsAccentPresentation {
+  struct SettingsAccentPresentation: Equatable {
     let color: Color
     let selectionColor: Color
     let contrastingColor: Color
@@ -873,7 +873,6 @@
 
   struct SettingsSearchResultsView: View {
     @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.fleckChromeAppearance) private var chromeAppearance
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.dynamicTypeSize) private var typeSize
     let results: [SettingsSearchResult]
@@ -886,33 +885,9 @@
 
     private var railTitleSize: CGFloat { SettingsPaperStyle.scaled(13, for: typeSize) }
     private var titleSize: CGFloat { SettingsPaperStyle.scaled(12, for: typeSize) }
-    private var detailSize: CGFloat { SettingsPaperStyle.scaled(11, for: typeSize) }
 
     var body: some View {
-      if results.isEmpty {
-        Group {
-          if fromIconRail {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("No Settings Found")
-                .font(uiFont.font(size: railTitleSize, weight: .semibold))
-                .foregroundStyle(SettingsPaperStyle.title(theme))
-              Text("Try another setting or section name.")
-                .font(uiFont.font(size: titleSize))
-                .foregroundStyle(SettingsPaperStyle.secondary(theme))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.horizontal, 2)
-          } else {
-            ContentUnavailableView(
-              "No Settings Found",
-              systemImage: "magnifyingglass",
-              description: Text("Try another setting or section name.")
-            )
-          }
-        }
-        .accessibilityIdentifier("settings-search-empty")
-        .background(SettingsSearchProbe(identifier: "settings-search-empty"))
-      } else {
+      ZStack(alignment: .topLeading) {
         ScrollViewReader { proxy in
           Group {
             if fromIconRail {
@@ -945,17 +920,59 @@
           .onKeyPress(keys: [.escape], phases: .down) { press in
             handleCancel(press)
           }
-          .onChange(of: highlightedTarget, initial: true) { _, target in
+          .onChange(of: highlightedTarget, initial: true) { previous, target in
             guard let target else { return }
+            if previous == target, target == results.first?.target { return }
             proxy.scrollTo(target, anchor: .center)
           }
+        }
+        .opacity(results.isEmpty ? 0 : 1)
+        .allowsHitTesting(!results.isEmpty)
+        .accessibilityHidden(results.isEmpty)
+
+        if results.isEmpty {
+          emptyResults
         }
       }
     }
 
+    private var emptyResults: some View {
+      Group {
+        if fromIconRail {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("No Settings Found")
+              .font(uiFont.font(size: railTitleSize, weight: .semibold))
+              .foregroundStyle(SettingsPaperStyle.title(theme))
+            Text("Try another setting or section name.")
+              .font(uiFont.font(size: titleSize))
+              .foregroundStyle(SettingsPaperStyle.secondary(theme))
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .padding(.horizontal, 2)
+        } else {
+          ContentUnavailableView(
+            "No Settings Found",
+            systemImage: "magnifyingglass",
+            description: Text("Try another setting or section name.")
+          )
+        }
+      }
+      .accessibilityIdentifier("settings-search-empty")
+      .background(SettingsSearchProbe(identifier: "settings-search-empty"))
+    }
+
     private var resultList: some View {
       List(results, selection: selection) { result in
-        resultRow(result)
+        SettingsSearchResultRow(
+          result: result,
+          isSelected: result.target == highlightedTarget,
+          fromIconRail: fromIconRail,
+          accentPresentation: accentPresentation,
+          onActivate: onActivate
+        )
+        .equatable()
+        .tag(result.target)
+        .id(result.target)
       }
     }
 
@@ -971,8 +988,45 @@
       )
     }
 
-    private func resultRow(_ result: SettingsSearchResult) -> some View {
-      let isSelected = result.target == highlightedTarget
+    private func handleReturn(_ press: KeyPress) -> KeyPress.Result {
+      guard
+        press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+        let highlightedTarget,
+        let result = results.first(where: { $0.target == highlightedTarget })
+      else { return .ignored }
+      onActivate(result)
+      return .handled
+    }
+
+    private func handleCancel(_ press: KeyPress) -> KeyPress.Result {
+      guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty
+      else { return .ignored }
+      onCancel()
+      return .handled
+    }
+  }
+
+  private struct SettingsSearchResultRow: View, Equatable {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var chromeAppearance
+    @Environment(\.fleckUIFont) private var uiFont
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let result: SettingsSearchResult
+    let isSelected: Bool
+    let fromIconRail: Bool
+    let accentPresentation: SettingsAccentPresentation
+    let onActivate: (SettingsSearchResult) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.result == rhs.result && lhs.isSelected == rhs.isSelected && lhs.fromIconRail == rhs.fromIconRail
+        && lhs.accentPresentation == rhs.accentPresentation
+    }
+
+    private var railTitleSize: CGFloat { SettingsPaperStyle.scaled(13, for: typeSize) }
+    private var titleSize: CGFloat { SettingsPaperStyle.scaled(12, for: typeSize) }
+    private var detailSize: CGFloat { SettingsPaperStyle.scaled(11, for: typeSize) }
+
+    var body: some View {
       let darkSolid = SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
       let resultInk = Color(nsColor: NSColor(hex: "#18191B")!)
       let referenceInk = SettingsPaperStyle.usesMonochromeInk(theme)
@@ -1015,7 +1069,7 @@
               .foregroundStyle(detailInk)
           }
           Spacer(minLength: 0)
-          if result.target == highlightedTarget {
+          if isSelected {
             Image(systemName: "chevron.right")
               .font(fromIconRail ? .system(size: 9, weight: .medium) : nil)
               .foregroundStyle(fromIconRail ? detailInk : titleInk)
@@ -1035,8 +1089,6 @@
         isSelected ? fill : Color.clear,
         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
       )
-      .tag(result.target)
-      .id(result.target)
       .listRowInsets(fromIconRail
         ? EdgeInsets(top: 0, leading: -8.5, bottom: 6, trailing: -8.5)
         : EdgeInsets(top: 0, leading: -16, bottom: 0, trailing: -16))
@@ -1044,7 +1096,7 @@
       .listRowBackground(Color.clear)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(result.accessibilityLabel)
-      .accessibilityValue(result.target == highlightedTarget ? "Selected" : "Result")
+      .accessibilityValue(isSelected ? "Selected" : "Result")
       .accessibilityHint("Opens this setting without changing it")
       .accessibilityAction { onActivate(result) }
       .accessibilityIdentifier("settings-search-result-\(result.target.identifier)")
@@ -1054,29 +1106,12 @@
         )
       )
       .background {
-        if result.target == highlightedTarget {
+        if isSelected {
           SettingsSearchProbe(
             identifier: "settings-search-highlight-\(result.target.identifier)"
           )
         }
       }
-    }
-
-    private func handleReturn(_ press: KeyPress) -> KeyPress.Result {
-      guard
-        press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
-        let highlightedTarget,
-        let result = results.first(where: { $0.target == highlightedTarget })
-      else { return .ignored }
-      onActivate(result)
-      return .handled
-    }
-
-    private func handleCancel(_ press: KeyPress) -> KeyPress.Result {
-      guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty
-      else { return .ignored }
-      onCancel()
-      return .handled
     }
   }
 
@@ -1173,6 +1208,7 @@
 
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        styledTable = nil
         applySelectionStyle()
         DispatchQueue.main.async { [weak self] in
           self?.applySelectionStyle()
@@ -1185,9 +1221,19 @@
       }
 
       func applySelectionStyle() {
+        guard let window else { return }
+        if let styledTable, styledTable.window === window {
+          if styledTable.selectionHighlightStyle != .none {
+            styledTable.selectionHighlightStyle = .none
+          }
+          return
+        }
         guard let table = nearestTable() else { return }
         table.selectionHighlightStyle = .none
+        styledTable = table
       }
+
+      private weak var styledTable: NSTableView?
 
       private func nearestTable() -> NSTableView? {
         var ancestor = superview
