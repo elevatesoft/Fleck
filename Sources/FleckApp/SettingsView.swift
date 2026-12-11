@@ -2078,6 +2078,12 @@
       case sidebar, back, forward
     }
 
+    @MainActor
+    private final class SearchInput {
+      var text = ""
+      var pendingCommit: Task<Void, Never>?
+    }
+
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
@@ -2107,6 +2113,7 @@
     @State private var microphones: [DictationMicrophoneOption] = []
     @State private var recordingSelection = SettingsShortcutRecordingState()
     @State private var isSettingsSearchFieldFocused = false
+    @State private var searchInput = SearchInput()
     @State private var search = SettingsSearchQuery()
     @State private var isReadinessPopoverPresented = false
     @State private var isDictationPrivacyExpanded = false
@@ -2450,8 +2457,8 @@
         results: searchResults,
         highlightedTarget: highlightedSearchTarget,
         accentPresentation: accentPresentation,
-        onHighlight: { highlightedSearchTarget = $0 },
-        onActivate: activateSearchResult,
+        onHighlight: { if searchResultsAreCurrent { highlightedSearchTarget = $0 } },
+        onActivate: { if searchResultsAreCurrent { activateSearchResult($0) } },
         onCancel: cancelSettingsSearch,
         fromIconRail: isRailCollapsed
       )
@@ -2591,6 +2598,7 @@
       .onDisappear {
         recordingSelection.cancel()
         consecutiveBackSteps = 0
+        commitSearchResults()
       }
       .sheet(isPresented: $showsAgentPrivacy) {
         AgentAccessSettingsView()
@@ -2779,7 +2787,11 @@
     }
 
     private var isSearching: Bool {
-      !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      !search.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var searchResultsAreCurrent: Bool {
+      search.text == searchInput.text
     }
 
     private var accentPresentation: SettingsAccentPresentation {
@@ -2811,14 +2823,33 @@
     }
 
     private var searchQuery: String {
-      get { search.text }
+      get { searchInput.text }
       nonmutating set {
-        guard newValue != search.text else { return }
-        let next = SettingsSearchQuery(newValue)
-        search = next
-        recordingSelection.cancel()
-        highlightedSearchTarget = next.results.first(where: isSearchResultAvailable)?.target
+        guard newValue != searchInput.text else { return }
+        searchInput.text = newValue
+        searchInput.pendingCommit?.cancel()
+        searchInput.pendingCommit = nil
+        guard !searchResultsAreCurrent else { return }
+        if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          commitSearchResults()
+        } else {
+          searchInput.pendingCommit = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, searchInput.text == newValue else { return }
+            commitSearchResults()
+          }
+        }
       }
+    }
+
+    private func commitSearchResults() {
+      searchInput.pendingCommit?.cancel()
+      searchInput.pendingCommit = nil
+      guard !searchResultsAreCurrent else { return }
+      recordingSelection.cancel()
+      let next = SettingsSearchQuery(searchInput.text)
+      search = next
+      highlightedSearchTarget = next.results.first(where: isSearchResultAvailable)?.target
     }
 
     private var searchResults: [SettingsSearchResult] {
@@ -2837,6 +2868,7 @@
     }
 
     private func moveSearchHighlight(_ move: SettingsSearchMove) {
+      commitSearchResults()
       highlightedSearchTarget = SettingsSearchIndex.movingHighlight(
         move,
         from: highlightedSearchTarget,
@@ -2845,6 +2877,7 @@
     }
 
     private func submitHighlightedSearchResult() {
+      commitSearchResults()
       let results = searchResults
       guard let result = results.first(where: { $0.target == highlightedSearchTarget }) ?? results.first
       else { return }
