@@ -34,32 +34,9 @@
       }
     }
 
-    private struct SourceChange {
-      let prefix: Int
-      let previousSuffix: Int
-      let currentSuffix: Int
+    private typealias SourceChange = InlineNoteDataIndex.SourceChange
 
-      init(previous: String, current: String) {
-        let old = previous.utf16
-        let new = current.utf16
-        let oldCount = old.count
-        let newCount = new.count
-        prefix = zip(old, new).prefix(while: { $0 == $1 }).count
-        let sharedSuffix = zip(old.reversed(), new.reversed())
-          .prefix(min(oldCount, newCount) - prefix).prefix(while: { $0 == $1 }).count
-        previousSuffix = oldCount - sharedSuffix
-        currentSuffix = newCount - sharedSuffix
-      }
-
-      func previousStart(of range: NSRange) -> Int? {
-        if NSMaxRange(range) <= prefix { return range.location }
-        if range.location >= currentSuffix {
-          return previousSuffix + range.location - currentSuffix
-        }
-        return nil
-      }
-    }
-
+    let dataIndex = InlineNoteDataIndex()
     private weak var document: NativeEditorDocumentView?
     private weak var commands: EditorCommands?
     private var currentNote: (() -> Note?)?
@@ -68,6 +45,7 @@
     private var appearance: FleckChromeAppearance?
     private var isEnabled = true
     private var entries: [Int: Entry] = [:]
+    private var hiddenCharacters = IndexSet()
 
     init(document: NativeEditorDocumentView) {
       self.document = document
@@ -80,19 +58,14 @@
       }
     }
 
-    var hasHiddenCharacters: Bool {
-      entries.values.contains { $0.hiddenMarker != nil }
-    }
+    var hasHiddenCharacters: Bool { !hiddenCharacters.isEmpty }
 
     var hiddenMarkerRanges: [NSRange] {
       entries.values.compactMap(\.hiddenMarker)
     }
 
     func hidesCharacter(at location: Int) -> Bool {
-      entries.values.contains {
-        guard let marker = $0.hiddenMarker else { return false }
-        return NSLocationInRange(location, marker)
-      }
+      hiddenCharacters.contains(location)
     }
 
     func hiddenMarker(touching location: Int) -> NSRange? {
@@ -130,6 +103,15 @@
           if !unchanged { entry.hiddenMarker = nil }
         }
       }
+      refreshHiddenCharacters()
+    }
+
+    private func refreshHiddenCharacters() {
+      hiddenCharacters = IndexSet()
+      for entry in entries.values {
+        guard let marker = entry.hiddenMarker, marker.length > 0 else { continue }
+        hiddenCharacters.insert(integersIn: marker.location..<NSMaxRange(marker))
+      }
     }
 
     func update(
@@ -159,7 +141,7 @@
       if let previousSource, let chartSource,
         !previousSource.utf8.elementsEqual(chartSource.utf8)
       {
-        change = SourceChange(previous: previousSource, current: chartSource)
+        change = dataIndex.change(from: previousSource, to: chartSource)
       } else {
         change = nil
       }
@@ -197,7 +179,7 @@
         let display = displayString as NSString
         let matchesSource = sourceIsDisplay
           || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(chartSource.utf8)
-        let blocks = matchesSource ? NoteMarkdownTable.blocks(in: chartSource) : []
+        let blocks = matchesSource ? dataIndex.blocks(in: chartSource) : []
         for block in blocks {
           guard let sourceMarker = block.chartRange else { continue }
           let marker = sourceIsDisplay ? sourceMarker
@@ -235,6 +217,7 @@
       let removed = oldEntries.filter { next[$0.anchor] !== $0 }
       let added = next.values.filter { entry in !oldEntries.contains { $0 === entry } }
       entries = next
+      refreshHiddenCharacters()
       for entry in removed {
         entry.host?.removeFromSuperview()
         textView.inlineChartHeights.removeValue(forKey: entry.anchor)
@@ -258,7 +241,7 @@
     }
 
     func prepare(width: CGFloat) {
-      guard commands?.isFocusedDictationActive != true, width > 0, let document, let theme, let appearance
+      guard commands?.isFocusedDictationActive != true, width > 0, document != nil, let theme, let appearance
       else { return }
       let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
       for entry in entries.values {
@@ -299,21 +282,22 @@
           host.rootView = root
         } else {
           let host = NSHostingView(rootView: root)
+          host.sizingOptions = [.intrinsicContentSize]
           host.setAccessibilityIdentifier("FleckInlineNoteChart")
           entry.host = host
-          document.addSubview(host, positioned: .above, relativeTo: document.textView)
         }
         if isNew || widthChanged || entry.height <= 0, let host = entry.host {
-          let height = host.fittingSize.height
+          let height = host.intrinsicContentSize.height
           _ = setHeight(height > 0 ? height : 180, for: entry)
         }
       }
     }
 
     func position() {
-      guard !entries.isEmpty, let textView = document?.textView,
-        let manager = textView.layoutManager
+      guard !entries.isEmpty, let document,
+        let manager = document.textView.layoutManager
       else { return }
+      let textView = document.textView
       let origin = textView.textContainerOrigin
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
@@ -329,6 +313,9 @@
           width: entry.width, height: entry.height
         )
         if host.frame != frame { host.frame = frame }
+        if host.superview == nil {
+          document.addSubview(host, positioned: .above, relativeTo: textView)
+        }
         host.isHidden = false
       }
     }

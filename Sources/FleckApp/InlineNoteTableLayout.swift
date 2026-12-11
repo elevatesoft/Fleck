@@ -60,36 +60,7 @@
       }
     }
 
-    private struct SourceChange {
-      let prefix: Int
-      let previousSuffix: Int
-      let currentSuffix: Int
-
-      init(previous: String, current: String) {
-        let old = previous.utf16
-        let new = current.utf16
-        let oldCount = old.count
-        let newCount = new.count
-        prefix = zip(old, new).prefix(while: { $0 == $1 }).count
-        let sharedSuffix = zip(old.reversed(), new.reversed())
-          .prefix(min(oldCount, newCount) - prefix).prefix(while: { $0 == $1 }).count
-        previousSuffix = oldCount - sharedSuffix
-        currentSuffix = newCount - sharedSuffix
-      }
-
-      func previousStart(of range: NSRange) -> Int? {
-        if NSMaxRange(range) <= prefix { return range.location }
-        if range.location >= currentSuffix {
-          return previousSuffix + range.location - currentSuffix
-        }
-        return nil
-      }
-
-      func remapMarkdownAnchor(_ location: Int) -> Int? {
-        if location >= previousSuffix { return currentSuffix + location - previousSuffix }
-        return location <= prefix ? location : nil
-      }
-    }
+    private typealias SourceChange = InlineNoteDataIndex.SourceChange
 
     private static let maximumCards = 16
     private static let maximumCells = 256
@@ -196,7 +167,7 @@
         shownMarkdown != nil || (!useTrackedRanges && !entries.isEmpty),
         !oldSource.utf8.elementsEqual(tableSource.utf8)
       {
-        change = SourceChange(previous: oldSource, current: tableSource)
+        change = document?.inlineCharts.dataIndex.change(from: oldSource, to: tableSource)
       } else {
         change = nil
       }
@@ -242,7 +213,7 @@
       trustsTrackedRanges: Bool = false
     ) -> Bool {
       guard commands?.isFocusedDictationActive != true else { return false }
-      guard let storage = document?.textView.textStorage else { return false }
+      guard let document, let storage = document.textView.textStorage else { return false }
       trackedCharacterEdit = false
       let oldEntries = entries.values.map { ($0, $0.range) }
       let oldKeyed: [(entry: Entry, key: Int, range: NSRange)] = oldEntries.map { entry, range in
@@ -275,7 +246,7 @@
         if sourceIsDisplay || trustsTrackedRanges
           || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(source.utf8)
         {
-          let blocks = NoteMarkdownTable.blocks(in: source)
+          let blocks = document.inlineCharts.dataIndex.blocks(in: source)
           struct Plan {
             let block: NoteMarkdownTable.Block
             let range: NSRange
