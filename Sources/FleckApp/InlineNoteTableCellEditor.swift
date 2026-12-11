@@ -27,6 +27,7 @@
 
   final class InlineTableCellTextField: NSTextField {
     var autoFocus = false
+    var needsEditingSession = false
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
@@ -42,6 +43,7 @@
     let alignment: NSTextAlignment
     let handle: InlineTableCellFieldHandle
     let cell: InlineNoteTableCell
+    let onRefocus: () -> Void
     let onCommit: (String) -> Void
     let onTab: (Bool) -> Void
     let onReturn: () -> Void
@@ -85,6 +87,7 @@
       field.textColor = ink
       handle.cell = cell
       if movedCell {
+        field.needsEditingSession = false
         handle.liveText = text
         if let editor = field.currentEditor() as? NSTextView {
           editor.string = text
@@ -154,7 +157,16 @@
         }
       }
 
+      private func resumeEditingIfNeeded(_ field: InlineTableCellTextField) {
+        guard field.needsEditingSession else { return }
+        field.needsEditingSession = false
+        parent.onRefocus()
+        handle.cell = parent.cell
+      }
+
       func controlTextDidChange(_ notification: Notification) {
+        guard let field, handle.field === field else { return }
+        resumeEditingIfNeeded(field)
         if let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView {
           handle.liveText = editor.string
         }
@@ -162,9 +174,11 @@
       }
 
       func controlTextDidEndEditing(_ notification: Notification) {
-        guard !isEnding else { return }
+        guard !isEnding, let field, handle.field === field else { return }
         let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView
-        let text = editor?.string ?? field?.stringValue ?? handle.liveText
+        let text = editor?.string ?? field.stringValue
+        if text != parent.text { resumeEditingIfNeeded(field) }
+        field.needsEditingSession = true
         isEnding = true
         parent.onCommit(text)
         isEnding = false
@@ -173,25 +187,26 @@
       func control(
         _ control: NSControl, textView: NSTextView, doCommandBy selector: Selector
       ) -> Bool {
-        handle.liveText = textView.string
+        guard let field, field === control, handle.field === field else { return false }
+        let command: () -> Void
         switch selector {
         case #selector(NSResponder.insertTab(_:)):
           let shift = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
-          parent.onTab(!shift)
-          return true
+          command = { self.parent.onTab(!shift) }
         case #selector(NSResponder.insertBacktab(_:)):
-          parent.onTab(false)
-          return true
+          command = { self.parent.onTab(false) }
         case #selector(NSResponder.insertNewline(_:)),
           #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
-          parent.onReturn()
-          return true
+          command = parent.onReturn
         case #selector(NSResponder.cancelOperation(_:)):
-          parent.onEscape()
-          return true
+          command = parent.onEscape
         default:
           return false
         }
+        resumeEditingIfNeeded(field)
+        handle.liveText = textView.string
+        command()
+        return true
       }
     }
   }

@@ -124,6 +124,27 @@
       "isPrerelease": false
     },
     {
+      "version": "1.15.0-beta.41",
+      "date": "2026-12-11",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Table cell edits save when you quickly return to a cell after moving focus back to the note."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.15.0-beta.40",
       "date": "2026-12-11",
       "title": "",

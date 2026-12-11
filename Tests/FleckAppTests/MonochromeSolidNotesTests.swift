@@ -593,9 +593,9 @@
         field.setSelectedRange(end)
         field.insertText(text, replacementRange: end)
       }
-      func clickCell(row: Int, column: Int, in grid: NSView? = nil) throws {
+      func clickCell(row: Int, column: Int, in grid: NSView? = nil, synchronously: Bool = false) throws {
         let frame = axFrame(try #require(cellElement(in: grid ?? gridHost, row: row, column: column)))
-        try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window)
+        try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window, synchronously: synchronously)
       }
       let committedTable = NoteMarkdownTable(
         headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
@@ -614,10 +614,33 @@
         editor.selectedRange() == proseRange,
         "Focusing the grid must not disturb the editor's prose selection"
       )
-      try clickCell(row: 0, column: 0)
+      try clickCell(row: 0, column: 0, synchronously: true)
       let firstField = try await fieldEditor(show: "", in: window)
-      append("42", to: firstField)
-      #expect(firstField.string == "42")
+      try Self.postKey("\t", code: 48, in: window, synchronously: true)
+      for _ in 0..<40 where Self.accessibilityElements(
+        in: gridHost, label: "Editing row 1, column 2"
+      ).isEmpty {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      try #require(!Self.accessibilityElements(
+        in: gridHost, label: "Editing row 1, column 2"
+      ).isEmpty, "Tab must advance a rapidly refocused cell without typing first")
+      try Self.postKey("\t", code: 48, modifiers: [.shift], in: window)
+      for _ in 0..<40 where Self.accessibilityElements(
+        in: gridHost, label: "Editing row 1, column 1"
+      ).isEmpty {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      try #require(!Self.accessibilityElements(
+        in: gridHost, label: "Editing row 1, column 1"
+      ).isEmpty)
+      _ = try await fieldEditor(show: "", in: window)
+      #expect(firstField.isFieldEditor)
+      try #require(window.makeFirstResponder(editor))
+      try clickCell(row: 0, column: 0, synchronously: true)
+      let refocusedField = try await fieldEditor(show: "", in: window)
+      append("42", to: refocusedField)
+      #expect(refocusedField.string == "42")
       try #require(window.makeFirstResponder(editor))
       try await waitForBody(body42, in: state)
       editor.setSelectedRange(NSRange(location: 0, length: 0))
@@ -3526,26 +3549,37 @@
       #expect(hypot(NSEvent.mouseLocation.x - screenPoint.x, NSEvent.mouseLocation.y - screenPoint.y) <= 2)
     }
 
-    private static func click(at screenPoint: CGPoint, in window: NSWindow) throws {
+    private static func click(
+      at screenPoint: CGPoint, in window: NSWindow, synchronously: Bool = false
+    ) throws {
       try #require(window.isKeyWindow && window.frame.contains(screenPoint))
       for kind: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
         let event = try #require(NSEvent.mouseEvent(with: kind,
           location: window.convertPoint(fromScreen: screenPoint), modifierFlags: [],
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
           context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
-        NSApp.postEvent(event, atStart: false)
+        if synchronously {
+          window.sendEvent(event)
+        } else {
+          NSApp.postEvent(event, atStart: false)
+        }
       }
     }
 
     private static func postKey(
-      _ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow
+      _ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow,
+      synchronously: Bool = false
     ) throws {
       let event = try #require(NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: modifiers,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
       ))
-      NSApp.postEvent(event, atStart: false)
+      if synchronously {
+        window.sendEvent(event)
+      } else {
+        NSApp.postEvent(event, atStart: false)
+      }
     }
 
     private static func chartAccessibilityActions(in root: NSObject) -> [NSAccessibilityCustomAction] {

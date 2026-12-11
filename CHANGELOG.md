@@ -17,6 +17,13 @@ Stable release of the 1.14 development line. See
   editing counts, a first-opt-in count, coarse save results and timings, and
   Apple toolbar dictation outcomes. Reporting is off by default.
 
+## [1.15.0-beta.41] - 2026-12-11
+
+### Fixed
+
+- **Notes:** Table cell edits save when you quickly return to a cell after
+  moving focus back to the note.
+
 ## [1.15.0-beta.40] - 2026-12-11
 
 ### Added

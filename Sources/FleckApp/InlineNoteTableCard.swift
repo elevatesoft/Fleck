@@ -461,6 +461,7 @@
         alignment: InlineNoteTableMetrics.nsAlignment(alignment),
         handle: handle,
         cell: cell,
+        onRefocus: { if activeCell == nil { beginEditing(cell) } },
         onCommit: { text in finishEditing(cell, text: text, advance: nil) },
         onTab: { forward in finishEditing(cell, text: nil, advance: forward ? .tab : .backtab) },
         onReturn: { finishEditing(cell, text: nil, advance: .returnKey) },
