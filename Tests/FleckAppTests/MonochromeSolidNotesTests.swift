@@ -593,9 +593,21 @@
         field.setSelectedRange(end)
         field.insertText(text, replacementRange: end)
       }
-      func clickCell(row: Int, column: Int, in grid: NSView? = nil, synchronously: Bool = false) throws {
+      func clickCell(row: Int, column: Int, in grid: NSView? = nil) throws {
         let frame = axFrame(try #require(cellElement(in: grid ?? gridHost, row: row, column: column)))
-        try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window, synchronously: synchronously)
+        try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window)
+      }
+      func refocusMountedCell(_ fieldEditor: NSTextView) throws {
+        let field = try #require(fieldEditor.delegate as? InlineTableCellTextField)
+        try #require(field.currentEditor() === fieldEditor)
+        try #require(window.makeFirstResponder(editor))
+        #expect(
+          editor.selectedRange() == proseRange,
+          "Focusing the grid must not disturb the editor's prose selection"
+        )
+        try #require(field.window === window, "The ended cell must still be mounted")
+        try #require(window.makeFirstResponder(field))
+        try #require(field.currentEditor() === window.firstResponder)
       }
       let committedTable = NoteMarkdownTable(
         headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
@@ -608,13 +620,7 @@
       editor.setSelectedRange(proseRange)
       #expect(editor.selectedRange() == proseRange)
       try clickCell(row: 0, column: 0)
-      _ = try await fieldEditor(show: "", in: window)
-      try #require(window.makeFirstResponder(editor))
-      #expect(
-        editor.selectedRange() == proseRange,
-        "Focusing the grid must not disturb the editor's prose selection"
-      )
-      try clickCell(row: 0, column: 0, synchronously: true)
+      try refocusMountedCell(try await fieldEditor(show: "", in: window))
       let firstField = try await fieldEditor(show: "", in: window)
       try Self.postKey("\t", code: 48, in: window, synchronously: true)
       for _ in 0..<40 where Self.accessibilityElements(
@@ -634,10 +640,8 @@
       try #require(!Self.accessibilityElements(
         in: gridHost, label: "Editing row 1, column 1"
       ).isEmpty)
-      _ = try await fieldEditor(show: "", in: window)
       #expect(firstField.isFieldEditor)
-      try #require(window.makeFirstResponder(editor))
-      try clickCell(row: 0, column: 0, synchronously: true)
+      try refocusMountedCell(try await fieldEditor(show: "", in: window))
       let refocusedField = try await fieldEditor(show: "", in: window)
       append("42", to: refocusedField)
       #expect(refocusedField.string == "42")
@@ -3549,20 +3553,14 @@
       #expect(hypot(NSEvent.mouseLocation.x - screenPoint.x, NSEvent.mouseLocation.y - screenPoint.y) <= 2)
     }
 
-    private static func click(
-      at screenPoint: CGPoint, in window: NSWindow, synchronously: Bool = false
-    ) throws {
+    private static func click(at screenPoint: CGPoint, in window: NSWindow) throws {
       try #require(window.isKeyWindow && window.frame.contains(screenPoint))
       for kind: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
         let event = try #require(NSEvent.mouseEvent(with: kind,
           location: window.convertPoint(fromScreen: screenPoint), modifierFlags: [],
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
           context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
-        if synchronously {
-          window.sendEvent(event)
-        } else {
-          NSApp.postEvent(event, atStart: false)
-        }
+        NSApp.postEvent(event, atStart: false)
       }
     }
 
