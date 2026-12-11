@@ -911,8 +911,11 @@
     private var rowHeight: CGFloat {
       if fromIconRail { return Self.railRowHeight(for: typeSize, font: uiFont) }
       let darkSolid = SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
-      return Self.uniformRowHeight(base: darkSolid ? 48 : 44, title: darkSolid ? 12 : 14,
-        detail: 11, spacing: 2, for: typeSize, font: darkSolid ? uiFont : .system)
+      let height = Self.uniformRowHeight(base: darkSolid ? 48 : 44, title: darkSolid ? 12 : 14,
+        detail: 11, spacing: 2, for: typeSize, font: uiFont)
+      if darkSolid || uiFont == .system { return height }
+      return max(height, Self.uniformRowHeight(base: 44, title: 14, detail: 11,
+        spacing: 2, for: typeSize, font: .system))
     }
 
     var body: some View {
