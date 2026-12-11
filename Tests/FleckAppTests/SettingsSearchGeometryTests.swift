@@ -138,7 +138,8 @@
       try #require(try await Self.wait { visibleHighlight(first.target) != nil })
       let table = try #require(descendants(in: host).compactMap { $0 as? NSTableView }.first)
       #expect(table.numberOfRows == results.count)
-      #expect(table.rows(in: table.visibleRect).location == 0)
+      let visibleRows = table.rows(in: table.visibleRect)
+      #expect(visibleRows.location == 0)
       let rows = descendants(in: table).compactMap { $0 as? SettingsSearchProbe.ProbeView }.filter {
         $0.probeIdentifier.hasPrefix("settings-search-result-") && !$0.bounds.isEmpty
       }
@@ -149,8 +150,20 @@
         #expect(height >= 76.56)
       }
       #expect(rows.allSatisfy { abs($0.bounds.height - height) <= 1 })
-      #expect(rows.count <= Int(ceil(table.visibleRect.height / height)) + 2,
-        "Expected only the viewport plus native edge rows to be laid out")
+      let preparedRows = table.rows(in: table.preparedContentRect)
+      try #require(preparedRows.location != NSNotFound)
+      #expect(NSIntersectionRange(visibleRows, preparedRows) == visibleRows)
+      #expect(preparedRows.length < results.count)
+      var nativePreparedIDs: Set<String> = []
+      table.enumerateAvailableRowViews { _, index in
+        if NSLocationInRange(index, preparedRows), results.indices.contains(index) {
+          nativePreparedIDs.insert("settings-search-result-\(results[index].target.identifier)")
+        }
+      }
+      let probeIDs = Set(rows.map(\.probeIdentifier))
+      #expect(probeIDs.count == rows.count)
+      #expect(probeIDs.isSubset(of: nativePreparedIDs),
+        "Expected no attached result rows beyond AppKit's prepared scrolling region")
       #expect(visibleHighlight(last.target) == nil)
 
       selection.target = last.target
