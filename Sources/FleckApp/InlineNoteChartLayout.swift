@@ -241,7 +241,7 @@
     }
 
     func prepare(width: CGFloat) {
-      guard commands?.isFocusedDictationActive != true, width > 0, document != nil, let theme, let appearance
+      guard commands?.isFocusedDictationActive != true, width > 0, let document, let theme, let appearance
       else { return }
       let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
       for entry in entries.values {
@@ -282,22 +282,21 @@
           host.rootView = root
         } else {
           let host = NSHostingView(rootView: root)
-          host.sizingOptions = [.intrinsicContentSize]
           host.setAccessibilityIdentifier("FleckInlineNoteChart")
           entry.host = host
+          document.addSubview(host, positioned: .above, relativeTo: document.textView)
         }
         if isNew || widthChanged || entry.height <= 0, let host = entry.host {
-          let height = host.intrinsicContentSize.height
+          let height = host.fittingSize.height
           _ = setHeight(height > 0 ? height : 180, for: entry)
         }
       }
     }
 
     func position() {
-      guard !entries.isEmpty, let document,
-        let manager = document.textView.layoutManager
+      guard !entries.isEmpty, let textView = document?.textView,
+        let manager = textView.layoutManager
       else { return }
-      let textView = document.textView
       let origin = textView.textContainerOrigin
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
@@ -313,9 +312,6 @@
           width: entry.width, height: entry.height
         )
         if host.frame != frame { host.frame = frame }
-        if host.superview == nil {
-          document.addSubview(host, positioned: .above, relativeTo: textView)
-        }
         host.isHidden = false
       }
     }
