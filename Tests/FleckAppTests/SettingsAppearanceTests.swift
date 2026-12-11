@@ -206,9 +206,11 @@ func settingsPrimaryButtonLabelsStayLegible(
   #expect(themeSource.contains("Color.primary.opacity(isHighContrast ? 1 : 0.72)"))
   #expect(themeSource.contains("lineWidth: isHighContrast ? 2 : 1.5"))
   #expect(opacitySlider.contains("\"Glass opacity\", value: stepped, range: 0.55...1"))
-  #expect(opacitySlider.contains("Slider(value: $value, in: range)"))
+  #expect(opacitySlider.contains("final class Control: NSSlider"))
+  #expect(opacitySlider.contains("control.numberOfTickMarks = 0"))
   #expect(!opacitySlider.contains("step: 0.01"))
-  #expect(opacitySlider.contains(".accessibilityAdjustableAction"))
+  #expect(opacitySlider.contains("override func accessibilityPerformIncrement()"))
+  #expect(opacitySlider.contains("override func accessibilityPerformDecrement()"))
   #expect(opacitySlider.contains("DragGesture(minimumDistance: 0)"))
   #expect(opacitySlider.contains("guard isEnabled, trackWidth > 0 else { return }"))
   #expect(!opacitySlider.contains(".allowsHitTesting(false)"))
@@ -217,8 +219,8 @@ func settingsPrimaryButtonLabelsStayLegible(
   #expect(opacitySlider.contains("SettingsGlassOpacitySliderMetrics.resolve("))
   #expect(!opacitySliderControl.contains(".environment(\\.layoutDirection, .leftToRight)"))
   #expect(opacitySlider.contains(".environment(\\.layoutDirection, .leftToRight)"))
-  #expect(opacitySlider.contains(".accessibilityLabel(\"Glass opacity\")"))
-  #expect(opacitySlider.contains(".accessibilityValue("))
+  #expect(opacitySlider.contains("control.setAccessibilityLabel(title)"))
+  #expect(opacitySlider.contains("override func accessibilityValueDescription()"))
   #expect(opacitySlider.contains("Capsule()"))
   #expect(opacitySlider.contains("Circle()"))
 }
@@ -742,11 +744,11 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
   let settingsRow = try component(
     settingsSource,
     from: "struct SettingsPreferenceRow<Accessory: View>",
-    until: "private enum SettingsToggleRowStyle"
+    until: "enum SettingsToggleRowStyle"
   )
   let settingsToggle = try component(
     settingsSource,
-    from: "private struct SettingsToggleRow: View",
+    from: "struct SettingsToggleRow: View",
     until: "struct SettingsView: View"
   )
   let dictionaryEmptyState = try component(

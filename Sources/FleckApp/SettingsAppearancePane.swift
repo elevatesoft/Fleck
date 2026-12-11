@@ -55,9 +55,6 @@
       SettingsPercentSlider(
         "Glass opacity", value: stepped, range: 0.55...1, usesPaperStyle: usesPaperTrack
       )
-      .accessibilityLabel("Glass opacity")
-      .accessibilityValue(value.formatted(.percent.precision(.fractionLength(0))
-        .rounded(rule: .toNearestOrAwayFromZero)))
     }
   }
 
@@ -89,9 +86,8 @@
   }
 
   struct SettingsPercentSlider: View {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.layoutDirection) private var layoutDirection
     @Binding private var value: Double
+    @State private var isFocused = false
     let title: String
     let range: ClosedRange<Double>
     let usesPaperStyle: Bool
@@ -109,33 +105,99 @@
     }
 
     var body: some View {
-      Slider(value: $value, in: range) { Text(title) }
-        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) {
-          guard isEnabled, $0.modifiers.isDisjoint(with: [.command, .option, .control, .shift])
-          else { return .ignored }
-          let increment = switch $0.key {
-          case .upArrow: true
-          case .downArrow: false
-          case .leftArrow: layoutDirection == .rightToLeft
-          default: layoutDirection == .leftToRight
-          }
-          adjust(increment ? 1 : -1)
-          return .handled
-        }
+      SettingsNativePercentSlider(title: title, value: $value, isFocused: $isFocused, range: range)
         .frame(minHeight: 18)
-        .modifier(SettingsAppearanceSliderTrack(value: $value, range: range, usesPaperStyle: usesPaperStyle))
-        .accessibilityAdjustableAction { direction in
-          switch direction {
-          case .increment: adjust(1)
-          case .decrement: adjust(-1)
-          @unknown default: break
-          }
-        }
+        .modifier(SettingsAppearanceSliderTrack(value: $value, range: range,
+          usesPaperStyle: usesPaperStyle, nativeFocus: isFocused))
+    }
+  }
+
+  private struct SettingsNativePercentSlider: NSViewRepresentable {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.layoutDirection) private var layoutDirection
+    let title: String
+    @Binding var value: Double
+    @Binding var isFocused: Bool
+    let range: ClosedRange<Double>
+
+    func makeNSView(context: Context) -> Control {
+      let control = Control()
+      control.sliderType = .linear
+      control.controlSize = .small
+      control.numberOfTickMarks = 0
+      control.isContinuous = true
+      control.focusRingType = .none
+      control.target = control
+      control.action = #selector(Control.changeValue)
+      return control
     }
 
-    private func adjust(_ direction: Int) {
-      guard isEnabled else { return }
-      value = Self.adjustedValue(value, direction: direction, in: range)
+    func updateNSView(_ control: Control, context: Context) {
+      control.minValue = range.lowerBound
+      control.maxValue = range.upperBound
+      if control.doubleValue != value { control.doubleValue = value }
+      control.isEnabled = isEnabled
+      control.isRightToLeft = layoutDirection == .rightToLeft
+      control.setAccessibilityLabel(title)
+      let binding = $value
+      let focus = $isFocused
+      control.onChange = { binding.wrappedValue = $0 }
+      control.onFocus = { focused in
+        Task { @MainActor in focus.wrappedValue = focused }
+      }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Control, context: Context) -> CGSize? {
+      let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+      return CGSize(width: width ?? nsView.intrinsicContentSize.width, height: 18)
+    }
+
+    final class Control: NSSlider {
+      var onChange: ((Double) -> Void)?
+      var onFocus: ((Bool) -> Void)?
+      var isRightToLeft = false
+
+      @objc func changeValue() { onChange?(doubleValue) }
+
+      override func accessibilityPerformIncrement() -> Bool { adjust(1) }
+      override func accessibilityPerformDecrement() -> Bool { adjust(-1) }
+
+      override func accessibilityValueDescription() -> String? {
+        doubleValue.formatted(.percent.precision(.fractionLength(0)))
+      }
+
+      override func becomeFirstResponder() -> Bool {
+        let focused = super.becomeFirstResponder()
+        if focused { onFocus?(true) }
+        return focused
+      }
+
+      override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onFocus?(false) }
+        return resigned
+      }
+
+      override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else {
+          super.keyDown(with: event)
+          return
+        }
+        switch event.keyCode {
+        case 123: _ = adjust(isRightToLeft ? 1 : -1)
+        case 124: _ = adjust(isRightToLeft ? -1 : 1)
+        case 125: _ = adjust(-1)
+        case 126: _ = adjust(1)
+        default: super.keyDown(with: event)
+        }
+      }
+
+      private func adjust(_ direction: Int) -> Bool {
+        guard isEnabled else { return false }
+        doubleValue = SettingsPercentSlider.adjustedValue(doubleValue, direction: direction, in: minValue...maxValue)
+        changeValue()
+        return true
+      }
     }
   }
 
@@ -147,6 +209,7 @@
     @Binding var value: Double
     let range: ClosedRange<Double>
     let usesPaperStyle: Bool
+    var nativeFocus = false
 
     private static let paperTrack = Color(nsColor: NSColor(hex: "#656561")!)
     private static let paperFill = Color(nsColor: NSColor(hex: "#D8D8D2")!)
@@ -196,7 +259,7 @@
             Circle()
               .fill(thumb.opacity(enabledOpacity))
               .overlay {
-                if isFocused || isHighContrast {
+                if isFocused || nativeFocus || isHighContrast {
                   Circle()
                     .strokeBorder(
                       (usesPaperInk ? Color.black : Color.primary)
@@ -284,7 +347,6 @@
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.settingsPaneIsActive) private var settingsPaneIsActive
     @State private var isUIFontPickerPresented = false
     @State private var uiFontPickerIsSearching = false
     @State private var usableDisplayFrames = NSScreen.screens.map(\.visibleFrame)
@@ -360,9 +422,6 @@
       }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
         usableDisplayFrames = NSScreen.screens.map(\.visibleFrame)
-      }
-      .onChange(of: settingsPaneIsActive) { _, active in
-        if !active { isUIFontPickerPresented = false }
       }
     }
 
