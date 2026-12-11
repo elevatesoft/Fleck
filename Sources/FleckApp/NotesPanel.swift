@@ -66,9 +66,6 @@
       try? JSONDecoder().decode(FolderValue.self, from: data)
     }
 
-    static func folderID(from data: Data) -> UUID? {
-      folderValue(from: data)?.folderID
-    }
   }
 
   // Keep the accepted transaction alive independently of drag presentation.
@@ -940,8 +937,9 @@
     let isPinned: Bool
     private let isEmbedded: Bool
     let sizing: NotesPanelSizing
-    @StateObject private var editorCommands = EditorCommands()
-    @StateObject private var searchController: WorkspaceSearchController
+    @State private var editorCommands: EditorCommands
+    @State private var searchController: WorkspaceSearchController
+    @State private var isWorkspaceSearchPresented: Bool
     @StateObject private var noteLinkPickerController: NoteLinkPickerController
     @StateObject private var backlinkController: BacklinkController
     @State private var isImporting = false
@@ -965,6 +963,7 @@
     @State private var tabTitleWidths = NoteTabTitleWidths()
     @State private var tabColorPickerNoteID: UUID?
     @State private var activeFolderID: UUID?
+    @State private var scopeProjection = NotesScopeProjection()
     @State private var bannerDismissalState = NotesPanelBannerDismissalState()
     @State private var restoreEditorFocusAfterHide = false
     @State private var searchPointerActivationPending = false
@@ -989,8 +988,9 @@
       self.isPinned = isPinned
       self.isEmbedded = isEmbedded
       self.sizing = sizing
-      _editorCommands = StateObject(wrappedValue: editorCommands ?? EditorCommands())
-      _searchController = StateObject(wrappedValue: searchController)
+      _editorCommands = State(initialValue: editorCommands ?? EditorCommands())
+      _searchController = State(initialValue: searchController)
+      _isWorkspaceSearchPresented = State(initialValue: searchController.isPresented)
       _noteLinkPickerController = StateObject(wrappedValue: noteLinkPickerController)
       _backlinkController = StateObject(wrappedValue: backlinkController ?? BacklinkController())
       self.filePicker = filePicker
@@ -1484,7 +1484,10 @@
       .onChange(of: appState.workspace.notes) { _, notes in
         backlinkController.refresh(liveNotes: notes)
       }
-      .onChange(of: searchController.isPresented) { _, isPresented in
+      .onReceive(searchController.$isPresented.removeDuplicates()) { isPresented in
+        isWorkspaceSearchPresented = isPresented
+      }
+      .onChange(of: isWorkspaceSearchPresented) { _, isPresented in
         if !isPresented {
           searchPointerActivationPending = false
         }
@@ -1885,6 +1888,12 @@
 
     private var folderNavigator: some View {
       FolderNavigator(
+        appState: appState,
+        folders: appState.workspace.folders,
+        noteCounts: scopeProjection.counts(for: appState.workspace.notes),
+        trashCount: appState.trashedNotes.count,
+        isUnfiledCompact: appState.preferences.isUnfiledCompact,
+        chromeAppearance: appState.preferences.chromeAppearance,
         draggedSource: $noteDropSource,
         dragSession: $reorderDragSession,
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
@@ -1894,14 +1903,13 @@
         onDelete: { folderPendingDeletion = $0 },
         onOpenTrash: { isShowingTrash = true }
       )
-      .environmentObject(appState)
     }
 
     private func selectFolder(_ folderID: UUID?) {
       guard folderID == nil || appState.workspace.folders.contains(where: { $0.id == folderID })
       else { return }
       activeFolderID = folderID
-      let visible = appState.visibleNotes(in: folderID)
+      let visible = scopeProjection.notes(in: folderID, from: appState.workspace.notes)
       guard !visible.contains(where: { $0.id == appState.workspace.selectedNoteID }),
         let first = visible.first
       else { return }
@@ -1956,7 +1964,8 @@
       let selectedIndex = notes.firstIndex { $0.id == selectedID }
       let chrome = solidChrome
       let palette = NoteTabPalette(theme: theme, opaqueStrip: chrome.isActive && backgroundPhoto == nil)
-      let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
+      let sharedNoteIDs = appState.sharedNoteIDsWithActiveProfiles
+      let shared = notes.map { sharedNoteIDs.contains($0.id) }
       let widths = notes.indices.map { index in
         let note = notes[index]
         let badgeWidth: CGFloat = (note.isPinned ? 14 : 0) + (shared[index] ? 16 : 0)
@@ -2737,7 +2746,7 @@
     }
 
     private var visibleNotes: [Note] {
-      appState.visibleNotes(in: activeFolderID)
+      scopeProjection.notes(in: activeFolderID, from: appState.workspace.notes)
     }
 
     private var visibleSelectedNote: Note? {
@@ -2750,8 +2759,7 @@
     }
 
     private var isEditorVisible: Bool {
-      guard let selectedID = appState.workspace.selectedNoteID else { return false }
-      return visibleNotes.contains(where: { $0.id == selectedID })
+      visibleSelectedNote != nil
     }
 
     @ViewBuilder
@@ -3140,6 +3148,30 @@
 
   }
 
+  @MainActor
+  final class NotesScopeProjection {
+    private var source: [Note]?
+    private var byFolder: [UUID?: [Note]] = [:]
+    private var countsByFolder: [UUID?: Int] = [:]
+
+    func notes(in folder: UUID?, from notes: [Note]) -> [Note] {
+      update(from: notes)
+      return byFolder[folder] ?? []
+    }
+
+    func counts(for notes: [Note]) -> [UUID?: Int] {
+      update(from: notes)
+      return countsByFolder
+    }
+
+    private func update(from notes: [Note]) {
+      guard source != notes else { return }
+      source = notes
+      byFolder = Dictionary(grouping: notes, by: \.folderID)
+      countsByFolder = byFolder.mapValues(\.count)
+    }
+  }
+
   private struct FolderNavigator: View {
     private enum FocusedRow: Hashable {
       case unfiled
@@ -3160,7 +3192,12 @@
       }
     }
 
-    @EnvironmentObject private var appState: AppState
+    private let appState: AppState
+    private let folders: [Folder]
+    private let noteCounts: [UUID?: Int]
+    private let trashCount: Int
+    private let isUnfiledCompact: Bool
+    private let chromeAppearance: FleckChromeAppearance
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
@@ -3188,7 +3225,7 @@
     @State private var focusedRowBeforeComposition: FocusedRow?
     @State private var wasUnfiledDisclosureFocusedBeforeComposition = false
     private var solidChrome: NotesSolidChrome {
-      NotesSolidChrome(theme: theme, appearance: appState.preferences.chromeAppearance)
+      NotesSolidChrome(theme: theme, appearance: chromeAppearance)
     }
 
     private var folderNavigatorMaxHeight: CGFloat { solidChrome.isActive ? 28 : 32 }
@@ -3230,6 +3267,12 @@
     let onOpenTrash: () -> Void
 
     init(
+      appState: AppState,
+      folders: [Folder],
+      noteCounts: [UUID?: Int],
+      trashCount: Int,
+      isUnfiledCompact: Bool,
+      chromeAppearance: FleckChromeAppearance,
       draggedSource: Binding<NoteDropSource?>,
       dragSession: Binding<ReorderDropSession?>,
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
@@ -3239,6 +3282,12 @@
       onDelete: @escaping (Folder) -> Void,
       onOpenTrash: @escaping () -> Void
     ) {
+      self.appState = appState
+      self.folders = folders
+      self.noteCounts = noteCounts
+      self.trashCount = trashCount
+      self.isUnfiledCompact = isUnfiledCompact
+      self.chromeAppearance = chromeAppearance
       self._draggedSource = draggedSource
       self._dragSession = dragSession
       self.menuWindowDrop = menuWindowDrop
@@ -3335,7 +3384,7 @@
         else { return }
         onDelete(folder)
       }
-      .onChange(of: appState.workspace.folders.map(\.id)) { _, ids in
+      .onChange(of: folders.map(\.id)) { _, ids in
         if let folderReorder, folderReorder.originalIDs != ids { self.folderReorder = nil }
         if let editingFolderID, !ids.contains(editingFolderID) {
           cancelFolderEditing()
@@ -3374,7 +3423,7 @@
                   .frame(width: 0, height: 0)
                   .id(FolderScrollTarget.leading)
                 HStack(spacing: 3) {
-                  ForEach(appState.workspace.folders, id: \.id) { folder in
+                  ForEach(folders, id: \.id) { folder in
                     folderRow(folder)
                       .background(rowFrameReader(for: .folder(folder.id)))
                   }
@@ -3390,7 +3439,7 @@
                 }
                 .background(ReorderDragLifecycle(active: folderReorder != nil,
                   hasTarget: folderReorder?.targetID != nil
-                    && folderReorder?.originalIDs == appState.workspace.folders.map(\.id),
+                    && folderReorder?.originalIDs == folders.map(\.id),
                   cancel: { folderReorder = nil }))
                 Color.clear
                   .frame(width: 0, height: 0)
@@ -3747,9 +3796,9 @@
           name: "Trash",
           systemImage: "trash",
           paperGlyph: .folderTrash,
-          count: appState.trashedNotes.count,
+          count: trashCount,
           isSelected: false,
-          isEmpty: appState.trashedNotes.isEmpty,
+          isEmpty: trashCount == 0,
           isFocused: solidChrome.isActive && focusedRow == .trash
         )
         .frame(minHeight: 28)
@@ -3763,14 +3812,14 @@
       .accessibilityLabel("Trash")
       .accessibilityIdentifier("folder-trash")
       .accessibilityValue(
-        appState.trashedNotes.isEmpty
+        trashCount == 0
           ? "Empty"
-          : "\(appState.trashedNotes.count) notes"
+          : "\(trashCount) notes"
       )
     }
 
     private var rootRow: some View {
-      let unfiledNotes = appState.visibleNotes(in: nil)
+      let unfiledCount = noteCounts[nil] ?? 0
       let isDisclosurePainted = frozenUnfiledDisclosure ?? showsUnfiledDisclosure
       return HStack(spacing: 0) {
         Button {
@@ -3780,9 +3829,9 @@
             name: "Unfiled",
             systemImage: "tray",
             paperGlyph: .inbox,
-            count: unfiledNotes.count,
+            count: unfiledCount,
             isSelected: activeFolderID == nil,
-            isEmpty: unfiledNotes.isEmpty,
+            isEmpty: unfiledCount == 0,
             isDropTarget: isNoteDropTarget(.unfiled),
             isFocused: focusedRow == .unfiled && pointerFocusedRow != .unfiled,
             showsName: !isUnfiledCompact,
@@ -3849,6 +3898,7 @@
 
     @ViewBuilder
     private func folderRow(_ folder: Folder) -> some View {
+      let count = noteCounts[folder.id] ?? 0
       if editingFolderID == folder.id {
         folderEditor(
           label: "Folder name",
@@ -3862,9 +3912,9 @@
             name: folder.name,
             systemImage: "folder",
             paperGlyph: .folder,
-            count: appState.visibleNotes(in: folder.id).count,
+            count: count,
             isSelected: activeFolderID == folder.id,
-            isEmpty: appState.visibleNotes(in: folder.id).isEmpty,
+            isEmpty: count == 0,
             isDropTarget: isNoteDropTarget(.folder(folder.id)),
             isFocused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id)
           )
@@ -3914,9 +3964,9 @@
         .accessibilityLabel(folder.name)
         .accessibilityIdentifier("folder-\(folder.id.uuidString)")
         .accessibilityValue(
-          "\(appState.visibleNotes(in: folder.id).count) notes"
+          "\(count) notes"
             + (activeFolderID == folder.id ? ", Selected" : "")
-            + (appState.visibleNotes(in: folder.id).isEmpty ? ", Empty" : "")
+            + (count == 0 ? ", Empty" : "")
             + (isNoteDropTarget(.folder(folder.id)) ? ", Drop target" : "")
         )
         .accessibilityAddTraits(activeFolderID == folder.id ? .isSelected : [])
@@ -4090,15 +4140,11 @@
       )
     }
 
-    private var isUnfiledCompact: Bool {
-      appState.preferences.isUnfiledCompact
-    }
-
     private var unfiledAccessibilityValue: String {
-      let notes = appState.visibleNotes(in: nil)
-      var parts = ["\(notes.count) notes"]
+      let count = noteCounts[nil] ?? 0
+      var parts = ["\(count) notes"]
       if activeFolderID == nil { parts.append("Selected") }
-      if notes.isEmpty { parts.append("Empty") }
+      if count == 0 { parts.append("Empty") }
       if isUnfiledCompact { parts.append("Compact") }
       if isNoteDropTarget(.unfiled) { parts.append("Drop target") }
       return parts.joined(separator: ", ")
