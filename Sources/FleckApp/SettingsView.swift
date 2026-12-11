@@ -1558,12 +1558,12 @@
     }
   }
 
-  private enum SettingsToggleRowStyle {
+  enum SettingsToggleRowStyle {
     case standard
     case general
   }
 
-  private struct SettingsToggleRow: View {
+  struct SettingsToggleRow: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var chromeAppearance
     @Environment(\.fleckUIFont) private var uiFont
@@ -1755,187 +1755,6 @@
         ? value.formatted(.number.precision(.fractionLength(0...2)))
         : value.formatted(.number.notation(.scientific).precision(.significantDigits(4)))
       return "\(number) pt"
-    }
-  }
-
-  struct SettingsGlassOpacitySliderMetrics: Equatable {
-    let thumbX: CGFloat
-    let filledTrackMinX: CGFloat
-    let filledTrackWidth: CGFloat
-
-    var filledTrackMidX: CGFloat {
-      filledTrackMinX + filledTrackWidth / 2
-    }
-
-    static func resolve(
-      value: Double,
-      width: CGFloat,
-      trackInset: CGFloat,
-      layoutDirection: LayoutDirection,
-      range: ClosedRange<Double> = 0.55...1
-    ) -> Self {
-      let progress = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
-      let fraction = CGFloat(min(max(progress, 0), 1))
-      let trackWidth = max(width - trackInset * 2, 0)
-      let filledTrackWidth = trackWidth * fraction
-      let trackEndX = trackInset + trackWidth
-      let isRightToLeft = layoutDirection == .rightToLeft
-
-      return Self(
-        thumbX: isRightToLeft ? trackEndX - filledTrackWidth : trackInset + filledTrackWidth,
-        filledTrackMinX: isRightToLeft ? trackEndX - filledTrackWidth : trackInset,
-        filledTrackWidth: filledTrackWidth
-      )
-    }
-  }
-
-  struct SettingsGlassOpacitySlider: View {
-    @Binding var value: Double
-    var usesPaperTrack = false
-
-    static func steppedBinding(_ value: Binding<Double>) -> Binding<Double> {
-      Binding(
-        get: { value.wrappedValue },
-        set: { proposed, transaction in
-          let snapped = (proposed * 100).rounded() / 100
-          guard snapped != value.wrappedValue else { return }
-          value.transaction(transaction).wrappedValue = snapped
-        }
-      )
-    }
-
-    var body: some View {
-      let stepped = Self.steppedBinding($value)
-      Slider(value: stepped, in: 0.55...1, step: 0.01) {
-        Text("Glass opacity")
-      }
-      .modifier(SettingsAppearanceSliderTrack(
-        value: stepped, range: 0.55...1, usesPaperStyle: usesPaperTrack
-      ))
-      .accessibilityLabel("Glass opacity")
-      .accessibilityValue(value.formatted(.percent.precision(.fractionLength(0))
-        .rounded(rule: .toNearestOrAwayFromZero)))
-    }
-  }
-
-  private struct NotesBackgroundSliderControl: View {
-    @EnvironmentObject private var appState: AppState
-    let title: String
-    let keyPath: WritableKeyPath<NotesBackgroundStyle, Double>
-    @ObservedObject var preview: NotesBackgroundPreview
-
-    var body: some View {
-      let committed = NotesBackgroundStyle(preferences: appState.preferences)
-      let value = Binding<Double>(
-        get: { (preview.style ?? committed)[keyPath: keyPath] },
-        set: { proposed in
-          let snapped = (proposed * 100).rounded() / 100
-          var style = preview.style ?? committed
-          guard style[keyPath: keyPath] != snapped else { return }
-          style[keyPath: keyPath] = snapped
-          preview.propose(style) { [weak appState] pending in
-            appState?.updatePreferences { pending.apply(to: &$0) }
-          }
-        }
-      )
-      HStack(spacing: 5) {
-        Slider(value: value, in: 0...1, step: 0.01) { Text(title) }
-        .modifier(SettingsAppearanceSliderTrack(value: value, range: 0...1, usesPaperStyle: true))
-        SettingsNumericValue(label: title, value: value, range: 0...1, percent: true, wholePercent: true)
-      }
-    }
-  }
-
-  private struct SettingsAppearanceSliderTrack: ViewModifier {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.layoutDirection) private var layoutDirection
-    @FocusState private var isFocused: Bool
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let usesPaperStyle: Bool
-
-    private static let paperTrack = Color(nsColor: NSColor(hex: "#656561")!)
-    private static let paperFill = Color(nsColor: NSColor(hex: "#D8D8D2")!)
-    private static let paperThumb = Color(nsColor: NSColor(hex: "#F0F0EB")!)
-
-    func body(content: Content) -> some View {
-      content
-      .labelsHidden()
-      .tint(.clear)
-      .focused($isFocused)
-      .focusEffectDisabled()
-      .opacity(0.001)
-      .overlay {
-        GeometryReader { geometry in
-          let isHighContrast = theme.increasedContrast
-          let enabledOpacity = isEnabled ? 1.0 : 0.45
-          let trackInset: CGFloat = usesPaperStyle ? 7 : 8
-          let trackWidth = max(geometry.size.width - trackInset * 2, 0)
-          let trackHeight: CGFloat = isHighContrast ? 4 : 3
-          let thumbSize: CGFloat = usesPaperStyle ? 13 : 16
-          let usesPaperInk = usesPaperStyle && theme.appearance == .dark && !isHighContrast
-          let track = usesPaperInk ? Self.paperTrack
-            : Color.primary.opacity(isHighContrast ? 0.5 : 0.32)
-          let fill = usesPaperInk ? Self.paperFill
-            : Color.primary.opacity(isHighContrast ? 1 : 0.76)
-          let thumb = usesPaperInk ? Self.paperThumb : theme.color(.raised)
-          let sliderMetrics = SettingsGlassOpacitySliderMetrics.resolve(
-            value: value,
-            width: geometry.size.width,
-            trackInset: trackInset,
-            layoutDirection: layoutDirection,
-            range: range
-          )
-
-          ZStack {
-            Capsule()
-              .fill(track.opacity(enabledOpacity))
-              .frame(width: trackWidth, height: trackHeight)
-              .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-            Capsule()
-              .fill(fill.opacity(enabledOpacity))
-              .frame(width: sliderMetrics.filledTrackWidth, height: trackHeight)
-              .position(
-                x: sliderMetrics.filledTrackMidX,
-                y: geometry.size.height / 2
-              )
-            Circle()
-              .fill(thumb.opacity(enabledOpacity))
-              .overlay {
-                if isFocused || isHighContrast {
-                  Circle()
-                    .strokeBorder(
-                      (usesPaperInk ? Color.black : Color.primary)
-                        .opacity(enabledOpacity),
-                      lineWidth: 2
-                    )
-                } else if !usesPaperInk {
-                  Circle().strokeBorder(Color.primary.opacity(0.55 * enabledOpacity))
-                }
-              }
-              .frame(width: thumbSize, height: thumbSize)
-              .position(x: sliderMetrics.thumbX, y: geometry.size.height / 2)
-          }
-          .frame(width: geometry.size.width, height: geometry.size.height)
-          .contentShape(Rectangle())
-          .gesture(
-            DragGesture(minimumDistance: 0)
-              .onChanged { gesture in
-                guard isEnabled, trackWidth > 0 else { return }
-                let trackProgress = min(max((gesture.location.x - trackInset) / trackWidth, 0), 1)
-                let valueProgress = layoutDirection == .rightToLeft
-                  ? 1 - trackProgress
-                  : trackProgress
-                value = range.lowerBound
-                  + Double(valueProgress) * (range.upperBound - range.lowerBound)
-              }
-          )
-        }
-        .environment(\.layoutDirection, .leftToRight)
-        .accessibilityHidden(true)
-      }
-      .frame(width: usesPaperStyle ? 114 : 150)
     }
   }
 
@@ -2298,8 +2117,6 @@
     @State private var highlightedSearchTarget: SettingsSearchTarget?
     @State private var searchRequest: SettingsSearchRequest?
     @State private var vocabularyPageScrollRequestID: UUID?
-    @State private var isUIFontPickerPresented = false
-    @State private var uiFontPickerIsSearching = false
     @State private var isNotesGlassBackgroundImporterPresented = false
     @State private var notesGlassBackgroundError: String?
     @State private var shortcutConflictAction: Shortcut.Action?
@@ -2395,7 +2212,6 @@
       }
       .onChange(of: selectedSection) { _, newSection in
         recordingSelection.transition(to: newSection)
-        if newSection != .appearance { isUIFontPickerPresented = false }
         if newSection != .dictation {
           isReadinessPopoverPresented = false
           readinessKeyboardReturnRequest = nil
@@ -2782,15 +2598,14 @@
                     shortcuts
                   case .dictation:
                     dictation
-                  #if FLECK_APPLE_DICTATION_ONLY
-                  case .models, .vocabulary:
-                    EmptyView()
-                  #else
                   case .models:
-                    modelsBrowser
+                    EmptyView()
                   case .vocabulary:
+                    #if FLECK_APPLE_DICTATION_ONLY
+                    EmptyView()
+                    #else
                     vocabulary
-                  #endif
+                    #endif
                   case .agents:
                     AgentSettingsView(glassWindow: glassSurface != nil)
                   case .about:
@@ -2912,16 +2727,21 @@
       showSettingsSection(section)
     }
 
-    private func showSettingsSection(_ section: SettingsSection) {
+    private func showSettingsSection(_ section: SettingsSection, fromSidebar: Bool = false) {
       guard SettingsSection.allCases.contains(section) else { return }
       dismissRailSearch()
-      if section == .models {
-        openModelsFromSettingsNavigation()
+      if fromSidebar, section != .models, selectedSection == section,
+        let target = searchRequest?.target,
+        SettingsSearchIndex.catalog.first(where: { $0.target == target })?.destination == section
+      {
         return
       }
       recordingSelection.cancel()
-      searchQuery = ""
-      highlightedSearchTarget = nil
+      if !fromSidebar || section == .models {
+        searchQuery = ""
+        highlightedSearchTarget = nil
+      }
+      if fromSidebar || section == .models { isReadinessPopoverPresented = false }
       searchRequest = nil
       vocabularyPageScrollRequestID = nil
       selectedSection = section
@@ -2933,12 +2753,6 @@
 
     private var accentPresentation: SettingsAccentPresentation {
       SettingsAccentPresentation(theme: theme)
-    }
-
-    private var scrollEdgeBlurAmountLabel: String {
-      appState.preferences.scrollEdgeBlurAmount.formatted(
-        .percent.precision(.fractionLength(0))
-      )
     }
 
     private func cancelSettingsSearch() {
@@ -2973,26 +2787,7 @@
     private var sectionSelection: Binding<SettingsSection> {
       Binding(
         get: { selectedSection },
-        set: { section in
-          guard SettingsSection.allCases.contains(section) else { return }
-          dismissRailSearch()
-          if section == .models {
-            openModelsFromSettingsNavigation()
-            return
-          }
-          if selectedSection == section,
-            let target = searchRequest?.target,
-            SettingsSearchIndex.catalog.first(where: { $0.target == target })?.destination
-              == section
-          {
-            return
-          }
-          recordingSelection.cancel()
-          isReadinessPopoverPresented = false
-          searchRequest = nil
-          vocabularyPageScrollRequestID = nil
-          selectedSection = section
-        }
+        set: { showSettingsSection($0, fromSidebar: true) }
       )
     }
 
@@ -3030,378 +2825,26 @@
     }
 
     private func openModelsFromSettingsNavigation() {
-      dismissRailSearch()
-      recordingSelection.cancel()
-      searchQuery = ""
-      highlightedSearchTarget = nil
-      searchRequest = nil
-      vocabularyPageScrollRequestID = nil
-      isReadinessPopoverPresented = false
-      selectedSection = .models
-    }
-
-    private var uiFontDisplayName: String {
-      guard let family = appState.preferences.uiFontFamily else { return "System" }
-      return uiFont.fontName == nil ? "\(family) (unavailable — using System)" : family
+      showSettingsSection(.models)
     }
 
     private var appearance: some View {
-      VStack(alignment: .leading, spacing: 18) {
-        SettingsPaneRows(title: "Display", darkSolid: true) {
-          appearanceMode
-          SettingsToggleRow(
-            title: "Reduce motion in Fleck",
-            detail: "Use fewer animations. Fleck always follows macOS Reduce Motion.",
-            isOn: preferenceBinding(\.reduceMotionInFleck),
-            preservesLayout: true
-          )
-          .settingsSearchAnchor(.appearanceReduceMotion, request: searchRequest)
+      SettingsAppearancePane(
+        appState: appState,
+        inputs: SettingsAppearanceInputs(
+          preferences: appState.preferences,
+          hasImage: appState.notesGlassBackgroundImage != nil,
+          backgroundIsBusy: appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked
+        ),
+        glassSurface: glassSurface,
+        shellAppearance: shellAppearance,
+        searchRequest: searchRequest,
+        onChooseBackground: { isNotesGlassBackgroundImporterPresented = true },
+        onBackgroundRemovalError: {
+          notesGlassBackgroundError = "Fleck couldn’t remove the background image."
         }
-        SettingsPaperPaletteGrid(
-          selection: notesSolidThemeSelection,
-          theme: theme
-        )
-        .settingsSearchAnchor(.appearanceColorTheme, request: searchRequest)
-        SettingsPaneRows(title: "Window", darkSolid: true) {
-          appearanceWindow
-        }
-
-        SettingsPaneRows(title: "Editor", darkSolid: true) {
-          appearanceEditorControls
-        }
-
-        SettingsPaneRows(title: "Interface font", darkSolid: true) {
-          appearanceFont
-        }
-
-        SettingsPaneRows(title: "Menu size", darkSolid: true) {
-          appearanceMenuControls
-        }
-      }
-    }
-
-    private var appearanceMenuControls: some View {
-      Group {
-        SettingsPreferenceRow(
-          "Width",
-          detail: "Set the width of the menu bar notes panel.",
-          preservesLayout: true
-        ) {
-          HStack(spacing: 6) {
-            SettingsNumericValue(label: "Width", value: preferenceBinding(\.panelWidth),
-              range: menuPanelWidthRange)
-            Stepper("Width", value: preferenceBinding(\.panelWidth), in: menuPanelWidthRange, step: 20)
-              .labelsHidden()
-          }
-        }
-        .settingsSearchAnchor(.appearanceWidth, request: searchRequest)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        SettingsPreferenceRow(
-          "Height",
-          detail: "Set the height of the menu bar notes panel.",
-          preservesLayout: true
-        ) {
-          HStack(spacing: 6) {
-            SettingsNumericValue(label: "Height", value: preferenceBinding(\.panelHeight),
-              range: menuPanelHeightRange)
-            Stepper("Height", value: preferenceBinding(\.panelHeight), in: menuPanelHeightRange, step: 20)
-              .labelsHidden()
-          }
-        }
-        .settingsSearchAnchor(.appearanceHeight, request: searchRequest)
-      }
-    }
-
-    @ViewBuilder
-    private var appearanceMode: some View {
-      SettingsPreferenceRow("Mode", detail: "Choose light, dark, or follow your Mac.", preservesLayout: true) {
-        appearanceModePicker
-      }
-      .frame(minHeight: 66)
-      .accessibilityElement(children: .contain)
-      .settingsSearchAnchor(.appearanceTheme, request: searchRequest)
-    }
-
-    @ViewBuilder
-    private var appearanceModePicker: some View {
-      SettingsPaperSegmentPicker(
-        title: "Mode", selection: preferenceBinding(\.theme),
-        options: AppTheme.allCases.map { ($0, $0.rawValue.capitalized, 60) }
       )
-      .background(SettingsSearchProbe(identifier: "settings-appearance-mode-picker"))
-    }
-
-    private var appearanceEditorControls: some View {
-      Group {
-        appearanceScrollEdgeBlur
-          .settingsSearchAnchor(.appearanceScrollEdgeBlur, request: searchRequest)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        let blurDetail = "Set how strongly note text softens at the top edge."
-        SettingsPreferenceRow(
-          "Blur amount",
-          detail: blurDetail,
-          preservesLayout: true
-        ) {
-          HStack(spacing: 5) {
-            let value = preferenceBinding(\.scrollEdgeBlurAmount)
-            let slider = Slider(value: value, in: 0...1) {
-              Text("Blur amount")
-            }
-              .accessibilityValue(scrollEdgeBlurAmountLabel)
-              .accessibilityHint(blurDetail)
-              .accessibilityIdentifier("settings-scroll-edge-blur-amount")
-            slider.modifier(SettingsAppearanceSliderTrack(
-              value: value, range: 0...1, usesPaperStyle: true
-            ))
-            SettingsNumericValue(label: "Blur amount", value: value, range: 0...1, percent: true)
-          }
-          .disabled(theme.reduceTransparency)
-          .disabled(!appState.preferences.showScrollEdgeBlur)
-        }
-        .accessibilityElement(children: .contain)
-        .settingsSearchAnchor(.appearanceScrollEdgeBlurAmount, request: searchRequest)
-      }
-    }
-
-    @ViewBuilder
-    private var appearanceScrollEdgeBlur: some View {
-      let detail = "Soften note text as it scrolls under the top edge."
-      SettingsPreferenceRow("Scroll edge blur", detail: detail, preservesLayout: true) {
-        Toggle("Scroll edge blur", isOn: preferenceBinding(\.showScrollEdgeBlur))
-          .labelsHidden()
-          .toggleStyle(.switch)
-          .controlSize(.small)
-          .tint(SettingsPaperStyle.switchTint(theme))
-          .accessibilityHint(detail)
-          .accessibilityIdentifier("Scroll edge blur")
-      }
-    }
-
-    private var notesSolidThemeSelection: Binding<NotesSolidThemeChoice> {
-      Binding(
-        get: { NotesSolidThemeChoice(preferences: appState.preferences) },
-        set: { choice in appState.updatePreferences { choice.select(in: &$0) } }
-      )
-    }
-
-    private var appearanceFont: some View {
-      SettingsPreferenceRow(
-        "Interface font",
-        detail: "Use an installed font for Fleck’s interface. Note text and saved formatting stay unchanged.",
-        preservesLayout: true
-      ) {
-        let chrome = NotesSolidChrome(theme: theme, appearance: .solid)
-        HStack(spacing: 6) {
-          Button {
-            uiFontPickerIsSearching = false
-            isUIFontPickerPresented = true
-          } label: {
-            HStack(spacing: 5) {
-              Text(uiFontDisplayName).lineLimit(1).truncationMode(.tail)
-              Spacer(minLength: 4)
-              NotesPaperIcon(glyph: .fontDisclosure).accessibilityHidden(true)
-            }
-            .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)))
-            .foregroundStyle(chrome.popoverInk)
-            .padding(.horizontal, 8)
-            .frame(width: uiFont.pointSize(SettingsPaperStyle.scaled(110, for: typeSize)))
-            .frame(minHeight: 28)
-            .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5))
-            .background(chrome.toolbarField, in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("Interface font")
-          .accessibilityValue(uiFontDisplayName)
-          .accessibilityHint("Choose an installed interface font or return to System.")
-          .accessibilityIdentifier("settings-interface-font-picker")
-          .notesAnchoredPanel(
-            isPresented: $isUIFontPickerPresented, chrome: chrome, theme: theme,
-            glassSurface: glassSurface, followsThemeAppearance: true
-          ) {
-            FontFamilyPicker(
-              currentFamily: appState.preferences.uiFontFamily ?? ".AppleSystemUIFont",
-              isMixed: false,
-              targetLabel: "Fleck interface",
-              notesChrome: chrome,
-              settingsTheme: SettingsPaperStyle.usesMonochromeInk(theme) ? nil : theme,
-              usesTranslucentSurface: glassSurface != nil,
-              onSearchChanged: { uiFontPickerIsSearching = $0 },
-              onCommit: { family in
-                appState.updatePreferences { $0.uiFontFamily = family }
-                isUIFontPickerPresented = false
-              },
-              onCancel: { isUIFontPickerPresented = false }
-            )
-            .id(theme.revision)
-            .id(theme.notesSolidTheme)
-            .id(glassSurface != nil)
-            .onAppear { uiFontPickerIsSearching = false }
-            .frame(width: 280, height: FontFamilyPickerController.presentationHeight(
-              isCompact: true, isMixed: false, isSearching: uiFontPickerIsSearching
-            ))
-          }
-          SettingsNumericValue(label: "Interface font size", value: preferenceBinding(\.uiFontSize),
-            range: AppPreferences.uiFontSizeRange,
-            toolbarChrome: NotesSolidChrome(theme: theme, appearance: shellAppearance))
-        }
-      }
-    }
-
-    @ViewBuilder
-    private var appearanceWindow: some View {
-      SettingsPreferenceRow(
-        "Window appearance",
-        detail: "Choose a solid or translucent surface.",
-        preservesLayout: true
-      ) {
-        appearanceChromePicker
-      }
-      .frame(minHeight: 66)
-      .accessibilityElement(children: .contain)
-      .settingsSearchAnchor(.appearanceChromeAppearance, request: searchRequest)
-      SettingsPaperRowSeparator(preservesLayout: true)
-      SettingsPreferenceRow(
-        "Glass style",
-        detail: appState.preferences.monochromeGlassStyle.settingsDescription,
-        preservesLayout: true,
-        detailLineLimit: 1
-      ) {
-        SettingsGlassStylePicker(selection: preferenceBinding(\.monochromeGlassStyle))
-          .frame(width: 103)
-          .disabled(appState.preferences.chromeAppearance == .solid)
-      }
-      SettingsPaperRowSeparator(preservesLayout: true)
-      SettingsPreferenceRow(
-        "Glass opacity",
-        detail: "Set how much shows through the glass.",
-        preservesLayout: true
-      ) {
-        HStack(spacing: 5) {
-          let opacity = preferenceBinding(\.panelOpacity)
-          SettingsGlassOpacitySlider(value: opacity, usesPaperTrack: true)
-          SettingsNumericValue(label: "Glass opacity",
-            value: SettingsGlassOpacitySlider.steppedBinding(opacity),
-            range: 0.55...1, percent: true, wholePercent: true)
-        }
-        .disabled(appState.preferences.chromeAppearance == .solid)
-      }
-      .frame(minHeight: 66)
-      .settingsSearchAnchor(.appearanceGlassOpacity, request: searchRequest)
-      SettingsPaperRowSeparator(preservesLayout: true)
-      appearanceNotesGlassBackground
-      SettingsPaperRowSeparator(preservesLayout: true)
-      Group {
-        notesBackgroundSlider("Image opacity",
-          detail: "A light veil keeps text readable, even at 100%.",
-          value: \.opacity)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
-          value: \.blur)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image dimming",
-          detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
-          value: \.dim)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
-          value: \.fade)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundGrainRow
-      }
-      .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
-    }
-
-    private var notesBackgroundAdjustmentsDisabled: Bool {
-      hidesBackgroundImageForAccessibility || appState.notesGlassBackgroundImage == nil
-        || appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked
-    }
-
-    private func notesBackgroundSlider(
-      _ title: String, detail: String, value keyPath: WritableKeyPath<NotesBackgroundStyle, Double>
-    ) -> some View {
-      SettingsPreferenceRow(title, detail: detail, preservesLayout: true) {
-        NotesBackgroundSliderControl(title: title, keyPath: keyPath, preview: appState.notesBackgroundPreview)
-          .disabled(notesBackgroundAdjustmentsDisabled)
-      }
-      .frame(minHeight: 66)
-    }
-
-    private var notesBackgroundGrainRow: some View {
-      let detail = "Add fine grain that also smooths banding in heavily blurred photos."
-      return SettingsPreferenceRow("Image grain", detail: detail, preservesLayout: true) {
-        Toggle("Image grain", isOn: preferenceBinding(\.notesBackgroundGrain))
-          .labelsHidden()
-          .toggleStyle(.switch)
-          .controlSize(.small)
-          .tint(SettingsPaperStyle.switchTint(theme))
-          .accessibilityHint(detail)
-          .accessibilityIdentifier("Image grain")
-          .disabled(notesBackgroundAdjustmentsDisabled)
-      }
-    }
-
-    private var hidesBackgroundImageForAccessibility: Bool {
-      reduceTransparency || theme.reduceTransparency
-        || colorSchemeContrast == .increased || theme.increasedContrast
-    }
-
-    private var appearanceNotesGlassBackground: some View {
-      let hasImage = appState.notesGlassBackgroundImage != nil
-      let detail = hidesBackgroundImageForAccessibility
-        ? "The image is hidden while macOS uses opaque surfaces."
-        : "Use a local image in Solid or Liquid Glass."
-      return SettingsPreferenceRow("Background image", detail: detail, preservesLayout: true) {
-        HStack(spacing: 6) {
-          if hasImage {
-            Button("Reset") {
-              appState.notesBackgroundPreview.discard()
-              appState.updatePreferences { $0.resetNotesBackgroundAdjustments() }
-            }
-            .accessibilityLabel("Reset background image adjustments")
-            .disabled(appState.preferences.hasDefaultNotesBackgroundAdjustments)
-            Button("Remove") {
-              Task {
-                do {
-                  try await appState.removeNotesGlassBackground()
-                } catch {
-                  notesGlassBackgroundError = "Fleck couldn’t remove the background image."
-                }
-              }
-            }
-            .accessibilityLabel("Remove background image")
-          }
-          Button(hasImage ? "Change…" : "Choose…") {
-            isNotesGlassBackgroundImporterPresented = true
-          }
-          .accessibilityLabel(hasImage ? "Change background image" : "Choose background image")
-        }
-        .disabled(appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked)
-      }
-      .settingsSearchAnchor(.appearanceGlassBackground, request: searchRequest)
-    }
-
-    @ViewBuilder
-    private var appearanceChromePicker: some View {
-      SettingsPaperSegmentPicker(
-        title: "Window appearance", selection: preferenceBinding(\.chromeAppearance),
-        options: [(.solid, "Solid", 60), (.glass, "Liquid Glass", 96)]
-      )
-    }
-
-    private var menuPanelWidthRange: ClosedRange<Double> {
-      MenuPanelSettingsSizePolicy.range(
-        minimum: 380,
-        storedValue: appState.preferences.panelWidth,
-        usableDisplayDimensions: NSScreen.screens.map { $0.visibleFrame.width }
-      )
-    }
-
-    private var menuPanelHeightRange: ClosedRange<Double> {
-      MenuPanelSettingsSizePolicy.range(
-        minimum: 300,
-        storedValue: appState.preferences.panelHeight,
-        usableDisplayDimensions: NSScreen.screens.map { $0.visibleFrame.height }
-      )
+      .equatable()
     }
 
     private var editing: some View {
