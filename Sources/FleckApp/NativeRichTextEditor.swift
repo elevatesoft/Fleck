@@ -3054,9 +3054,7 @@
         let paragraphRange = ns.paragraphRange(
           for: NSRange(location: location, length: 0)
         )
-        if let item = parsedListItem(in: paragraphRange, string: ns),
-          item.parsed.style == .checklist
-        {
+        if let item = parsedChecklistItem(in: paragraphRange, string: ns) {
           widths[item.markerRange.location] = ChecklistMarkerDrawing.markerDiameter
           widths[NSMaxRange(item.markerRange)] = ChecklistMarkerDrawing.minimumContentGap
         }
@@ -3219,8 +3217,7 @@
       let paragraphRange = ns.paragraphRange(
         for: NSRange(location: charIndex, length: 0)
       )
-      guard let item = parsedListItem(in: paragraphRange, string: ns),
-        item.parsed.style == .checklist,
+      guard let item = parsedChecklistItem(in: paragraphRange, string: ns),
         item.contentRange.length > 0,
         item.contentRange.location == charIndex,
         ns.rangeOfComposedCharacterSequence(at: charIndex).location == charIndex
@@ -7636,6 +7633,13 @@
         ),
         parsed: parsed
       )
+    }
+
+    private func parsedChecklistItem(in paragraphRange: NSRange, string ns: NSString) -> ParsedListItem? {
+      guard EditorListEngine.mayStartChecklist(in: paragraphRange, text: ns),
+        let item = parsedListItem(in: paragraphRange, string: ns), item.parsed.style == .checklist
+      else { return nil }
+      return item
     }
 
     private func bulletListItem(at location: Int, string ns: NSString) -> (

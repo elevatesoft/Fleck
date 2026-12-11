@@ -130,11 +130,15 @@ func localTextEditUpdatesDefaultInkWithoutClearingDistantTemporaryInk() throws {
   #expect(saved?.1 == expectedRTF)
 }
 
-@Test(arguments: [false, true]) @MainActor
-func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind(nativeTyping: Bool) throws {
+@Test(arguments: [false, true], [false, true]) @MainActor
+func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind(
+  nativeTyping: Bool, nativeChecklist: Bool
+) throws {
   let id = UUID()
   let link = NoteLinkFormatter.markdown(label: "Linked", targetNoteID: id)
-  let body = "Above\n\n- [ ] Item\n\n\(link) tail"
+  let body = nativeChecklist
+    ? "Above 👩🏽‍💻\n\n○ Open \(link)\n    ● Done\n\n\(link) tail"
+    : "Above\n\n- [ ] Item\n\n\(link) tail"
   func mount(_ body: String) -> (ListAwareTextView, NativeRichTextEditor.Coordinator) {
     let commands = EditorCommands()
     let editor = incrementalEditor(body, commands: commands, liveNoteIDs: [id]) { _, _ in }
@@ -174,10 +178,23 @@ func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind(nativeTyping: Bool)
       return editedInk != rebuiltInk
     }
     #expect(mismatchedIndices.isEmpty)
-    let found = try #require(NoteLinkParser.links(in: view.string).first)
-    #expect(layout.temporaryAttribute(
-      .underlineStyle, atCharacterIndex: found.labelRange.location, effectiveRange: nil
-    ) as? Int == NSUnderlineStyle.single.rawValue)
+    if nativeChecklist {
+      let updated = view.string as NSString
+      for marker in ["○", "●"] {
+        let location = updated.range(of: marker).location
+        try #require(location != NSNotFound)
+        #expect(layout.temporaryAttribute(
+          .foregroundColor, atCharacterIndex: location, effectiveRange: nil
+        ) as? NSColor == .clear)
+      }
+    }
+    let links = NoteLinkParser.links(in: view.string)
+    #expect(links.count == (nativeChecklist ? 2 : 1))
+    for link in links {
+      #expect(layout.temporaryAttribute(
+        .underlineStyle, atCharacterIndex: link.labelRange.location, effectiveRange: nil
+      ) as? Int == NSUnderlineStyle.single.rawValue)
+    }
   }
   #expect(view.string == body)
 }
