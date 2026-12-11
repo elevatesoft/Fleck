@@ -34,6 +34,24 @@
     return highlighted
   }
 
+  private struct WorkspaceSearchHighlightedText: View, Equatable {
+    let text: String
+    let query: String
+    let accent: Color
+    let underlineMatches: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.query == rhs.query && lhs.accent == rhs.accent && lhs.underlineMatches == rhs.underlineMatches
+        && WorkspaceSearchInput.sameText(lhs.text, rhs.text)
+    }
+
+    var body: some View {
+      Text(workspaceSearchHighlightedAttributedString(
+        text, query: query, accent: accent, underlineMatches: underlineMatches
+      ))
+    }
+  }
+
   private func workspaceSearchHighlightRanges(
     in text: String,
     query: String
@@ -136,7 +154,9 @@
     @Published private(set) var results: [WorkspaceSearchResult] = []
     @Published private(set) var highlightedNoteID: UUID?
 
-    private let searchOperation: SearchOperation
+    private let searchOperation: SearchOperation?
+    private var searchIndex: WorkspaceSearchIndex?
+    private var scheduledInput: (query: String, notes: WorkspaceSearchInput)?
     private var searchTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
     @Published private var resultGeneration: UInt64?
@@ -165,9 +185,7 @@
     }
 
     init(
-      searchOperation: @escaping SearchOperation = { query, notes, limit in
-        await WorkspaceSearchEngine().search(query: query, in: notes, limit: limit)
-      },
+      searchOperation: SearchOperation? = nil,
       usageAnalytics: UsageAnalytics? = nil
     ) {
       self.searchOperation = searchOperation
@@ -205,6 +223,7 @@
       guard !isPresented else { return }
       cancelFocusRestore()
       cancelSearch()
+      searchIndex = searchOperation == nil ? WorkspaceSearchIndex() : nil
       searchGeneration &+= 1
       presentationID &+= 1
       focusOrigin = WorkspaceSearchFocusOrigin.capture(
@@ -231,6 +250,7 @@
       guard isPresented || focusOrigin != nil else { return }
       cancelFocusRestore()
       cancelSearch()
+      searchIndex = nil
       searchGeneration &+= 1
       focusRestoreGeneration &+= 1
       let restoreGeneration = focusRestoreGeneration
@@ -329,28 +349,49 @@
     }
 
     func refresh(in notes: [Note], recordsUsage: Bool = false) {
+      let input = WorkspaceSearchInput(notes)
+      if let scheduledInput, scheduledInput.query == query, scheduledInput.notes == input {
+        return
+      }
       cancelSearch()
       searchGeneration &+= 1
       let generation = searchGeneration
+      let presentationID = presentationID
       resultGeneration = nil
       let requestQuery = query
 
-      guard isPresented, hasQuery else {
+      guard isPresented else { return }
+      scheduledInput = (requestQuery, input)
+      guard hasQuery else {
         resultsQuery = nil
         results = []
         highlightedNoteID = nil
+        if let searchIndex {
+          searchTask = Task {
+            _ = await searchIndex.search(query: "", in: notes)
+          }
+        }
         return
       }
 
       let operation = searchOperation
+      let index = searchIndex
       searchTask = Task { @MainActor [weak self] in
         let measurement = recordsUsage
           ? (self?.usageAnalytics ?? UsageAnalytics.shared).beginMeasurement() : nil
-        let results = await operation(requestQuery, notes, 50)
+        let results: [WorkspaceSearchResult]
+        if let operation {
+          results = await operation(requestQuery, notes, 50)
+        } else if let index {
+          results = await index.search(query: requestQuery, in: notes)
+        } else {
+          return
+        }
         let endedAt = SuspendingClock.now
         guard let self,
           !Task.isCancelled,
           self.isPresented,
+          self.presentationID == presentationID,
           self.searchGeneration == generation,
           self.query == requestQuery
         else {
@@ -363,7 +404,9 @@
         self.apply(results, generation: generation, query: requestQuery)
         guard measurement != nil else { return }
         do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-        guard self.isPresented, self.searchGeneration == generation, self.query == requestQuery else { return }
+        guard self.isPresented, self.presentationID == presentationID,
+          self.searchGeneration == generation, self.query == requestQuery
+        else { return }
         self.recordSearchResult()
       }
     }
@@ -521,6 +564,7 @@
     private func cancelSearch() {
       searchTask?.cancel()
       searchTask = nil
+      scheduledInput = nil
       searchReport = nil
       retryBurst = .init()
     }
@@ -825,6 +869,11 @@
   }
 
   struct WorkspaceSearchView: View {
+    private struct SearchRequest: Equatable {
+      let query: String
+      let input: WorkspaceSearchInput
+    }
+
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var appearance
     @ObservedObject var controller: WorkspaceSearchController
@@ -1010,28 +1059,26 @@
                       )
                     } label: {
                       VStack(alignment: .leading, spacing: 2) {
-                        Text(
-                          workspaceSearchHighlightedAttributedString(
-                            result.displayTitle,
-                            query: resultQuery,
-                            accent: isSelected ? theme.color(.selectionText) : matchInk,
-                            underlineMatches: isSelected
-                          )
+                        WorkspaceSearchHighlightedText(
+                          text: result.displayTitle,
+                          query: resultQuery,
+                          accent: isSelected ? theme.color(.selectionText) : matchInk,
+                          underlineMatches: isSelected
                         )
+                          .equatable()
                           .font(compact ? .system(size: 14, weight: .medium) : .body.weight(.semibold))
                           .foregroundStyle(
                             isSelected ? theme.color(.selectionText) : theme.color(.textPrimary)
                           )
                           .lineLimit(1)
-                        Text(
-                          workspaceSearchHighlightedAttributedString(
-                            snippet,
-                            query: resultQuery,
-                            accent: compact || paint != nil ? theme.color(.caption)
-                              : isSelected ? theme.color(.selectionText) : accent,
-                            underlineMatches: isSelected
-                          )
+                        WorkspaceSearchHighlightedText(
+                          text: snippet,
+                          query: resultQuery,
+                          accent: compact || paint != nil ? theme.color(.caption)
+                            : isSelected ? theme.color(.selectionText) : accent,
+                          underlineMatches: isSelected
                         )
+                          .equatable()
                           .font(compact ? .system(size: 11) : .caption)
                           .foregroundStyle(
                             isSelected && !compact && paint == nil
@@ -1118,19 +1165,16 @@
       .onExitCommand {
         onDismiss()
       }
-      .onAppear {
-        controller.refresh(in: notes)
-      }
       .task(id: presentationID) {
         await Task.yield()
         guard !Task.isCancelled, controller.isPresented, controller.presentationID == presentationID else { return }
         isQueryFocused = true
       }
-      .onChange(of: controller.query) {
-        controller.refresh(in: notes, recordsUsage: true)
-      }
-      .onChange(of: notes) { _, newNotes in
-        controller.refresh(in: newNotes)
+      .onChange(
+        of: SearchRequest(query: controller.query, input: WorkspaceSearchInput(notes)),
+        initial: true
+      ) { old, new in
+        controller.refresh(in: new.input.notes, recordsUsage: old.query != new.query)
       }
       .onDisappear {
         controller.dismiss(ifPresentationID: presentationID)

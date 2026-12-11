@@ -155,6 +155,40 @@ func WorkspaceSearchPresentationRejectsWhitespaceAndKeepsSelectionOutOfRecomputa
 }
 
 @Test @MainActor
+func WorkspaceSearchPresentationRefreshesOnlyForRelevantSnapshotChanges() async {
+  let note = Note(title: "Café", body: "naïve")
+  var requested: [[Note]] = []
+  let controller = WorkspaceSearchController(searchOperation: { _, notes, _ in
+    requested.append(notes)
+    return notes.map(workspaceSearchTestResult)
+  })
+  controller.present()
+  controller.refresh(in: [note])
+  #expect(requested.isEmpty)
+
+  controller.setQuery("ca", in: [note])
+  controller.refresh(in: [note], recordsUsage: true)
+  await settleWorkspaceSearch()
+  #expect(controller.resultsAreCurrent)
+  #expect(requested.count == 1)
+
+  var changed = note
+  changed.revision += 1
+  changed.folderID = UUID()
+  changed.richTextRTF = Data([1, 2, 3])
+  controller.refresh(in: [changed])
+  #expect(controller.resultsAreCurrent)
+
+  changed.body = "nai\u{308}ve"
+  controller.refresh(in: [changed])
+  #expect(!controller.resultsAreCurrent)
+  await settleWorkspaceSearch()
+  #expect(controller.resultsAreCurrent)
+  #expect(requested.count == 2)
+  #expect(requested.last?.first?.body.utf8.count == changed.body.utf8.count)
+}
+
+@Test @MainActor
 func WorkspaceSearchPresentationNavigatesBoundariesByStableUUID() async {
   let notes = [
     workspaceSearchTestNote("00000000-0000-0000-0000-000000000001", title: "One"),
