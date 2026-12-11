@@ -1915,7 +1915,7 @@
         draggedSource: $noteDropSource,
         dragSession: $reorderDragSession,
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
-        usesDirectNoteDrop: isPinned && !isEmbedded,
+        usesDirectNoteDrop: !isEmbedded && (isPinned || sizing == .storedPreferences),
         activeFolderID: activeFolderID,
         dragRenderRevision: reorderDragSession?.isDragging == true || noteDropSource != nil ? UUID() : nil,
         onSelect: selectFolder,
@@ -3982,7 +3982,7 @@
           accepts: { !isCovered(.folder(folder.id)) },
           finish: {},
           move: { id, destination in try? appState.reorderFolder(id: id, to: destination) },
-          noteDrop: noteDropDelegate(.folder(folder.id))
+          noteDrop: usesMenuFolderNoteDrop ? nil : noteDropDelegate(.folder(folder.id))
         ))
         .modifier(ReorderDragSource(begin: {
           let interaction = ReorderInteraction(sourceID: folder.id,
@@ -4130,9 +4130,15 @@
       )
     }
 
+    private var usesMenuFolderNoteDrop: Bool {
+      usesDirectNoteDrop && menuWindowDrop != nil
+    }
+
     @ViewBuilder
     private func nativeNoteDropAnchor(_ target: NoteDropTarget, direct: Bool = false) -> some View {
-      if direct ? usesDirectNoteDrop : menuWindowDrop != nil {
+      let usesDirectAnchor = usesDirectNoteDrop
+        && (!usesMenuFolderNoteDrop || target.folderID != nil)
+      if direct ? usesDirectAnchor : menuWindowDrop != nil {
         MenuWindowFolderDropAnchor(
           coordinator: direct ? nil : menuWindowDrop,
           canAccept: { data in
