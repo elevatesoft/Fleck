@@ -2217,10 +2217,6 @@
           readinessKeyboardReturnRequest = nil
         }
       }
-      .onChange(of: searchQuery) { _, _ in
-        recordingSelection.cancel()
-        highlightedSearchTarget = searchResults.first?.target
-      }
       .onChange(of: searchResults) { _, results in
         if !results.contains(where: { $0.target == highlightedSearchTarget }) {
           highlightedSearchTarget = results.first?.target
@@ -2798,13 +2794,20 @@
     private var searchQuery: String {
       get { search.text }
       nonmutating set {
-        if newValue != search.text { search = SettingsSearchQuery(newValue) }
+        guard newValue != search.text else { return }
+        let next = SettingsSearchQuery(newValue)
+        search = next
+        recordingSelection.cancel()
+        highlightedSearchTarget = next.results.first(where: isSearchResultAvailable)?.target
       }
     }
 
     private var searchResults: [SettingsSearchResult] {
-      search.results
-        .filter { usageAnalytics.isAvailable || $0.target != .generalUsageAnalytics }
+      search.results.filter(isSearchResultAvailable)
+    }
+
+    private func isSearchResultAvailable(_ result: SettingsSearchResult) -> Bool {
+      usageAnalytics.isAvailable || result.target != .generalUsageAnalytics
     }
 
     private var sectionSelection: Binding<SettingsSection> {
@@ -4188,31 +4191,33 @@
           }
         }
         .padding(.bottom, darkSolid ? 9 : sectionSpacing)
-        LazyVStack(alignment: .leading, spacing: 0) {
-          if count == 0 {
-            listRowSurface(first: true, last: true) { emptyState }
-          } else if isReview {
-            ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
-              let last = index == count - 1
-              listRowSurface(first: index == 0, last: last) {
-                VStack(spacing: 0) {
-                  suggestionRow(suggestion, expectedRevision: revision)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                  if !last { Divider().padding(.leading, 12) }
+        if count == 0 {
+          listRowSurface(first: true, last: true) { emptyState }
+        } else {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            if isReview {
+              ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
+                let last = index == count - 1
+                listRowSurface(first: index == 0, last: last) {
+                  VStack(spacing: 0) {
+                    suggestionRow(suggestion, expectedRevision: revision)
+                      .padding(.horizontal, 12)
+                      .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    if !last { Divider().padding(.leading, 12) }
+                  }
                 }
               }
-            }
-          } else {
-            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-              let last = index == count - 1
-              listRowSurface(first: index == 0, last: last) {
-                VStack(spacing: 0) {
-                  entryRow(entry, expectedRevision: revision)
-                    .overlay(alignment: .bottom) {
-                      if darkSolid && !last { DictionaryPaper.divider(theme).allowsHitTesting(false) }
-                    }
-                  if !darkSolid && !last { Divider().padding(.leading, 12) }
+            } else {
+              ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                let last = index == count - 1
+                listRowSurface(first: index == 0, last: last) {
+                  VStack(spacing: 0) {
+                    entryRow(entry, expectedRevision: revision)
+                      .overlay(alignment: .bottom) {
+                        if darkSolid && !last { DictionaryPaper.divider(theme).allowsHitTesting(false) }
+                      }
+                    if !darkSolid && !last { Divider().padding(.leading, 12) }
+                  }
                 }
               }
             }
