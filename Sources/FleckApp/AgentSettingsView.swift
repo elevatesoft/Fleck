@@ -561,6 +561,7 @@
       .settingsSearchAnchor(provider.anchor, request: searchRequest)
     }
 
+    @ViewBuilder
     private func paperProviderRow(
       title: String,
       detail: Text,
@@ -570,30 +571,38 @@
       accessibilityLabel: String,
       onToggle: @escaping () -> Void
     ) -> some View {
-      let layout = dynamicTypeSize.isAccessibilitySize
-        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-        : AnyLayout(HStackLayout(spacing: 12))
-      return layout {
-        HStack(spacing: 12) {
-          mark
-            .frame(width: 32, height: 32)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 1) {
-            Text(title)
-              .font(paperFont(13, weight: .medium))
-              .foregroundStyle(palette.primaryText)
-            detail
-              .lineLimit(1)
-              .truncationMode(.tail)
+      let badge = mark.frame(width: 32, height: 32).accessibilityHidden(true)
+      let caption = VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+          .font(paperFont(13, weight: .medium))
+          .foregroundStyle(palette.primaryText)
+        detail
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      let disclosure = AgentProviderDisclosure(
+        title: disclosureTitle,
+        isExpanded: isExpanded,
+        accessibilityLabel: accessibilityLabel,
+        action: onToggle
+      )
+      Group {
+        if dynamicTypeSize.isAccessibilitySize {
+          VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+              badge
+              caption
+            }
+            disclosure
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+          HStack(spacing: 12) {
+            badge
+            caption
+            disclosure
+          }
         }
-        AgentProviderDisclosure(
-          title: disclosureTitle,
-          isExpanded: isExpanded,
-          accessibilityLabel: accessibilityLabel,
-          action: onToggle
-        )
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 8)
