@@ -101,5 +101,8 @@ private func packagedInfo() -> [String: Any] {
   #expect(about.contains(".textSelection(.enabled)"))
   #expect(about.contains("Build info copied"))
   #expect(settings.contains("case about = \"About\""))
-  #expect(settings.contains("AboutSettingsView(\n                      identity: buildIdentity,\n                      updateController: updateController\n                    )"))
+  #expect(settings.range(
+    of: #"AboutSettingsView\(\s*identity: buildIdentity,\s*updateController: updateController\s*\)"#,
+    options: .regularExpression
+  ) != nil)
 }
