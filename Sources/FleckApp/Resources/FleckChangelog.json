@@ -3,7 +3,7 @@
   "releases": [
     {
       "version": "1.15.0",
-      "date": "2026-12-08",
+      "date": "2026-12-11",
       "title": "Tables you can type in, charts from your tables, and softer backgrounds",
       "intro": "Tables in a note now read like clean typeset text, and you type straight into any cell. Turn a table into a chart in one click, then restyle or repair it without touching your data. Background photos get blur, dimming, fade, and grain controls, and open-note tabs make better use of narrow windows.",
       "sections": [

@@ -4,7 +4,7 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
-## [1.15.0] - 2026-12-08
+## [1.15.0] - 2026-12-11
 
 Stable release of the 1.14 development line. See
 [the 1.15.0 release notes](docs/release-notes/1.15.0.md).
