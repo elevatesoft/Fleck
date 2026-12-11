@@ -66,6 +66,13 @@
       try? JSONDecoder().decode(FolderValue.self, from: data)
     }
 
+    static func folderPasteboardItem(folderID: UUID, sessionID: UUID) -> NSPasteboardItem {
+      let item = NSPasteboardItem()
+      item.setData(try! JSONEncoder().encode(FolderValue(folderID: folderID, sessionID: sessionID)),
+        forType: .init(folderType.identifier))
+      return item
+    }
+
   }
 
   // Keep the accepted transaction alive independently of drag presentation.
@@ -190,6 +197,23 @@
         let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
           currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs, move: move)
       else { return false }
+      guard commitFromDestination(data: data, commit: commit) else { return false }
+      onNoteTransferStaged?()
+      return true
+    }
+
+    func commitFolderReorderFromDestination(data: Data, interaction: ReorderInteraction,
+      currentIDs: [UUID], move: (UUID, Int) -> Bool) -> Bool {
+      var proposal = interaction
+      guard type == FolderDragPayload.folderType, proposal.sessionID == id,
+        proposal.sourceID == sourceID, proposal.pinnedIDs.isEmpty,
+        let destination = proposal.consume(currentIDs: currentIDs)
+      else { return false }
+      return commitFromDestination(data: data) { move(proposal.sourceID, destination) }
+    }
+
+    private func commitFromDestination(data: Data, commit: () -> Bool) -> Bool {
+      guard canAcceptDrop else { return false }
       accepted = true
       guard matches(data) else { cancel(); return false }
       phase = .committed
@@ -197,7 +221,6 @@
         phase = .cancelled
         return false
       }
-      onNoteTransferStaged?()
       return true
     }
 
@@ -668,23 +691,25 @@
 
   private struct MenuWindowFolderDropAnchor: NSViewRepresentable {
     let coordinator: MenuWindowNoteDropCoordinator?
-    let canAccept: (Data) -> Bool
-    let perform: (Data) -> Bool
+    var type = FolderDragPayload.noteType
+    let canAccept: (Data, Bool) -> Bool
+    let perform: (Data, Bool) -> Bool
     let setHovered: (Bool) -> Void
 
     func makeNSView(context: Context) -> HostView {
       let view = HostView()
       view.owner = coordinator
+      view.type = type
       view.update(canAccept: canAccept, perform: perform, setHovered: setHovered)
       if let coordinator {
         view.registrationID = coordinator.registerFolderTarget(
           view: view,
-          canAccept: { [weak view] in view?.canAccept($0) ?? false },
-          perform: { [weak view] in view?.perform($0) ?? false },
+          canAccept: { [weak view] in view?.canAccept($0, false) ?? false },
+          perform: { [weak view] in view?.perform($0, false) ?? false },
           setHovered: { [weak view] in view?.setHovered($0) }
         )
       } else {
-        view.registerForDraggedTypes([.init(FolderDragPayload.noteType.identifier)])
+        view.registerForDraggedTypes([.init(type.identifier)])
       }
       return view
     }
@@ -701,8 +726,9 @@
     final class HostView: NSView {
       weak var owner: MenuWindowNoteDropCoordinator?
       var registrationID: UUID?
-      var canAccept: (Data) -> Bool = { _ in false }
-      var perform: (Data) -> Bool = { _ in false }
+      var type = FolderDragPayload.noteType
+      var canAccept: (Data, Bool) -> Bool = { _, _ in false }
+      var perform: (Data, Bool) -> Bool = { _, _ in false }
       var setHovered: (Bool) -> Void = { _ in }
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -712,7 +738,7 @@
       }
 
       override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let accepted = validNoteData(sender) != nil
+        let accepted = validPayload(sender) != nil
         setHovered(accepted)
         return accepted ? .move : []
       }
@@ -722,30 +748,30 @@
       }
 
       override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard validNoteData(sender) != nil else { return false }
+        guard validPayload(sender) != nil else { return false }
         sender.animatesToDestination = false
         return true
       }
 
       override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         defer { setHovered(false) }
-        guard let data = validNoteData(sender) else { return false }
-        return perform(data)
+        guard let (data, after) = validPayload(sender) else { return false }
+        return perform(data, after)
       }
 
-      private func validNoteData(_ sender: any NSDraggingInfo) -> Data? {
+      private func validPayload(_ sender: any NSDraggingInfo) -> (Data, Bool)? {
         guard let window, sender.draggingDestinationWindow === window,
           sender.draggingSource is ReorderNativeSource,
           sender.draggingSourceOperationMask.contains(.move),
           MenuWindowDropGeometry.targetRect(for: self, in: window)?.contains(sender.draggingLocation) == true,
-          let data = sender.draggingPasteboard.data(forType: .init(FolderDragPayload.noteType.identifier)),
-          canAccept(data)
+          let data = sender.draggingPasteboard.data(forType: .init(type.identifier))
         else { return nil }
-        return data
+        let after = convert(sender.draggingLocation, from: nil).x >= bounds.midX
+        return canAccept(data, after) ? (data, after) : nil
       }
 
-      func update(canAccept: @escaping (Data) -> Bool,
-        perform: @escaping (Data) -> Bool, setHovered: @escaping (Bool) -> Void) {
+      func update(canAccept: @escaping (Data, Bool) -> Bool,
+        perform: @escaping (Data, Bool) -> Bool, setHovered: @escaping (Bool) -> Void) {
         self.canAccept = canAccept
         self.perform = perform
         self.setHovered = setHovered
@@ -3990,7 +4016,15 @@
           currentPinnedIDs: { [] },
           accepts: { !isCovered(.folder(folder.id)) },
           finish: {},
-          move: { id, destination in try? appState.reorderFolder(id: id, to: destination) },
+          move: { id, destination in
+            do {
+              try appState.reorderFolder(id: id, to: destination)
+              return true
+            } catch {
+              return false
+            }
+          },
+          usesNativeReorder: usesDirectNoteDrop,
           noteDrop: usesDirectNoteDrop ? nil : noteDropDelegate(.folder(folder.id))
         ))
         .modifier(ReorderDragSource(begin: {
@@ -4001,11 +4035,15 @@
           dragSession?.cancel()
           dragSession = session
           folderReorder = interaction
-          return (FolderDragPayload.folderProvider(folderID: folder.id, sessionID: interaction.sessionID), nil, { operation in
+          return (FolderDragPayload.folderProvider(folderID: folder.id, sessionID: interaction.sessionID),
+            FolderDragPayload.folderPasteboardItem(folderID: folder.id, sessionID: interaction.sessionID), { operation in
             session.end(operation: operation)
             guard folderReorder?.sessionID == interaction.sessionID else { return }
             folderReorder = nil
           })
+        }, activate: {
+          guard !isCovered(.folder(folder.id)) else { return }
+          selectFolder(folder.id, source: .pointer)
         }))
         .overlay { nativeNoteDropAnchor(.folder(folder.id), direct: true) }
         .focusable()
@@ -4144,14 +4182,14 @@
       if direct ? usesDirectNoteDrop : menuWindowDrop != nil {
         MenuWindowFolderDropAnchor(
           coordinator: direct ? nil : menuWindowDrop,
-          canAccept: { data in
+          canAccept: { data, _ in
             guard let source = FolderDragPayload.noteValue(from: data) else { return false }
             return canHighlightNoteDrop(
               expectedSource: source,
               targetFolderID: target.folderID
             )
           },
-          perform: { data in
+          perform: { data, _ in
             guard let source = FolderDragPayload.noteValue(from: data) else { return false }
             return handleNoteDrop(
               data,
@@ -7284,7 +7322,8 @@
     let currentPinnedIDs: () -> Set<UUID>
     let accepts: () -> Bool
     let finish: () -> Void
-    let move: (UUID, Int) -> Void
+    let move: (UUID, Int) -> Bool
+    let usesNativeReorder: Bool
     var noteDrop: (any DropDelegate)? = nil
     @State private var width: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -7307,12 +7346,48 @@
               .accessibilityHidden(true)
           }
         }
-        .onDrop(of: noteDrop == nil ? [type] : [type, FolderDragPayload.noteType], delegate: TabDropDelegate(
+        .onDrop(of: (usesNativeReorder ? [] : [type]) + (noteDrop == nil ? [] : [FolderDragPayload.noteType]),
+          delegate: TabDropDelegate(
           destinationID: destinationID, width: width, type: type,
           interaction: $interaction, session: $session, currentIDs: currentIDs,
           currentPinnedIDs: currentPinnedIDs,
-          accepts: accepts, finish: finish, move: move, noteDrop: noteDrop
+          accepts: accepts, finish: finish, move: { _ = move($0, $1) }, noteDrop: noteDrop
         ))
+        .overlay {
+          if usesNativeReorder {
+            MenuWindowFolderDropAnchor(coordinator: nil, type: type,
+              canAccept: updateNativeReorder,
+              perform: { data, _ in
+                guard let proposal = interaction, let session,
+                  session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+                    currentIDs: currentIDs(), move: move)
+                else { return false }
+                interaction = nil
+                finish()
+                return true
+              },
+              setHovered: { hovered in
+                if !hovered, interaction?.targetID == destinationID {
+                  interaction?.clearTarget()
+                }
+              })
+          }
+        }
+    }
+
+    private func updateNativeReorder(_ data: Data, after: Bool) -> Bool {
+      guard accepts(), var proposal = interaction, let session,
+        session.canAcceptDrop, session.id == proposal.sessionID, session.type == type,
+        FolderDragPayload.folderValue(from: data) == .init(folderID: proposal.sourceID, sessionID: proposal.sessionID)
+      else { return false }
+      let ids = currentIDs()
+      guard proposal.originalIDs == ids, proposal.sourceID != destinationID else { return false }
+      if proposal.targetID != destinationID || proposal.after != after {
+        proposal.propose(over: destinationID, after: after, currentIDs: ids)
+        guard proposal.targetID == destinationID else { return false }
+        interaction = proposal
+      }
+      return true
     }
   }
 
@@ -7380,8 +7455,6 @@
     }
   }
 
-  // Folders keep SwiftUI's drag source. Note tabs own their left-pointer gesture
-  // so AppKit receives the real threshold event and a snapshot captured before hiding.
   struct NoteTabLabelState: Equatable {
     let title: String
     let fittedTitle: String
@@ -7441,23 +7514,15 @@
     }
 
     func updateNSView(_ view: ReorderSourceHostingView, context: Context) {
+      let changedNote = view.noteID != noteID
       view.noteID = noteID
       view.onBegan = began
       view.onMoved = moved
-      view.onNativeBegin = noteID == nil ? nil : begin
-      view.onPrimaryClick = noteID == nil ? nil : activate
+      view.onNativeBegin = begin
+      view.onPrimaryClick = activate
       if noteID == nil {
-        let dragContent = content.environment(\.self, context.environment)
-        view.rootView = AnyView(
-          dragContent.onDrag({ [weak view] in
-            let (provider, _, end) = begin()
-            view?.onEnd = end
-            return provider
-          }, preview: {
-            dragContent
-          })
-        )
-      } else if view.tabLabel != tabLabel || view.tabLayoutDirection != context.environment.layoutDirection
+        view.rootView = AnyView(content.environment(\.self, context.environment))
+      } else if changedNote || view.tabLabel != tabLabel || view.tabLayoutDirection != context.environment.layoutDirection
         || view.tabEnabled != context.environment.isEnabled {
         view.tabLabel = tabLabel
         view.tabLayoutDirection = context.environment.layoutDirection
@@ -7543,7 +7608,7 @@
     private var sourceProxy: ReorderNativeSource?
 
     override func mouseDown(with event: NSEvent) {
-      guard noteID != nil, !event.modifierFlags.contains(.control) else {
+      guard onNativeBegin != nil, !event.modifierFlags.contains(.control) else {
         pointerDown = nil
         super.mouseDown(with: event)
         return
@@ -7552,29 +7617,34 @@
     }
 
     override func mouseDragged(with event: NSEvent) {
-      guard noteID != nil else {
+      guard let onNativeBegin else {
         super.mouseDragged(with: event)
         return
       }
       guard let press = pointerDown, sourceProxy == nil else { return }
       let point = convert(event.locationInWindow, from: nil)
       let distance = NSPoint(x: point.x - press.point.x, y: point.y - press.point.y)
-      guard distance.x * distance.x + distance.y * distance.y >= 16,
-        let onNativeBegin
-      else { return }
+      guard distance.x * distance.x + distance.y * distance.y >= 16 else { return }
       pointerDown = nil
       let image = draggingImage()
-      guard let preview = ReorderNativePreview(
-        image: image, sourceView: self, grabPoint: press.point
-      ) else { return }
+      let isFolder = noteID == nil
+      let preview: ReorderNativePreview?
+      if isFolder {
+        preview = nil
+      } else {
+        guard let tabPreview = ReorderNativePreview(
+          image: image, sourceView: self, grabPoint: press.point
+        ) else { return }
+        preview = tabPreview
+      }
       let (_, pasteboardWriter, end) = onNativeBegin()
       guard let pasteboardWriter else {
-        preview.close()
+        preview?.close()
         end([])
         return
       }
       let item = NSDraggingItem(pasteboardWriter: pasteboardWriter)
-      item.setDraggingFrame(bounds, contents: nil)
+      item.setDraggingFrame(bounds, contents: isFolder ? image : nil)
       let id = UUID()
       let proxy = ReorderNativeSource(
         id: id, source: nil, began: onBegan, preview: preview
@@ -7590,12 +7660,13 @@
           return
         }
       #endif
-      let session = super.beginDraggingSession(with: [item], event: press.event, source: proxy)
+      let session = super.beginDraggingSession(with: [item],
+        event: isFolder ? event : press.event, source: proxy)
       session.animatesToStartingPositionsOnCancelOrFail = false
     }
 
     override func mouseUp(with event: NSEvent) {
-      guard noteID != nil else {
+      guard onNativeBegin != nil else {
         super.mouseUp(with: event)
         return
       }
