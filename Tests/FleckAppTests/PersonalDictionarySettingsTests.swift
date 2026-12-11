@@ -1233,7 +1233,8 @@ func personalDictionaryRuntimeAndSettingsUseOneStoreAndNativeFormSurface() throw
     "let personalDictionarySettingsViewModel = PersonalDictionarySettingsViewModel("
   ))
   #expect(runtimeSource.contains("store: personalDictionaryStore"))
-  #expect(settingsSource.contains("suggestionRow(suggestion, expectedRevision: viewModel.revision)"))
+  #expect(settingsSource.contains("let revision = viewModel.revision"))
+  #expect(settingsSource.contains("suggestionRow(suggestion, expectedRevision: revision)"))
   #expect(settingsSource.contains("expectedRevision: expectedRevision"))
   #expect(settingsSource.contains("case vocabulary = \"Vocabulary\""))
   #expect(settingsSource.contains("SettingsPageHeader("))
