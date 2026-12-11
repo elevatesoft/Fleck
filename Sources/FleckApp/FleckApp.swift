@@ -556,7 +556,8 @@
     @Published private(set) var recoveryAction: DictationCapsuleAction?
     @Published private(set) var recoveryActionInFlight = false
     @Published private(set) var captureFailure: DictationCaptureFailurePresentation?
-    @Published private(set) var pendingSettingsSection: SettingsSection? = nil
+    @Published private(set) var settingsRouteRevision: UInt64 = 0
+    private(set) var pendingSettingsSection: SettingsSection?
     private(set) var currentCapsuleStatus: DictationCapsuleStatus?
 
     private weak var appState: AppState?
@@ -1327,6 +1328,7 @@
 
     func requestSettings(_ section: SettingsSection) {
       pendingSettingsSection = section
+      settingsRouteRevision &+= 1
       openSettingsBridge?()
     }
 
@@ -2421,7 +2423,8 @@
   #if FLECK_APPLE_DICTATION_ONLY
     @MainActor
     final class SettingsNavigationRuntime: ObservableObject {
-      @Published private(set) var pendingSettingsSection: SettingsSection?
+      @Published private(set) var settingsRouteRevision: UInt64 = 0
+      private(set) var pendingSettingsSection: SettingsSection?
       private var openSettings: (@MainActor () -> Void)?
 
       func installOpenSettingsBridge(_ action: @escaping @MainActor () -> Void) {
@@ -2432,6 +2435,7 @@
       func requestSettings(_ section: SettingsSection) {
         guard SettingsSection.allCases.contains(section) else { return }
         pendingSettingsSection = section
+        settingsRouteRevision &+= 1
         openSettings?()
       }
 
