@@ -13,6 +13,7 @@
       weak var editor: EditorCommands?
       let activeContext: @MainActor () -> Bool
       let analyticsStart: UsageAnalytics.Measurement?
+      var outcomeRecorded = false
 
       init(
         editor: EditorCommands, analyticsStart: UsageAnalytics.Measurement?,
@@ -71,6 +72,7 @@
         }
         session = attempt
         phase = .starting
+        usageAnalytics.recordDictationAttemptStarted(during: attempt.analyticsStart)
         let start = Task { [engine] in
           try await engine.start(provisional: { _ in }, level: { _ in })
         }
@@ -81,6 +83,7 @@
           guard attempt.activeContext(), phase == .starting else {
             editor.cancelFocusedDictation()
             await engine.cancel()
+            recordOutcome(.cancelled, for: attempt)
             reset()
             return nil
           }
@@ -90,8 +93,11 @@
           await engine.releaseResources()
           let cancelled = phase == .cancelling
           reset()
-          if !cancelled {
+          if cancelled {
+            recordOutcome(.cancelled, for: attempt)
+          } else {
             usageAnalytics.recordDictationFailure(.capture, during: attempt.analyticsStart)
+            recordOutcome(.captureFailed, for: attempt)
             return Self.message(for: error)
           }
         }
@@ -103,6 +109,7 @@
           let text = try await engine.finish()
           guard phase == .finishing, attempt.activeContext() else {
             editor.cancelFocusedDictation()
+            recordOutcome(.cancelled, for: attempt)
             reset()
             return nil
           }
@@ -114,20 +121,26 @@
           usageAnalytics.complete(
             measurement, feature: .dictationCompleted, metric: .dictationFinalization
           )
+          recordOutcome(.inserted, for: attempt)
           reset()
         } catch {
           editor.cancelFocusedDictation()
           await engine.releaseResources()
           let cancelled = phase == .cancelling
           reset()
-          if !cancelled {
+          if cancelled {
+            recordOutcome(.cancelled, for: attempt)
+          } else {
             switch error as? DictationFailure {
             case .noSpeech:
               usageAnalytics.record(.dictationNoSpeech, during: attempt.analyticsStart)
+              recordOutcome(.noSpeech, for: attempt)
             case .saveFailed:
               usageAnalytics.recordDictationFailure(.save, during: attempt.analyticsStart)
+              recordOutcome(.insertionFailed, for: attempt)
             default:
               usageAnalytics.recordDictationFailure(.capture, during: attempt.analyticsStart)
+              recordOutcome(.captureFailed, for: attempt)
             }
             return Self.message(for: error)
           }
@@ -140,9 +153,11 @@
 
     func cancel(for editor: EditorCommands) async {
       guard let session, session.editor === editor, phase != .cancelling else { return }
-      let wasListening = phase == .listening
-      if wasListening || phase == .finishing {
+      let previousPhase = phase
+      let wasListening = previousPhase == .listening
+      if wasListening || previousPhase == .finishing {
         usageAnalytics.record(.dictationAbandoned, during: session.analyticsStart)
+        recordOutcome(.cancelled, for: session)
       }
       phase = .cancelling
       editor.cancelFocusedDictation()
@@ -151,6 +166,14 @@
         await engine.cancel()
         reset()
       }
+    }
+
+    private func recordOutcome(
+      _ outcome: UsageAnalytics.Event.DictationOutcome, for attempt: Session
+    ) {
+      guard !attempt.outcomeRecorded else { return }
+      attempt.outcomeRecorded = true
+      usageAnalytics.recordDictationOutcome(outcome, during: attempt.analyticsStart)
     }
 
     private func reset() {

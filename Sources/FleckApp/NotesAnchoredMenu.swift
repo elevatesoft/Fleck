@@ -15,9 +15,9 @@
 
     func frame(
       anchor: CGRect, menuSize: CGSize, screen: CGRect,
-      firstRowInset: CGFloat = 0, prefersLeft: Bool = false
+      firstRowInset: CGFloat = 0, prefersLeft: Bool = false, gap: CGFloat = 4,
+      layoutDirection: LayoutDirection = .leftToRight
     ) -> CGRect {
-      let gap: CGFloat = 4
       let x: CGFloat
       let y: CGFloat
       switch self {
@@ -26,7 +26,9 @@
         let above = anchor.maxY + gap
         let belowRoom = anchor.minY - screen.minY
         let aboveRoom = screen.maxY - anchor.maxY
-        x = anchor.maxX - menuSize.width
+        x = layoutDirection == .rightToLeft
+          ? anchor.minX
+          : anchor.maxX - menuSize.width
         y = below >= screen.minY || belowRoom >= aboveRoom ? below : above
       case .alongside:
         let right = anchor.maxX + gap

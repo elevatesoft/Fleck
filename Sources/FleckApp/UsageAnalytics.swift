@@ -19,7 +19,11 @@
       fileprivate var presses = 0
     }
 
-    static let preferenceKey = "FleckPostHogAnalyticsConsentV1"
+    static let preferenceKey = "FleckPostHogAnalyticsConsentV2"
+    private static let activeDayKey = "FleckAnalyticsV2LastActiveDay"
+    private static let editingDayKey = "FleckAnalyticsV2LastEditingDay"
+    private static let countedFirstOptInKey = "FleckAnalyticsV2CountedFirstOptIn"
+    private static let pendingFirstOptInDayKey = "FleckAnalyticsV2PendingFirstOptInDay"
     /**
      * PostHog analytics – opt-in only.
      * Shares allowlisted counts and timing ranges to improve Fleck, with no
@@ -57,6 +61,11 @@
     private var features: [Event.Feature: Int] = [:]
     private var dictationFailures: [Event.FailureCategory: Int] = [:]
     private var timings: [Event.Metric: [Event.Bucket]] = [:]
+    private var dictationStarts = 0
+    private var dictationOutcomes: [Event.DictationOutcome: Int] = [:]
+    private var noteSaveOutcomes: [Event.NoteSaveOutcome: Int] = [:]
+    private var activeDays: Set<Int> = []
+    private var editingDays: Set<Int> = []
     private var lastInteraction: SuspendingClock.Instant?
     private var activeDuration: Duration = .zero
     private var editedThisEngagement = false
@@ -66,14 +75,33 @@
       self.defaults = defaults
       self.upload = upload
       self.observesInput = observesInput
+      defaults.removeObject(forKey: "FleckPostHogAnalyticsConsentV1")
+      defaults.removeObject(forKey: "FleckAnalyticsEditingCohort")
+      defaults.removeObject(forKey: "FleckAnalyticsNewOptInInstallPending")
+      defaults.removeObject(forKey: "FleckAnalyticsLastInstallReportDay")
+      defaults.removeObject(forKey: "FleckAnalyticsLastEditingInstallReportDay")
       if defaults.bool(forKey: Self.preferenceKey) {
-        setEnabled(true)
+        applyConsent(true)
+        if isEnabled, defaults.object(forKey: Self.pendingFirstOptInDayKey) != nil {
+          scheduleFlush()
+        }
+      } else {
+        defaults.removeObject(forKey: Self.pendingFirstOptInDayKey)
       }
     }
 
-    func setEnabled(_ enabled: Bool) {
+    func setEnabled(_ enabled: Bool, on date: Date = .now) {
       guard enabled != isEnabled, !enabled || isAvailable else { return }
       defaults.set(enabled, forKey: Self.preferenceKey)
+      if enabled, !defaults.bool(forKey: Self.countedFirstOptInKey) {
+        defaults.set(Self.utcDay(date), forKey: Self.pendingFirstOptInDayKey)
+        scheduleFlush()
+      }
+      applyConsent(enabled)
+    }
+
+    private func applyConsent(_ enabled: Bool) {
+      guard !enabled || isAvailable else { return }
       isEnabled = enabled
       consent = enabled ? UUID() : nil
       if enabled {
@@ -98,6 +126,12 @@
         features.removeAll()
         dictationFailures.removeAll()
         timings.removeAll()
+        dictationStarts = 0
+        dictationOutcomes.removeAll()
+        noteSaveOutcomes.removeAll()
+        activeDays.removeAll()
+        editingDays.removeAll()
+        defaults.removeObject(forKey: Self.pendingFirstOptInDayKey)
         resetEngagement()
       }
     }
@@ -138,6 +172,56 @@
       scheduleFlush()
     }
 
+    func recordDictationAttemptStarted(during measurement: Measurement?) {
+      guard let measurement, measurement.consent == consent else { return }
+      dictationStarts = min(dictationStarts + 1, 10_000)
+      scheduleFlush()
+    }
+
+    func recordDictationOutcome(_ outcome: Event.DictationOutcome, during measurement: Measurement?) {
+      guard let measurement, measurement.consent == consent else { return }
+      dictationOutcomes[outcome] = min(dictationOutcomes[outcome, default: 0] + 1, 10_000)
+      scheduleFlush()
+    }
+
+    func recordNoteSaveOutcome(
+      _ outcome: Event.NoteSaveOutcome, during measurement: Measurement?,
+      endedAt: SuspendingClock.Instant = .now
+    ) {
+      guard let measurement, measurement.consent == consent else { return }
+      noteSaveOutcomes[outcome] = min(noteSaveOutcomes[outcome, default: 0] + 1, 10_000)
+      if outcome == .saved {
+        addTiming(.noteSaveLatency, duration: measurement.start.duration(to: endedAt))
+      }
+      scheduleFlush()
+    }
+
+    func recordHumanNoteSaved(during measurement: Measurement?, on date: Date = .now) {
+      guard let measurement, measurement.consent == consent else { return }
+      recordActiveDay(on: date)
+      let day = Self.utcDay(date)
+      if (defaults.object(forKey: Self.editingDayKey) as? Int ?? Int.min) < day {
+        editingDays.insert(day)
+        scheduleFlush()
+      }
+    }
+
+    private func recordActiveDay(on date: Date) {
+      let day = Self.utcDay(date)
+      if (defaults.object(forKey: Self.activeDayKey) as? Int ?? Int.min) < day {
+        activeDays.insert(day)
+      }
+    }
+
+    private static func utcDay(_ date: Date) -> Int {
+      Int(floor(date.timeIntervalSince1970 / 86_400))
+    }
+
+    private static func dateString(for day: Int) -> String {
+      Date(timeIntervalSince1970: Double(day) * 86_400)
+        .ISO8601Format(.iso8601.year().month().day().dateSeparator(.dash))
+    }
+
     func recordUnacknowledgedSearchAction(
       burst: inout RetryBurst,
       at now: SuspendingClock.Instant = .now
@@ -168,8 +252,9 @@
       addTiming(metric, duration: elapsed)
     }
 
-    func noteInteraction(at instant: SuspendingClock.Instant = .now) {
+    func noteInteraction(at instant: SuspendingClock.Instant = .now, on date: Date = .now) {
       guard isEnabled else { return }
+      recordActiveDay(on: date)
       if let lastInteraction {
         let gap = lastInteraction.duration(to: instant)
         if gap >= .seconds(60) {
@@ -229,6 +314,7 @@
       let ranges: [Double] = switch metric {
       case .activeSession: [5, 15, 30, 60, 120, 300, 600, 1_800, 3_600]
       case .searchLatency, .dictationFinalization: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 15, 60]
+      case .noteSaveLatency: [0.5, 2, 10]
       }
       guard timings[metric, default: []].count < 100 else { return }
       let bucket: Event.Bucket = if let bound = ranges.first(where: { seconds <= $0 }) {
@@ -249,32 +335,66 @@
           self.endEngagement()
         }
         self.flush()
-        if self.lastInteraction != nil || !self.features.isEmpty
-          || !self.dictationFailures.isEmpty || !self.timings.isEmpty {
+        if self.lastInteraction != nil || self.hasPendingReports {
           self.scheduleFlush()
         }
       }
     }
 
+    private var hasPendingReports: Bool {
+      !features.isEmpty || !dictationFailures.isEmpty || !timings.isEmpty
+        || dictationStarts > 0 || !dictationOutcomes.isEmpty || !noteSaveOutcomes.isEmpty
+        || !activeDays.isEmpty || !editingDays.isEmpty
+        || defaults.object(forKey: Self.pendingFirstOptInDayKey) != nil
+    }
+
     @discardableResult
     func flush(on date: Date = .now) -> Task<Void, Never>? {
-      guard let consent, let upload, inFlight == nil else { return nil }
-      let events = features.map { Event.feature($0.key, count: $0.value) }
+      guard let consent, let upload, inFlight == nil, hasPendingReports else { return nil }
+      var events = features.map { Event.feature($0.key, count: $0.value) }
         + dictationFailures.map { Event.dictationFailure($0.key, count: $0.value) }
         + timings.map { Event.performance($0.key, buckets: $0.value) }
-      guard !events.isEmpty else { return nil }
+        + dictationOutcomes.map { Event.dictationOutcome($0.key, count: $0.value) }
+        + noteSaveOutcomes.map { Event.noteSaveOutcome($0.key, count: $0.value) }
+      if dictationStarts > 0 { events.append(.dictationAttemptStarted(count: dictationStarts)) }
       features.removeAll(keepingCapacity: true)
       dictationFailures.removeAll(keepingCapacity: true)
       timings.removeAll(keepingCapacity: true)
-      let day = date.ISO8601Format(.iso8601.year().month().day().dateSeparator(.dash))
+      dictationStarts = 0
+      dictationOutcomes.removeAll(keepingCapacity: true)
+      noteSaveOutcomes.removeAll(keepingCapacity: true)
+      let day = Self.dateString(for: Self.utcDay(date))
       inFlight = Task { [weak self] in
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, let self, self.consent == consent else { return }
+        self.appendInstallReports(to: &events)
         await upload(day, events)
-        if self?.consent == consent {
-          self?.inFlight = nil
+        if self.consent == consent {
+          self.inFlight = nil
         }
       }
       return inFlight
+    }
+
+    private func appendInstallReports(to events: inout [Event]) {
+      if let day = defaults.object(forKey: Self.pendingFirstOptInDayKey) as? Int {
+        if !defaults.bool(forKey: Self.countedFirstOptInKey) {
+          events.append(.newOptInInstall(date: Self.dateString(for: day)))
+          defaults.set(true, forKey: Self.countedFirstOptInKey)
+        }
+        defaults.removeObject(forKey: Self.pendingFirstOptInDayKey)
+      }
+      let active = activeDays.sorted()
+      if let day = active.last {
+        events += active.map { .activeInstall(date: Self.dateString(for: $0)) }
+        defaults.set(day, forKey: Self.activeDayKey)
+        activeDays.removeAll(keepingCapacity: true)
+      }
+      let editing = editingDays.sorted()
+      if let day = editing.last {
+        events += editing.map { .editingInstall(date: Self.dateString(for: $0)) }
+        defaults.set(day, forKey: Self.editingDayKey)
+        editingDays.removeAll(keepingCapacity: true)
+      }
     }
   }
 #endif

@@ -86,6 +86,11 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
     #expect(abs(editorFrame.maxY - (host.bounds.maxY - 8)) < 0.5)
 
+    let indexed = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
+      backlinks.incoming(to: target.id).map(\.sourceNoteID) == [source.id]
+    }
+    try #require(indexed, "The Notes panel did not finish indexing the fixture's backlink")
+    let entry = try #require(backlinks.incoming(to: target.id).first)
     let originalString = editor.string
     let buttonFrame = window.convertFromScreen(
       try #require(hostedNotesAccessibilityFrame(labeled: "Backlinks", in: host))
@@ -99,7 +104,6 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
       )
     }
 
-    let entry = try #require(backlinks.incoming(to: target.id).first)
     let rowLabel = BacklinksView.accessibilityLabel(for: entry, folderName: nil)
     var linkedRow: (window: NSWindow, frame: NSRect)?
     let expanded = try await waitForHostedNotesState(host, timeout: pointerTimeout) {

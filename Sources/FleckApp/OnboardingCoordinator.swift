@@ -160,7 +160,8 @@ final class OnboardingCoordinator: ObservableObject {
 
     appState.updateSelected(
       title: Self.firstNoteTitle,
-      body: Self.firstNoteBody
+      body: Self.firstNoteBody,
+      recordsHumanEdit: false
     )
     do {
       try await appState.saveNow(transactionOwned: true).value

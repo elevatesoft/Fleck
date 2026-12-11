@@ -124,6 +124,100 @@
       "isPrerelease": false
     },
     {
+      "version": "1.15.0-beta.40",
+      "date": "2026-12-11",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Optional usage reports:",
+              "text": "With fresh consent, Fleck reports daily activity and editing counts, save outcomes and broad timing ranges, and Apple toolbar dictation outcomes. Reporting is off by default."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.15.0-beta.38",
+      "date": "2026-12-10",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Tabs compress before overflowing and give the active note more room. When space runs out, the **+N** menu opens any note in tab order."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.15.0-beta.37",
+      "date": "2026-12-10",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "The add-column button no longer overlaps the last header menu. The chart options icon uses neutral ink, and primary table and chart buttons use the same theme-aware contrast as Settings."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.15.0-beta.29",
+      "date": "2026-12-10",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Insert Table previews the table size, and chart configuration uses the same column selectors as Dictation settings. Redundant chart source captions are gone."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Adding a column beside the table header no longer crashes or rebinds a saved chart to the wrong column. Line and area chart tooltips follow the selected plot point, including at the right edge."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.15.0-beta.27",
       "date": "2026-12-10",
       "title": "",
@@ -157,6 +251,57 @@
               "type": "text",
               "lead": "Notes:",
               "text": "Existing folder chips no longer briefly dim when the inline Add Folder editor opens or closes."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
+      "version": "1.15.0-beta.18",
+      "date": "2026-12-10",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "**Delete Table** in a table's **···** menu removes the table and its chart in one undo step."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Tables read like typeset text at rest: roomy rows, tabular numbers right-aligned, one rule under the header, and no card, column letters, row numbers, or Apply button. Pointing at a table shows one small bar (**Table**, **Chart**, the Markdown source, and more), a quiet **Add row** button, a **+** for a new column, and a grip for each row. Click any cell to type in place; **Tab** and **Return** move like a spreadsheet. Edits reach the note as one undo step when you leave the table or pause."
+            },
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Charts sit in the note like a figure: a title, the plot, and a one-line source. Bars are narrower with rounded tops, the axis counts up in four even steps, and **Signal** highlights the latest value. Pointing at a chart shows one bar to edit it, switch its type, copy it as an image or CSV, or remove it."
+            },
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "VoiceOver reaches every table and chart action without the pointer: each table, column, row, and chart lists its actions."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Notes:",
+              "text": "Typing in and moving between table cells no longer lags, typing above a chart no longer rebuilds it, and editing a column a chart doesn't plot no longer redraws the chart. A cell edit made while the note reloads is no longer lost."
             }
           ]
         }

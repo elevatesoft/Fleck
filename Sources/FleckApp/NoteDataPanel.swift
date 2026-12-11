@@ -53,7 +53,7 @@
       Group {
         switch mode {
         case .insert:
-          NoteInsertPanel(width: width, chrome: chrome, onTable: onTable, onClose: onClose)
+          NoteInsertPanel(chrome: chrome, onTable: onTable, onClose: onClose)
         case .edit(let table):
           NoteEditPanel(
             table: table, width: width, chrome: chrome, onTable: onTable, onClose: onClose
@@ -74,7 +74,7 @@
     }
   }
 
-  private enum NoteDataMetrics {
+  enum NoteDataMetrics {
     static let padding: CGFloat = 12
     static let cardRadius: CGFloat = 9
     static let maxColumns = 12
@@ -107,24 +107,26 @@
     let action: () -> Void
 
     var body: some View {
-      Button(title, action: action)
-        .buttonStyle(
+      let button = Button(title, action: action).accessibilityLabel(title)
+      if emphasized {
+        button.buttonStyle(NoteDataPrimaryActionStyle())
+      } else {
+        button.buttonStyle(
           NotesSolidActionStyle(
             width: 0, height: 28,
-            ink: emphasized ? theme.color(.accentText) : theme.color(.textPrimary),
-            surface: emphasized ? theme.color(.accent) : Color.clear,
-            outline: emphasized ? Color.clear : chrome.popoverOutline,
+            ink: theme.color(.textPrimary),
+            outline: chrome.popoverOutline,
             fontSize: 12
           )
         )
         .opacity(isEnabled ? 1 : 0.45)
-        .accessibilityLabel(title)
+      }
     }
   }
 
   private struct NoteInsertPanel: View {
     @Environment(\.fleckThemeSnapshot) private var theme
-    let width: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
     let chrome: NotesSolidChrome
     let onTable: (NoteMarkdownTable) -> Bool
     let onClose: () -> Void
@@ -143,28 +145,94 @@
     }
 
     var body: some View {
-      VStack(alignment: .leading, spacing: 10) {
-        NoteDataHeading(title: "Insert Table", subtitle: "Starts with one header row.")
-        Stepper("Columns: \(columns)", value: $columns, in: 1...NoteDataMetrics.maxColumns)
-          .controlSize(.small)
-          .accessibilityLabel("Table columns")
-          .accessibilityValue("\(columns)")
-        Stepper("Data rows: \(rows)", value: $rows, in: 1...NoteDataMetrics.maxRows)
-          .controlSize(.small)
-          .accessibilityLabel("Table data rows")
-          .accessibilityValue("\(rows)")
+      VStack(alignment: .leading, spacing: 13) {
+        Label("Insert Table", systemImage: "tablecells")
+          .font(.system(.headline))
+          .foregroundStyle(theme.color(.textPrimary))
+          .accessibilityAddTraits(.isHeader)
+        preview
+        VStack(spacing: 6) {
+          sizeControl("Columns", accessibility: "Table columns", value: $columns, limit: NoteDataMetrics.maxColumns)
+          sizeControl("Data rows", accessibility: "Table data rows", value: $rows, limit: NoteDataMetrics.maxRows)
+        }
         if let failure {
           Text(failure).font(.system(size: 11)).foregroundStyle(theme.color(.error))
         }
+        Rectangle().fill(chrome.popoverOutline).frame(height: 1)
+          .accessibilityHidden(true)
         HStack(spacing: 7) {
           Spacer(minLength: 0)
-          NoteDataButton(chrome: chrome, title: "Cancel", action: onClose)
-          NoteDataButton(chrome: chrome, title: "Insert", emphasized: true) { insert() }
+          Button("Cancel", action: onClose)
+            .buttonStyle(NotesSolidActionStyle(width: 0, height: 28, ink: theme.color(.textSecondary)))
+            .keyboardShortcut(.cancelAction)
+          Button("Insert", action: insert)
+            .buttonStyle(NoteDataPrimaryActionStyle())
             .keyboardShortcut(.defaultAction)
             .disabled(table.markdown(lineEnding: "\n") == nil)
         }
       }
-      .padding(NoteDataMetrics.padding)
+      .padding(14)
+    }
+
+    private var preview: some View {
+      let shape = RoundedRectangle(cornerRadius: 6)
+      return VStack(spacing: 1) {
+        ForEach(0...min(rows, 4), id: \.self) { row in
+          HStack(spacing: 1) {
+            ForEach(0..<min(columns, 8), id: \.self) { _ in
+              theme.color(.textPrimary).opacity(row == 0 ? 0.17 : 0.055)
+                .frame(height: row == 0 ? 11 : 8)
+            }
+          }
+        }
+      }
+      .padding(9)
+      .frame(height: 66)
+      .background(theme.color(.textPrimary).opacity(0.025), in: shape)
+      .overlay { shape.strokeBorder(chrome.popoverOutline).allowsHitTesting(false) }
+      .accessibilityHidden(true)
+    }
+
+    private func sizeControl(
+      _ label: String, accessibility: String, value: Binding<Int>, limit: Int
+    ) -> some View {
+      let layout = typeSize.isAccessibilitySize
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+      return layout {
+        Text(label).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 0) {
+          sizeButton("minus", label: "Decrease \(accessibility.lowercased())", enabled: value.wrappedValue > 1) {
+            value.wrappedValue -= 1
+          }
+          Text("\(value.wrappedValue)")
+            .font(.subheadline.monospacedDigit())
+            .frame(minWidth: 26)
+            .accessibilityLabel(accessibility)
+            .accessibilityValue("\(value.wrappedValue)")
+          sizeButton("plus", label: "Increase \(accessibility.lowercased())", enabled: value.wrappedValue < limit) {
+            value.wrappedValue += 1
+          }
+        }
+        .padding(2)
+        .background(theme.color(.textPrimary).opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+      }
+      .foregroundStyle(theme.color(.textPrimary))
+    }
+
+    private func sizeButton(
+      _ icon: String, label: String, enabled: Bool, action: @escaping () -> Void
+    ) -> some View {
+      Button(action: action) {
+        Image(systemName: icon)
+          .font(.system(size: 10, weight: .semibold))
+          .frame(width: 24, height: 24)
+          .fleckHoverFill(in: RoundedRectangle(cornerRadius: 4))
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!enabled)
+      .opacity(enabled ? 1 : 0.35)
+      .accessibilityLabel(label)
     }
 
     private func insert() {
@@ -178,6 +246,40 @@
       }
       failure = nil
       onClose()
+    }
+  }
+
+  private struct NoteDataPrimaryActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      Label(configuration: configuration)
+    }
+
+    private struct Label: View {
+      @Environment(\.fleckThemeSnapshot) private var theme
+      @Environment(\.isEnabled) private var isEnabled
+      @State private var hovered = false
+      let configuration: ButtonStyleConfiguration
+
+      var body: some View {
+        let colors = SettingsPaperStyle.primaryButtonColors(
+          theme, highlighted: isEnabled && hovered, pressed: isEnabled && configuration.isPressed
+        )
+        let shape = RoundedRectangle(cornerRadius: 6)
+        configuration.label
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(Color(nsColor: colors.ink))
+          .padding(.horizontal, 8)
+          .frame(minHeight: 28)
+          .background(Color(nsColor: colors.fill), in: shape)
+          .overlay {
+            if theme.increasedContrast {
+              shape.strokeBorder(theme.color(.border)).allowsHitTesting(false)
+            }
+          }
+          .contentShape(shape)
+          .opacity(isEnabled ? 1 : 0.5)
+          .onHover { hovered = $0 }
+      }
     }
   }
 
@@ -351,7 +453,7 @@
     }
   }
 
-  private struct NoteConfigurePanel: View {
+  struct NoteConfigurePanel: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     let table: NoteMarkdownTable
     let width: CGFloat
@@ -368,6 +470,7 @@
     @State private var startsAtZero: Bool
     @State private var titleEdited: Bool
     @State private var failure: String?
+    @State private var addColumnAnchor = SettingsDropdownAnchor()
     private let isEditing: Bool
     private let repairing: Bool
 
@@ -505,7 +608,9 @@
         case .success(let data)?:
           if let proposed {
             NoteChartPlot(
-              spec: proposed, data: data, height: isWide ? 220 : 160, compactLabels: !isWide)
+              model: NoteChartPlot.Model(spec: proposed, data: data, table: table),
+              height: isWide ? 220 : 160, compactLabels: !isWide
+            )
             if let skipped = data.skipped.first {
               NoteChartSkippedNotice(skipped: skipped, count: data.skipped.count)
             }
@@ -551,12 +656,10 @@
           .background(theme.color(.textPrimary).opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
           .accessibilityLabel("Summary: \(sentence)")
         field("Colors") {
-          Picker("Colors", selection: $palette) {
-            ForEach(NoteTableChartSpec.Palette.allCases, id: \.self) { Text($0.title).tag($0) }
-          }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .accessibilityLabel("Chart colors")
+          SettingsPaperSegmentPicker(
+            title: "Chart colors", selection: $palette,
+            options: NoteTableChartSpec.Palette.allCases.map { ($0, $0.title, 52) }
+          )
           .accessibilityHint("Ink follows the theme. Signal highlights one value in a warm color.")
         }
         VStack(alignment: .leading, spacing: 4) {
@@ -628,10 +731,12 @@
       VStack(alignment: .leading, spacing: 5) {
         ForEach(Array(plotted.enumerated()), id: \.offset) { position, column in
           HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 2)
-              .fill(seriesColor(position))
-              .frame(width: 9, height: 9)
-              .accessibilityHidden(true)
+            if plotted.count > 1 {
+              Capsule()
+                .fill(seriesColor(position))
+                .frame(width: 10, height: 3)
+                .accessibilityHidden(true)
+            }
             columnPicker(
               position == 0 ? "Numbers to plot" : "Also plot",
               selection: Binding(
@@ -657,15 +762,23 @@
         }
         if kind.allowsMultipleSeries {
           let available = table.headers.indices.filter { $0 != category && !values.contains($0) }
-          Menu {
-            ForEach(available, id: \.self) { column in
-              Button(displayName(column)) { values.append(column) }
+          Button {
+            let items = available.map { column in
+              SettingsDropdownItem(title: displayName(column)) {
+                guard column != category, !values.contains(column),
+                  values.count < NoteTableChartSpec.maxSeries else { return }
+                values.append(column)
+              }
             }
+            DispatchQueue.main.async { addColumnAnchor.present(items, edge: .leading) }
           } label: {
-            Label("Add column", systemImage: "plus").font(.system(size: 11.5))
+            Label("Add column", systemImage: "plus")
           }
-          .menuStyle(.borderlessButton)
-          .fixedSize()
+          .buttonStyle(NotesSolidActionStyle(
+            width: 0, height: 25, ink: theme.color(.textSecondary),
+            outline: chrome.popoverOutline, fontSize: 11
+          ))
+          .background(SettingsDropdownAnchorView(anchor: addColumnAnchor).accessibilityHidden(true))
           .disabled(available.isEmpty || values.count >= NoteTableChartSpec.maxSeries)
           .accessibilityLabel("Add a number column")
         }
@@ -682,14 +795,19 @@
     private func columnPicker(
       _ label: String, selection: Binding<Int>, excluding: [Int]
     ) -> some View {
-      Picker(label, selection: selection) {
-        ForEach(table.headers.indices, id: \.self) { index in
-          Text(displayName(index)).tag(index)
-            .disabled(excluding.contains(index) && index != selection.wrappedValue)
-        }
+      HStack(spacing: 8) {
+        Text(label)
+          .font(.system(size: 12))
+          .foregroundStyle(theme.color(.textSecondary))
+          .accessibilityHidden(true)
+        Spacer(minLength: 0)
+        SettingsPaperMenuSelector(
+          title: label, selection: selection,
+          options: table.headers.indices.map { ($0, displayName($0)) },
+          disabledValues: Set(excluding.filter { $0 != selection.wrappedValue }),
+          menuEdge: .trailing, maximumLabelWidth: 98
+        )
       }
-      .pickerStyle(.menu)
-      .font(.system(size: 12))
     }
 
     private var sentence: String {
@@ -723,10 +841,6 @@
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         HStack(spacing: 7) {
-          Label("Stays linked to the table", systemImage: "link")
-            .font(.system(size: 11))
-            .foregroundStyle(theme.color(.caption))
-            .lineLimit(1)
           Spacer(minLength: 0)
           NoteDataButton(chrome: chrome, title: "Cancel", action: onClose)
             .keyboardShortcut(.cancelAction)
@@ -753,25 +867,42 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     let skipped: NoteTableChartData.SkippedCell
     let count: Int
+    var onReveal: (() -> Void)? = nil
+
+    private var signal: Color { NoteChartPlot.signal(for: theme.colorScheme) }
 
     var body: some View {
       let what = skipped.text.trimmingCharacters(in: .whitespaces).isEmpty
         ? "is empty" : "“\(skipped.text)” isn’t a number"
       let more = count > 1 ? " · \(count - 1) more skipped" : ""
-      Label {
-        Text("Row \(skipped.row) in \(skipped.header) \(what), so it’s skipped\(more).")
-          .fixedSize(horizontal: false, vertical: true)
-      } icon: {
+      HStack(spacing: 8) {
         Image(systemName: "exclamationmark.triangle")
+          .font(.system(size: 11))
+          .foregroundStyle(signal)
+          .accessibilityHidden(true)
+        Text("Row \(skipped.row) in \(skipped.header) \(what)\(more).")
+          .font(.system(size: 12))
+          .foregroundStyle(theme.color(.textPrimary))
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 8)
+        if let onReveal {
+          Button("Go to cell", action: onReveal)
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(signal)
+            .accessibilityLabel("Go to cell")
+        }
       }
-      .font(.system(size: 11))
-      .foregroundStyle(theme.color(.caption))
+      .padding(.horizontal, 10)
+      .frame(minHeight: 32)
+      .background(signal.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
       .accessibilityElement(children: .combine)
     }
   }
 
   struct NoteChartPanel: View {
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let table: NoteMarkdownTable
     let spec: NoteTableChartSpec?
     let width: CGFloat
@@ -781,16 +912,47 @@
     let onRemoveChart: () -> Bool
     let onApplyChart: ((NoteTableChartSpec) -> Bool)?
     let isInline: Bool
+    let showsChrome: Bool?
+    let currentTable: (() -> NoteMarkdownTable)?
+    @State private var prepared: Prepared
     @State private var showsData = false
     @State private var actionFailed: String?
     @State private var isHovering = false
+    @FocusState private var isFocused: Bool
+
+    struct Prepared: Equatable {
+      var model: NoteChartPlot.Model?
+      var failure: String?
+      var failureRow: Int?
+      var skipped: [NoteTableChartData.SkippedCell] = []
+      var missing: [String] = []
+      var repaired: NoteTableChartSpec?
+
+      init(table: NoteMarkdownTable, spec: NoteTableChartSpec?) {
+        guard let spec else { return }
+        missing = spec.missingHeaders(in: table)
+        if !missing.isEmpty {
+          repaired = spec.repaired(for: table)
+          return
+        }
+        switch spec.data(in: table) {
+        case .success(let data):
+          model = NoteChartPlot.Model(spec: spec, data: data, table: table)
+          skipped = data.skipped
+        case .failure(let error):
+          failure = error.localizedDescription
+          failureRow = error.row.map { $0 - 1 }
+        }
+      }
+    }
 
     init(
       table: NoteMarkdownTable, spec: NoteTableChartSpec?, width: CGFloat,
       chrome: NotesSolidChrome, onEditTable: @escaping () -> Void,
       onEditChart: @escaping () -> Void, onRemoveChart: @escaping () -> Bool,
       onApplyChart: ((NoteTableChartSpec) -> Bool)? = nil,
-      isInline: Bool = false
+      isInline: Bool = false, showsChrome: Bool? = nil, prepared: Prepared? = nil,
+      currentTable: (() -> NoteMarkdownTable)? = nil
     ) {
       self.table = table
       self.spec = spec
@@ -801,6 +963,9 @@
       self.onRemoveChart = onRemoveChart
       self.onApplyChart = onApplyChart
       self.isInline = isInline
+      self.showsChrome = showsChrome
+      self.currentTable = currentTable
+      _prepared = State(initialValue: prepared ?? Prepared(table: table, spec: spec))
     }
 
     static func symbol(for kind: NoteTableChartSpec.Kind) -> String {
@@ -813,94 +978,108 @@
       }
     }
 
-    private var contentWidth: CGFloat {
-      max(240, width - (isInline ? 28 : NoteDataMetrics.padding * 2))
-    }
+    private var contentWidth: CGFloat { max(240, width - 28) }
 
     private var isNarrow: Bool { width < 420 }
 
-    private var outline: Color {
-      chrome.isActive ? chrome.popoverOutline : theme.color(.border)
+    private var plotHeight: CGFloat {
+      width >= 420 ? 200 : max(150, (width * 200 / 420).rounded())
+    }
+
+    private var ink: Color { theme.color(.textPrimary) }
+
+    private var signal: Color { NoteChartPlot.signal(for: theme.colorScheme) }
+
+    private var isActive: Bool {
+      if let showsChrome { return showsChrome }
+      return isInline ? (isHovering || isFocused) : true
     }
 
     private var needsRepair: Bool { EditorNoteDataTarget.chartNeedsRepair(spec, in: table) }
 
-    private var data: NoteTableChartData? {
-      guard let spec, case .success(let data) = spec.data(in: table) else { return nil }
-      return data
+    private var subtitle: String? {
+      guard let spec, prepared.model != nil else { return nil }
+      guard spec.palette == .signal, prepared.model?.data.series.count == 1,
+        spec.kind == .bar || spec.kind == .line
+      else { return nil }
+      return "Signal highlights the latest value"
     }
 
     var body: some View {
-      let card = VStack(alignment: .leading, spacing: 10) {
+      VStack(alignment: .leading, spacing: 0) {
         header
         content
+          .padding(.top, 16)
         if let actionFailed {
           Text(actionFailed)
-            .font(.caption)
+            .font(.system(size: 11))
             .foregroundStyle(theme.color(.error))
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 8)
         }
       }
-      if isInline {
-        let shape = RoundedRectangle(cornerRadius: NoteDataMetrics.cardRadius)
-        card
-          .padding(14)
-          .frame(width: width, alignment: .leading)
-          .background(isHovering ? theme.color(.textPrimary).opacity(0.025) : Color.clear, in: shape)
-          .overlay {
-            shape.strokeBorder(outline.opacity(isHovering || needsRepair ? 1 : 0))
-              .allowsHitTesting(false)
+      .padding(14)
+      .frame(width: width, alignment: .leading)
+      .background(
+        isInline && isActive ? ink.opacity(0.025) : Color.clear,
+        in: RoundedRectangle(cornerRadius: 12)
+      )
+      .overlay(alignment: .topTrailing) { toolbar }
+      .contentShape(RoundedRectangle(cornerRadius: 12))
+      .onHover { hovering in
+        guard isInline else { return }
+        isHovering = hovering
+      }
+      .focusable(isInline)
+      .focused($isFocused)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isActive)
+      .accessibilityElement(children: .contain)
+      .accessibilityActions {
+        Button(needsRepair ? "Repair Chart…" : "Edit Chart…") { onEditChart() }
+        if prepared.model != nil, onApplyChart != nil, let spec {
+          ForEach(NoteTableChartSpec.Kind.allCases, id: \.self) { kind in
+            Button("Show as \(kind.title.lowercased()) chart") { apply(kind) }
           }
-          .contentShape(shape)
-          .onHover { isHovering = $0 }
-          .animation(.easeOut(duration: 0.12), value: isHovering)
-          .accessibilityElement(children: .contain)
-      } else {
-        card.padding(NoteDataMetrics.padding).frame(width: width)
+        }
+        if prepared.model != nil {
+          Button(showsData ? "Hide Data" : "Show Data") { showsData.toggle() }
+          Button("Show source table") { onEditTable() }
+          Button("Copy as image") { copyImage() }
+          Button("Copy data as CSV") { copyCSV() }
+        }
+        Button("Remove Chart") { remove() }
+      }
+      .onChange(of: table) { _, value in
+        prepared = Prepared(table: value, spec: spec)
+      }
+      .onChange(of: spec) { _, value in
+        prepared = Prepared(table: table, spec: value)
       }
     }
 
     private var header: some View {
-      Group {
-        if isNarrow {
-          VStack(alignment: .leading, spacing: 8) {
-            titleBlock
-            toolbar
-          }
-        } else {
-          HStack(alignment: .top, spacing: 10) {
-            titleBlock
-            toolbar.fixedSize()
-          }
-        }
-      }
-    }
-
-    private var titleBlock: some View {
-      VStack(alignment: .leading, spacing: 3) {
+      VStack(alignment: .leading, spacing: 4) {
         Text(spec?.title ?? "Chart unavailable")
           .font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(theme.color(.textPrimary))
+          .foregroundStyle(ink)
           .lineLimit(2)
           .accessibilityAddTraits(.isHeader)
-        if let spec, !needsRepair {
-          Label {
-            Text("From the table above · " + spec.valueHeaders.prefix(spec.kind.allowsMultipleSeries ? 4 : 1)
-              .joined(separator: ", "))
-              .lineLimit(1)
-          } icon: {
-            Image(systemName: "link")
-          }
-          .font(.system(size: 11))
-          .foregroundStyle(theme.color(.caption))
+        if let subtitle {
+          Text(subtitle)
+            .font(.system(size: 11.5))
+            .foregroundStyle(theme.color(.caption))
+            .lineLimit(1)
         }
-        if let spec, let data, data.series.count > 1, spec.showsLegend, spec.kind != .donut {
+        if let spec, let model = prepared.model, spec.kind != .donut, spec.showsLegend,
+          model.data.series.count > 1
+        {
           NoteChartLegend(
-            names: data.series.map(\.name),
+            names: model.data.series.map(\.name),
             colors: NoteChartPlot.colors(
-              palette: spec.palette, count: data.series.count, ink: theme.color(.textPrimary),
-              signal: NoteChartPlot.signal(for: theme.colorScheme)))
-            .padding(.top, 3)
+              palette: spec.palette, count: model.data.series.count, ink: ink, signal: signal),
+            lineSeries: spec.kind == .line || spec.kind == .area
+          )
+          .padding(.top, 2)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -908,155 +1087,186 @@
 
     private var toolbar: some View {
       HStack(spacing: 2) {
-        toolButton(
-          needsRepair ? "Repair Chart…" : "Edit Chart…",
-          systemImage: needsRepair ? "wrench.adjustable" : "pencil",
-          text: needsRepair ? "Repair" : "Edit", action: onEditChart)
-        if let spec, data != nil, onApplyChart != nil, width >= 560 {
+        Button(action: onEditChart) {
+          HStack(spacing: 5) {
+            Image(systemName: needsRepair ? "wrench.adjustable" : "pencil")
+              .font(.system(size: 12))
+            Text(isNarrow ? "Edit" : (needsRepair ? "Repair" : "Edit chart"))
+              .font(.system(size: 12, weight: .medium))
+          }
+          .foregroundStyle(ink)
+          .padding(.horizontal, 8)
+          .frame(height: 24)
+          .background(ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+          .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .help(needsRepair ? "Repair Chart…" : "Edit Chart…")
+        .accessibilityLabel(needsRepair ? "Repair Chart…" : "Edit Chart…")
+        if !isNarrow, prepared.model != nil, onApplyChart != nil, let spec {
           divider
           ForEach(NoteTableChartSpec.Kind.allCases, id: \.self) { kind in
-            toolButton(
-              "Show as \(kind.title.lowercased()) chart", systemImage: NoteChartPanel.symbol(for: kind),
-              selected: kind == spec.kind
-            ) {
-              var updated = spec
-              updated.kind = kind
-              apply(updated, failure: "The chart type couldn’t be changed. Try again.")
-            }
+            kindButton(kind, selected: kind == spec.kind)
           }
+        }
+        if prepared.model != nil {
+          divider
+          Button { showsData.toggle() } label: {
+            Image(systemName: "tablecells")
+              .font(.system(size: 11.5))
+              .foregroundStyle(showsData ? ink : theme.color(.caption))
+              .frame(width: 24, height: 24)
+              .background(
+                showsData ? ink.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+              .contentShape(RoundedRectangle(cornerRadius: 5))
+          }
+          .buttonStyle(.plain)
+          .help(showsData ? "Hide Data" : "Show Data")
+          .accessibilityLabel(showsData ? "Hide Data" : "Show Data")
+          .accessibilityHint("Toggles the table values shown as text.")
         }
         divider
-        if data != nil {
-          toolButton(
-            showsData ? "Hide Data" : "Show Data", systemImage: "tablecells",
-            selected: showsData
-          ) { showsData.toggle() }
-          .accessibilityHint("Toggles the table values shown as text.")
-        } else if spec != nil {
-          toolButton("Edit Table…", systemImage: "tablecells", action: onEditTable)
+        Menu {
+          Button("Show source table") { onEditTable() }
+          Button("Copy as image") { copyImage() }
+          Button("Copy data as CSV") { copyCSV() }
+          Divider()
+          Button("Remove Chart", role: .destructive) { remove() }
+        } label: {
+          Image(systemName: "ellipsis")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(ink)
+            .frame(width: 24, height: 24)
+            .contentShape(RoundedRectangle(cornerRadius: 5))
+            .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), opacity: 0.06)
         }
-        toolButton("Remove Chart", systemImage: "trash") {
-          actionFailed = onRemoveChart()
-            ? nil : "The chart couldn’t be removed. Try again after the note finishes updating."
-        }
-        .accessibilityHint("Removes only the chart. Every table cell stays in this note.")
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("Chart actions")
+        .accessibilityLabel("Chart actions")
       }
       .padding(3)
-      .background {
-        RoundedRectangle(cornerRadius: 8)
-          .fill(isHovering ? chrome.popoverSurface : Color.clear)
-          .overlay {
-            RoundedRectangle(cornerRadius: 8).strokeBorder(outline.opacity(isHovering ? 1 : 0))
-          }
+      .background(chrome.popoverSurface, in: RoundedRectangle(cornerRadius: 8))
+      .overlay {
+        RoundedRectangle(cornerRadius: 8).strokeBorder(ink.opacity(0.06), lineWidth: 1)
       }
+      .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+      .opacity(isActive ? 1 : 0)
+      .allowsHitTesting(isActive)
+      .accessibilityHidden(isInline)
+      .padding(.top, 2)
+      .padding(.trailing, 4)
     }
 
     private var divider: some View {
-      Rectangle().fill(outline).frame(width: 1, height: 14).padding(.horizontal, 3)
+      Rectangle()
+        .fill(chrome.popoverSeparator)
+        .frame(width: 1, height: 16)
+        .padding(.horizontal, 3)
         .accessibilityHidden(true)
     }
 
-    private func toolButton(
-      _ label: String, systemImage: String, text: String? = nil, selected: Bool = false,
-      action: @escaping () -> Void
-    ) -> some View {
-      Button(action: action) {
-        HStack(spacing: 4) {
-          Image(systemName: systemImage).font(.system(size: 11.5))
-          if let text { Text(text).font(.system(size: 11.5, weight: .medium)) }
-        }
-        .foregroundStyle(
-          selected || text != nil ? theme.color(.textPrimary) : theme.color(.caption))
-        .padding(.horizontal, text == nil ? 5 : 7)
-        .frame(minWidth: 24, minHeight: 22)
-        .background(
-          selected ? theme.color(.textPrimary).opacity(0.1) : Color.clear,
-          in: RoundedRectangle(cornerRadius: 5)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 5))
-        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5))
+    private func kindButton(_ kind: NoteTableChartSpec.Kind, selected: Bool) -> some View {
+      Button { apply(kind) } label: {
+        Image(systemName: NoteChartPanel.symbol(for: kind))
+          .font(.system(size: 11.5))
+          .foregroundStyle(selected ? ink : theme.color(.caption))
+          .frame(width: 24, height: 24)
+          .background(
+            selected ? ink.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+          .contentShape(RoundedRectangle(cornerRadius: 5))
       }
       .buttonStyle(.plain)
-      .help(label.replacingOccurrences(of: "…", with: ""))
-      .accessibilityLabel(label)
+      .help("Show as \(kind.title.lowercased()) chart")
+      .accessibilityLabel("Show as \(kind.title.lowercased()) chart")
       .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func apply(_ chart: NoteTableChartSpec, failure: String) {
-      guard let onApplyChart else { return }
-      actionFailed = onApplyChart(chart) ? nil : failure
     }
 
     @ViewBuilder
     private var content: some View {
-      if let spec {
-        let missing = spec.missingHeaders(in: table)
-        if !missing.isEmpty {
-          lostColumns(spec, missing: missing)
-        } else {
-          chartContent(spec)
-        }
-      } else {
+      if spec == nil {
         unreadable
+      } else if let spec, !prepared.missing.isEmpty {
+        lostColumns(spec)
+      } else if let failure = prepared.failure {
+        unavailableState(message: failure, row: prepared.failureRow)
+      } else if showsData, prepared.model != nil {
+        dataGrid(highlightedRow: nil)
+      } else if let model = prepared.model {
+        VStack(alignment: .leading, spacing: 8) {
+          NoteChartPlot(
+            model: model, height: plotHeight, compactLabels: isNarrow, plotWidth: contentWidth
+          )
+          .equatable()
+          if let skipped = prepared.skipped.first {
+            NoteChartSkippedNotice(skipped: skipped, count: prepared.skipped.count) {
+              onEditTable()
+            }
+          }
+        }
       }
     }
 
     private func recoveryBox<Actions: View>(
-      icon: String, title: String, message: String, @ViewBuilder actions: () -> Actions
+      icon: String, title: String, message: String, ghost: NoteChartPlot? = nil,
+      @ViewBuilder actions: () -> Actions
     ) -> some View {
-      VStack(alignment: .leading, spacing: 10) {
-        HStack(alignment: .top, spacing: 9) {
+      VStack(alignment: .leading, spacing: 12) {
+        HStack(alignment: .top, spacing: 10) {
           Image(systemName: icon)
             .font(.system(size: 13))
-            .foregroundStyle(NoteChartPlot.signal(for: theme.colorScheme))
+            .foregroundStyle(signal)
             .accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 3) {
             Text(title)
               .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(theme.color(.textPrimary))
+              .foregroundStyle(ink)
             Text(message)
-              .font(.system(size: 12))
-              .foregroundStyle(theme.color(.caption))
+              .font(.system(size: 11.5))
+              .foregroundStyle(theme.color(.textSecondary))
               .fixedSize(horizontal: false, vertical: true)
           }
         }
+        if let ghost {
+          ghost
+            .opacity(0.25)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         ViewThatFits(in: .horizontal) {
-          HStack(spacing: 7) { actions() }
-          VStack(alignment: .leading, spacing: 7) { actions() }
+          HStack(spacing: 8) { actions() }
+          VStack(alignment: .leading, spacing: 8) { actions() }
         }
       }
-      .padding(12)
+      .padding(14)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(theme.color(.textPrimary).opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-      .overlay {
-        RoundedRectangle(cornerRadius: 8)
-          .strokeBorder(outline, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-          .allowsHitTesting(false)
-      }
+      .background(ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
       .accessibilityElement(children: .contain)
     }
 
-    private func lostColumns(_ spec: NoteTableChartSpec, missing: [String]) -> some View {
-      let names = missing.map { $0.isEmpty ? "an unnamed" : "the \($0)" }
-      let repaired = spec.repaired(for: table)
+    private func lostColumns(_ spec: NoteTableChartSpec) -> some View {
+      let names = prepared.missing.map { $0.isEmpty ? "an unnamed" : "the \($0)" }
+      let repaired = prepared.repaired
       let replacements = repaired.map { fixed in
         zip([spec.categoryHeader] + spec.valueHeaders, [fixed.categoryHeader] + fixed.valueHeaders)
           .filter { $0.0 != $0.1 }.map(\.1)
       } ?? []
       return recoveryBox(
         icon: "exclamationmark.triangle",
-        title: "This chart lost \(names.joined(separator: " and ")) column\(missing.count > 1 ? "s" : "")",
-        message: "Your table is fine. The column was renamed or removed, so the chart has nothing to draw."
+        title: "This chart lost \(names.joined(separator: " and ")) column\(prepared.missing.count > 1 ? "s" : "")",
+        message: "Your table is fine. The column was renamed or removed, so the chart has nothing to draw.",
+        ghost: repaired.flatMap(ghostChart(for:))
       ) {
         if let repaired, onApplyChart != nil {
-          NoteDataButton(
-            chrome: chrome, title: "Use \(replacements.joined(separator: ", "))", emphasized: true
-          ) {
+          compactButton("Use \(replacements.joined(separator: ", "))", primary: true) {
             apply(repaired, failure: "The chart couldn’t be repaired. Try again.")
           }
           .accessibilityHint("Points the chart at the closest matching column. Table cells don’t change.")
         }
-        NoteDataButton(chrome: chrome, title: "Choose Columns…", action: onEditChart)
+        compactButton("Choose Columns…") { onEditChart() }
+        compactButton("Remove Chart") { remove() }
       }
     }
 
@@ -1065,35 +1275,118 @@
       return recoveryBox(
         icon: "wrench.adjustable",
         title: "These chart settings can’t be read",
-        message: "They may come from a newer Fleck or were edited outside the app. Your table is intact."
+        message: "They may come from a newer Fleck or were edited outside the app. Your table wasn’t changed."
       ) {
         if let rebuilt, onApplyChart != nil {
-          NoteDataButton(chrome: chrome, title: "Rebuild Chart", emphasized: true) {
+          compactButton("Rebuild Chart", primary: true) {
             apply(rebuilt, failure: "The chart couldn’t be rebuilt. Try again.")
           }
           .accessibilityHint(
             "Creates a \(rebuilt.kind.title.lowercased()) chart of \(rebuilt.valueHeader) "
               + "by \(rebuilt.categoryHeader) from the table.")
         }
+        compactButton("Choose Columns…") { onEditChart() }
+        compactButton("Remove Chart") { remove() }
       }
     }
 
-    @ViewBuilder
-    private func chartContent(_ spec: NoteTableChartSpec) -> some View {
-      switch spec.data(in: table) {
-      case .success(let data):
-        if showsData {
-          dataGrid(highlightedRow: nil)
-        } else {
-          NoteChartPlot(
-            spec: spec, data: data, height: isNarrow ? 160 : 200, compactLabels: isNarrow)
-          if let skipped = data.skipped.first {
-            NoteChartSkippedNotice(skipped: skipped, count: data.skipped.count)
-          }
-        }
-      case .failure(let error):
-        unavailableState(message: error.localizedDescription, row: error.row.map { $0 - 1 })
+    private func ghostChart(for spec: NoteTableChartSpec) -> NoteChartPlot? {
+      guard case .success(let data) = spec.data(in: table) else { return nil }
+      return NoteChartPlot(
+        model: NoteChartPlot.Model(spec: spec, data: data, table: table),
+        height: 110, compactLabels: isNarrow, plotWidth: contentWidth)
+    }
+
+    @ViewBuilder private func compactButton(
+      _ title: String, primary: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+      if primary {
+        Button(title, action: action)
+          .buttonStyle(NoteDataPrimaryActionStyle())
+          .accessibilityLabel(title)
+      } else {
+        Button(title, action: action)
+          .buttonStyle(NotesSolidActionStyle(width: 0, height: 28, ink: ink, surface: ink.opacity(0.08)))
+          .accessibilityLabel(title)
       }
+    }
+
+    private func apply(_ chart: NoteTableChartSpec, failure: String) {
+      guard let onApplyChart else { return }
+      actionFailed = onApplyChart(chart) ? nil : failure
+    }
+
+    private func apply(_ kind: NoteTableChartSpec.Kind) {
+      guard var updated = spec, updated.kind != kind else { return }
+      updated.kind = kind
+      apply(updated, failure: "The chart type couldn’t be changed. Try again.")
+    }
+
+    private func remove() {
+      actionFailed = onRemoveChart()
+        ? nil : "The chart couldn’t be removed. Try again after the note finishes updating."
+    }
+
+    private func liveModel() -> NoteChartPlot.Model? {
+      guard let currentTable, let spec else { return prepared.model }
+      let table = currentTable()
+      guard table != self.table else { return prepared.model }
+      return Prepared(table: table, spec: spec).model ?? prepared.model
+    }
+
+    private func copyImage() {
+      guard let model = liveModel() else { return }
+      let content = NoteChartPlot(
+        model: model, height: plotHeight, compactLabels: isNarrow, plotWidth: contentWidth
+      )
+      .frame(width: contentWidth, alignment: .leading)
+      .padding(16)
+      .background(theme.color(.editorOpaque))
+      .environment(\.fleckThemeSnapshot, theme)
+      .environment(\.colorScheme, theme.colorScheme)
+      let renderer = ImageRenderer(content: content)
+      renderer.scale = 2
+      guard let image = renderer.nsImage else {
+        actionFailed = "The chart image couldn’t be created."
+        return
+      }
+      let pasteboard = NSPasteboard.general
+      pasteboard.clearContents()
+      var copied = pasteboard.writeObjects([image])
+      if let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+        let png = bitmap.representation(using: .png, properties: [:])
+      {
+        copied = pasteboard.setData(png, forType: .png) || copied
+      }
+      actionFailed = copied ? nil : "The chart image couldn’t be copied."
+    }
+
+    private func copyCSV() {
+      guard let model = liveModel() else { return }
+      var lines = [
+        csvRow([model.spec.categoryHeader] + model.data.series.map(\.name))
+      ]
+      for row in model.data.categories.indices {
+        var cells = [model.data.categories[row]]
+        for series in model.data.series {
+          cells.append(
+            series.values.indices.contains(row)
+              ? series.values[row].map { NoteChartPlot.format($0) } ?? "" : "")
+        }
+        lines.append(csvRow(cells))
+      }
+      let pasteboard = NSPasteboard.general
+      pasteboard.clearContents()
+      actionFailed = pasteboard.setString(lines.joined(separator: "\n"), forType: .string)
+        ? nil : "The chart data couldn’t be copied."
+    }
+
+    private func csvRow(_ cells: [String]) -> String {
+      cells.map { cell in
+        let escaped = cell.replacingOccurrences(of: "\"", with: "\"\"")
+        return escaped.contains(",") || escaped.contains("\"") || escaped.contains("\n")
+          ? "\"\(escaped)\"" : escaped
+      }.joined(separator: ",")
     }
 
     private func unavailableState(message: String, row: Int?) -> some View {
@@ -1108,15 +1401,17 @@
       .accessibilityLabel("Chart unavailable")
     }
 
+    private var liveTable: NoteMarkdownTable { currentTable?() ?? table }
+
     private func dataGrid(highlightedRow: Int?, visibleRowLimit: Int? = nil) -> some View {
       Group {
-        if table.headers.isEmpty {
+        if liveTable.headers.isEmpty {
           Text("The source table has no columns.")
             .font(.system(size: 11))
             .foregroundStyle(theme.color(.caption))
         } else {
           NoteDataGrid(
-            table: .constant(table), editable: false, highlightedRow: highlightedRow,
+            table: .constant(liveTable), editable: false, highlightedRow: highlightedRow,
             availableWidth: contentWidth, rowHeight: 26, headerHeight: 26, maxHeight: 260,
             visibleRowLimit: visibleRowLimit
           )
@@ -1125,332 +1420,7 @@
     }
   }
 
-  @MainActor
-  struct InlineNoteTableCard: View {
-    let table: NoteMarkdownTable
-    let width: CGFloat
-    let theme: FleckThemeSnapshot
-    let chrome: NotesSolidChrome
-    let isEnabled: Bool
-    let showsMarkdown: Bool
-    let canCreateChart: Bool
-    let makeChartTarget: () -> ((NoteTableChartSpec) -> Bool)?
-    let onApply: (NoteMarkdownTable) -> Bool
-    let onToggleMarkdown: () -> Void
-    let onHeight: (CGFloat) -> Void
-    @State private var draft: NoteMarkdownTable
-    @State private var applied: NoteMarkdownTable
-    @State private var failure: String?
-    @State private var chartTarget: ((NoteTableChartSpec) -> Bool)?
-    @State private var chartPreset: NoteTableChartSpec?
-
-    init(
-      table: NoteMarkdownTable, width: CGFloat, theme: FleckThemeSnapshot,
-      chrome: NotesSolidChrome, isEnabled: Bool, showsMarkdown: Bool, canCreateChart: Bool,
-      makeChartTarget: @escaping () -> ((NoteTableChartSpec) -> Bool)?,
-      onApply: @escaping (NoteMarkdownTable) -> Bool,
-      onToggleMarkdown: @escaping () -> Void,
-      onHeight: @escaping (CGFloat) -> Void
-    ) {
-      self.table = table
-      self.width = width
-      self.theme = theme
-      self.chrome = chrome
-      self.isEnabled = isEnabled
-      self.showsMarkdown = showsMarkdown
-      self.canCreateChart = canCreateChart
-      self.makeChartTarget = makeChartTarget
-      self.onApply = onApply
-      self.onToggleMarkdown = onToggleMarkdown
-      self.onHeight = onHeight
-      _draft = State(initialValue: table)
-      _applied = State(initialValue: table)
-    }
-
-    private var style: InlineNoteTableStyle {
-      InlineNoteTableStyle(theme: theme, chrome: chrome)
-    }
-
-    private var gridWidth: CGFloat { max(width - 2, 160) }
-
-    private var isDirty: Bool { draft != applied }
-
-    private var validationMessage: String? {
-      if draft.headers.isEmpty { return "Add at least one column before applying." }
-      if draft.alignments.count != draft.headers.count {
-        return "The table's alignment data doesn't match its columns."
-      }
-      if let row = draft.rows.firstIndex(where: { $0.count != draft.headers.count }) {
-        return "Row \(row + 1) doesn't have \(draft.headers.count) cells."
-      }
-      if !NoteDataPanel.canEdit(draft) {
-        return "Structured editing supports up to \(NoteDataMetrics.maxRows) data rows "
-          + "and \(NoteDataMetrics.maxColumns) columns."
-      }
-      if draft.markdown(lineEnding: "\n") == nil {
-        return "This table can't be written as Markdown yet."
-      }
-      return nil
-    }
-
-    private var isStructurallyEditable: Bool {
-      !draft.headers.isEmpty && draft.alignments.count == draft.headers.count
-        && draft.rows.allSatisfy { $0.count == draft.headers.count }
-        && NoteDataPanel.canEdit(draft)
-    }
-
-    private var canApply: Bool { isEnabled && isDirty && validationMessage == nil }
-
-    private var footerNotice: (text: String, isError: Bool)? {
-      if let failure { return (failure, true) }
-      if isStructurallyEditable, let validationMessage { return (validationMessage, false) }
-      return nil
-    }
-
-    var body: some View {
-      let style = self.style
-      let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-      VStack(spacing: 0) {
-        header(style)
-        if showsMarkdown {
-          markdownControl(style)
-        } else {
-          grid(style)
-          footer(style)
-        }
-      }
-      .frame(width: width)
-      .background(style.surface, in: shape)
-      .clipShape(shape)
-      .overlay { shape.strokeBorder(style.grid, lineWidth: 1).allowsHitTesting(false) }
-      .environment(\.fleckThemeSnapshot, theme)
-      .environment(\.colorScheme, theme.colorScheme)
-      .disabled(!isEnabled)
-      .fixedSize(horizontal: false, vertical: true)
-      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
-      .onChange(of: table) { _, updated in
-        let wasDirty = draft != applied
-        applied = updated
-        if !wasDirty { draft = updated }
-      }
-      .onChange(of: draft) { _, _ in
-        if failure != nil { failure = nil }
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityLabel("Table")
-    }
-
-    private func header(_ style: InlineNoteTableStyle) -> some View {
-      HStack(spacing: 8) {
-        Label("Table", systemImage: "tablecells")
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(style.ink)
-          .lineLimit(1)
-          .accessibilityAddTraits(.isHeader)
-        Text("\(draft.rows.count) × \(draft.headers.count)")
-          .font(.system(size: 10).monospacedDigit())
-          .foregroundStyle(style.muted)
-          .accessibilityLabel("\(draft.rows.count) rows, \(draft.headers.count) columns")
-        Spacer(minLength: 8)
-        if !showsMarkdown && canCreateChart {
-          Button { openChart(column: nil) } label: {
-            Label("Chart", systemImage: "chart.bar")
-              .font(.system(size: 11.5, weight: .medium))
-              .foregroundStyle(style.ink)
-              .padding(.horizontal, 8)
-              .frame(height: 24)
-              .contentShape(RoundedRectangle(cornerRadius: 6))
-              .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), isAllowed: isEnabled && !isDirty)
-          }
-          .buttonStyle(.plain)
-          .disabled(!isEnabled || isDirty || table.headers.count < 2)
-          .opacity(isEnabled && !isDirty && table.headers.count >= 2 ? 1 : 0.45)
-          .help(isDirty ? "Apply or cancel your edits before charting." : "Chart this table")
-          .accessibilityLabel("Create Chart…")
-          .accessibilityHint("Previews a chart from the saved table values before inserting it.")
-          .notesAnchoredPanel(
-            isPresented: Binding(get: { chartTarget != nil }, set: { if !$0 { chartTarget = nil } }),
-            chrome: chrome, theme: theme, nativeEdge: .bottom
-          ) {
-            if let chartTarget {
-              NoteConfigurePanel(
-                table: table, spec: nil, preset: chartPreset, width: max(300, min(680, width)),
-                chrome: chrome, repairing: false,
-                onChart: { chart in
-                  guard chartTarget(chart) else { return false }
-                  self.chartTarget = nil
-                  return true
-                },
-                onClose: { self.chartTarget = nil }
-              )
-              .frame(width: max(300, min(680, width)))
-            }
-          }
-        }
-      }
-      .padding(.horizontal, 9)
-      .frame(height: 36)
-      .background(style.band)
-      .overlay(alignment: .bottom) {
-        Rectangle().fill(style.grid).frame(height: 1)
-      }
-    }
-
-    private func openChart(column: Int?) {
-      guard !isDirty else {
-        failure = "Apply or cancel your edits before charting this table."
-        return
-      }
-      chartPreset = column.flatMap { column -> NoteTableChartSpec? in
-        guard table.headers.indices.contains(column) else { return nil }
-        let suggested = NoteTableChartSpec.suggested(for: table)
-        let category = suggested.map(\.categoryHeader).flatMap { name -> String? in
-          name == table.headers[column] ? nil : name
-        } ?? table.headers.first { $0 != table.headers[column] }
-        guard let category else { return nil }
-        return NoteTableChartSpec(
-          kind: suggested?.kind ?? .bar, title: "\(table.headers[column]) by \(category)",
-          categoryHeader: category, valueHeader: table.headers[column])
-      }
-      chartTarget = makeChartTarget()
-      if chartTarget == nil { failure = "The note changed. Try opening the chart editor again." }
-    }
-
-    @ViewBuilder
-    private func grid(_ style: InlineNoteTableStyle) -> some View {
-      if isStructurallyEditable {
-        NoteDataGrid(
-          table: $draft, editable: true, highlightedRow: nil, availableWidth: gridWidth,
-          rowHeight: 29, headerHeight: 29, maxHeight: 260,
-          separatorInk: style.grid, headerFill: style.headerRow, rowFill: style.surface,
-          equalColumnWidths: true, horizontalInset: 8, editableFontSize: 12,
-          showsStructureRails: true,
-          onChartColumn: canCreateChart ? { openChart(column: $0) } : nil
-        )
-      } else {
-        Text(validationMessage ?? "This table can't be edited here.")
-          .font(.system(size: 11))
-          .foregroundStyle(style.muted)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 9)
-          .padding(.vertical, 10)
-      }
-    }
-
-    private func footer(_ style: InlineNoteTableStyle) -> some View {
-      VStack(spacing: 0) {
-        if let notice = footerNotice {
-          Text(notice.text)
-            .font(.system(size: 11))
-            .foregroundStyle(notice.isError ? theme.color(.error) : theme.color(.warning))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-        }
-        HStack(spacing: 4) {
-          inlineButton(
-            "Edit Markdown",
-            ink: isEnabled && !isDirty ? style.ink : style.muted,
-            enabled: isEnabled && !isDirty
-          ) {
-            onToggleMarkdown()
-          }
-          .help("Shows the table's Markdown source. Apply or cancel changes first.")
-          .accessibilityHint("Shows the table's Markdown source. Apply or cancel changes first.")
-          Spacer(minLength: 8)
-          if isDirty {
-            inlineButton("Cancel", ink: style.muted, enabled: isEnabled) {
-              draft = applied
-              failure = nil
-            }
-            .accessibilityHint("Discards edited cells and restores the table.")
-          }
-          inlineButton(
-            "Apply", ink: canApply ? style.ink : style.muted, enabled: canApply
-          ) {
-            apply()
-          }
-          .help(canApply ? "Applies the edited cells to this note." : "There are no changes to apply.")
-          .accessibilityHint(
-            canApply ? "Applies the edited cells to this note." : "There are no changes to apply."
-          )
-        }
-        .padding(.horizontal, 9)
-        .frame(height: 34)
-      }
-      .background(style.band)
-    }
-
-    private func markdownControl(_ style: InlineNoteTableStyle) -> some View {
-      HStack(spacing: 8) {
-        Spacer(minLength: 0)
-        inlineButton("Show Grid", ink: style.ink, enabled: isEnabled) {
-          onToggleMarkdown()
-        }
-        .help("Returns to the table cells.")
-        .accessibilityHint("Returns to the table cells.")
-      }
-      .padding(.horizontal, 9)
-      .frame(height: 36)
-      .background(style.surface)
-    }
-
-    private func inlineButton(
-      _ title: String, ink: Color, enabled: Bool, action: @escaping () -> Void
-    ) -> some View {
-      Button(action: action) {
-        Text(title)
-          .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(ink)
-          .padding(.horizontal, 6)
-          .frame(height: 24)
-          .contentShape(Rectangle())
-          .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), isAllowed: enabled)
-      }
-      .buttonStyle(.plain)
-      .disabled(!enabled)
-      .accessibilityLabel(title)
-    }
-
-    private func apply() {
-      guard canApply else { return }
-      guard onApply(draft) else {
-        failure = "The table couldn't be applied. The note may have changed; your edits are still here."
-        return
-      }
-      failure = nil
-      applied = draft
-    }
-  }
-
-  private struct InlineNoteTableStyle {
-    let surface: Color
-    let band: Color
-    let headerRow: Color
-    let grid: Color
-    let ink: Color
-    let muted: Color
-
-    init(theme: FleckThemeSnapshot, chrome: NotesSolidChrome) {
-      let base = theme.nsColor(.editorOpaque)
-      let bandColor = theme.nsColor(.sidebar)
-      let headerColor = bandColor.blended(withFraction: 0.25, of: base) ?? bandColor
-      let border = theme.nsColor(.border)
-      let gridColor = theme.increasedContrast
-        ? FleckColorContrast.accessibleForeground(border, against: base, minimumContrast: 3)
-        : border.blended(withFraction: theme.appearance == .dark ? 0.4 : 0.28, of: base) ?? border
-      surface = chrome.isActive ? theme.color(.editorOpaque) : chrome.popoverSurface
-      band = chrome.isActive ? theme.color(.sidebar) : chrome.toolbarSurface
-      headerRow = chrome.isActive ? Color(nsColor: headerColor) : chrome.popoverSurface
-      ink = chrome.isActive ? theme.color(.textPrimary) : chrome.popoverInk
-      muted = theme.color(.caption)
-      grid = chrome.isActive ? Color(nsColor: gridColor) : chrome.popoverSeparator
-    }
-  }
-
-  private struct NoteDataGrid: View {
+  struct NoteDataGrid: View {
     private enum Cell: Hashable {
       case header(Int)
       case cell(row: Int, column: Int)

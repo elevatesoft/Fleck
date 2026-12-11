@@ -94,6 +94,52 @@ struct PostHogAnalyticsTransportTests {
     #expect(transport.request(date: "2026-12-03", events: []) == nil)
   }
 
+  @Test func optionalReportsOnlyEncodeAllowlistedProperties() throws {
+    let transport = try #require(PostHogAnalyticsTransport(
+      token: token, region: "us", appVersion: "1.15.0", osMajorVersion: 15
+    ))
+    let request = try #require(transport.request(date: "2026-12-11", events: [
+      .activeInstall(date: "2026-12-10"),
+      .newOptInInstall(date: "2026-12-10"),
+      .editingInstall(date: "2026-12-10"),
+      .noteSaveOutcome(.failed, count: 1),
+      .performance(.noteSaveLatency, buckets: [.atMost(2)]),
+      .dictationAttemptStarted(count: 4),
+      .dictationOutcome(.inserted, count: 3),
+    ]))
+    let batch = try #require(try payload(from: request)["batch"] as? [[String: Any]])
+    #expect(batch.map { $0["event"] as? String } == [
+      "fleck_active_install", "fleck_new_opt_in_install", "fleck_editing_install",
+      "fleck_note_save_outcome", "fleck_note_save_latency",
+      "fleck_dictation_attempt_started", "fleck_dictation_outcome",
+    ])
+    #expect(batch.map { $0["timestamp"] as? String } == [
+      "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z",
+      "2026-12-11T00:00:00Z", "2026-12-11T00:00:00Z",
+      "2026-12-11T00:00:00Z", "2026-12-11T00:00:00Z",
+    ])
+    let allowed: Set<String> = [
+      "distinct_id", "app_version", "macos_major_version", "count",
+      "$process_person_profile", "$geoip_disable",
+    ]
+    var ids: Set<UUID> = []
+    for (index, row) in batch.enumerated() {
+      #expect(Set(row.keys) == ["event", "timestamp", "properties"])
+      let properties = try #require(row["properties"] as? [String: Any])
+      let extra: Set<String> = switch index {
+      case 3, 6: ["outcome"]
+      case 4: ["upper_bound_seconds"]
+      default: []
+      }
+      #expect(Set(properties.keys) == allowed.union(extra))
+      #expect(properties["$process_person_profile"] as? Bool == false)
+      #expect(properties["$geoip_disable"] as? Bool == true)
+      let id = try #require(properties["distinct_id"] as? String)
+      ids.insert(try #require(UUID(uuidString: id)))
+    }
+    #expect(ids.count == batch.count)
+  }
+
   @Test func sendUsesOnlyTheMockedEphemeralSession() async throws {
     let (requests, observed) = AsyncStream.makeStream(of: URLRequest.self)
     defer { observed.finish() }

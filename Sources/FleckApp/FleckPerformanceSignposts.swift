@@ -21,4 +21,6 @@ internal enum FleckPerformanceSignposts {
   static let snapshotSave = StaticString("snapshot-save")
   static let agentCommit = StaticString("agent-commit")
   static let panelPresentation = StaticString("panel-presentation")
+  static let noteTabUpdate = StaticString("note-tab-update")
+  static let noteTabLayout = StaticString("note-tab-layout")
 }

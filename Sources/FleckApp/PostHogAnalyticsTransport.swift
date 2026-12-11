@@ -25,10 +25,23 @@ struct PostHogAnalyticsTransport: Sendable {
       case capture, save
     }
 
+    enum DictationOutcome: String, Sendable {
+      case inserted
+      case cancelled
+      case noSpeech = "no_speech"
+      case captureFailed = "capture_failed"
+      case insertionFailed = "insertion_failed"
+    }
+
+    enum NoteSaveOutcome: String, Sendable {
+      case saved, failed
+    }
+
     enum Metric: String, Sendable {
       case activeSession = "active_session"
       case searchLatency = "search_latency"
       case dictationFinalization = "dictation_finalization"
+      case noteSaveLatency = "note_save_latency"
     }
 
     enum Bucket: Hashable, Sendable {
@@ -39,6 +52,12 @@ struct PostHogAnalyticsTransport: Sendable {
     case feature(Feature, count: Int)
     case dictationFailure(FailureCategory, count: Int)
     case performance(Metric, buckets: [Bucket])
+    case activeInstall(date: String)
+    case newOptInInstall(date: String)
+    case editingInstall(date: String)
+    case dictationAttemptStarted(count: Int)
+    case dictationOutcome(DictationOutcome, count: Int)
+    case noteSaveOutcome(NoteSaveOutcome, count: Int)
   }
 
   typealias SessionFactory = @Sendable (URLSessionConfiguration, any URLSessionTaskDelegate) -> URLSession
@@ -82,6 +101,18 @@ struct PostHogAnalyticsTransport: Sendable {
         return Dictionary(grouping: buckets, by: { $0 }).map { bucket, samples in
           report("fleck_\(metric.rawValue)", date: date, count: samples.count, bucket: bucket)
         }
+      case .activeInstall(let day):
+        return [report("fleck_active_install", date: day, count: 1)]
+      case .newOptInInstall(let day):
+        return [report("fleck_new_opt_in_install", date: day, count: 1)]
+      case .editingInstall(let day):
+        return [report("fleck_editing_install", date: day, count: 1)]
+      case .dictationAttemptStarted(let count):
+        return [report("fleck_dictation_attempt_started", date: date, count: count)]
+      case .dictationOutcome(let outcome, let count):
+        return [report("fleck_dictation_outcome", date: date, count: count, outcome: outcome.rawValue)]
+      case .noteSaveOutcome(let outcome, let count):
+        return [report("fleck_note_save_outcome", date: date, count: count, outcome: outcome.rawValue)]
       }
     }
     guard !batch.isEmpty, let body = try? JSONEncoder().encode(Payload(apiKey: token, batch: batch))
@@ -115,7 +146,7 @@ struct PostHogAnalyticsTransport: Sendable {
 
   private func report(
     _ name: String, date: String, count: Int, bucket: Event.Bucket? = nil,
-    failureCategory: Event.FailureCategory? = nil
+    failureCategory: Event.FailureCategory? = nil, outcome: String? = nil
   ) -> Report {
     var lowerBound: Double?
     var upperBound: Double?
@@ -134,7 +165,8 @@ struct PostHogAnalyticsTransport: Sendable {
         count: count,
         lowerBoundSeconds: lowerBound,
         upperBoundSeconds: upperBound,
-        failureCategory: failureCategory?.rawValue
+        failureCategory: failureCategory?.rawValue,
+        outcome: outcome
       )
     )
   }
@@ -163,6 +195,7 @@ struct PostHogAnalyticsTransport: Sendable {
     let lowerBoundSeconds: Double?
     let upperBoundSeconds: Double?
     let failureCategory: String?
+    let outcome: String?
     let processPersonProfile = false
     let disableGeoIP = true
 
@@ -174,6 +207,7 @@ struct PostHogAnalyticsTransport: Sendable {
       case lowerBoundSeconds = "lower_bound_seconds"
       case upperBoundSeconds = "upper_bound_seconds"
       case failureCategory = "failure_category"
+      case outcome
       case processPersonProfile = "$process_person_profile"
       case disableGeoIP = "$geoip_disable"
     }
