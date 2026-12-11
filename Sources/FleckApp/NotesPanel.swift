@@ -4053,7 +4053,8 @@
           guard !isCovered(.folder(folder.id)) else { return }
           selectFolder(folder.id, source: .pointer)
         }, folderLabel: FolderChipHostState(
-          stateOwner: ObjectIdentifier(appState), id: folder.id, name: folder.name,
+          stateOwner: ObjectIdentifier(appState), dropCoordinator: menuWindowDrop.map(ObjectIdentifier.init),
+          id: folder.id, name: folder.name,
           count: count, selected: isSelected,
           focused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id),
           dropTarget: isDropTarget, covered: isCovered(.folder(folder.id)),
@@ -7901,6 +7902,7 @@
 
   struct FolderChipHostState: Equatable {
     let stateOwner: ObjectIdentifier
+    let dropCoordinator: ObjectIdentifier?
     let id: UUID
     let name: String
     let count: Int
@@ -7917,6 +7919,7 @@
 
   struct FolderChipHostEnvironment: Equatable {
     let layoutDirection: LayoutDirection
+    let locale: Locale
     let dynamicTypeSize: DynamicTypeSize
     let reduceMotion: Bool
     let enabled: Bool
@@ -7988,7 +7991,7 @@
       if noteID == nil {
         let env = context.environment
         let folderEnvironment = FolderChipHostEnvironment(layoutDirection: env.layoutDirection,
-          dynamicTypeSize: env.dynamicTypeSize, reduceMotion: env.accessibilityReduceMotion,
+          locale: env.locale, dynamicTypeSize: env.dynamicTypeSize, reduceMotion: env.accessibilityReduceMotion,
           enabled: env.isEnabled)
         if view.folderLabel != folderLabel || folderLabel?.activeInteraction != false
           || view.folderEnvironment != folderEnvironment {
