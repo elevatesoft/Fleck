@@ -1081,6 +1081,63 @@ func settingsGlassOpacitySliderRespondsToThumbDragAndTrackClickAtAnchoredSetting
 }
 
 @Test @MainActor
+func settingsGlassOpacityArrowStepsOnePercentWithCapsLock() async throws {
+  let application = NSApplication.shared
+  let previousActivationPolicy = application.activationPolicy()
+  if previousActivationPolicy != .regular { _ = application.setActivationPolicy(.regular) }
+  defer { _ = application.setActivationPolicy(previousActivationPolicy) }
+
+  let state = SettingsGlassOpacityBindingProbe(value: 0.68)
+  let host = NSHostingView(rootView: SettingsOpacityKeyboardFixture(state: state))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 420, height: 96),
+    styleMask: [.titled], backing: .buffered, defer: false
+  )
+  window.contentView = host
+  NSApp.activate(ignoringOtherApps: true)
+  window.makeKeyAndOrderFront(nil)
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+  }
+  let ready = try await settingsAppearanceWait(in: host) {
+    window.isKeyWindow && host.window === window
+  }
+  try #require(ready)
+  if let slider = settingsNativeSlider(in: host) {
+    try #require(window.makeFirstResponder(slider))
+  } else {
+    window.selectNextKeyView(nil)
+  }
+
+  for (index, flags) in [NSEvent.ModifierFlags([.numericPad, .function]),
+    [.numericPad, .function, .capsLock]].enumerated()
+  {
+    let arrow = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+    let event = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: flags,
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil, characters: arrow, charactersIgnoringModifiers: arrow,
+      isARepeat: false, keyCode: 124
+    ))
+    NSApp.sendEvent(event)
+    let expected = Double(69 + index) / 100
+    let moved = try await settingsAppearanceWait(in: host) { state.value == expected }
+    #expect(moved)
+    #expect(state.value == expected)
+  }
+}
+
+@MainActor
+private struct SettingsOpacityKeyboardFixture: View {
+  @ObservedObject var state: SettingsGlassOpacityBindingProbe
+
+  var body: some View {
+    SettingsGlassOpacitySlider(value: $state.value)
+  }
+}
+
+@Test @MainActor
 func settingsGlassOpacitySliderRemainsDisabledForSolidAppearance() async throws {
   let previousAX = settingsEnableAccessibilityDiagnostic()
   defer { settingsRestoreAccessibilityDiagnostic(previousAX) }
