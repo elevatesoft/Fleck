@@ -697,7 +697,7 @@
           .font(paperFont(11))
           .foregroundColor(palette.tertiaryText)
       }
-      let count = presentation.scope(for: latest, in: appState)?.noteCount ?? 0
+      let count = presentation.scope(for: latest, in: appState, refresh: paneIsActive)?.noteCount ?? 0
       let relative = lastContact.formatted(
         .relative(presentation: .named, unitsStyle: .abbreviated)
       )
@@ -1142,7 +1142,7 @@
     private func paperProfileManageBlock(
       _ profile: AgentIntegrationProfile, serverName: String?, showsRevoke: Bool
     ) -> some View {
-      let scope = presentation.scope(for: profile, in: appState)
+      let scope = presentation.scope(for: profile, in: appState, refresh: paneIsActive)
       let lastRequest = profile.lastConnectedAt.map {
         $0.formatted(.relative(presentation: .named, unitsStyle: .wide))
       } ?? "No request yet"
@@ -1817,7 +1817,7 @@
       }
 
       func scope(
-        for profile: AgentIntegrationProfile, in appState: AppState
+        for profile: AgentIntegrationProfile, in appState: AppState, refresh: Bool
       ) -> (title: String, detail: String, noteCount: Int)? {
         guard let capabilities = appState.capabilityProfile(profile.id) else { return nil }
         guard appState.isAgentWorkspaceAvailable else {
@@ -1830,6 +1830,7 @@
           capabilities: appState.agentCapabilityState.profiles
         )
         if scopeOwner !== appState || scopeInputs != inputs {
+          guard refresh else { return nil }
           scopeOwner = appState
           scopeInputs = inputs
           privateNoteIDs = nil
@@ -1837,6 +1838,7 @@
         }
         let hasContact = profile.lastConnectedAt != nil
         if let cached = scopes[profile.id], cached.hasContact == hasContact { return cached.scope }
+        guard refresh else { return nil }
 
         let scope = profileScope(
           for: capabilities, hasContact: hasContact, in: appState.workspace, inputs: inputs

@@ -2573,6 +2573,7 @@
         VStack(spacing: 0) {
           if let updateController {
             AppUpdateBanner(controller: updateController, role: .settingsBanner)
+              .environment(\.fleckChromeAppearance, selectedSection.paneAppearance(for: shellAppearance))
               .frame(maxWidth: SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset)
               .padding(.horizontal, 12)
           }
@@ -4318,7 +4319,8 @@
         guard isViewPresent, isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }
         closeSearch(source: .keyboard)
       }
-      .onChange(of: settingsPaneIsActive, initial: true) { _, active in setPanePresent(active) }
+      .onAppear { setPanePresent(settingsPaneIsActive) }
+      .onChange(of: settingsPaneIsActive) { _, active in setPanePresent(active) }
       .onDisappear { setPanePresent(false) }
       .onChange(of: darkSolid) { _, applies in
         if !applies { showsSuggestionsReview = false }
