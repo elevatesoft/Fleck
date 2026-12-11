@@ -27,6 +27,7 @@
     var hasDraft = false
     var isFlushing = false
     var flush: (() -> Void)?
+    var metrics = InlineNoteTableMetrics.Cache()
   }
 
   @MainActor
@@ -58,19 +59,12 @@
     @State private var failure: String?
     @State private var chartTarget: ((NoteTableChartSpec) -> Bool)?
     @State private var chartPreset: NoteTableChartSpec?
-    @State private var tableDraft: Draft?
+    @State private var draft: NoteMarkdownTable?
     @State private var handle = InlineTableCellFieldHandle()
     @FleckReduceMotion private var reduceMotion
 
-    private let baseMetrics: InlineNoteTableMetrics
     private let availableWidth: CGFloat
     private let flusher = InlineNoteFlushScheduler()
-
-    private struct Draft {
-      let table: NoteMarkdownTable
-      let metrics: InlineNoteTableMetrics?
-      let width: CGFloat
-    }
 
     init(
       table: NoteMarkdownTable, width: CGFloat, theme: FleckThemeSnapshot,
@@ -103,17 +97,6 @@
       self.onTableFrame = onTableFrame
       self.session = session
       availableWidth = InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
-      baseMetrics = InlineNoteTableMetrics(table: table, availableWidth: availableWidth)
-    }
-
-    private var draft: NoteMarkdownTable? { tableDraft?.table }
-
-    private var metrics: InlineNoteTableMetrics {
-      guard let tableDraft, tableDraft.table.headers.count != baseMetrics.columnWidths.count else {
-        return baseMetrics
-      }
-      if tableDraft.width == availableWidth, let metrics = tableDraft.metrics { return metrics }
-      return InlineNoteTableMetrics(table: tableDraft.table, availableWidth: availableWidth)
     }
 
     private var style: InlineNoteTableStyle { InlineNoteTableStyle(theme: theme, chrome: chrome) }
@@ -135,8 +118,11 @@
         if showsMarkdown {
           markdownChrome(style)
         } else {
-          chromeBand(style)
-          tableSection(style)
+          let metrics = session.metrics.resolve(
+            base: table, draft: draft, availableWidth: availableWidth
+          )
+          chromeBand(style, metrics)
+          tableSection(style, metrics)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
         }
       }
@@ -197,7 +183,9 @@
 
     private static let cardSpace = "InlineNoteTableCard"
 
-    private func chromeBand(_ style: InlineNoteTableStyle) -> some View {
+    private func chromeBand(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       hoverBar(style)
         .frame(
           width: InlineNoteTableLayoutMetrics.leadingGutter + metrics.tableWidth, alignment: .trailing
@@ -210,20 +198,24 @@
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isChromeVisible)
     }
 
-    private func tableSection(_ style: InlineNoteTableStyle) -> some View {
+    private func tableSection(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       VStack(alignment: .leading, spacing: 0) {
         Color.clear
           .frame(height: InlineNoteTableLayoutMetrics.topReserve)
           .allowsHitTesting(false)
-        tableStack(style)
+        tableStack(style, metrics)
         notice(style)
       }
     }
 
-    private func tableStack(_ style: InlineNoteTableStyle) -> some View {
+    private func tableStack(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       VStack(alignment: .leading, spacing: 0) {
-        tableGrid(style)
-        bottomStrip(style)
+        tableGrid(style, metrics)
+        bottomStrip(style, metrics)
       }
       .padding(.leading, InlineNoteTableLayoutMetrics.leadingGutter)
       .background {
@@ -236,12 +228,14 @@
       }
     }
 
-    private func bottomStrip(_ style: InlineNoteTableStyle) -> some View {
+    private func bottomStrip(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       ZStack(alignment: .topLeading) {
         if activeCell == nil {
           addRowButton(style)
         } else {
-          hintRow(style)
+          hintRow(style, metrics)
         }
       }
       .frame(
@@ -250,21 +244,23 @@
       )
     }
 
-    private func tableGrid(_ style: InlineNoteTableStyle) -> some View {
+    private func tableGrid(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       let grid = VStack(alignment: .leading, spacing: 0) {
-        headerRow(style)
+        headerRow(style, metrics)
         ForEach(displayed.rows.indices, id: \.self) { row in
-          bodyRow(row, style)
+          bodyRow(row, style, metrics)
         }
       }
       .frame(width: metrics.tableWidth, alignment: .leading)
-      .overlay(alignment: .topLeading) { activeCellEditor(style) }
+      .overlay(alignment: .topLeading) { activeCellEditor(style, metrics) }
       let gridWithColumnControl = HStack(alignment: .top, spacing: InlineNoteTableLayoutMetrics.railGap) {
         grid
         addColumnButton(style)
           .frame(height: InlineNoteTableLayoutMetrics.headerHeight)
       }
-      let available = InlineNoteTableLayoutMetrics.availableTableWidth(for: width)
+      let available = availableWidth
       if metrics.tableWidth > available {
         return AnyView(
           ScrollView(.horizontal) {
@@ -280,10 +276,12 @@
       return AnyView(gridWithColumnControl)
     }
 
-    private func headerRow(_ style: InlineNoteTableStyle) -> some View {
+    private func headerRow(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       HStack(spacing: 0) {
         ForEach(displayed.headers.indices, id: \.self) { column in
-          headerCell(column, style)
+          headerCell(column, style, metrics)
         }
       }
       .frame(height: InlineNoteTableLayoutMetrics.headerHeight)
@@ -292,7 +290,9 @@
       }
     }
 
-    private func headerCell(_ column: Int, _ style: InlineNoteTableStyle) -> some View {
+    private func headerCell(
+      _ column: Int, _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       let cell = InlineNoteTableCell.header(column)
       let alignment = displayed.resolvedAlignment(for: column, metrics: metrics)
       let isEditing = activeCell == cell
@@ -321,6 +321,8 @@
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Header \(column + 1), \(headerName(column))")
         .accessibilityValue(displayText(cell))
+        .accessibilityIdentifier(cell.accessibilityIdentifier)
+        .accessibilityAction { beginEditing(cell) }
       .accessibilityActions {
         if isEnabled {
           Button("Sort Low to High") { sort(column: column, ascending: true) }
@@ -366,11 +368,13 @@
       }
     }
 
-    private func bodyRow(_ row: Int, _ style: InlineNoteTableStyle) -> some View {
+    private func bodyRow(
+      _ row: Int, _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       let hovered = hoverRow == row
       return HStack(spacing: 0) {
         ForEach(displayed.headers.indices, id: \.self) { column in
-          bodyCell(row: row, column: column, style)
+          bodyCell(row: row, column: column, style, metrics)
         }
       }
       .frame(height: InlineNoteTableLayoutMetrics.rowHeight)
@@ -407,7 +411,9 @@
       }
     }
 
-    private func bodyCell(row: Int, column: Int, _ style: InlineNoteTableStyle) -> some View {
+    private func bodyCell(
+      row: Int, column: Int, _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       let cell = InlineNoteTableCell.body(row: row, column: column)
       let alignment = displayed.resolvedAlignment(for: column, metrics: metrics)
       let font = column == 0
@@ -430,13 +436,17 @@
         .frame(width: metrics.columnWidths[column], height: InlineNoteTableLayoutMetrics.rowHeight)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(cellAccessibilityLabel(cell))
+        .accessibilityIdentifier(cell.accessibilityIdentifier)
+        .accessibilityAction { beginEditing(cell) }
     }
 
     @ViewBuilder
-    private func activeCellEditor(_ style: InlineNoteTableStyle) -> some View {
+    private func activeCellEditor(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       if let cell = activeCell {
         let alignment = displayed.resolvedAlignment(for: cell.column, metrics: metrics)
-        cellEditor(cell, alignment: alignment, style: style)
+        cellEditor(cell, alignment: alignment, style: style, metrics: metrics)
           .offset(
             x: metrics.columnWidths.prefix(cell.column).reduce(0, +),
             y: cell.row.map { InlineNoteTableLayoutMetrics.headerHeight
@@ -447,7 +457,7 @@
 
     private func cellEditor(
       _ cell: InlineNoteTableCell, alignment: NoteMarkdownTable.Alignment,
-      style: InlineNoteTableStyle
+      style: InlineNoteTableStyle, metrics: InlineNoteTableMetrics
     ) -> some View {
       let column = cell.column
       let font = column == 0
@@ -461,7 +471,11 @@
         alignment: InlineNoteTableMetrics.nsAlignment(alignment),
         handle: handle,
         cell: cell,
-        onRefocus: { if activeCell == nil { beginEditing(cell) } },
+        isActive: { activeCell == cell },
+        onRefocus: {
+          if activeCell == nil { beginEditing(cell) }
+          return activeCell == cell
+        },
         onCommit: { text in finishEditing(cell, text: text, advance: nil) },
         onTab: { forward in finishEditing(cell, text: nil, advance: forward ? .tab : .backtab) },
         onReturn: { finishEditing(cell, text: nil, advance: .returnKey) },
@@ -755,7 +769,9 @@
       .help("Add a row at the end of the table")
     }
 
-    private func hintRow(_ style: InlineNoteTableStyle) -> some View {
+    private func hintRow(
+      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
+    ) -> some View {
       HStack(spacing: 12) {
         hint("Tab", "next cell", style)
         hint("↩", "next row", style)
@@ -874,14 +890,7 @@
     }
 
     private func setDraft(_ updated: NoteMarkdownTable?) {
-      tableDraft = updated.map {
-        Draft(
-          table: $0,
-          metrics: $0.headers.count == baseMetrics.columnWidths.count ? nil
-            : InlineNoteTableMetrics(table: $0, availableWidth: availableWidth),
-          width: availableWidth
-        )
-      }
+      draft = updated
       session.hasDraft = updated != nil
       session.shownTable = updated ?? table
     }
