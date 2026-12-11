@@ -89,7 +89,7 @@ import Testing
   #expect(source.contains(".buttonStyle(.link)"))
   #expect(source.contains("private var modelsBrowser: some View"))
   #expect(source.contains("ModelsBrowserView("))
-  #expect(source.contains("if selectedSection == .models"))
+  #expect(source.contains("if section == .models"))
   #expect(source.contains("if result.destination == .models"))
   #expect(source.contains("showSettingsSection(.models)"))
   #expect(!source.contains("ModelLibraryLayout.windowIdentifier"))
@@ -3127,14 +3127,14 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(settings.contains("SettingsSearchField("))
   #expect(settings.contains("SettingsSearchResultsView("))
   #expect(settings.contains("@State private var search = SettingsSearchQuery()"))
-  #expect(settings.contains("let next = SettingsSearchQuery(newValue)"))
+  #expect(settings.contains("let next = SettingsSearchQuery(searchInput.text)"))
   #expect(settings.contains("search = next"))
   #expect(settings.contains("highlightedSearchTarget = next.results.first(where: isSearchResultAvailable)?.target"))
   #expect(settings.contains("search.results"))
   #expect(settings.contains("onSubmit: submitHighlightedSearchResult"))
   #expect(settings.contains("searchRequest = SettingsSearchRequest(target: result.target, anchor: anchor)"))
   #expect(settings.contains("if result.destination == .models"))
-  #expect(settings.contains("if selectedSection == .models"))
+  #expect(settings.contains("if section == .models"))
   #expect(settings.contains("private func openModelsFromSettingsNavigation()"))
   #expect(settings.contains("showSettingsSection(.models)"))
   #expect(settings.contains("ModelsBrowserView("))
@@ -3145,7 +3145,8 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(settings.contains("proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)"))
   #expect(settings.contains(".id(SettingsSearchTarget.vocabularyTransferFooter)"))
   #expect(settings.contains("if searchRequest.anchor.usesVocabularyFocusLifecycle"))
-  #expect(settings.contains(".environment(\\.settingsSearchRequest, searchRequest)"))
+  #expect(settings.contains("let request = section == selectedSection ? searchRequest : nil"))
+  #expect(settings.contains(".environment(\\.settingsSearchRequest, request)"))
   #expect(appearance.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
   #expect(settings.contains(".settingsSearchAnchor(.dictationPrivacy, request: searchRequest)"))
   #expect(
@@ -3170,7 +3171,7 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   )
   #expect(
     settings.range(
-      of: #"if selectedSection == \.vocabulary \{[\s\S]*?\} else \{\s*VStack\(alignment: \.leading, spacing: sectionSpacing\) \{\s*if !\(usesPaperPane && selectedSection == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: settingsHeaderAccessory\s*\)\s*\}"#,
+      of: #"if section == \.vocabulary \{[\s\S]*?\} else \{\s*VStack\(alignment: \.leading, spacing: sectionSpacing\) \{\s*if !\(usesPaper && section == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: section,\s*searchRequest: request,\s*accessory: section == selectedSection \? settingsHeaderAccessory : nil\s*\)\s*\}"#,
       options: .regularExpression
     ) != nil
   )
