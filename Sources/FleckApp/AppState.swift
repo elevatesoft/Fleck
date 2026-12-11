@@ -1883,18 +1883,13 @@
     }
 
     private func updateNoteSelection(_ id: UUID, countsAsOpen: Bool) {
-      guard id != workspace.selectedNoteID else {
-        if lastCommittedPersistenceGeneration != persistenceGeneration
-          || !pendingTrashNotes.isEmpty || saveError != nil
-          || activePersistCount != 0 || saveStatus == .saving
-        {
-          scheduleSave()
-        }
-        return
-      }
       let analytics = countsAsOpen ? (usageAnalytics ?? UsageAnalytics.shared) : nil
-      let opened = analytics?.isEnabled == true && workspace.notes.contains { $0.id == id }
-      workspace.selectedNoteID = id
+      let selectionChanged = id != workspace.selectedNoteID
+      let opened = analytics?.isEnabled == true && selectionChanged
+        && workspace.notes.contains { $0.id == id }
+      if selectionChanged {
+        workspace.selectedNoteID = id
+      }
       scheduleSave()
       if opened { analytics?.record(.noteOpened) }
     }
