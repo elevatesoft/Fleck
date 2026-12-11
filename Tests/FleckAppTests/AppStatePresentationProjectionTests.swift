@@ -92,7 +92,7 @@ struct AppStatePresentationProjectionTests {
     expectShared([])
   }
 
-  @Test func selectionRetriesFailedSaveThenSkipsOnlyKnownDurableRepeat() async throws {
+  @Test func selectionRetriesFailedSaveAndDeduplicatesWorkspacePublication() async throws {
     let root = temporaryRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = LocalStore(rootURL: root)
@@ -136,7 +136,9 @@ struct AppStatePresentationProjectionTests {
 
     state.select(second.id)
     #expect(selections == [first.id, second.id])
-    #expect(statuses == [.idle, .saving, .idle, .saving, .saved])
+    #expect(statuses == [.idle, .saving, .idle, .saving, .saved, .saving])
+    try await state.flushPendingPersistenceForAgentWrite()
+    #expect(statuses == [.idle, .saving, .idle, .saving, .saved, .saving, .saved])
     await state.quiescePersistenceForTesting()
     #expect(await recorder.selections == [second.id, second.id])
   }
