@@ -169,7 +169,7 @@
       guard let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
         currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs,
         move: move) else { return nil }
-      return acceptDrop(from: providers, onStaged: onNoteTransferStaged, commit: commit)
+      return acceptDrop(from: providers, onStaged: onNoteTransferStaged) { _ = commit() }
     }
 
     func acceptNoteTransfer(data: Data, source: NoteDropSource,
@@ -179,13 +179,32 @@
       guard let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
         currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs,
         move: move) else { return false }
-      return acceptDrop(data: data, onStaged: onNoteTransferStaged, commit: commit)
+      return acceptDrop(data: data, onStaged: onNoteTransferStaged) { _ = commit() }
+    }
+
+    func commitNoteTransferFromDestination(data: Data, source: NoteDropSource,
+      targetFolderID: UUID?, currentSourceNotes: @escaping () -> [Note],
+      validTargetFolderIDs: @escaping () -> Set<UUID>,
+      move: @escaping (NoteDropSource, UUID?) -> Bool) -> Bool {
+      guard canAcceptDrop,
+        let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
+          currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs, move: move)
+      else { return false }
+      accepted = true
+      guard matches(data) else { cancel(); return false }
+      phase = .committed
+      guard commit() else {
+        phase = .cancelled
+        return false
+      }
+      onNoteTransferStaged?()
+      return true
     }
 
     private func noteTransferCommit(source: NoteDropSource, targetFolderID: UUID?,
       currentSourceNotes: @escaping () -> [Note],
       validTargetFolderIDs: @escaping () -> Set<UUID>,
-      move: @escaping (NoteDropSource, UUID?) -> Bool) -> (() -> Void)? {
+      move: @escaping (NoteDropSource, UUID?) -> Bool) -> (() -> Bool)? {
       let originalNotes = currentSourceNotes()
       guard noteSource == source,
         NoteDropPresentation.isValidTarget(draggedSource: source, targetFolderID: targetFolderID,
@@ -196,8 +215,8 @@
       return {
         let notes = currentSourceNotes()
         guard notes.map(\.id) == originalIDs, Set(notes.filter(\.isPinned).map(\.id)) == originalPins
-        else { return }
-        _ = NoteDropPresentation.performLocalDrop(draggedSource: source, providerSource: source,
+        else { return false }
+        return NoteDropPresentation.performLocalDrop(draggedSource: source, providerSource: source,
           targetFolderID: targetFolderID, notes: notes, validTargetFolderIDs: validTargetFolderIDs(),
           move: move)
       }
@@ -4462,7 +4481,7 @@
         dragSession.id == expectedSource.dragSessionID
       else { return false }
       let capturedScope = activeFolderID
-      return dragSession.acceptNoteTransfer(data: data, source: expectedSource,
+      return dragSession.commitNoteTransferFromDestination(data: data, source: expectedSource,
         targetFolderID: targetFolderID,
         currentSourceNotes: { appState.visibleNotes(in: expectedSource.sourceFolderID) },
         validTargetFolderIDs: { Set(appState.workspace.folders.map(\.id)) }

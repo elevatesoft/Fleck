@@ -910,6 +910,43 @@ func reorderInteractionNativeFolderDataStagesOnceAndRevalidatesAtEnd() throws {
   }
 }
 
+@Test @MainActor
+func nativeFolderDestinationCommitsAuthenticatedTransferBeforeSourceEnds() throws {
+  let destination = try Folder(name: "Destination")
+  let note = Note(title: "Move me")
+  let source = NoteDropSource(noteID: note.id, sourceFolderID: nil)
+  let data = try JSONEncoder().encode(source)
+  let wrongSession = try JSONEncoder().encode(NoteDropSource(noteID: note.id, sourceFolderID: nil))
+  let live = ReorderDropSession(source: source)
+  var moves = 0
+  func attempt(_ session: ReorderDropSession, data: Data, folders: Set<UUID>) -> Bool {
+    session.commitNoteTransferFromDestination(data: data, source: source,
+      targetFolderID: destination.id, currentSourceNotes: { [note] }, validTargetFolderIDs: { folders }
+    ) { acceptedSource, target in
+      #expect(acceptedSource == source)
+      #expect(target == destination.id)
+      moves += 1
+      return true
+    }
+  }
+
+  let cancelled = ReorderDropSession(source: source)
+  cancelled.cancel()
+  #expect(!attempt(cancelled, data: data, folders: [destination.id]))
+  let invalid = ReorderDropSession(source: source)
+  #expect(!attempt(invalid, data: wrongSession, folders: [destination.id]))
+  #expect(!attempt(invalid, data: data, folders: [destination.id]))
+  #expect(!attempt(live, data: data, folders: []))
+  #expect(moves == 0)
+
+  #expect(attempt(live, data: data, folders: [destination.id]))
+  #expect(moves == 1)
+  #expect(!attempt(live, data: data, folders: [destination.id]))
+  live.end(operation: .move)
+  live.cancel()
+  #expect(moves == 1)
+}
+
 @MainActor
 private final class DraggingSessionLocationProbe: NSDraggingSession {
   override var draggingLocation: NSPoint { NSPoint(x: -1, y: 1441) }
