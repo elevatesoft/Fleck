@@ -3439,7 +3439,7 @@
         textLength: (string as NSString).length
       )
       temporaryNoteLinkPresentations = []
-      if hadPresentation { needsDisplay = true }
+      if hadPresentation { invalidateAttachedLinkDisplay() }
     }
 
     func refreshNoteLinks(
@@ -3472,7 +3472,7 @@
       updateNoteLinkGlyphVisibility()
       refreshChecklistPresentation(linkRanges: noteLinkPresentationLinks.map(\.range))
       noteLinkPresentationGeneration = textChangeGeneration
-      needsDisplay = true
+      invalidateAttachedLinkDisplay()
     }
 
     private func refreshNoteLinkPresentation(ensuringLayout: Bool) {
@@ -3487,7 +3487,7 @@
       noteLinkPresentationGeneration = textChangeGeneration
       guard !links.isEmpty, textLength > 0 else {
         refreshChecklistPresentation(linkRanges: [])
-        needsDisplay = true
+        invalidateAttachedLinkDisplay()
         return
       }
       if ensuringLayout {
@@ -3532,7 +3532,7 @@
       }
       updateNoteLinkGlyphVisibility()
       refreshChecklistPresentation(linkRanges: links.map(\.range))
-      needsDisplay = true
+      invalidateAttachedLinkDisplay()
     }
 
     /// AppKit inserts composing text without a foreground attribute, so the marked
@@ -3612,7 +3612,11 @@
       hiddenNoteLinkDestinationRanges = destinations
       hiddenNoteLinkTokenRanges = tokens
       invalidateNoteLinkGlyphs(tokens: collapsed + revealed, layoutManager: layoutManager)
-      needsDisplay = true
+      invalidateAttachedLinkDisplay()
+    }
+
+    private func invalidateAttachedLinkDisplay() {
+      if window != nil { needsDisplay = true }
     }
 
     /// Regenerates the glyphs of whole link tokens, widened by one character on each side so the

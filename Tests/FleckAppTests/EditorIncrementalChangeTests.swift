@@ -130,8 +130,8 @@ func localTextEditUpdatesDefaultInkWithoutClearingDistantTemporaryInk() throws {
   #expect(saved?.1 == expectedRTF)
 }
 
-@Test @MainActor
-func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind() throws {
+@Test(arguments: [false, true]) @MainActor
+func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind(nativeTyping: Bool) throws {
   let id = UUID()
   let link = NoteLinkFormatter.markdown(label: "Linked", targetNoteID: id)
   let body = "Above\n\n- [ ] Item\n\n\(link) tail"
@@ -151,9 +151,19 @@ func changesAboveLinksAndChecklistDoNotLeaveRebasedInkBehind() throws {
   let layout = try #require(view.layoutManager)
 
   for replacement in ["Q", ""] {
-    storage.replaceCharacters(
-      in: NSRange(location: 1, length: replacement.isEmpty ? 1 : 0), with: replacement)
-    coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
+    if nativeTyping {
+      if replacement.isEmpty {
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        view.deleteBackward(nil)
+      } else {
+        view.setSelectedRange(NSRange(location: 1, length: 0))
+        view.insertText(replacement, replacementRange: view.selectedRange())
+      }
+    } else {
+      storage.replaceCharacters(
+        in: NSRange(location: 1, length: replacement.isEmpty ? 1 : 0), with: replacement)
+      coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
+    }
     let (control, _) = mount(view.string)
     let controlLayout = try #require(control.layoutManager)
     let mismatchedIndices = (0..<storage.length).filter { index in
