@@ -292,8 +292,12 @@ func menuWindowDropRoutesBetweenTabFolderAndOutsideWithOnePerform() throws {
   #expect(performs == 1)
 }
 
-@Test(arguments: [false, true]) @MainActor
-func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async throws {
+enum NativeNoteDropSurface: CaseIterable, Sendable {
+  case menu, pinned, embedded
+}
+
+@Test(arguments: [false, true], NativeNoteDropSurface.allCases) @MainActor
+func notesFolderDropsCommitBeforeNativeSourceEnd(toUnfiled: Bool, surface: NativeNoteDropSurface) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let folder = try Folder(name: "Destination")
@@ -306,7 +310,10 @@ func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async thr
   state.workspace = Workspace(notes: [note, selected], selectedNoteID: selected.id, folders: [folder])
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
   let host = NSHostingView(rootView: NotesPanel(
-    dictationRuntime: runtime, isPinned: true, sizing: .container
+    dictationRuntime: runtime,
+    isPinned: surface != .menu,
+    isEmbedded: surface == .embedded,
+    sizing: surface == .menu ? .storedPreferences : .container
   ).environmentObject(state))
   let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 680, height: 430),
     styleMask: [.titled], backing: .buffered, defer: false)
@@ -326,7 +333,9 @@ func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async thr
     host.layoutSubtreeIfNeeded()
     await Task.yield()
   }
-  #expect(!(window.delegate is MenuWindowDropProxy))
+  if surface != .menu {
+    #expect(!(window.delegate is MenuWindowDropProxy))
+  }
 
   func findSource(_ view: NSView) -> ReorderSourceHostingView? {
     if let source = view as? ReorderSourceHostingView, source.noteID == note.id { return source }
@@ -375,7 +384,7 @@ func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async thr
   #expect(!info.animatesToDestination)
   #expect(destination.performDragOperation(info))
   #expect(!destination.performDragOperation(info))
-  #expect(state.folderID(for: note.id) == initialFolderID)
+  #expect(state.folderID(for: note.id) == targetFolderID)
   nativeSource.end(.move)
   #expect(state.folderID(for: note.id) == targetFolderID)
   #expect(state.workspace.selectedNoteID == selected.id)
