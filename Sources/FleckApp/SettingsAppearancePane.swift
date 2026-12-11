@@ -110,7 +110,8 @@
     var body: some View {
       Slider(value: $value, in: range) { Text(title) }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) {
-          guard isEnabled, $0.modifiers.isEmpty else { return .ignored }
+          guard isEnabled, $0.modifiers.isDisjoint(with: [.command, .option, .control, .shift])
+          else { return .ignored }
           let increment = switch $0.key {
           case .upArrow: true
           case .downArrow: false
@@ -258,6 +259,7 @@
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isUIFontPickerPresented = false
     @State private var uiFontPickerIsSearching = false
+    @State private var usableDisplayFrames = NSScreen.screens.map(\.visibleFrame)
 
     let appState: AppState
     let inputs: SettingsAppearanceInputs
@@ -323,6 +325,9 @@
         SettingsPaneRows(title: "Menu size", darkSolid: true) {
           appearanceMenuControls
         }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+        usableDisplayFrames = NSScreen.screens.map(\.visibleFrame)
       }
     }
 
@@ -639,7 +644,7 @@
       MenuPanelSettingsSizePolicy.range(
         minimum: 380,
         storedValue: appState.preferences.panelWidth,
-        usableDisplayDimensions: NSScreen.screens.map { $0.visibleFrame.width }
+        usableDisplayDimensions: usableDisplayFrames.map(\.width)
       )
     }
 
@@ -647,7 +652,7 @@
       MenuPanelSettingsSizePolicy.range(
         minimum: 300,
         storedValue: appState.preferences.panelHeight,
-        usableDisplayDimensions: NSScreen.screens.map { $0.visibleFrame.height }
+        usableDisplayDimensions: usableDisplayFrames.map(\.height)
       )
     }
 
