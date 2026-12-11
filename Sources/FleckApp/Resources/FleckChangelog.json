@@ -42,6 +42,11 @@
               "type": "text",
               "lead": "Background photo controls.",
               "text": "Settings → Appearance adds **Image blur**, **Image dimming**, **Image fade**, and **Image grain**, with **Reset** to return to the defaults. Dimming darkens the photo in Dark mode and lightens it in Light mode."
+            },
+            {
+              "type": "text",
+              "lead": "Optional usage reports.",
+              "text": "In Settings → General → Privacy, you can choose to share daily activity and editing counts, a first-opt-in count, broad note-save timings and results, and Apple toolbar dictation outcomes. Reporting is off by default and requires a fresh opt-in after upgrading. Counts describe installations, not unique people. Fleck does not send your notes, search text, recordings, or persistent IDs."
             }
           ]
         },
@@ -86,7 +91,12 @@
             {
               "type": "text",
               "lead": "Tables and charts.",
-              "text": "Adding a column keeps an existing chart pointed at the same data. Hovering over a line or area chart keeps the tooltip lined up with the selected point."
+              "text": "Adding a column keeps an existing chart pointed at the same data. Hovering over a line or area chart keeps the tooltip lined up with the selected point. The last header menu and add-column button no longer overlap, and chart options and primary buttons are easier to read."
+            },
+            {
+              "type": "text",
+              "lead": "Changelog.",
+              "text": "Click anywhere in the **Technical details** row to expand or collapse it."
             },
             {
               "type": "text",
@@ -107,7 +117,8 @@
         }
       ],
       "technicalDetails": [
-        "Tables stay plain Markdown. Charts are stored as an HTML comment after the table (`<!-- fleck-table-chart v2 … -->`), so other editors show the table unchanged. Older `v1` charts still open."
+        "Tables stay plain Markdown. Charts are stored as an HTML comment after the table (`<!-- fleck-table-chart v2 … -->`), so other editors show the table unchanged. Older `v1` charts still open.",
+        "Optional reports go to PostHog, which receives the connection IP address and request time. Turning reporting off drops unsent counts but cannot retract reports already received."
       ],
       "compareURL": null,
       "isPrerelease": false

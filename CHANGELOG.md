@@ -13,6 +13,9 @@ Stable release of the 1.14 development line. See
 
 - **Release:** Fleck 1.15.0 notes and artwork are bundled in the in-app
   Changelog.
+- **Optional usage reports:** After a fresh opt-in, share daily activity and
+  editing counts, a first-opt-in count, coarse save results and timings, and
+  Apple toolbar dictation outcomes. Reporting is off by default.
 
 ## [1.15.0-beta.27] - 2026-12-10
 
