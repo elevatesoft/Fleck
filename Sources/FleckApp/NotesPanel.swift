@@ -1898,7 +1898,7 @@
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
         usesDirectNoteDrop: isPinned && !isEmbedded,
         activeFolderID: activeFolderID,
-        dragRenderRevision: reorderDragSession == nil && noteDropSource == nil ? nil : UUID(),
+        dragRenderRevision: reorderDragSession?.isDragging == true || noteDropSource != nil ? UUID() : nil,
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
         onOpenTrash: { isShowingTrash = true }
