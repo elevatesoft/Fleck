@@ -48,6 +48,10 @@ import Testing
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearance = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let runtimeSource = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/FleckApp.swift"),
     encoding: .utf8
@@ -85,13 +89,13 @@ import Testing
   #expect(source.contains(".buttonStyle(.link)"))
   #expect(source.contains("private var modelsBrowser: some View"))
   #expect(source.contains("ModelsBrowserView("))
-  #expect(source.contains("if section == .models"))
+  #expect(source.contains("if selectedSection == .models"))
   #expect(source.contains("if result.destination == .models"))
-  #expect(source.contains("selectedSection = .models"))
+  #expect(source.contains("showSettingsSection(.models)"))
   #expect(!source.contains("ModelLibraryLayout.windowIdentifier"))
-  #expect(source.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
-  #expect(source.contains(".settingsSearchAnchor(.appearanceColorTheme, request: searchRequest)"))
-  #expect(source.contains("SettingsPreferenceRow(\n          \"Width\""))
+  #expect(appearance.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
+  #expect(appearance.contains(".settingsSearchAnchor(.appearanceColorTheme, request: searchRequest)"))
+  #expect(appearance.contains("SettingsPreferenceRow(\n          \"Width\""))
   #expect(source.contains("ScrollView"))
   #expect(runtimeSource.contains(".defaultSize(width: 840, height: 600)"))
   #expect(runtimeSource.contains(".windowResizability(.contentMinSize)"))
@@ -1001,6 +1005,10 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearanceSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let agentSource = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/AgentSettingsView.swift"),
     encoding: .utf8
@@ -1012,12 +1020,12 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Create lists automatically\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Confirm before moving notes to Trash\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Launch at login\""))
-  #expect(settingsSource.contains("SettingsPreferenceRow(\"Mode\", detail:"))
-  #expect(settingsSource.contains(".settingsSearchAnchor(.appearanceChromeAppearance, request: searchRequest)"))
+  #expect(appearanceSource.contains("SettingsPreferenceRow(\"Mode\", detail:"))
+  #expect(appearanceSource.contains(".settingsSearchAnchor(.appearanceChromeAppearance, request: searchRequest)"))
   #expect(settingsSource.contains("SettingsPreferenceRow(\n          \"Modifier key\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Show status capsule\""))
-  #expect(settingsSource.contains("SettingsPreferenceRow(\n          \"Blur amount\""))
-  #expect(settingsSource.contains(".disabled(!appState.preferences.showScrollEdgeBlur)"))
+  #expect(appearanceSource.contains("SettingsPreferenceRow(\n          \"Blur amount\""))
+  #expect(appearanceSource.contains(".disabled(!appState.preferences.showScrollEdgeBlur)"))
   #expect(!settingsSource.contains("SettingsSectionCard(\"Behavior\")"))
   #expect(!settingsSource.contains("JSON workspace manifest"))
   #expect(agentSource.contains("paperProviderRow("))
@@ -3076,6 +3084,10 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearance = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let agents = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/AgentSettingsView.swift"),
     encoding: .utf8
@@ -3091,9 +3103,9 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(settings.contains("onSubmit: submitHighlightedSearchResult"))
   #expect(settings.contains("searchRequest = SettingsSearchRequest(target: result.target, anchor: anchor)"))
   #expect(settings.contains("if result.destination == .models"))
-  #expect(settings.contains("if section == .models"))
+  #expect(settings.contains("if selectedSection == .models"))
   #expect(settings.contains("private func openModelsFromSettingsNavigation()"))
-  #expect(settings.contains("selectedSection = .models"))
+  #expect(settings.contains("showSettingsSection(.models)"))
   #expect(settings.contains("ModelsBrowserView("))
   #expect(!settings.contains("openWindow(id: ModelLibraryLayout.windowIdentifier)"))
   #expect(!settings.contains("private var modelLibraryDestination: some View"))
@@ -3103,7 +3115,7 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(settings.contains(".id(SettingsSearchTarget.vocabularyTransferFooter)"))
   #expect(settings.contains("if searchRequest.anchor.usesVocabularyFocusLifecycle"))
   #expect(settings.contains(".environment(\\.settingsSearchRequest, searchRequest)"))
-  #expect(settings.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
+  #expect(appearance.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
   #expect(settings.contains(".settingsSearchAnchor(.dictationPrivacy, request: searchRequest)"))
   #expect(
     settings.range(
