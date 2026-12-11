@@ -867,6 +867,35 @@ import Testing
   #expect(!fixture.controller.isTracking, "the released margin drag stayed tracking")
 }
 
+@Test @MainActor func liveResizeDoesNotRefreshTheSameCursorGeometryTwice() async throws {
+  let screen = try #require(NSScreen.main)
+  let fixture = await CursorRoutingFixture(screen: screen)
+  defer { fixture.tearDown() }
+  try await fixture.activateWindow()
+  let layout = try #require(await fixture.awaitPublishedLayout())
+  let edge = CGPoint(x: layout.bodyBounds.midX, y: layout.bodyBounds.minY - 2)
+  let admission = await fixture.awaitInputHitAdmission(atHostPoint: edge)
+  try #require(admission.admitted)
+  let start = fixture.window.convertPoint(toScreen: fixture.host.convert(edge, to: nil))
+  fixture.mouseDown(atHostPoint: edge)
+  try #require(fixture.controller.isTracking)
+
+  let first = CGPoint(x: start.x, y: start.y - 30)
+  fixture.drag(toScreenPoint: first)
+  let firstFrame = fixture.window.frame
+  let firstRevision = fixture.host.cursorAreaRevision
+  fixture.drag(toScreenPoint: first)
+  #expect(fixture.window.frame == firstFrame)
+  #expect(fixture.host.cursorAreaRevision == firstRevision)
+
+  let second = CGPoint(x: start.x, y: start.y - 45)
+  fixture.drag(toScreenPoint: second)
+  #expect(fixture.window.frame.height > firstFrame.height)
+  #expect(fixture.host.cursorAreaRevision > firstRevision)
+  fixture.mouseUp(atScreenPoint: second)
+  #expect(fixture.commits.count == 1)
+}
+
 @Test @MainActor func menuPanelMarginCornerOwnsTheCornerHandle() async throws {
   let screen = try #require(NSScreen.main)
   let fixture = await CursorRoutingFixture(screen: screen)
