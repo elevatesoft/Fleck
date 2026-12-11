@@ -283,11 +283,10 @@
 
     private func isInstalledHelperCurrent() -> Bool {
       guard
-        verifiedInstalledHelperURL() == installedHelperURL,
+        let installedReceipt = verifiedInstalledHelperReceipt(),
         verifiedLegacyLauncherURL() == legacyLauncherURL,
         let bundledData = try? fileSystem.data(at: bundledHelperURL),
-        let installedData = try? fileSystem.data(at: installedHelperURL),
-        sha256(bundledData) == sha256(installedData)
+        sha256(bundledData) == installedReceipt.sha256
       else { return false }
       return true
     }
@@ -306,6 +305,10 @@
     }
 
     func verifiedInstalledHelperURL() -> URL? {
+      verifiedInstalledHelperReceipt().map { _ in installedHelperURL }
+    }
+
+    private func verifiedInstalledHelperReceipt() -> AgentBridgeInstallationReceipt? {
       guard
         fileSystem.fileExists(at: installedHelperURL),
         let receipt = try? receipt(),
@@ -315,7 +318,7 @@
         let installedData = try? fileSystem.data(at: installedHelperURL),
         receipt.sha256 == sha256(installedData)
       else { return nil }
-      return installedHelperURL
+      return receipt
     }
 
     func verifiedLegacyLauncherURL() -> URL? {

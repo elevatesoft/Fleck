@@ -1039,22 +1039,21 @@
       -> [AgentEventOwnerSummary]
     {
       let subscriptions = try await subscriptionStore.allSubscriptions()
+      guard !subscriptions.isEmpty else { return [] }
       let activeProfiles = try? await profileStore.activeProfiles()
       let activeProfileIDs = activeProfiles.map {
         Set($0.filter { !$0.isRevoked }.map(\.id))
       }
       let currentTime = now()
+      let ledgerSummary = try? deliveryLedgerStore.ownerSummarySnapshot()
       var summaries: [AgentEventOwnerSummary] = []
       for subscription in subscriptions {
         let state = await ownerState(
           for: subscription,
           activeProfileIDs: activeProfileIDs,
           workspace: currentWorkspace,
+          ledgerSummary: ledgerSummary,
           now: currentTime
-        )
-        let lastReceiptAt = try? deliveryLedgerStore.lastReceiptAt(
-          profileID: subscription.profileID,
-          subscriptionID: subscription.subscriptionID
         )
         summaries.append(
           AgentEventOwnerSummary(
@@ -1065,7 +1064,9 @@
             callbackHost: Self.callbackHost(subscription.callbackURL),
             state: state,
             expiresAt: subscription.expiresAt,
-            lastReceiptAt: lastReceiptAt,
+            lastReceiptAt: ledgerSummary?.lastReceipts[subscription.profileID]?[
+              subscription.subscriptionID
+            ],
             allowsAutomaticRenewal: subscription.deliveryControl?.allowsAutomaticRenewal == true,
             consentGenerationID: subscription.deliveryControl?.generationID
           )
@@ -1253,6 +1254,9 @@
           deadlines.append(previousSigningKey.expiresAt)
         }
       }
+      guard subscriptions.contains(where: { $0.deliveryControl?.enabled == true }) else {
+        return deadlines.min()
+      }
       guard let outbox = try? outboxStore.load() else { return deadlines.min() }
       for subscription in subscriptions {
         guard let ownerDeliveryControl = subscription.deliveryControl,
@@ -1340,6 +1344,7 @@
       for subscription: AgentEventPendingSubscription,
       activeProfileIDs: Set<UUID>?,
       workspace: Workspace?,
+      ledgerSummary: AgentEventDeliveryLedgerStore.OwnerSummarySnapshot?,
       now currentTime: Date
     ) async -> AgentEventOwnerState {
       guard subscription.expiresAt > currentTime else { return .expired }
@@ -1412,10 +1417,8 @@
       guard isCallbackProofCurrent(for: subscription, now: currentTime) else {
         return .awaitingVerification
       }
-      guard let records = try? deliveryLedgerStore.records(for: binding) else {
-        return .unavailable
-      }
-      if records.contains(where: { $0.status == .retryWaiting || $0.status == .reserved }) {
+      guard let ledgerSummary else { return .unavailable }
+      if ledgerSummary.retryingBindings.contains(binding) {
         return .retrying
       }
       return .enabled

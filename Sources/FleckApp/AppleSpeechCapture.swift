@@ -417,8 +417,8 @@ protocol AppleSpeechSession: AnyObject, Sendable {
   var supportsOnDeviceRecognition: Bool { get async }
 
   func start(
-    provisional: @escaping @MainActor @Sendable (String) -> Void,
-    level: @escaping @MainActor @Sendable (Float) -> Void
+    provisional: (@MainActor @Sendable (String) -> Void)?,
+    level: (@MainActor @Sendable (Float) -> Void)?
   ) async throws
   func finish() async throws -> String?
   func cancel() async
@@ -466,6 +466,7 @@ final class AppleSpeechCapture: SpeechEngine {
   private let requestPermission: () async -> DictationPermissionResult
   private let makeSession: () async throws -> any AppleSpeechSession
   private let interruptions: any AppleSpeechInterruptionSource
+  private let liveFeedbackEnabled: Bool
   private let diagnosticsEnabled: Bool
   private let diagnosticSink: @Sendable (AppleSpeechDiagnosticReceipt) -> Void
   private var session: (any AppleSpeechSession)?
@@ -478,6 +479,7 @@ final class AppleSpeechCapture: SpeechEngine {
     requestPermission: @escaping () async -> DictationPermissionResult,
     makeSession: @escaping () async throws -> any AppleSpeechSession,
     interruptions: any AppleSpeechInterruptionSource = SystemAppleSpeechInterruptionSource(),
+    liveFeedbackEnabled: Bool = true,
     diagnosticsEnabled: Bool = false,
     diagnosticSink: @escaping @Sendable (AppleSpeechDiagnosticReceipt) -> Void =
       AppleSpeechDiagnostics.log
@@ -485,6 +487,7 @@ final class AppleSpeechCapture: SpeechEngine {
     self.requestPermission = requestPermission
     self.makeSession = makeSession
     self.interruptions = interruptions
+    self.liveFeedbackEnabled = liveFeedbackEnabled
     self.diagnosticsEnabled = diagnosticsEnabled
     self.diagnosticSink = diagnosticSink
   }
@@ -493,6 +496,7 @@ final class AppleSpeechCapture: SpeechEngine {
     microphoneUID: String? = nil,
     permissions: DictationPermissionController = .init(),
     microphoneSelectionChanged: @escaping @MainActor (MicrophoneSelection) -> Void = { _ in },
+    liveFeedbackEnabled: Bool = true,
     diagnosticsEnabled: Bool? = nil
   ) {
     self.init(
@@ -512,6 +516,7 @@ final class AppleSpeechCapture: SpeechEngine {
         )
       },
       interruptions: SystemAppleSpeechInterruptionSource(),
+      liveFeedbackEnabled: liveFeedbackEnabled,
       diagnosticsEnabled: diagnosticsEnabled ?? AppleSpeechDiagnostics.isEnabledInEnvironment
     )
   }
@@ -577,7 +582,10 @@ final class AppleSpeechCapture: SpeechEngine {
       #if FLECK_APPLE_DICTATION_ONLY
       try Task.checkCancellation()
       #endif
-      try await session.start(provisional: provisional, level: level)
+      try await session.start(
+        provisional: liveFeedbackEnabled ? provisional : nil,
+        level: liveFeedbackEnabled ? level : nil
+      )
       guard self.session === session, !terminalCommandIssued else {
         throw CancellationError()
       }
@@ -799,7 +807,6 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
   private var ingress: BoundedAudioIngress?
   private var ingressWorker: Task<Void, Never>?
   private var provisional: (@MainActor @Sendable (String) -> Void)?
-  private var levelRelay: CoalescingLevelRelay?
   private var terminal: Result<String?, Error>?
   private var finishContinuation: CheckedContinuation<String?, Error>?
   private var tapInstalled = false
@@ -827,8 +834,8 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
   }
 
   func start(
-    provisional: @escaping @MainActor @Sendable (String) -> Void,
-    level: @escaping @MainActor @Sendable (Float) -> Void
+    provisional: (@MainActor @Sendable (String) -> Void)?,
+    level: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
     guard !terminationRequested else { throw CancellationError() }
     prepareFrameworkObjects()
@@ -837,12 +844,12 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
     }
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.requiresOnDeviceRecognition = true
-    request.shouldReportPartialResults = true
+    let reportsPartialResults = provisional != nil
+    request.shouldReportPartialResults = reportsPartialResults
     request.taskHint = .dictation
     self.request = request
     self.provisional = provisional
-    let levelRelay = CoalescingLevelRelay(sink: level)
-    self.levelRelay = levelRelay
+    let levelRelay = level.map { CoalescingLevelRelay(sink: $0) }
     terminal = nil
     didEndAudio = false
     didCancelRecognition = false
@@ -870,9 +877,10 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
     )
     tapInstalled = true
     recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-      let text = result?.bestTranscription.formattedString
       let isFinal = result?.isFinal == true
+      let text = isFinal || reportsPartialResults ? result?.bestTranscription.formattedString : nil
       let errorCode = (error as NSError?)?.code
+      guard text != nil || errorCode != nil else { return }
       Task { [weak self] in
         await self?.receive(text: text, isFinal: isFinal, errorCode: errorCode)
       }
@@ -929,7 +937,6 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
     ingress = nil
     ingressWorker = nil
     provisional = nil
-    levelRelay = nil
   }
 
   private func receive(text: String?, isFinal: Bool, errorCode: Int?) async {
@@ -951,10 +958,12 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
 
   private func consume(
     _ buffer: sending AVAudioPCMBuffer,
-    levelRelay: CoalescingLevelRelay
+    levelRelay: CoalescingLevelRelay?
   ) {
     request?.append(buffer)
-    levelRelay.submit(AudioBufferTools.normalizedRMS(buffer))
+    if let levelRelay {
+      levelRelay.submit(AudioBufferTools.normalizedRMS(buffer))
+    }
   }
 
   private func resolve(_ result: Result<String?, Error>) {
@@ -1063,8 +1072,8 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
   }
 
   func start(
-    provisional: @escaping @MainActor @Sendable (String) -> Void,
-    level: @escaping @MainActor @Sendable (Float) -> Void
+    provisional: (@MainActor @Sendable (String) -> Void)?,
+    level: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
     guard !terminationRequested else { throw CancellationError() }
     let audioEngine = AVAudioEngine()
@@ -1150,7 +1159,7 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
     }
     diagnostics?.record(.converter, .success, format: AppleSpeechDiagnosticFormat(format))
     let ingress = BoundedAudioIngress(capacity: 8)
-    let levelRelay = CoalescingLevelRelay(sink: level)
+    let levelRelay = level.map { CoalescingLevelRelay(sink: $0) }
     self.converter = converter
     analyzerFormat = format
     self.ingress = ingress
@@ -1183,12 +1192,15 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
         await self?.fail(error)
       }
     }
+    let reportsPartialResults = provisional != nil
     resultsTask = Task { [weak self, diagnostics] in
       diagnostics?.record(.resultsTermination, .begin)
       do {
         for try await result in transcriber.results {
+          let isFinal = result.isFinal
+          guard isFinal || reportsPartialResults else { continue }
           let text = String(result.text.characters)
-          await self?.receive(text: text, isFinal: result.isFinal)
+          await self?.receive(text: text, isFinal: isFinal)
         }
         diagnostics?.record(.resultsTermination, .success)
       } catch {
@@ -1292,7 +1304,7 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
   }
 
   private func analyzerInput(for buffer: AVAudioPCMBuffer) throws -> AnalyzerInput {
-    guard let converter, let analyzerFormat, let levelRelay else {
+    guard let converter, let analyzerFormat else {
       throw CancellationError()
     }
     let converted = try AudioBufferTools.convert(
@@ -1300,7 +1312,9 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
       using: converter,
       to: analyzerFormat
     )
-    levelRelay.submit(AudioBufferTools.normalizedRMS(buffer))
+    if let levelRelay {
+      levelRelay.submit(AudioBufferTools.normalizedRMS(buffer))
+    }
     return AnalyzerInput(buffer: converted)
   }
 
@@ -1308,7 +1322,7 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
     for buffer: AVAudioPCMBuffer,
     diagnostics: AppleSpeechDiagnostics
   ) throws -> AnalyzerInput {
-    guard let converter, let analyzerFormat, let levelRelay else {
+    guard let converter, let analyzerFormat else {
       throw CancellationError()
     }
     recordFirstTapBufferIfAvailable(using: diagnostics)
@@ -1334,16 +1348,18 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
       }
       diagnostics.record(.firstConversion, .success)
     }
-    levelRelay.submit(AudioBufferTools.normalizedRMS(buffer))
+    if let levelRelay {
+      levelRelay.submit(AudioBufferTools.normalizedRMS(buffer))
+    }
     return AnalyzerInput(buffer: converted)
   }
 
   private func receive(text: String, isFinal: Bool) async {
     if isFinal {
       transcript.appendFinal(text)
-      await provisional?(transcript.displayText())
-    } else {
-      await provisional?(transcript.displayText(provisional: text))
+    }
+    if let provisional {
+      await provisional(transcript.displayText(provisional: isFinal ? "" : text))
     }
   }
 

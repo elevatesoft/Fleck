@@ -65,6 +65,7 @@ public enum LocalStoreSnapshotWriteResult: Equatable, Sendable {
 }
 
 public final class LocalStoreSnapshotWriter: @unchecked Sendable {
+  private static let hexDigits = Array("0123456789abcdef".utf8)
   struct Hooks: Sendable {
     var beforeManifestCommit: @Sendable (UInt64) throws -> Void
     var afterManifestCommit: @Sendable (UInt64) throws -> Void
@@ -1129,9 +1130,16 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
   }
 
   private func sha256(_ data: Data) -> String {
-    SHA256.hash(data: data)
-      .map { String(format: "%02x", $0) }
-      .joined()
+    let digest = SHA256.hash(data: data)
+    return String(unsafeUninitializedCapacity: SHA256.Digest.byteCount * 2) { output in
+      var offset = 0
+      for byte in digest {
+        output[offset] = Self.hexDigits[Int(byte >> 4)]
+        output[offset + 1] = Self.hexDigits[Int(byte & 0x0f)]
+        offset += 2
+      }
+      return offset
+    }
   }
 
   private static func supportsIntegrity(_ version: Int?) -> Bool {
