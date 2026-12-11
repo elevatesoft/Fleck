@@ -121,6 +121,7 @@
           adjust(increment ? 1 : -1)
           return .handled
         }
+        .frame(minHeight: 18)
         .modifier(SettingsAppearanceSliderTrack(value: $value, range: range, usesPaperStyle: usesPaperStyle))
         .accessibilityAdjustableAction { direction in
           switch direction {
