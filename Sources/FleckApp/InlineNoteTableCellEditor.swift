@@ -76,7 +76,7 @@
       handle.liveText = text
       context.coordinator.field = field
       field.onAttach = { [weak coordinator = context.coordinator] in
-        coordinator?.focusIfNeeded()
+        coordinator?.focusIfNeeded(onAttach: true)
       }
       return field
     }
@@ -133,10 +133,14 @@
         awaitingFocus = true
       }
 
-      func focusIfNeeded() {
+      func focusIfNeeded(onAttach: Bool = false) {
         guard awaitingFocus, let field, field.window != nil, field.superview != nil else { return }
         awaitingFocus = false
         let generation = focusGeneration
+        if onAttach {
+          attemptFocus(generation: generation, retries: 2)
+          return
+        }
         DispatchQueue.main.async { [weak self] in
           self?.attemptFocus(generation: generation, retries: 2)
         }
