@@ -3168,10 +3168,16 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
 
 @Test @MainActor func DictationSettingsPendingRouteIsDurableAndConsumedOnce() async throws {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  let startingRevision = fixture.runtime.settingsRouteRevision
   fixture.runtime.requestSettings(.dictation)
   #expect(fixture.runtime.pendingSettingsSection == .dictation)
+  #expect(fixture.runtime.settingsRouteRevision == startingRevision &+ 1)
   #expect(fixture.runtime.consumePendingSettingsSection() == .dictation)
   #expect(fixture.runtime.consumePendingSettingsSection() == nil)
+  #expect(fixture.runtime.settingsRouteRevision == startingRevision &+ 1)
+  fixture.runtime.requestSettings(.dictation)
+  #expect(fixture.runtime.settingsRouteRevision == startingRevision &+ 2)
+  #expect(fixture.runtime.consumePendingSettingsSection() == .dictation)
 }
 
 @Test @MainActor func DictationSettingsBridgeLifecycleOpensOnceAndSettingsViewConsumesRoute()

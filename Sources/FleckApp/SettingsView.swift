@@ -2236,7 +2236,7 @@
       .onChange(of: isReadinessPopoverPresented) { _, presented in
         if presented { usageAnalytics.record(.dictationHelpViewed) }
       }
-      .onChange(of: runtime.pendingSettingsSection) { _, _ in
+      .onChange(of: runtime.settingsRouteRevision) { _, _ in
         consumePendingSettingsRoute()
       }
     }
