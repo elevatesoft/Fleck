@@ -3927,6 +3927,16 @@
           accessibilityIdentifier: "folder-rename-\(folder.id.uuidString)"
         )
       } else {
+        let isSelected = activeFolderID == folder.id
+        let isEmpty = count == 0
+        let isDropTarget = isNoteDropTarget(.folder(folder.id))
+        let accessibilityParts: [String?] = [
+          "\(count) notes",
+          isSelected ? "Selected" : nil,
+          isEmpty ? "Empty" : nil,
+          isDropTarget ? "Drop target" : nil,
+        ]
+        let accessibilityValue = accessibilityParts.compactMap { $0 }.joined(separator: ", ")
         Button {
           selectFolder(folder.id, source: currentInteractionSource)
         } label: {
@@ -3935,9 +3945,9 @@
             systemImage: "folder",
             paperGlyph: .folder,
             count: count,
-            isSelected: activeFolderID == folder.id,
-            isEmpty: count == 0,
-            isDropTarget: isNoteDropTarget(.folder(folder.id)),
+            isSelected: isSelected,
+            isEmpty: isEmpty,
+            isDropTarget: isDropTarget,
             isFocused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id)
           )
         }
@@ -3985,13 +3995,8 @@
         }
         .accessibilityLabel(folder.name)
         .accessibilityIdentifier("folder-\(folder.id.uuidString)")
-        .accessibilityValue(
-          "\(count) notes"
-            + (activeFolderID == folder.id ? ", Selected" : "")
-            + (count == 0 ? ", Empty" : "")
-            + (isNoteDropTarget(.folder(folder.id)) ? ", Drop target" : "")
-        )
-        .accessibilityAddTraits(activeFolderID == folder.id ? .isSelected : [])
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .disabled(isCovered(.folder(folder.id)))
         .allowsHitTesting(!isCovered(.folder(folder.id)))
         .accessibilityHidden(isCovered(.folder(folder.id)))
