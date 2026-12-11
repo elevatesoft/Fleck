@@ -2563,98 +2563,15 @@
             AppUpdateBanner(controller: updateController, role: .settingsBanner)
               .frame(maxWidth: SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset)
               .padding(.horizontal, 12)
+              .environment(\.fleckChromeAppearance, paneAppearance)
           }
-          if selectedSection == .models {
-            #if FLECK_APPLE_DICTATION_ONLY
-            EmptyView()
-            #else
-            modelsBrowser
-              .safeAreaPadding(.top, 26)
-              .frame(maxWidth: usesPaperPane
-                ? SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset : .infinity)
-              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            #endif
-          } else {
-            ScrollViewReader { proxy in
-              ScrollView {
-                let keepsSectionSpacing = usesPaperPane || selectedSection == .appearance
-                let sectionSpacing: CGFloat = switch (keepsSectionSpacing, selectedSection) {
-                case (false, _), (true, .editing): 20
-                default: 18
-                }
-                Group {
-                  if selectedSection == .vocabulary {
-                    #if FLECK_APPLE_DICTATION_ONLY
-                    EmptyView()
-                    #else
-                    vocabulary
-                    #endif
-                  } else {
-                    VStack(alignment: .leading, spacing: sectionSpacing) {
-                      if !(usesPaperPane && selectedSection == .agents) {
-                        SettingsPageHeader(
-                          section: selectedSection,
-                          searchRequest: searchRequest,
-                          accessory: settingsHeaderAccessory
-                        )
-                      }
-                      switch selectedSection {
-                      case .appearance:
-                        appearance
-                      case .editing:
-                        editing
-                      case .shortcuts:
-                        shortcuts
-                      case .dictation:
-                        dictation
-                      case .vocabulary:
-                        EmptyView()
-                      case .models:
-                        EmptyView()
-                      case .agents:
-                        AgentSettingsView(glassWindow: glassSurface != nil)
-                      case .about:
-                        AboutSettingsView(
-                          identity: buildIdentity,
-                          updateController: updateController
-                        )
-                      }
-                    }
-                  }
-                }
-                .environment(\.settingsSearchRequest, searchRequest)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(maxWidth: SettingsPaperStyle.paneWidth)
-                .padding(.horizontal, SettingsPaperStyle.paneInset)
-                .padding(.bottom, 20)
-                .frame(maxWidth: .infinity)
-              }
-              .id(selectedSection)
-              .safeAreaPadding(.top, 26)
-              .frame(
-                minWidth: 0,
-                maxWidth: .infinity,
-                maxHeight: .infinity,
-                alignment: .topLeading
-              )
-              .onChange(of: searchRequest?.id) { _, _ in
-                vocabularyPageScrollRequestID = nil
-                guard let searchRequest else { return }
-                Task { @MainActor in
-                  await Task.yield()
-                  await Task.yield()
-                  guard self.searchRequest?.id == searchRequest.id else { return }
-                  let pageScrollAnchor = searchRequest.anchor.pageScrollAnchor
-                  let isTransferFooter = pageScrollAnchor == .vocabularyTransferFooter
-                  proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)
-                  if searchRequest.anchor.usesVocabularyFocusLifecycle {
-                    await Task.yield()
-                    guard self.searchRequest?.id == searchRequest.id else { return }
-                    vocabularyPageScrollRequestID = searchRequest.id
-                  }
-                }
-              }
+          if selectedSection == .editing || selectedSection == .appearance {
+            SettingsPaneHost(section: selectedSection, prewarm: searchRequest == nil ? [.appearance] : []) { section in
+              settingsDetail(section).environmentObject(appState)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          } else {
+            settingsDetail(selectedSection).id(selectedSection)
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2663,7 +2580,6 @@
             SettingsPaperStyle.window(theme)
           }
         }
-        .environment(\.fleckChromeAppearance, paneAppearance)
       }
       .overlay(alignment: .topLeading) {
         if isRailCollapsed && isRailSearchPresented {
@@ -2675,6 +2591,10 @@
       .onDisappear {
         recordingSelection.cancel()
         consecutiveBackSteps = 0
+      }
+      .sheet(isPresented: $showsAgentPrivacy) {
+        AgentAccessSettingsView()
+          .environmentObject(appState)
       }
       .task(priority: .background) {
         try? await Task.sleep(for: .milliseconds(700))
@@ -2724,6 +2644,105 @@
         Text(historyController.errorMessage ?? "")
       }
       #endif
+    }
+
+    private func settingsDetail(_ section: SettingsSection) -> some View {
+      let appearance = section.paneAppearance(for: shellAppearance)
+      let usesPaper = SettingsPaperStyle.applies(theme: theme, chromeAppearance: appearance)
+      let request = section == selectedSection ? searchRequest : nil
+      return Group {
+        if section == .models {
+          #if FLECK_APPLE_DICTATION_ONLY
+          EmptyView()
+          #else
+          modelsBrowser
+            .safeAreaPadding(.top, 26)
+            .frame(maxWidth: usesPaper
+              ? SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset : .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+          #endif
+        } else {
+          ScrollViewReader { proxy in
+            ScrollView {
+              let keepsSectionSpacing = usesPaper || section == .appearance
+              let sectionSpacing: CGFloat = switch (keepsSectionSpacing, section) {
+              case (false, _), (true, .editing): 20
+              default: 18
+              }
+              Group {
+                if section == .vocabulary {
+                  #if FLECK_APPLE_DICTATION_ONLY
+                  EmptyView()
+                  #else
+                  vocabulary
+                  #endif
+                } else {
+                  VStack(alignment: .leading, spacing: sectionSpacing) {
+                    if !(usesPaper && section == .agents) {
+                      SettingsPageHeader(
+                        section: section,
+                        searchRequest: request,
+                        accessory: section == selectedSection ? settingsHeaderAccessory : nil
+                      )
+                    }
+                    switch section {
+                    case .appearance:
+                      self.appearance
+                    case .editing:
+                      editing
+                    case .shortcuts:
+                      shortcuts
+                    case .dictation:
+                      dictation
+                    case .vocabulary:
+                      EmptyView()
+                    case .models:
+                      EmptyView()
+                    case .agents:
+                      AgentSettingsView(glassWindow: glassSurface != nil)
+                    case .about:
+                      AboutSettingsView(
+                        identity: buildIdentity,
+                        updateController: updateController
+                      )
+                    }
+                  }
+                }
+              }
+              .environment(\.settingsSearchRequest, request)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .frame(maxWidth: SettingsPaperStyle.paneWidth)
+              .padding(.horizontal, SettingsPaperStyle.paneInset)
+              .padding(.bottom, 20)
+              .frame(maxWidth: .infinity)
+            }
+            .safeAreaPadding(.top, 26)
+            .frame(
+              minWidth: 0,
+              maxWidth: .infinity,
+              maxHeight: .infinity,
+              alignment: .topLeading
+            )
+            .onChange(of: request?.id, initial: true) { _, _ in
+              guard let searchRequest = request else { return }
+              Task { @MainActor in
+                await Task.yield()
+                await Task.yield()
+                guard self.searchRequest?.id == searchRequest.id else { return }
+                let pageScrollAnchor = searchRequest.anchor.pageScrollAnchor
+                let isTransferFooter = pageScrollAnchor == .vocabularyTransferFooter
+                proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)
+                if searchRequest.anchor.usesVocabularyFocusLifecycle {
+                  await Task.yield()
+                  guard self.searchRequest?.id == searchRequest.id else { return }
+                  vocabularyPageScrollRequestID = searchRequest.id
+                }
+              }
+            }
+          }
+        }
+      }
+      .environment(\.fleckChromeAppearance, appearance)
     }
 
     private var settingsHeaderAccessory: AnyView? {
@@ -2962,10 +2981,6 @@
             }
           }
         }
-      }
-      .sheet(isPresented: $showsAgentPrivacy) {
-        AgentAccessSettingsView()
-          .environmentObject(appState)
       }
     }
 

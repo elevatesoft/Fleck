@@ -420,9 +420,24 @@
           appearanceMenuControls
         }
       }
-      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-        usableDisplayFrames = NSScreen.screens.map(\.visibleFrame)
+      .task {
+        refreshDisplayFrames()
+        for await _ in NotificationCenter.default.notifications(
+          named: NSApplication.didChangeScreenParametersNotification
+        ).map({ _ in () }) {
+          guard !Task.isCancelled else { return }
+          refreshDisplayFrames()
+        }
       }
+      .onDisappear {
+        if isUIFontPickerPresented { isUIFontPickerPresented = false }
+        if uiFontPickerIsSearching { uiFontPickerIsSearching = false }
+      }
+    }
+
+    private func refreshDisplayFrames() {
+      let frames = NSScreen.screens.map(\.visibleFrame)
+      if usableDisplayFrames != frames { usableDisplayFrames = frames }
     }
 
     private var appearanceMenuControls: some View {
