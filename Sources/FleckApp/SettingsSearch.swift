@@ -877,6 +877,7 @@
 
   struct SettingsSearchResultsView: View {
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var chromeAppearance
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.dynamicTypeSize) private var typeSize
     let results: [SettingsSearchResult]
@@ -889,6 +890,16 @@
 
     private var railTitleSize: CGFloat { SettingsPaperStyle.scaled(13, for: typeSize) }
     private var titleSize: CGFloat { SettingsPaperStyle.scaled(12, for: typeSize) }
+
+    static func railRowHeight(for typeSize: DynamicTypeSize, font: FleckUIFont) -> CGFloat {
+      font.pointSize(SettingsPaperStyle.scaled(44, for: typeSize))
+    }
+
+    private var rowHeight: CGFloat {
+      if fromIconRail { return Self.railRowHeight(for: typeSize, font: uiFont) }
+      let darkSolid = SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
+      return uiFont.pointSize(SettingsPaperStyle.scaled(darkSolid ? 48 : 44, for: typeSize))
+    }
 
     var body: some View {
       ZStack(alignment: .topLeading) {
@@ -924,10 +935,9 @@
           .onKeyPress(keys: [.escape], phases: .down) { press in
             handleCancel(press)
           }
-          .onChange(of: highlightedTarget, initial: true) { previous, target in
-            guard let target else { return }
-            if previous == target, target == results.first?.target { return }
-            proxy.scrollTo(target, anchor: .center)
+          .onChange(of: highlightedTarget) { previous, target in
+            guard previous != nil, let target else { return }
+            proxy.scrollTo(target)
           }
         }
         .opacity(results.isEmpty ? 0 : 1)
@@ -966,17 +976,18 @@
     }
 
     private var resultList: some View {
-      List(results, selection: selection) { result in
+      let height = rowHeight
+      return List(results, selection: selection) { result in
         SettingsSearchResultRow(
           result: result,
           isSelected: result.target == highlightedTarget,
           fromIconRail: fromIconRail,
+          height: height,
           accentPresentation: accentPresentation,
           onActivate: onActivate
         )
         .equatable()
         .tag(result.target)
-        .id(result.target)
         .listRowInsets(fromIconRail
           ? EdgeInsets(top: 0, leading: -8.5, bottom: 6, trailing: -8.5)
           : EdgeInsets(top: 0, leading: -16, bottom: 0, trailing: -16))
@@ -1023,12 +1034,13 @@
     let result: SettingsSearchResult
     let isSelected: Bool
     let fromIconRail: Bool
+    let height: CGFloat
     let accentPresentation: SettingsAccentPresentation
     let onActivate: (SettingsSearchResult) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.result == rhs.result && lhs.isSelected == rhs.isSelected && lhs.fromIconRail == rhs.fromIconRail
-        && lhs.accentPresentation == rhs.accentPresentation
+        && lhs.height == rhs.height && lhs.accentPresentation == rhs.accentPresentation
     }
 
     private var railTitleSize: CGFloat { SettingsPaperStyle.scaled(13, for: typeSize) }
@@ -1062,11 +1074,12 @@
                 .accessibilityHidden(true)
             }
           }
-          VStack(alignment: .leading, spacing: 2) {
+          VStack(alignment: .leading, spacing: fromIconRail ? 0 : 2) {
             Text(result.title)
               .font(fromIconRail ? uiFont.font(size: railTitleSize, weight: .semibold)
                 : darkSolid ? uiFont.font(size: titleSize, weight: .medium) : nil)
               .lineLimit(2)
+              .layoutPriority(1)
               .background {
                 if darkSolid {
                   SettingsSearchProbe(identifier: "settings-paper-search-title-\(result.target.identifier)")
@@ -1075,6 +1088,7 @@
             Text(result.destination.title)
               .font(darkSolid ? uiFont.font(size: detailSize,
                 weight: fromIconRail ? .medium : .regular) : .caption)
+              .lineLimit(1)
               .foregroundStyle(detailInk)
           }
           Spacer(minLength: 0)
@@ -1091,8 +1105,8 @@
       .padding(.leading, fromIconRail ? 10 : darkSolid ? 8 : 28)
       .padding(.trailing, fromIconRail ? 15 : darkSolid ? 8 : 28)
       .contentShape(Rectangle())
-      .frame(maxWidth: .infinity, minHeight: fromIconRail
-        ? SettingsPaperStyle.scaled(44, for: typeSize) : darkSolid ? 48 : 44)
+      .frame(maxWidth: .infinity)
+      .frame(height: height)
       .foregroundStyle(titleInk)
       .background(
         isSelected ? fill : Color.clear,

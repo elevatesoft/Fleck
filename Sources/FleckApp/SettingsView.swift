@@ -2471,7 +2471,7 @@
         } else {
           sidebarSearchResults
             .frame(height: searchResults.isEmpty ? SettingsPaperStyle.scaled(63, for: typeSize)
-              : SettingsPaperStyle.scaled(44, for: typeSize) * CGFloat(visibleResults)
+              : SettingsSearchResultsView.railRowHeight(for: typeSize, font: uiFont) * CGFloat(visibleResults)
                 + CGFloat(visibleResults - 1) * 6 + 1)
         }
       }
