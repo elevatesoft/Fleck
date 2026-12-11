@@ -4172,7 +4172,8 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
 
   #expect(navigator.contains("name: \"Trash\""))
   #expect(navigator.contains("name: \"Unfiled\""))
-  #expect(navigator.contains("ForEach(appState.workspace.folders"))
+  #expect(source.contains("folders: appState.workspace.folders"))
+  #expect(navigator.contains("ForEach(folders, id: \\.id)"))
   #expect(!navigator.contains("All Notes"))
   #expect(!navigator.contains("Inbox"))
   #expect(folderLabelsArePreserved(navigator))
@@ -6973,7 +6974,7 @@ private func folderDropAvoidsNavigation(_ navigator: String) -> Bool {
 private func folderLabelsArePreserved(_ navigator: String) -> Bool {
   navigator.contains("name: \"Trash\"")
     && navigator.contains("name: \"Unfiled\"")
-    && navigator.contains("ForEach(appState.workspace.folders")
+    && navigator.contains("ForEach(folders, id: \\.id)")
     && !navigator.contains("All Notes")
     && !navigator.contains("Inbox")
 }

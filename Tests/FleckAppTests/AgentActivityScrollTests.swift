@@ -943,6 +943,7 @@ private func makeAgentActivityScrollFixture(
   }
   let state = AppState(store: store, agentActivityStore: activityStore)
   await state.waitUntilInitialLoad()
+  await state.waitForAgentActivityRefresh()
   let host = NSHostingView(
     rootView: AnyView(
       ZStack {
