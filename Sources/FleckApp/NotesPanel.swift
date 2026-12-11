@@ -4044,7 +4044,15 @@
         }, activate: {
           guard !isCovered(.folder(folder.id)) else { return }
           selectFolder(folder.id, source: .pointer)
-        }))
+        }, folderLabel: FolderChipHostState(
+          stateOwner: ObjectIdentifier(appState), id: folder.id, name: folder.name,
+          count: count, selected: isSelected,
+          focused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id),
+          dropTarget: isDropTarget, covered: isCovered(.folder(folder.id)),
+          directDrop: usesDirectNoteDrop, theme: theme, font: uiFont, chrome: chromeAppearance,
+          activeInteraction: folderReorder != nil || draggedSource != nil
+            || isCreatingFolder || editingFolderID != nil
+        )))
         .overlay { nativeNoteDropAnchor(.folder(folder.id), direct: true) }
         .focusable()
         .focused($focusedRow, equals: .folder(folder.id))
@@ -7455,6 +7463,29 @@
     }
   }
 
+  struct FolderChipHostState: Equatable {
+    let stateOwner: ObjectIdentifier
+    let id: UUID
+    let name: String
+    let count: Int
+    let selected: Bool
+    let focused: Bool
+    let dropTarget: Bool
+    let covered: Bool
+    let directDrop: Bool
+    let theme: FleckThemeSnapshot
+    let font: FleckUIFont
+    let chrome: FleckChromeAppearance
+    let activeInteraction: Bool
+  }
+
+  struct FolderChipHostEnvironment: Equatable {
+    let layoutDirection: LayoutDirection
+    let dynamicTypeSize: DynamicTypeSize
+    let reduceMotion: Bool
+    let enabled: Bool
+  }
+
   struct NoteTabLabelState: Equatable {
     let title: String
     let fittedTitle: String
@@ -7474,12 +7505,14 @@
     var activate: (() -> Void)? = nil
     var noteID: UUID? = nil
     var tabLabel: NoteTabLabelState? = nil
+    var folderLabel: FolderChipHostState? = nil
     var displacement: CGFloat? = nil
     var animatesDisplacement = false
 
     func body(content: Content) -> some View {
       let host = ReorderDragHost(content: content, begin: begin, began: began, moved: moved,
-        activate: activate, noteID: noteID, tabLabel: tabLabel, displacement: displacement,
+        activate: activate, noteID: noteID, tabLabel: tabLabel, folderLabel: folderLabel,
+        displacement: displacement,
         animatesDisplacement: animatesDisplacement)
       if noteID != nil {
         host.accessibilityRepresentation { content }
@@ -7497,6 +7530,7 @@
     let activate: (() -> Void)?
     let noteID: UUID?
     let tabLabel: NoteTabLabelState?
+    let folderLabel: FolderChipHostState?
     let displacement: CGFloat?
     let animatesDisplacement: Bool
 
@@ -7521,7 +7555,16 @@
       view.onNativeBegin = begin
       view.onPrimaryClick = activate
       if noteID == nil {
-        view.rootView = AnyView(content.environment(\.self, context.environment))
+        let env = context.environment
+        let folderEnvironment = FolderChipHostEnvironment(layoutDirection: env.layoutDirection,
+          dynamicTypeSize: env.dynamicTypeSize, reduceMotion: env.accessibilityReduceMotion,
+          enabled: env.isEnabled)
+        if view.folderLabel != folderLabel || folderLabel?.activeInteraction != false
+          || view.folderEnvironment != folderEnvironment {
+          view.folderLabel = folderLabel
+          view.folderEnvironment = folderEnvironment
+          view.rootView = AnyView(content.environment(\.self, env))
+        }
       } else if changedNote || view.tabLabel != tabLabel || view.tabLayoutDirection != context.environment.layoutDirection
         || view.tabEnabled != context.environment.isEnabled {
         view.tabLabel = tabLabel
@@ -7538,6 +7581,8 @@
     var tabLabel: NoteTabLabelState?
     var tabLayoutDirection: LayoutDirection?
     var tabEnabled: Bool?
+    var folderLabel: FolderChipHostState?
+    var folderEnvironment: FolderChipHostEnvironment?
 
     var labelCapsuleRect: CGRect {
       if tabLabel != nil { return bounds }
