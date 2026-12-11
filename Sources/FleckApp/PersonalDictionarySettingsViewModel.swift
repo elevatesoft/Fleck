@@ -201,16 +201,12 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
 
   var visibleEntries: [PersonalDictionaryEntry] {
     guard filter == .all else { return [] }
-    return entries.filter {
-      matchesQuery([$0.preferredForm] + $0.aliases)
-    }
+    return matchingRows(entries, preferredForm: \.preferredForm, alternatives: \.aliases)
   }
 
   var visibleSuggestions: [PersonalDictionarySuggestion] {
     guard filter == .suggestions else { return [] }
-    return suggestions.filter {
-      matchesQuery([$0.preferredForm] + $0.observedForms)
-    }
+    return matchingRows(suggestions, preferredForm: \.preferredForm, alternatives: \.observedForms)
   }
 
   var importPreviewRows: [ImportPreviewRow] {
@@ -679,11 +675,18 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     state.statusMessage = nil
   }
 
-  private func matchesQuery(_ values: [String]) -> Bool {
+  private func matchingRows<Row>(
+    _ rows: [Row],
+    preferredForm: KeyPath<Row, String>,
+    alternatives: KeyPath<Row, [String]>
+  ) -> [Row] {
     let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty else { return true }
+    guard !query.isEmpty else { return rows }
     let foldedQuery = Self.normalized(query)
-    return values.contains { Self.normalized($0).contains(foldedQuery) }
+    func matches(_ value: String) -> Bool { Self.normalized(value).contains(foldedQuery) }
+    return rows.filter {
+      matches($0[keyPath: preferredForm]) || $0[keyPath: alternatives].contains(where: matches)
+    }
   }
 
   private func enqueue(_ operation: @escaping @MainActor () async -> Void) async {
@@ -781,11 +784,10 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     return lhsID.uuidString < rhsID.uuidString
   }
 
+  private static let normalizationLocale = Locale(identifier: "en_US_POSIX")
+
   private static func normalized(_ value: String) -> String {
-    value.folding(
-      options: [.caseInsensitive],
-      locale: Locale(identifier: "en_US_POSIX")
-    )
+    value.folding(options: [.caseInsensitive], locale: normalizationLocale)
   }
 
   enum Action {
