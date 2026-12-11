@@ -312,6 +312,35 @@
     }
   }
 
+  private struct SettingsPaneSelectedKey: LayoutValueKey {
+    static let defaultValue = false
+  }
+
+  private struct SettingsPaneLayout: Layout {
+    func sizeThatFits(
+      proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) -> CGSize {
+      if let width = proposal.width, let height = proposal.height {
+        return CGSize(width: width, height: height)
+      }
+      return proposal.replacingUnspecifiedDimensions(
+        by: subviews.first(where: { $0[SettingsPaneSelectedKey.self] })?.sizeThatFits(proposal)
+          ?? .zero
+      )
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      let size = ProposedViewSize(bounds.size)
+      for pane in subviews {
+        let selected = pane[SettingsPaneSelectedKey.self]
+        pane.place(at: selected ? bounds.origin : CGPoint(x: bounds.maxX, y: bounds.minY),
+          anchor: .topLeading, proposal: size)
+      }
+    }
+  }
+
   enum DictationSettingsGroup: String, CaseIterable, Identifiable {
     case capture = "Capture"
     case experience = "Experience & history"
@@ -2577,7 +2606,7 @@
               .frame(maxWidth: SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset)
               .padding(.horizontal, 12)
           }
-          ZStack(alignment: .topLeading) {
+          SettingsPaneLayout {
             ForEach(SettingsSection.allCases) { section in
               if mountedPanes.contains(section) || section == selectedSection {
                 let isActive = section == selectedSection
@@ -2585,11 +2614,12 @@
                   .opacity(isActive ? 1 : 0)
                   .allowsHitTesting(isActive)
                   .accessibilityHidden(!isActive)
-                  .zIndex(isActive ? 1 : 0)
+                  .layoutValue(key: SettingsPaneSelectedKey.self, value: isActive)
               }
             }
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .clipped()
           .onChange(of: selectedSection, initial: true) { _, section in
             mountedPanes.insert(section)
           }
