@@ -301,6 +301,14 @@
     }
   }
 
+  enum DictationSettingsGroup: String, CaseIterable, Identifiable {
+    case capture = "Capture"
+    case experience = "Experience & history"
+    case privacy = "Privacy"
+
+    var id: Self { self }
+  }
+
   struct SettingsShortcutRecordingState: Equatable {
     private(set) var action: Shortcut.Action?
 
