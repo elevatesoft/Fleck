@@ -122,6 +122,7 @@
 
     func makeNSView(context: Context) -> Control {
       let control = Control()
+      control.cell = AccessibilityCell()
       control.sliderType = .linear
       control.controlSize = .small
       control.numberOfTickMarks = 0
@@ -150,6 +151,20 @@
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Control, context: Context) -> CGSize? {
       let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
       return CGSize(width: width ?? nsView.intrinsicContentSize.width, height: 18)
+    }
+
+    private final class AccessibilityCell: NSSliderCell {
+      override func accessibilityPerformIncrement() -> Bool {
+        (controlView as? Control)?.accessibilityPerformIncrement() ?? false
+      }
+
+      override func accessibilityPerformDecrement() -> Bool {
+        (controlView as? Control)?.accessibilityPerformDecrement() ?? false
+      }
+
+      override func accessibilityValueDescription() -> String? {
+        (controlView as? Control)?.accessibilityValueDescription()
+      }
     }
 
     final class Control: NSSlider {
