@@ -159,12 +159,14 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       window.backgroundColor = mode == .light ? .black : .white
       window.contentView = host
       defer {
-        window.contentView = nil
         window.orderOut(nil)
+        window.contentView = nil
       }
+      application.activate()
       window.makeKeyAndOrderFront(nil)
       var editableFields: [NSTextField] = []
       _ = try await waitForWorkspaceSearchActivationRestore {
+        if application.isActive && !window.isKeyWindow { window.makeKey() }
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         host.displayIfNeeded()

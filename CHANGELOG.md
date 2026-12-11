@@ -17,6 +17,11 @@ Stable release of the 1.14 development line. See
   editing counts, a first-opt-in count, coarse save results and timings, and
   Apple toolbar dictation outcomes. Reporting is off by default.
 
+### Fixed
+
+- **Notes:** Keep the native search field tall enough for its text at the
+  default font size.
+
 ## [1.15.0-beta.41] - 2026-12-11
 
 ### Fixed

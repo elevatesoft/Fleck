@@ -869,6 +869,7 @@
               TextField("Search notes", text: $controller.query, prompt: prompt)
                 .font(compact ? .system(size: 14) : nil)
                 .textFieldStyle(.plain)
+                .frame(minHeight: 17)
                 .focusEffectDisabled()
                 .focused($isQueryFocused)
                 .accessibilityLabel("Search notes")
