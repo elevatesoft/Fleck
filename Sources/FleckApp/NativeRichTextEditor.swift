@@ -6746,9 +6746,9 @@
       else { return }
       let completion: Notification.Name
       if manager.isUndoing {
-        completion = UndoManager.didUndoChangeNotification
+        completion = .NSUndoManagerDidUndoChange
       } else if manager.isRedoing {
-        completion = UndoManager.didRedoChangeNotification
+        completion = .NSUndoManagerDidRedoChange
       } else {
         return
       }
