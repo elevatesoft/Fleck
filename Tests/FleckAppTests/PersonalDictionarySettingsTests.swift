@@ -2496,7 +2496,7 @@ func personalDictionarySortPopoverKeepsSearchAndKeyboardInteractionsAccessible()
   #expect(!sortSource.contains(".popover("))
   #expect(settingsSource.contains(".onChange(of: searchRequest?.id, initial: true)"))
   #expect(settingsSource.contains(".onChange(of: hasModalPresentation)"))
-  #expect(settingsSource.contains("guard isViewPresent, isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }"))
+  #expect(settingsSource.contains("guard isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }"))
   #expect(settingsSource.contains("closeSearch(source: .keyboard)"))
 
   let optionsStart = try #require(

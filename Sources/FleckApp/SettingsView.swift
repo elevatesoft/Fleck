@@ -301,54 +301,6 @@
     }
   }
 
-  private struct SettingsPaneIsActiveKey: EnvironmentKey {
-    static let defaultValue = true
-  }
-
-  extension EnvironmentValues {
-    var settingsPaneIsActive: Bool {
-      get { self[SettingsPaneIsActiveKey.self] }
-      set { self[SettingsPaneIsActiveKey.self] = newValue }
-    }
-  }
-
-  private struct SettingsPaneSelectedKey: LayoutValueKey {
-    static let defaultValue = false
-  }
-
-  private struct SettingsPaneLayout: Layout {
-    func sizeThatFits(
-      proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) -> CGSize {
-      if let width = proposal.width, let height = proposal.height {
-        return CGSize(width: width, height: height)
-      }
-      return proposal.replacingUnspecifiedDimensions(
-        by: subviews.first(where: { $0[SettingsPaneSelectedKey.self] })?.sizeThatFits(proposal)
-          ?? .zero
-      )
-    }
-
-    func placeSubviews(
-      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) {
-      let size = ProposedViewSize(bounds.size)
-      for pane in subviews {
-        let selected = pane[SettingsPaneSelectedKey.self]
-        pane.place(at: selected ? bounds.origin : CGPoint(x: bounds.maxX, y: bounds.minY),
-          anchor: .topLeading, proposal: size)
-      }
-    }
-  }
-
-  enum DictationSettingsGroup: String, CaseIterable, Identifiable {
-    case capture = "Capture"
-    case experience = "Experience & history"
-    case privacy = "Privacy"
-
-    var id: Self { self }
-  }
-
   struct SettingsShortcutRecordingState: Equatable {
     private(set) var action: Shortcut.Action?
 
@@ -2140,7 +2092,6 @@
     private let buildIdentity: BuildIdentity
     private let updateController: AppUpdateController?
     @State private var sectionHistory = SettingsSectionHistory()
-    @State private var mountedPanes: Set<SettingsSection> = []
     @State private var consecutiveBackSteps = 0
     @State private var collapsedSidebarGroups: Set<SettingsSidebarGroup> = []
     @State private var showsHistoryClearConfirmation = false
@@ -2282,8 +2233,12 @@
       }
     }
 
-    private var usesSolidPanePaper: Bool {
-      SettingsPaperStyle.applies(theme: theme, chromeAppearance: .solid)
+    private var paneAppearance: FleckChromeAppearance {
+      selectedSection.paneAppearance(for: shellAppearance)
+    }
+
+    private var usesPaperPane: Bool {
+      SettingsPaperStyle.applies(theme: theme, chromeAppearance: paneAppearance)
     }
 
     private var chromeMaterialPolicy: FleckChromeMaterialPolicy {
@@ -2602,34 +2557,99 @@
         VStack(spacing: 0) {
           if let updateController {
             AppUpdateBanner(controller: updateController, role: .settingsBanner)
-              .environment(\.fleckChromeAppearance, selectedSection.paneAppearance(for: shellAppearance))
               .frame(maxWidth: SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset)
               .padding(.horizontal, 12)
           }
-          SettingsPaneLayout {
-            ForEach(SettingsSection.allCases) { section in
-              if mountedPanes.contains(section) || section == selectedSection {
-                let isActive = section == selectedSection
-                settingsPane(section, isActive: isActive)
-                  .opacity(isActive ? 1 : 0)
-                  .allowsHitTesting(isActive)
-                  .accessibilityHidden(!isActive)
-                  .layoutValue(key: SettingsPaneSelectedKey.self, value: isActive)
+          if selectedSection == .models {
+            #if FLECK_APPLE_DICTATION_ONLY
+            EmptyView()
+            #else
+            modelsBrowser
+              .safeAreaPadding(.top, 26)
+              .frame(maxWidth: usesPaperPane
+                ? SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset : .infinity)
+              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            #endif
+          } else {
+            ScrollViewReader { proxy in
+              ScrollView {
+                let keepsSectionSpacing = usesPaperPane || selectedSection == .appearance
+                let sectionSpacing: CGFloat = switch (keepsSectionSpacing, selectedSection) {
+                case (false, _), (true, .editing): 20
+                default: 18
+                }
+                Group {
+                  if selectedSection == .vocabulary {
+                    #if FLECK_APPLE_DICTATION_ONLY
+                    EmptyView()
+                    #else
+                    vocabulary
+                    #endif
+                  } else {
+                    VStack(alignment: .leading, spacing: sectionSpacing) {
+                      if !(usesPaperPane && selectedSection == .agents) {
+                        SettingsPageHeader(
+                          section: selectedSection,
+                          searchRequest: searchRequest,
+                          accessory: settingsHeaderAccessory
+                        )
+                      }
+                      switch selectedSection {
+                      case .appearance:
+                        appearance
+                      case .editing:
+                        editing
+                      case .shortcuts:
+                        shortcuts
+                      case .dictation:
+                        dictation
+                      case .vocabulary:
+                        EmptyView()
+                      case .models:
+                        EmptyView()
+                      case .agents:
+                        AgentSettingsView(glassWindow: glassSurface != nil)
+                      case .about:
+                        AboutSettingsView(
+                          identity: buildIdentity,
+                          updateController: updateController
+                        )
+                      }
+                    }
+                  }
+                }
+                .environment(\.settingsSearchRequest, searchRequest)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: SettingsPaperStyle.paneWidth)
+                .padding(.horizontal, SettingsPaperStyle.paneInset)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity)
               }
-            }
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          .clipped()
-          .onChange(of: selectedSection, initial: true) { _, section in
-            mountedPanes.insert(section)
-          }
-          .task(id: PanePrewarmContext(section: selectedSection, isSearching: isSearching),
-            priority: .background) {
-            guard !isSearching else { return }
-            for section in SettingsSection.allCases where !mountedPanes.contains(section) {
-              try? await Task.sleep(for: .milliseconds(700))
-              guard !Task.isCancelled else { return }
-              mountedPanes.insert(section)
+              .id(selectedSection)
+              .safeAreaPadding(.top, 26)
+              .frame(
+                minWidth: 0,
+                maxWidth: .infinity,
+                maxHeight: .infinity,
+                alignment: .topLeading
+              )
+              .onChange(of: searchRequest?.id) { _, _ in
+                vocabularyPageScrollRequestID = nil
+                guard let searchRequest else { return }
+                Task { @MainActor in
+                  await Task.yield()
+                  await Task.yield()
+                  guard self.searchRequest?.id == searchRequest.id else { return }
+                  let pageScrollAnchor = searchRequest.anchor.pageScrollAnchor
+                  let isTransferFooter = pageScrollAnchor == .vocabularyTransferFooter
+                  proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)
+                  if searchRequest.anchor.usesVocabularyFocusLifecycle {
+                    await Task.yield()
+                    guard self.searchRequest?.id == searchRequest.id else { return }
+                    vocabularyPageScrollRequestID = searchRequest.id
+                  }
+                }
+              }
             }
           }
         }
@@ -2639,6 +2659,7 @@
             SettingsPaperStyle.window(theme)
           }
         }
+        .environment(\.fleckChromeAppearance, paneAppearance)
       }
       .overlay(alignment: .topLeading) {
         if isRailCollapsed && isRailSearchPresented {
@@ -2650,6 +2671,11 @@
       .onDisappear {
         recordingSelection.cancel()
         consecutiveBackSteps = 0
+      }
+      .task(priority: .background) {
+        try? await Task.sleep(for: .milliseconds(700))
+        guard !Task.isCancelled else { return }
+        SettingsSearchIndex.prepare()
       }
       .task {
         #if !FLECK_APPLE_DICTATION_ONLY
@@ -2696,127 +2722,11 @@
       #endif
     }
 
-    private enum PaneScrollAnchor: Hashable { case top }
-
-    private struct PanePrewarmContext: Equatable {
-      let section: SettingsSection
-      let isSearching: Bool
-    }
-
-    @ViewBuilder
-    private func settingsPane(_ section: SettingsSection, isActive: Bool) -> some View {
-      let paneAppearance = section.paneAppearance(for: shellAppearance)
-      let usesPaperPane = SettingsPaperStyle.applies(theme: theme, chromeAppearance: paneAppearance)
-      let request = isActive ? searchRequest : nil
-      Group {
-        if section == .models {
-          #if FLECK_APPLE_DICTATION_ONLY
-          EmptyView()
-          #else
-          modelsBrowser
-            .safeAreaPadding(.top, 26)
-            .frame(maxWidth: usesPaperPane
-              ? SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset : .infinity)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-          #endif
-        } else {
-          ScrollViewReader { proxy in
-            ScrollView {
-              let keepsSectionSpacing = usesPaperPane || section == .appearance
-              let sectionSpacing: CGFloat = switch (keepsSectionSpacing, section) {
-              case (false, _), (true, .editing): 20
-              default: 18
-              }
-              Group {
-                if section == .vocabulary {
-                  #if FLECK_APPLE_DICTATION_ONLY
-                  EmptyView()
-                  #else
-                  vocabulary
-                  #endif
-                } else {
-                  VStack(alignment: .leading, spacing: sectionSpacing) {
-                    if !(usesPaperPane && section == .agents) {
-                      SettingsPageHeader(
-                        section: section,
-                        searchRequest: request,
-                        accessory: settingsHeaderAccessory(for: section)
-                      )
-                    }
-                    switch section {
-                    case .appearance:
-                      appearance(request: request)
-                    case .editing:
-                      editing
-                    case .shortcuts:
-                      shortcuts
-                    case .dictation:
-                      dictation
-                    case .vocabulary:
-                      EmptyView()
-                    case .models:
-                      EmptyView()
-                    case .agents:
-                      AgentSettingsView(glassWindow: glassSurface != nil)
-                    case .about:
-                      AboutSettingsView(
-                        identity: buildIdentity,
-                        updateController: updateController
-                      )
-                    }
-                  }
-                }
-              }
-              .environment(\.settingsSearchRequest, request)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .frame(maxWidth: SettingsPaperStyle.paneWidth)
-              .padding(.horizontal, SettingsPaperStyle.paneInset)
-              .padding(.bottom, 20)
-              .frame(maxWidth: .infinity)
-              .background(alignment: .top) {
-                Color.clear.frame(height: 0).id(PaneScrollAnchor.top)
-              }
-            }
-            .safeAreaPadding(.top, 26)
-            .frame(
-              minWidth: 0,
-              maxWidth: .infinity,
-              maxHeight: .infinity,
-              alignment: .topLeading
-            )
-            .onChange(of: isActive) { _, active in
-              if active, request == nil { proxy.scrollTo(PaneScrollAnchor.top, anchor: .top) }
-            }
-            .onChange(of: request?.id, initial: true) { _, _ in
-              guard isActive, let searchRequest = request else { return }
-              vocabularyPageScrollRequestID = nil
-              Task { @MainActor in
-                await Task.yield()
-                await Task.yield()
-                guard selectedSection == section, self.searchRequest?.id == searchRequest.id else { return }
-                let pageScrollAnchor = searchRequest.anchor.pageScrollAnchor
-                let isTransferFooter = pageScrollAnchor == .vocabularyTransferFooter
-                proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)
-                if searchRequest.anchor.usesVocabularyFocusLifecycle {
-                  await Task.yield()
-                  guard selectedSection == section, self.searchRequest?.id == searchRequest.id else { return }
-                  vocabularyPageScrollRequestID = searchRequest.id
-                }
-              }
-            }
-          }
-        }
-      }
-      .environment(\.fleckChromeAppearance, paneAppearance)
-      .environment(\.settingsPaneIsActive, isActive)
-      .disabled(!isActive)
-    }
-
-    private func settingsHeaderAccessory(for section: SettingsSection) -> AnyView? {
+    private var settingsHeaderAccessory: AnyView? {
       #if FLECK_APPLE_DICTATION_ONLY
         nil
       #else
-        section == .dictation ? AnyView(dictationReadinessButton) : nil
+        selectedSection == .dictation ? AnyView(dictationReadinessButton) : nil
       #endif
     }
 
@@ -2933,7 +2843,7 @@
       showSettingsSection(.models)
     }
 
-    private func appearance(request: SettingsSearchRequest?) -> some View {
+    private var appearance: some View {
       SettingsAppearancePane(
         appState: appState,
         inputs: SettingsAppearanceInputs(
@@ -2943,7 +2853,7 @@
         ),
         glassSurface: glassSurface,
         shellAppearance: shellAppearance,
-        searchRequest: request,
+        searchRequest: searchRequest,
         onChooseBackground: { isNotesGlassBackgroundImporterPresented = true },
         onBackgroundRemovalError: {
           notesGlassBackgroundError = "Fleck couldn’t remove the background image."
@@ -3094,8 +3004,8 @@
     }
 
     private var shortcuts: some View {
-      VStack(alignment: .leading, spacing: usesSolidPanePaper ? 18 : 12) {
-        if usesSolidPanePaper {
+      VStack(alignment: .leading, spacing: usesPaperPane ? 18 : 12) {
+        if usesPaperPane {
           VStack(alignment: .leading, spacing: 9) {
             Text("Keyboard shortcuts")
               .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize), weight: .semibold))
@@ -3126,7 +3036,7 @@
           for: action, shortcut: shortcut, hasConflict: conflicts.contains(action)
         )
         Group {
-          if usesSolidPanePaper {
+          if usesPaperPane {
             let layout = typeSize.isAccessibilitySize
               ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
               : AnyLayout(HStackLayout(spacing: 18))
@@ -3167,7 +3077,7 @@
     }
 
     private func shortcutControls(for action: Shortcut.Action, shortcut: Shortcut?) -> some View {
-      HStack(spacing: usesSolidPanePaper ? 10 : 8) {
+      HStack(spacing: usesPaperPane ? 10 : 8) {
         ShortcutRecorder(
           action: action,
           shortcut: shortcut,
@@ -3180,7 +3090,7 @@
             recordShortcut(action, chord: chord)
           },
           onCancel: { recordingSelection.cancel() },
-          usesPaperStyle: usesSolidPanePaper
+          usesPaperStyle: usesPaperPane
         )
         .background(SettingsSearchProbe(identifier: "settings-shortcut-recorder-\(action.rawValue)"))
         if shortcut?.key != nil {
@@ -3189,7 +3099,7 @@
             removeShortcut(action)
           }
           let remove = Button("Remove", action: removeShortcutAction)
-          if usesSolidPanePaper {
+          if usesPaperPane {
             remove.modifier(ShortcutSettingsButtonAppearance(kind: .management, action: removeShortcutAction))
               .background(SettingsSearchProbe(identifier: "settings-shortcut-remove-\(action.rawValue)"))
           } else {
@@ -3228,7 +3138,7 @@
             Label("Conflicts with another shortcut", systemImage: "exclamationmark.triangle.fill")
               .fleckUIFont(.caption)
               .foregroundStyle(theme.color(.warning))
-              .fixedSize(horizontal: false, vertical: usesSolidPanePaper)
+              .fixedSize(horizontal: false, vertical: usesPaperPane)
               .background(SettingsSearchProbe(identifier: "settings-shortcut-conflict-\(action.rawValue)"))
           }
         }
@@ -3249,7 +3159,7 @@
       let restoreShortcutAction = { restoreShortcut(action) }
       let restore = Button("Restore to Default", action: restoreShortcutAction)
         .accessibilityLabel("Restore to Default for \(action.title)")
-      if usesSolidPanePaper {
+      if usesPaperPane {
         restore.modifier(ShortcutSettingsButtonAppearance(kind: .management, action: restoreShortcutAction))
           .fixedSize(horizontal: true, vertical: false)
           .background(SettingsSearchProbe(identifier: "settings-shortcut-restore-\(action.rawValue)"))
@@ -3271,17 +3181,17 @@
           )
           .buttonStyle(DictationPaperButtonStyle())
         }
-        .overlay(alignment: .bottom) { if usesSolidPanePaper { dictationPaperDivider } }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationMicrophone, request: searchRequest)
         dictationPreferenceRow(
           "Recognition language",
           detail: "Language used to recognize your dictation."
         ) {
           Text("English (US)")
-            .font(usesSolidPanePaper ? uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)) : nil)
-            .foregroundStyle(usesSolidPanePaper ? SettingsPaperStyle.glyph(theme) : theme.color(.textSecondary))
+            .font(usesPaperPane ? uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)) : nil)
+            .foregroundStyle(usesPaperPane ? SettingsPaperStyle.glyph(theme) : theme.color(.textSecondary))
         }
-        .overlay(alignment: .bottom) { if usesSolidPanePaper { dictationPaperDivider } }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationRecognitionLanguage, request: searchRequest)
         dictationPreferenceRow(
           "Microphone access",
@@ -3290,7 +3200,7 @@
           Link("Open Microphone Privacy", destination: DictationPrivacyPane.microphone.url)
             .buttonStyle(DictationPaperButtonStyle())
         }
-        .overlay(alignment: .bottom) { if usesSolidPanePaper { dictationPaperDivider } }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationMicrophoneAccess, request: searchRequest)
         dictationPreferenceRow(
           "Speech Recognition access",
@@ -3304,8 +3214,8 @@
     }
     #else
     private var dictation: some View {
-      VStack(alignment: .leading, spacing: usesSolidPanePaper ? 18 : 12) {
-        if usesSolidPanePaper {
+      VStack(alignment: .leading, spacing: usesPaperPane ? 18 : 12) {
+        if usesPaperPane {
           HStack {
             dictationReadinessButton
             Spacer()
@@ -3337,7 +3247,7 @@
     private var dictationReadinessButton: some View {
       let isReady = isDictationReady
       return Group {
-        if usesSolidPanePaper {
+        if usesPaperPane {
           dictationReadinessTrigger(isReady: isReady)
             .background {
               SettingsReadinessPanel(
@@ -3374,7 +3284,7 @@
 
     @ViewBuilder
     private func dictationReadinessTrigger(isReady: Bool) -> some View {
-      if usesSolidPanePaper {
+      if usesPaperPane {
         Button("Check readiness…") {
           isReadinessPopoverPresented.toggle()
         }
@@ -3637,7 +3547,7 @@
     }
 
     private var isDictationReady: Bool {
-      let permissionsReady = usesSolidPanePaper
+      let permissionsReady = usesPaperPane
         ? runtime.availability.microphonePermission == .authorized
           && runtime.availability.openSystemSettings.isEmpty
         : recoveryActions.isEmpty
@@ -3648,21 +3558,21 @@
       let modifier = dictationModifierPresentation
       return dictationRows(.capture) {
         Group {
-          if usesSolidPanePaper {
+          if usesPaperPane {
             paperDictationModifierRow(modifier)
           } else {
             legacyDictationModifierRow(modifier)
           }
         }
-        .overlay(alignment: .bottom) { if usesSolidPanePaper { dictationPaperDivider } }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationModifier, request: searchRequest)
         dictationPreferenceRow(
           "Microphone",
-          detail: usesSolidPanePaper
+          detail: usesPaperPane
             ? "Choose which microphone Fleck uses."
             : "Choose which microphone Fleck uses for dictation."
         ) {
-          if usesSolidPanePaper {
+          if usesPaperPane {
             let selected = appState.preferences.dictationMicrophoneUID
             paperDictationPicker(
               "Microphone",
@@ -3680,20 +3590,20 @@
             .labelsHidden()
           }
         }
-        .overlay(alignment: .bottom) { if usesSolidPanePaper { dictationPaperDivider } }
+        .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationMicrophone, request: searchRequest)
         dictationPreferenceRow(
           "Recognition language",
-          detail: usesSolidPanePaper
+          detail: usesPaperPane
             ? "Language used to recognize your dictation."
             : "Choose the language used to recognize your dictation."
         ) {
           Text("English")
-            .font(usesSolidPanePaper ? uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)) : nil)
-            .foregroundStyle(usesSolidPanePaper ? SettingsPaperStyle.glyph(theme) : theme.color(.textSecondary))
+            .font(usesPaperPane ? uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)) : nil)
+            .foregroundStyle(usesPaperPane ? SettingsPaperStyle.glyph(theme) : theme.color(.textSecondary))
         }
         .settingsSearchAnchor(.dictationRecognitionLanguage, request: searchRequest)
-        if usesSolidPanePaper,
+        if usesPaperPane,
           let action = runtime.availability.openSystemSettings.first(where: { $0.pane == .speechRecognition })
         {
           dictationPreferenceRow("Speech Recognition", detail: "Allow Fleck to use on-device speech recognition.") {
@@ -3789,21 +3699,21 @@
 
     private var experienceAndHistory: some View {
       dictationRows(.experience) {
-        if usesSolidPanePaper {
+        if usesPaperPane {
           paperDictationHistoryToggles
         } else {
           legacyDictationHistoryToggles
         }
         dictationPreferenceRow(
           "Clear History",
-          detail: usesSolidPanePaper
+          detail: usesPaperPane
             ? "Delete transcripts saved on this Mac."
             : "Delete all transcripts saved on this Mac."
         ) {
-          let clear = Button(usesSolidPanePaper ? "Clear History…" : "Clear History", role: .destructive) {
+          let clear = Button(usesPaperPane ? "Clear History…" : "Clear History", role: .destructive) {
             showsHistoryClearConfirmation = true
           }
-          if usesSolidPanePaper {
+          if usesPaperPane {
             clear.buttonStyle(DictationPaperButtonStyle(minWidth: 105))
           } else {
             clear
@@ -3880,7 +3790,7 @@
       note: String? = nil,
       @ViewBuilder control: () -> Control
     ) -> some View {
-      if usesSolidPanePaper {
+      if usesPaperPane {
         let layout = typeSize.isAccessibilitySize
           ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
           : AnyLayout(HStackLayout(alignment: .center, spacing: 18))
@@ -3931,7 +3841,7 @@
       _ group: DictationSettingsGroup,
       @ViewBuilder rows: @escaping () -> Rows
     ) -> some View {
-      if usesSolidPanePaper {
+      if usesPaperPane {
         VStack(alignment: .leading, spacing: 9) {
           Text(group.rawValue)
             .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize), weight: .medium))
@@ -4189,7 +4099,6 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.settingsPaneIsActive) private var settingsPaneIsActive
     @FleckReduceMotion private var reduceMotion
     @ObservedObject var viewModel: PersonalDictionarySettingsViewModel
     @Binding var searchRequest: SettingsSearchRequest?
@@ -4346,12 +4255,27 @@
         focusedOptionsRevealID = nil
       }
       .onExitCommand {
-        guard isViewPresent, isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }
+        guard isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }
         closeSearch(source: .keyboard)
       }
-      .onAppear { setPanePresent(settingsPaneIsActive) }
-      .onChange(of: settingsPaneIsActive) { _, active in setPanePresent(active) }
-      .onDisappear { setPanePresent(false) }
+      .onAppear {
+        isViewPresent = true
+        presentationGeneration += 1
+        revealSearchTarget()
+      }
+      .onDisappear {
+        isViewPresent = false
+        activeOptionsRevealID = nil
+        focusedOptionsRevealID = nil
+        deferredSearchRequest = nil
+        searchPresentationGeneration += 1
+        presentationGeneration += 1
+        clearPendingOptionsPresentation()
+        optionsDismissalGeneration = nil
+        returnsFocusAfterOptionsDismissal = false
+        isOptionsPresented = false
+        showsSuggestionsReview = false
+      }
       .onChange(of: darkSolid) { _, applies in
         if !applies { showsSuggestionsReview = false }
       }
@@ -5313,24 +5237,6 @@
         request.id == activeOptionsRevealID
       else { return nil }
       return request
-    }
-
-    private func setPanePresent(_ present: Bool) {
-      isViewPresent = present
-      presentationGeneration += 1
-      if present {
-        revealSearchTarget()
-      } else {
-        activeOptionsRevealID = nil
-        focusedOptionsRevealID = nil
-        deferredSearchRequest = nil
-        searchPresentationGeneration += 1
-        clearPendingOptionsPresentation()
-        optionsDismissalGeneration = nil
-        returnsFocusAfterOptionsDismissal = false
-        isOptionsPresented = false
-        showsSuggestionsReview = false
-      }
     }
 
     private func revealSearchTarget() {

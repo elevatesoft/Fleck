@@ -187,7 +187,6 @@
   struct ModelsBrowserView: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.settingsPaneIsActive) private var settingsPaneIsActive
     @ObservedObject private var speechViewModel: AdmittedModelSettingsViewModel
     @ObservedObject private var cleanupViewModel: AdmittedModelSettingsViewModel
     @Binding private var pinnedModelKeys: Set<String>
@@ -322,26 +321,18 @@
       .background(theme.color(.window))
       .background(ModelsAccessibilityProbe(identifier: "models-browser"))
       .accessibilityIdentifier("models-browser")
-      .onChange(of: settingsPaneIsActive ? entries.map(\.id) : nil) { _, availableIDs in
-        guard let availableIDs, let selectedModelID, !availableIDs.contains(selectedModelID) else {
+      .onChange(of: entries.map(\.id)) { _, availableIDs in
+        guard let selectedModelID, !availableIDs.contains(selectedModelID) else {
           return
         }
         setSelectedModelID(nil)
         focusedModelID = nil
       }
-      .onChange(of: settingsPaneIsActive ? visibleEntries.map(\.id) : nil) { _, matchingIDs in
-        guard let matchingIDs, let selectedModelID, !matchingIDs.contains(selectedModelID) else {
+      .onChange(of: visibleEntries.map(\.id)) { _, matchingIDs in
+        guard let selectedModelID, !matchingIDs.contains(selectedModelID) else {
           return
         }
         setSelectedModelID(nil)
-      }
-      .onChange(of: settingsPaneIsActive) { _, isActive in
-        guard !isActive else { return }
-        searchIsFocused = false
-        focusedModelID = nil
-        hoveredModelID = nil
-        pendingRemoval = nil
-        pendingInstallReview = nil
       }
       .onAppear {
         sortAscending = storedSortAscending
@@ -349,8 +340,7 @@
       .onChange(of: sortAscending) { _, value in
         storedSortAscending = value
       }
-      .task(id: settingsPaneIsActive) {
-        guard settingsPaneIsActive, !Task.isCancelled else { return }
+      .task {
         await speechViewModel.refresh()
         guard !Task.isCancelled else { return }
         await cleanupViewModel.refresh()
@@ -429,8 +419,8 @@
       .accessibilityElement(children: .contain)
       .background(
         ModelsSearchFocusResigner(
-          isFocused: settingsPaneIsActive && searchIsFocused,
-          hasDetails: settingsPaneIsActive && selectedModelID != nil,
+          isFocused: searchIsFocused,
+          hasDetails: selectedModelID != nil,
           isModalPresented: pendingRemoval != nil || pendingInstallReview != nil,
           onFocusLoss: { searchIsFocused = false },
           onCloseDetails: closeDetails

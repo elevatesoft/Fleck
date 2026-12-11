@@ -504,6 +504,10 @@
       )
     }
 
+    static func prepare() {
+      _ = index
+    }
+
     static func results(for query: String) -> [SettingsSearchResult] {
       let normalizedQuery = normalize(query)
       guard !normalizedQuery.isEmpty else { return [] }
@@ -973,6 +977,11 @@
         .equatable()
         .tag(result.target)
         .id(result.target)
+        .listRowInsets(fromIconRail
+          ? EdgeInsets(top: 0, leading: -8.5, bottom: 6, trailing: -8.5)
+          : EdgeInsets(top: 0, leading: -16, bottom: 0, trailing: -16))
+        .listRowSeparator(fromIconRail ? .hidden : .automatic)
+        .listRowBackground(Color.clear)
       }
     }
 
@@ -1089,11 +1098,6 @@
         isSelected ? fill : Color.clear,
         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
       )
-      .listRowInsets(fromIconRail
-        ? EdgeInsets(top: 0, leading: -8.5, bottom: 6, trailing: -8.5)
-        : EdgeInsets(top: 0, leading: -16, bottom: 0, trailing: -16))
-      .listRowSeparator(fromIconRail ? .hidden : .automatic)
-      .listRowBackground(Color.clear)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(result.accessibilityLabel)
       .accessibilityValue(isSelected ? "Selected" : "Result")

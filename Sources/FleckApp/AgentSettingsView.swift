@@ -282,7 +282,6 @@
 
     @EnvironmentObject private var appState: AppState
     @Environment(\.settingsSearchRequest) private var searchRequest
-    @Environment(\.settingsPaneIsActive) private var paneIsActive
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var chromeAppearance
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -349,26 +348,13 @@
         agentCleanupFeedback
       }
       .onChange(of: searchRequest?.id, initial: true) { _, _ in
-        if paneIsActive { revealSearchTarget() }
+        revealSearchTarget()
       }
       .onChange(of: appState.cursorSetupStatus, initial: true) { _, status in
-        if paneIsActive { revealCursorSetup(status) }
+        revealCursorSetup(status)
       }
       .onChange(of: appState.visualStudioCodeSetupStatus, initial: true) { _, status in
-        if paneIsActive { revealVisualStudioCodeSetup(status) }
-      }
-      .onChange(of: paneIsActive) { _, isActive in
-        if isActive {
-          revealSearchTarget()
-          revealCursorSetup(appState.cursorSetupStatus)
-          revealVisualStudioCodeSetup(appState.visualStudioCodeSetupStatus)
-        } else {
-          cancelPendingSetup()
-          profilePendingRevocation = nil
-          profileForCapabilities = nil
-          showsAgentActivity = false
-          renameFieldFocused = false
-        }
+        revealVisualStudioCodeSetup(status)
       }
       .onDisappear(perform: cancelPendingSetup)
       .confirmationDialog(
@@ -697,7 +683,7 @@
           .font(paperFont(11))
           .foregroundColor(palette.tertiaryText)
       }
-      let count = presentation.scope(for: latest, in: appState, refresh: paneIsActive)?.noteCount ?? 0
+      let count = presentation.scope(for: latest, in: appState)?.noteCount ?? 0
       let relative = lastContact.formatted(
         .relative(presentation: .named, unitsStyle: .abbreviated)
       )
@@ -1142,7 +1128,7 @@
     private func paperProfileManageBlock(
       _ profile: AgentIntegrationProfile, serverName: String?, showsRevoke: Bool
     ) -> some View {
-      let scope = presentation.scope(for: profile, in: appState, refresh: paneIsActive)
+      let scope = presentation.scope(for: profile, in: appState)
       let lastRequest = profile.lastConnectedAt.map {
         $0.formatted(.relative(presentation: .named, unitsStyle: .wide))
       } ?? "No request yet"
@@ -1817,7 +1803,7 @@
       }
 
       func scope(
-        for profile: AgentIntegrationProfile, in appState: AppState, refresh: Bool
+        for profile: AgentIntegrationProfile, in appState: AppState
       ) -> (title: String, detail: String, noteCount: Int)? {
         guard let capabilities = appState.capabilityProfile(profile.id) else { return nil }
         guard appState.isAgentWorkspaceAvailable else {
@@ -1830,7 +1816,6 @@
           capabilities: appState.agentCapabilityState.profiles
         )
         if scopeOwner !== appState || scopeInputs != inputs {
-          guard refresh else { return nil }
           scopeOwner = appState
           scopeInputs = inputs
           privateNoteIDs = nil
@@ -1838,7 +1823,6 @@
         }
         let hasContact = profile.lastConnectedAt != nil
         if let cached = scopes[profile.id], cached.hasContact == hasContact { return cached.scope }
-        guard refresh else { return nil }
 
         let scope = profileScope(
           for: capabilities, hasContact: hasContact, in: appState.workspace, inputs: inputs
