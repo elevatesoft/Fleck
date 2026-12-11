@@ -46,7 +46,7 @@
             {
               "type": "text",
               "lead": "Optional usage reports.",
-              "text": "In Settings → General → Privacy, you can choose to share daily activity and editing counts, a first-opt-in count, broad note-save timings and results, and Apple toolbar dictation outcomes. Reporting is off by default and requires a fresh opt-in after upgrading. Counts describe installations, not unique people. Fleck does not send your notes, search text, recordings, or persistent IDs."
+              "text": "In builds configured for reporting, you can turn it on in Settings → General → Privacy to share daily activity and editing counts, a first-opt-in count, broad note-save timings and results, and Apple toolbar dictation outcomes. Reporting is off by default and requires a fresh opt-in after upgrading. Counts describe installations, not unique people. Fleck does not send your notes, search text, recordings, or persistent IDs."
             }
           ]
         },

@@ -68,7 +68,4 @@ artwork, or a public pull request without explicit approval.
 managed relay), its pairing and unpair flows, and the per-profile note grants
 it uses.
 
-**Source:** the private cumulative development line. The latest packaged
-candidate is `1.15.0-beta.21` Build 461 at commit
-`d615c902106b98b600d9e846af290dcc878d86f9`; the Remote MCP owner holds the
-integration history.
+**Source:** the Remote MCP owner retains the private integration history.
