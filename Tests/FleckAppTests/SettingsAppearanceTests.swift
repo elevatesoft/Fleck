@@ -174,6 +174,10 @@ func settingsPrimaryButtonLabelsStayLegible(
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearanceSource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let themeSource = try String(
     contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"),
     encoding: .utf8
@@ -183,8 +187,8 @@ func settingsPrimaryButtonLabelsStayLegible(
       .components(separatedBy: "private var reloadControl").first
   )
   let opacitySlider = try #require(
-    settingsSource.components(separatedBy: "struct SettingsGlassOpacitySlider: View").last?
-      .components(separatedBy: "\n  struct SettingsView").first
+    appearanceSource.components(separatedBy: "struct SettingsGlassOpacitySlider: View").last?
+      .components(separatedBy: "\n  struct SettingsAppearanceInputs").first
   )
   let opacitySliderControl = opacitySlider.components(separatedBy: ".overlay {").first ?? ""
 
@@ -194,14 +198,17 @@ func settingsPrimaryButtonLabelsStayLegible(
     ".fleckNeutralControlOutline(isFocused: isSortFocused, cornerRadius: 7)"
   ))
   #expect(!sortControl.contains("theme.color(.focusRing)"))
-  #expect(settingsSource.contains("let opacity = preferenceBinding(\\.panelOpacity)"))
-  #expect(settingsSource.contains("SettingsGlassOpacitySlider(value: opacity, usesPaperTrack: true)"))
-  #expect(settingsSource.contains(".disabled(appState.preferences.chromeAppearance == .solid)"))
+  #expect(appearanceSource.contains("let opacity = preferenceBinding(\\.panelOpacity)"))
+  #expect(appearanceSource.contains("SettingsGlassOpacitySlider(value: opacity, usesPaperTrack: true)"))
+  #expect(appearanceSource.contains(".disabled(appState.preferences.chromeAppearance == .solid)"))
   #expect(themeSource.contains("private struct FleckNeutralControlOutline: ViewModifier"))
   #expect(themeSource.contains("@Environment(\\.fleckThemeSnapshot) private var theme"))
   #expect(themeSource.contains("Color.primary.opacity(isHighContrast ? 1 : 0.72)"))
   #expect(themeSource.contains("lineWidth: isHighContrast ? 2 : 1.5"))
-  #expect(opacitySlider.contains("Slider(value: stepped, in: 0.55...1, step: 0.01)"))
+  #expect(opacitySlider.contains("\"Glass opacity\", value: stepped, range: 0.55...1"))
+  #expect(opacitySlider.contains("Slider(value: $value, in: range)"))
+  #expect(!opacitySlider.contains("step: 0.01"))
+  #expect(opacitySlider.contains(".accessibilityAdjustableAction"))
   #expect(opacitySlider.contains("DragGesture(minimumDistance: 0)"))
   #expect(opacitySlider.contains("guard isEnabled, trackWidth > 0 else { return }"))
   #expect(!opacitySlider.contains(".allowsHitTesting(false)"))
@@ -291,6 +298,10 @@ func settingsColorThemePickerRetainsEightNamedNativeOptions() throws {
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearanceSource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let pickerSource = try #require(
     settingsSource.components(separatedBy: "  struct SettingsColorThemePicker: View").last?
       .components(separatedBy: "\n  struct SettingsView: View").first
@@ -310,9 +321,9 @@ func settingsColorThemePickerRetainsEightNamedNativeOptions() throws {
   #expect(pickerSource.contains(".labelsHidden()"))
   #expect(pickerSource.contains(".pickerStyle(.menu)"))
   #expect(!pickerSource.contains("selectionDisabled"))
-  #expect(settingsSource.contains("get: { NotesSolidThemeChoice(preferences: appState.preferences) }"))
+  #expect(appearanceSource.contains("get: { NotesSolidThemeChoice(preferences: appState.preferences) }"))
   let appearance = try #require(
-    settingsSource.components(separatedBy: "private var appearance: some View {").dropFirst().first?
+    appearanceSource.components(separatedBy: "struct SettingsAppearancePane: View, Equatable").dropFirst().first?
       .components(separatedBy: "private var appearanceMenuControls").first
   )
   #expect(appearance.components(separatedBy: "SettingsPaperPaletteGrid(").count - 1 == 1)
