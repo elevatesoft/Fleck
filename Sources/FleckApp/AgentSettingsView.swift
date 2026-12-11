@@ -473,13 +473,15 @@
     }
 
     private func paperProviderSections(_ providers: [Provider]) -> some View {
-      ForEach(providers) { provider in
-        if provider.id != providers.first?.id { paperRowSeparator }
-        if provider.id == .integration(.genericCLI) {
-          paperProviderSection(provider)
-            .settingsSearchAnchor(.agentsSetup, request: searchRequest)
-        } else {
-          paperProviderSection(provider)
+      ForEach(providers, id: \.anchor) { provider in
+        VStack(alignment: .leading, spacing: 0) {
+          if provider.id != providers.first?.id { paperRowSeparator }
+          if provider.id == .integration(.genericCLI) {
+            paperProviderSection(provider)
+              .settingsSearchAnchor(.agentsSetup, request: searchRequest)
+          } else {
+            paperProviderSection(provider)
+          }
         }
       }
     }
@@ -495,7 +497,7 @@
           .padding(.top, 6)
           .frame(maxWidth: .infinity, alignment: .leading)
           .accessibilityAddTraits(.isHeader)
-        VStack(alignment: .leading, spacing: 0) { content() }
+        LazyVStack(alignment: .leading, spacing: 0) { content() }
           .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 9))
           .overlay {
             RoundedRectangle(cornerRadius: 9)
