@@ -3099,7 +3099,9 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
 
   #expect(settings.contains("SettingsSearchField("))
   #expect(settings.contains("SettingsSearchResultsView("))
-  #expect(settings.contains("SettingsSearchIndex.results(for: searchQuery)"))
+  #expect(settings.contains("@State private var search = SettingsSearchQuery()"))
+  #expect(settings.contains("search = SettingsSearchQuery(newValue)"))
+  #expect(settings.contains("search.results"))
   #expect(settings.contains("onSubmit: submitHighlightedSearchResult"))
   #expect(settings.contains("searchRequest = SettingsSearchRequest(target: result.target, anchor: anchor)"))
   #expect(settings.contains("if result.destination == .models"))
