@@ -134,7 +134,8 @@ struct PostHogAnalyticsTransportTests {
       #expect(Set(properties.keys) == allowed.union(extra))
       #expect(properties["$process_person_profile"] as? Bool == false)
       #expect(properties["$geoip_disable"] as? Bool == true)
-      ids.insert(try #require(UUID(uuidString: try #require(properties["distinct_id"] as? String))))
+      let id = try #require(properties["distinct_id"] as? String)
+      ids.insert(try #require(UUID(uuidString: id)))
     }
     #expect(ids.count == batch.count)
   }
