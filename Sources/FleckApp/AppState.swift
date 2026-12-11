@@ -43,6 +43,7 @@
         [Note]
       ) async throws -> Void
     typealias LoadTrashOperation = @Sendable () async throws -> [TrashedNote]
+    typealias LoadAgentActivityOperation = @Sendable (Workspace) async -> [AgentActivityRecord]
     typealias BeforeSaveOperation = @Sendable () async -> Void
     typealias AgentProfileProvisionOperation =
       @Sendable (UUID, Data) async throws -> Void
@@ -76,12 +77,13 @@
 
     @Published var workspace = Workspace() {
       didSet {
-        if cachedSharedNoteIDs != nil,
+        if cachedSharedNoteIDs != nil || agentActivityRefreshTask != nil,
           !workspace.notes.elementsEqual(oldValue.notes, by: {
             $0.id == $1.id && $0.folderID == $1.folderID
           }) || !workspace.folders.elementsEqual(oldValue.folders, by: { $0.id == $1.id })
         {
           cachedSharedNoteIDs = nil
+          agentActivityWorkspaceGeneration &+= 1
         }
         if workspace != oldValue {
           persistenceGeneration += 1
@@ -156,7 +158,12 @@
       profiles: [:],
       unassignedLegacyNoteIDs: []
     ) {
-      didSet { cachedSharedNoteIDs = nil }
+      didSet {
+        cachedSharedNoteIDs = nil
+        if oldValue.privacyPolicy != agentCapabilityState.privacyPolicy {
+          agentActivityPrivacyGeneration &+= 1
+        }
+      }
     }
     private var cachedSharedNoteIDs: Set<UUID>?
     @Published var agentCleanupError: String?
@@ -181,6 +188,11 @@
     private let loadTrashOperation: LoadTrashOperation
     let agentProfileStore: AgentProfileStore
     let agentActivityStore: AgentActivityStore
+    private let loadAgentActivityOperation: LoadAgentActivityOperation
+    private var agentActivityRefreshTask: Task<Void, Never>?
+    private var agentActivityWorkspaceGeneration: UInt64 = 0
+    private var agentActivityPrivacyGeneration: UInt64 = 0
+    private var agentActivityRequestGeneration: UInt64 = 0
     let agentCapabilityStore: AgentCapabilityStore
     let agentCapabilityAuthority: any AgentCapabilityAuthorizing
     private let agentEventMonitoringRuntime: AgentEventMonitoringRuntime?
@@ -279,6 +291,7 @@
       restoreOperation: RestoreOperation? = nil,
       agentProfileStore: AgentProfileStore? = nil,
       agentActivityStore: AgentActivityStore? = nil,
+      loadAgentActivityOperation: LoadAgentActivityOperation? = nil,
       agentCapabilityStore: AgentCapabilityStore? = nil,
       agentCapabilityAuthority: (any AgentCapabilityAuthorizing)? = nil,
       agentEventMonitoringRuntime: AgentEventMonitoringRuntime? = nil,
@@ -353,9 +366,13 @@
             .appendingPathComponent("AgentIntegrations", isDirectory: true)
             .appendingPathComponent("profiles.json")
         )
-      self.agentActivityStore =
-        agentActivityStore
-        ?? AgentActivityStore(rootURL: agentRoot)
+      let activityStore = agentActivityStore ?? AgentActivityStore(rootURL: agentRoot)
+      self.agentActivityStore = activityStore
+      self.loadAgentActivityOperation = loadAgentActivityOperation ?? { workspace in
+        await Task.detached(priority: .utility) {
+          activityStore.list(profileID: nil, visibleNoteIDs: Set(workspace.notes.map(\.id)))
+        }.value
+      }
       let capabilityStore =
         agentCapabilityStore
         ?? AgentCapabilityStore(
@@ -3231,16 +3248,34 @@
     }
 
     func refreshAgentActivity() {
-      agentActivity = agentActivityStore.list(
-        profileID: nil,
-        visibleNoteIDs: Set(workspace.notes.map(\.id))
-      )
+      agentActivityRequestGeneration &+= 1
+      guard agentActivityRefreshTask == nil else { return }
+      let load = loadAgentActivityOperation
+      agentActivityRefreshTask = Task { [weak self] in
+        while let workspace = self?.workspace, let generation = self?.agentActivityRefreshGeneration {
+          let records = await load(workspace)
+          guard let self else { return }
+          guard generation == self.agentActivityRefreshGeneration else { continue }
+          self.agentActivityRefreshTask = nil
+          self.agentActivity = records
+          return
+        }
+      }
+    }
+
+    private var agentActivityRefreshGeneration: (UInt64, UInt64, UInt64) {
+      (agentActivityWorkspaceGeneration, agentActivityPrivacyGeneration, agentActivityRequestGeneration)
+    }
+
+    func waitForAgentActivityRefresh() async {
+      await agentActivityRefreshTask?.value
     }
 
     func clearAgentActivity() {
       do {
         try agentActivityStore.clearVisibleActivity()
         refreshAgentActivity()
+        agentActivity = []
       } catch {
         agentCleanupError = "Could not clear Agent Activity: \(error.localizedDescription)"
       }
