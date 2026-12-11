@@ -29,13 +29,23 @@
       let withMiddle = before + gap + "Between" + gap + editedMarkdown + gap + after
       let source = removesTable ? withMiddle : withoutMiddle
       let expected = removesTable ? withoutMiddle : withMiddle
+      let original = NSAttributedString(string: source, attributes: attributes)
+      let selection = NSRange(
+        location: (source as NSString).range(of: removesTable ? "August" : "Between").location,
+        length: 0)
+      let middle = editedMarkdown + gap
+      let expectedRange = NSRange(
+        location: (before + gap + "Between" + gap).utf16.count,
+        length: removesTable ? middle.utf16.count : 0)
+      let expectedRTF = try directEditRTF(
+        original, selection: selection, range: expectedRange,
+        replacement: NSAttributedString(string: removesTable ? "" : middle, attributes: attributes),
+        expected: expected
+      )
 
-      try withEditor(NSAttributedString(string: source, attributes: attributes)) { view, commands in
+      try withEditor(original) { view, commands in
         let storage = try #require(view.textStorage)
         let note = Note(title: "Fixture", body: source)
-        let selection = NSRange(
-          location: (source as NSString).range(of: removesTable ? "August" : "Between").location,
-          length: 0)
         view.setSelectedRange(selection)
         let target = try #require(EditorNoteDataTarget(
           action: removesTable ? .edit : .insert, note: note, commands: commands))
@@ -46,8 +56,7 @@
         try #require(applied)
 
         #expect(view.string.utf8.elementsEqual(expected.utf8))
-        #expect(try NoteRichTextCodec.encode(storage) == NoteRichTextCodec.encode(
-          NSAttributedString(string: expected, attributes: attributes)))
+        #expect(try NoteRichTextCodec.encode(storage) == expectedRTF)
         let blocks = NoteMarkdownTable.blocks(in: view.string)
         #expect(blocks.map(\.table) == (removesTable ? [table, table] : [table, edited, table]))
         #expect(blocks.first?.chart == chart)
@@ -81,8 +90,8 @@
         range: NSRange(location: prefix.utf16.count, length: 1))
       let tableRange = (display.string as NSString).range(of: markdown)
       let markerRange = (display.string as NSString).range(of: marker)
-      display.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(
-        location: NSMaxRange(tableRange), length: gap.utf16.count))
+      let gapRange = NSRange(location: NSMaxRange(tableRange), length: gap.utf16.count)
+      display.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: gapRange)
       display.addAttribute(.foregroundColor, value: NSColor.systemBlue, range: markerRange)
 
       var revised = table
@@ -92,17 +101,19 @@
       let updatedTable = try #require(revised.markdown(lineEnding: "\r\n"))
       let updatedMarker = try #require(rebound.markdownMarker())
       let expected = prefix + reference + gap + updatedTable + gap + updatedMarker + gap + "After"
+      let selection = NSRange(location: tableRange.location + 2, length: 0)
+      let expectedRange = NSUnionRange(tableRange, markerRange)
+      let replacement = NSMutableAttributedString(
+        string: updatedTable, attributes: display.attributes(at: tableRange.location, effectiveRange: nil))
+      replacement.append(display.attributedSubstring(from: gapRange))
+      replacement.append(NSAttributedString(
+        string: updatedMarker, attributes: display.attributes(at: markerRange.location, effectiveRange: nil)))
+      let expectedRTF = try directEditRTF(
+        display, selection: selection, range: expectedRange, replacement: replacement, expected: expected)
 
       try withEditor(display) { view, commands in
         let storage = try #require(view.textStorage)
         let originalRTF = try NoteRichTextCodec.encode(InlineNoteImageProjection.expanded(storage))
-        let expectedDisplay = NSMutableAttributedString(attributedString: storage)
-        for (range, replacement) in [(markerRange, updatedMarker), (tableRange, updatedTable)] {
-          expectedDisplay.replaceCharacters(in: range, with: NSAttributedString(
-            string: replacement, attributes: storage.attributes(at: range.location, effectiveRange: nil)))
-        }
-        let expectedRTF = try NoteRichTextCodec.encode(InlineNoteImageProjection.expanded(expectedDisplay))
-        let selection = NSRange(location: tableRange.location + 2, length: 0)
         view.setSelectedRange(selection)
         let note = Note(title: "Fixture", body: source)
         let target = try #require(EditorNoteDataTarget(action: .edit, note: note, commands: commands))
@@ -128,9 +139,24 @@
       EditorTypography.defaultAttributes(family: "Helvetica", size: 17)
     }
 
-    private func withEditor(
-      _ source: NSAttributedString, perform: (ListAwareTextView, EditorCommands) throws -> Void
-    ) throws {
+    private func directEditRTF(
+      _ source: NSAttributedString, selection: NSRange, range: NSRange,
+      replacement: NSAttributedString, expected: String
+    ) throws -> Data {
+      try withEditor(source) { view, _ in
+        view.setSelectedRange(selection)
+        try #require(view.applyProgrammaticEdit(
+          range: range, replacement: replacement, actionName: "Fixture edit"))
+        let storage = try #require(view.textStorage)
+        let expanded = InlineNoteImageProjection.expanded(storage)
+        try #require(expanded.string.utf8.elementsEqual(expected.utf8))
+        return try NoteRichTextCodec.encode(expanded)
+      }
+    }
+
+    private func withEditor<Result>(
+      _ source: NSAttributedString, perform: (ListAwareTextView, EditorCommands) throws -> Result
+    ) throws -> Result {
       let frame = NSRect(x: 0, y: 0, width: 540, height: 320)
       let editor = ListAwareTextView(frame: frame)
       let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -145,7 +171,7 @@
       let commands = EditorCommands()
       commands.textView = editor
       commands.configureBodyDefaults(family: "Helvetica", size: 17)
-      try perform(editor, commands)
+      return try perform(editor, commands)
     }
   }
 #endif
