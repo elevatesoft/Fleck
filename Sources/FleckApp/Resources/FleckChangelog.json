@@ -55,6 +55,11 @@
           "items": [
             {
               "type": "text",
+              "lead": "Themes.",
+              "text": "Capy uses neutral grays and Capy's blue accent. Other tinted themes use more neutral backgrounds and keep stronger color for controls, selection, and links."
+            },
+            {
+              "type": "text",
               "lead": "Open-note tabs.",
               "text": "Tabs size to their titles, with long titles truncated. As space runs out, the widest tabs shrink first. The active tab keeps a slightly wider minimum. When tabs no longer fit, the native **+N** menu lists hidden notes in tab order and checks the current note. Pick a hidden note to bring it into view without moving it."
             },
