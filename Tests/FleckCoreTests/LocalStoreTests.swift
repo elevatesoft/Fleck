@@ -1678,6 +1678,61 @@ import Testing
   #expect(try writer.loadSnapshot().workspace.notes.map(\.title) == ["Third"])
 }
 
+@Test func snapshotSavePreservesByteDistinctMarkdownAndIndependentRecovery() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  let first = Note(title: "Accent", body: "\u{E9}", richTextRTF: Data([1, 2]))
+  let unchanged = Note(title: "Unchanged", body: "intact", richTextRTF: Data([3, 4]))
+  let workspace = Workspace(notes: [first, unchanged], selectedNoteID: first.id)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  var edited = workspace
+  edited.notes[0].body = "e\u{301}"
+  edited.notes[0].richTextRTF = Data([5, 6])
+  #expect(first.body == edited.notes[0].body)
+  #expect(try writer.save(workspace: edited, preferences: .init(), generation: 2) == .committed)
+
+  let basename = first.id.uuidString.lowercased()
+  let primary = root.appendingPathComponent("\(basename).md")
+  let recovery = root.appendingPathComponent("Recovery/\(basename).md")
+  #expect(try Data(contentsOf: primary) == Data(edited.notes[0].body.utf8))
+  #expect(try Data(contentsOf: recovery) == Data(first.body.utf8))
+  try Data("external corruption".utf8).write(to: primary)
+
+  let snapshot = try writer.loadSnapshot()
+  #expect(snapshot.source == .recovery)
+  #expect(snapshot.generation == 1)
+  #expect(snapshot.workspace.notes == workspace.notes)
+}
+
+@Test func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let writer = LocalStoreSnapshotWriter(rootURL: root, hooks: .init(beforeManifestCommit: {
+    if $0 == 3 { throw SnapshotTestError.failed }
+  }))
+  let first = Note(title: "Edited", body: "first")
+  let unchanged = Note(title: "Unchanged", body: "intact", richTextRTF: Data([1, 2, 3]))
+  var workspace = Workspace(notes: [first, unchanged], selectedNoteID: first.id)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "second"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery")
+  let stale = recovery.appendingPathComponent("\(unchanged.id.uuidString.lowercased()).rtf")
+  try Data([4, 5, 6]).write(to: stale)
+  var interrupted = workspace
+  interrupted.notes[0].body = "third"
+  #expect(throws: SnapshotTestError.failed) {
+    try writer.save(workspace: interrupted, preferences: .init(), generation: 3)
+  }
+
+  let snapshot = try writer.loadSnapshot()
+  #expect(snapshot.source == .recovery)
+  #expect(snapshot.generation == 2)
+  #expect(snapshot.workspace.notes == workspace.notes)
+}
+
 @Test func oldHashlessManifestLoadsAndAcquiresIntegrityOnNextSave() async throws {
   let root = temporaryStoreURL()
   defer { try? FileManager.default.removeItem(at: root) }
