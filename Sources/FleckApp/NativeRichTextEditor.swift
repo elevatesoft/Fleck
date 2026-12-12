@@ -71,12 +71,14 @@
       _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
       forCharacterRange charRange: NSRange, color: NSColor
     ) {
-      guard rectCount > 0, let context = NSGraphicsContext.current?.cgContext else {
+      guard rectCount > 0, color.alphaComponent >= 1, let graphics = NSGraphicsContext.current,
+        graphics.isDrawingToScreen
+      else {
         super.fillBackgroundRectArray(
           rectArray, count: rectCount, forCharacterRange: charRange, color: color)
         return
       }
-      let transform = context.userSpaceToDeviceSpaceTransform
+      let transform = graphics.cgContext.userSpaceToDeviceSpaceTransform
       let aligned = (0..<rectCount).map {
         HighlightRunGeometry.deviceAlignedOutward(rectArray[$0], userToDevice: transform)
       }
@@ -93,10 +95,13 @@
     ) -> CGRect {
       guard !rect.isEmpty, !rect.isInfinite else { return rect }
       let device = rect.applying(transform)
+      let tolerance: CGFloat = 0.001
+      let minX = (device.minX + tolerance).rounded(.down)
+      let minY = (device.minY + tolerance).rounded(.down)
       let snapped = CGRect(
-        x: device.minX.rounded(.down), y: device.minY.rounded(.down),
-        width: device.maxX.rounded(.up) - device.minX.rounded(.down),
-        height: device.maxY.rounded(.up) - device.minY.rounded(.down))
+        x: minX, y: minY,
+        width: (device.maxX - tolerance).rounded(.up) - minX,
+        height: (device.maxY - tolerance).rounded(.up) - minY)
       return snapped.applying(transform.inverted())
     }
   }

@@ -72,3 +72,10 @@ private func highlightSeamPixels(_ layout: NSLayoutManager, scale: CGFloat) thro
   }
   return seams
 }
+
+@Test func floatingPointNoiseDoesNotGrowAHighlightByAWholePixel() {
+  let retina = CGAffineTransform(scaleX: 2, y: 2)
+  let rect = CGRect(x: 10, y: 20, width: 9.9999999, height: 18.0000001)
+  let aligned = HighlightRunGeometry.deviceAlignedOutward(rect, userToDevice: retina)
+  #expect(aligned == CGRect(x: 10, y: 20, width: 10, height: 18))
+}

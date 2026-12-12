@@ -126,11 +126,9 @@
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
     let barColor: Color?
-    var isMixed = false
 
     static let size: CGFloat = 17
     static let barRect = CGRect(x: 3.5, y: 19, width: 17, height: 3.5)
-    static let mixedStripes = ["#FF4245", "#FFD600", "#30D158", "#0091FF"]
 
     static let glyph: Path = {
       var path = Path()
@@ -149,15 +147,7 @@
         context.scaleBy(x: Self.size / 24, y: Self.size / 24)
         context.stroke(Self.glyph, with: .color(ink), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         let bar = Path(roundedRect: Self.barRect, cornerRadius: 1.2)
-        if isMixed {
-          context.clip(to: bar)
-          let stripe = Self.barRect.width / CGFloat(Self.mixedStripes.count)
-          for (index, hex) in Self.mixedStripes.enumerated() {
-            context.fill(
-              Path(CGRect(x: Self.barRect.minX + stripe * CGFloat(index), y: Self.barRect.minY, width: stripe, height: Self.barRect.height)),
-              with: .color(FleckColorGrid.color(hex)))
-          }
-        } else if let barColor {
+        if let barColor {
           context.fill(bar, with: .color(barColor))
         } else {
           context.stroke(bar, with: .color(secondary), lineWidth: 1)
@@ -181,6 +171,7 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     let kind: FleckTextColorKind
     let isMenuOpen: Bool
+    var currentValue = ""
     let onApply: () -> Void
     let onOpenMenu: () -> Void
     @ViewBuilder let icon: () -> Icon
@@ -203,6 +194,8 @@
         .onHover { hoveredHalf = $0 ? 0 : (hoveredHalf == 0 ? nil : hoveredHalf) }
         .help(kind == .text ? "Apply text color" : "Apply highlight")
         .accessibilityLabel(kind == .text ? "Font Color" : "Highlight")
+        .accessibilityValue(currentValue)
+        .accessibilityHint(kind == .text ? "Applies the last used text color" : "Applies the last used highlight")
         Button(action: onOpenMenu) {
           FleckSplitChevron.path
             .stroke(FleckSplitChevron.ink(chrome, theme: theme), style: StrokeStyle(lineWidth: 2.6 * 9 / 24, lineCap: .round, lineJoin: .round))
@@ -248,6 +241,7 @@
     let onClose: () -> Void
     var recents: FleckRecentColors
     @State private var isCustomExpanded = false
+    @State private var pendingCustomHex: String?
     @State private var draft: FleckColorDraft
     @State private var recentColors: [String]
     @FocusState private var isHexFocused: Bool
@@ -272,6 +266,7 @@
       }
       .padding(12)
       .frame(width: 264)
+      .onDisappear(perform: recordPendingCustom)
     }
 
     private var mainSection: some View {
@@ -329,7 +324,10 @@
 
     private var customSection: some View {
       VStack(alignment: .leading, spacing: 12) {
-        Button { isCustomExpanded = false } label: {
+        Button {
+          recordPendingCustom()
+          isCustomExpanded = false
+        } label: {
           HStack(spacing: 6) {
             Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
             Text("Custom color").font(.system(size: 13, weight: .semibold))
@@ -494,23 +492,37 @@
     }
 
     private func pick(_ hex: String?) {
-      apply(hex, closing: true)
+      pendingCustomHex = nil
+      if let hex { record(hex) }
+      onApply(hex)
+      onClose()
     }
 
     private func apply(_ hex: String?, closing: Bool) {
-      if let hex {
-        recents.record(hex)
-        recentColors = recents.colors
+      if closing {
+        pick(hex)
+      } else {
+        pendingCustomHex = hex
+        onApply(hex)
       }
-      onApply(hex)
-      if closing { onClose() }
+    }
+
+    private func record(_ hex: String) {
+      recents.record(hex)
+      recentColors = recents.colors
+    }
+
+    private func recordPendingCustom() {
+      guard let hex = pendingCustomHex else { return }
+      pendingCustomHex = nil
+      record(hex)
     }
 
     private func pickFromScreen() {
       let sampler = NSColorSampler()
       sampler.show { color in
         guard let hex = FleckColorHex.hex(from: color?.withAlphaComponent(1)) else { return }
-        Task { @MainActor in pick(hex) }
+        MainActor.assumeIsolated { pick(hex) }
       }
     }
   }

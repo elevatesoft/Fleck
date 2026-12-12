@@ -5276,9 +5276,12 @@
       return FleckColorSplitButton(
         kind: kind,
         isMenuOpen: presentedPopover == popover,
+        currentValue: colorAccessibilityValue(
+          color: color, isMixed: isMixed, emptyName: kind == .text ? "Automatic" : "No Highlight"
+        ),
         onApply: {
           guard isEditorVisible else { return }
-          applyTextColor(kind, hex: barHex)
+          applyTextColor(kind, hex: barHex, recordsRecent: true)
         },
         onOpenMenu: {
           guard isEditorVisible else { return }
@@ -5294,11 +5297,6 @@
         }
       }
       .accessibilityElement(children: .contain)
-      .accessibilityValue(
-        colorAccessibilityValue(
-          color: color, isMixed: isMixed, emptyName: kind == .text ? "Automatic" : "No Highlight"
-        )
-      )
       .disabled(bodyCommandDisabled)
     }
 
@@ -5307,14 +5305,14 @@
       return FleckRecentColors(kind: kind).lastUsed ?? kind.fallbackHex
     }
 
-    private func applyTextColor(_ kind: FleckTextColorKind, hex: String?) {
+    private func applyTextColor(_ kind: FleckTextColorKind, hex: String?, recordsRecent: Bool) {
       let color = hex.flatMap { FleckColorHex.nsColor(from: $0) }
       if kind == .text {
         commands.applyForegroundColor(color)
       } else {
         commands.applyBackgroundColor(color)
       }
-      if let hex { FleckRecentColors(kind: kind).record(hex) }
+      if recordsRecent, let hex { FleckRecentColors(kind: kind).record(hex) }
       recentColorRevision += 1
     }
 
@@ -5812,9 +5810,12 @@
             presentedPopover = nil
             return
           }
-          applyTextColor(kind, hex: hex)
+          applyTextColor(kind, hex: hex, recordsRecent: false)
         },
-        onClose: { presentedPopover = nil }
+        onClose: {
+          recentColorRevision += 1
+          presentedPopover = nil
+        }
       )
     }
 
