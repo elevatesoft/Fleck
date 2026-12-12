@@ -1682,8 +1682,11 @@ import Testing
   let root = temporaryStoreURL()
   defer { try? FileManager.default.removeItem(at: root) }
   let writer = LocalStoreSnapshotWriter(rootURL: root)
-  let first = Note(title: "Accent", body: "\u{E9}", richTextRTF: Data([1, 2]))
-  let unchanged = Note(title: "Unchanged", body: "intact", richTextRTF: Data([3, 4]))
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "Accent", body: "\u{E9}", richTextRTF: Data([1, 2]),
+                   createdAt: date, modifiedAt: date)
+  let unchanged = Note(title: "Unchanged", body: "intact", richTextRTF: Data([3, 4]),
+                       createdAt: date, modifiedAt: date)
   let workspace = Workspace(notes: [first, unchanged], selectedNoteID: first.id)
   #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
   var edited = workspace
@@ -1714,8 +1717,10 @@ func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot(
   let writer = LocalStoreSnapshotWriter(rootURL: root, hooks: .init(beforeManifestCommit: {
     if $0 == 3 { throw SnapshotTestError.failed }
   }))
-  let first = Note(title: "Edited", body: "first")
-  let unchanged = Note(title: "Unchanged", body: "intact", richTextRTF: Data([1, 2, 3]))
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "Edited", body: "first", createdAt: date, modifiedAt: date)
+  let unchanged = Note(title: "Unchanged", body: "intact", richTextRTF: Data([1, 2, 3]),
+                       createdAt: date, modifiedAt: date)
   var workspace = Workspace(notes: [first, unchanged], selectedNoteID: first.id)
   #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
   workspace.notes[0].body = "second"
