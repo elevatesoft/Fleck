@@ -93,7 +93,7 @@ private func noteTabImageContainsInk(
     .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
 
   #expect(tabStrip.contains("selected: slot.id == selectedID"))
-  #expect(tabStripWithoutIndentation.contains(".foregroundStyle(selected ? selectedTabLabelInk(for: note) : palette.theme.color(.textPrimary))"))
+  #expect(tabStripWithoutIndentation.contains(".foregroundStyle(selected ? selectedTabLabelInk(for: note) : theme.color(.textPrimary))"))
   #expect(tabStripWithoutIndentation.contains("let selectedColor = selectedIndex.map { index in\nColor(nsColor: selectedTabCapsuleFill(for: notes[index]))"))
   #expect(tabStrip.contains("selectedID: selectedID, selectedColor: selectedColor"))
   #expect(tabStrip.contains("if !selected, note.tabColorHex != nil"))

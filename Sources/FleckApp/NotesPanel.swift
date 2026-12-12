@@ -1952,15 +1952,14 @@
       let notes = visibleNotes
       let selectedID = appState.workspace.selectedNoteID
       let selectedIndex = notes.firstIndex { $0.id == selectedID }
-      let chrome = solidChrome
-      let palette = NoteTabPalette(theme: theme)
+      let tabTheme = theme
       let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
       let selectedColor = selectedIndex.map { index in
         Color(nsColor: selectedTabCapsuleFill(for: notes[index]))
       }
       return FluidTabStripHost(
         controller: fluidTabDrag, selectedID: selectedID, selectedColor: selectedColor,
-        hoverColor: Color.primary.opacity(palette.theme.increasedContrast ? 0.18 : 0.08),
+        hoverColor: Color.primary.opacity(tabTheme.increasedContrast ? 0.18 : 0.08),
         reduceMotion: reduceMotion, capsuleOutset: 0
       ) {
         GeometryReader { proxy in
@@ -1979,7 +1978,7 @@
             HStack(spacing: NoteTabCompression.spacing) {
               ForEach(slots) { slot in
                 noteTab(slot.note, shared: slot.shared, selected: slot.id == selectedID,
-                  visibleRange: layout.visibleRange, palette: palette)
+                  visibleRange: layout.visibleRange, theme: tabTheme)
                   .frame(width: slot.id == selectedID ? layout.activeTabWidth : layout.tabWidth,
                     height: NoteTabCompression.tabHeight)
               }
@@ -1989,8 +1988,8 @@
 
             if overflowing, proxy.size.width >= NoteTabCompression.overflowWidth {
               NoteTabOverflowButton(
-                hiddenCount: layout.hiddenCount, chrome: chrome, palette: palette, selectedID: selectedID,
-                entries: { notes.map { .init(id: $0.id, title: $0.displayTitle) } },
+                hiddenCount: layout.hiddenCount, theme: tabTheme, notes: notes,
+                visibleRange: layout.visibleRange, selectedID: selectedID,
                 select: { _ = activateNoteAndScope($0) }
               )
             }
@@ -2003,7 +2002,7 @@
 
     private func noteTab(
       _ note: Note, shared: Bool, selected: Bool,
-      visibleRange: Range<Int>, palette: NoteTabPalette
+      visibleRange: Range<Int>, theme: FleckThemeSnapshot
     ) -> some View {
       let capsule = Capsule()
       let title = note.displayTitle
@@ -2025,7 +2024,7 @@
               .accessibilityLabel(AgentSharingPresentation.sharedBadgeAccessibilityLabel)
           }
         }
-        .foregroundStyle(selected ? selectedTabLabelInk(for: note) : palette.theme.color(.textPrimary))
+        .foregroundStyle(selected ? selectedTabLabelInk(for: note) : theme.color(.textPrimary))
         .font(tabFont.font(size: 13, weight: selected ? .medium : .regular))
         .padding(.horizontal, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2088,7 +2087,7 @@
       }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
         activate: { _ = activateNoteAndScope(note.id) }, noteID: note.id,
         tabLabel: NoteTabLabelState(title: title, color: note.tabColorHex, selected: selected,
-          pinned: note.isPinned, shared: shared, theme: palette.theme, font: tabFont, reduceMotion: reduceMotion),
+          pinned: note.isPinned, shared: shared, theme: theme, font: tabFont, reduceMotion: reduceMotion),
         displacement: fluidTabDrag.inside ? fluidTabDrag.preview?.offset(for: note.id) ?? 0 : 0,
         animatesDisplacement: !motion.reduceMotion && fluidTabDrag.animatesDisplacement))
       .contextMenu {

@@ -480,6 +480,41 @@ struct AppleDictationTests {
             try capture(host, rect: reference, scale: 2,
               to: output.appendingPathComponent("notes-reference-\(suffix).png"))
           }
+          if family == .capy, count == 24 {
+            let visibleRange = 0..<frames.count
+            #expect(visibleRange.allSatisfy { frames[notes[$0].id] != nil })
+            let entries = NoteTabOverflowButton.items(for: notes, visibleRange: visibleRange,
+              selectedID: selected.id) { _ in }
+            let presenter = NotesOverflowMenu()
+            let items = presenter.makeMenu(entries, title: "Open notes", showsValues: true).items
+            #expect(items.count == count - frames.count + 1)
+            #expect(items.filter { $0.state == .on }.map(\.title) == [selected.displayTitle])
+            let renderer = ImageRenderer(content: VStack(alignment: .leading, spacing: 0) {
+              ForEach(items.indices, id: \.self) { index in
+                let item = items[index]
+                HStack(spacing: 6) {
+                  Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .medium))
+                    .opacity(item.state == .on ? 1 : 0)
+                    .frame(width: 12)
+                  Text(item.title)
+                    .lineLimit(1)
+                  Spacer(minLength: 0)
+                }
+                .frame(height: 22)
+              }
+            }
+            .font(.system(size: 13))
+            .padding(6)
+            .frame(width: 216)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .environment(\.colorScheme, .dark))
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+            try png.write(to: output.appendingPathComponent("notes-overflow-menu-synthetic-\(suffix).png"),
+              options: .withoutOverwriting)
+          }
 
           if family == .oled, mode == .dark, count > 1 {
             let originalSize = strip.frame.size

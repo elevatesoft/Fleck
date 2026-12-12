@@ -359,14 +359,11 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   #expect(!tabStrip.contains("chevron.left"))
   #expect(!tabStrip.contains("chevron.right"))
   #expect(menuSource.contains("accessibilityIdentifier(\"note-tab-overflow\")"))
-  #expect(menuSource.contains("accessibilityIdentifier(\"note-tab-overflow-menu\")"))
   #expect(menuSource.contains("accessibilityLabel(\"Show open notes\")"))
   #expect(menuSource.contains("accessibilityValue(\"\\(hiddenCount) hidden\")"))
-  #expect(
-    menuSource.contains(
-      "accessibilityIdentifier(\"note-tab-overflow-item-\\(entry.id.uuidString)\")"
-    )
-  )
+  #expect(menuSource.contains("NotesOverflowMenuAnchor(menu: menu)"))
+  #expect(menuSource.contains(".onKeyPress(.downArrow)"))
+  #expect(!menuSource.contains("NotesAnchoredPanel"))
   #expect(menuSource.contains("hiddenCount"))
   #expect(tabStrip.contains("hiddenCount: layout.hiddenCount"))
   #expect(menuSource.contains("NoteTabCompression.overflowWidth"))
@@ -562,25 +559,18 @@ func hostedNotesPanelOverflowMenuRevealsHiddenNotes() async throws {
   )
   #expect(hiddenValue.hasSuffix(" hidden"))
 
-  let panel = try await openHostedTabOverflowMenu(
-    in: fixture.host, owner: fixture.window
-  )
-  try #require(
-    hostedPointerElement(panel.contentView, identifier: "note-tab-overflow-menu") != nil
-  )
-  let lastItem = try #require(
-    hostedPointerElement(
-      panel.contentView,
-      identifier: "note-tab-overflow-item-\(notes[11].id.uuidString)"
-    )
-  )
-  #expect(hostedPress(lastItem))
-  await settleTabStripHost(fixture.host)
-  try await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
+  let selected = try #require(fixture.state.workspace.selectedNoteID)
+  let expected = notes.filter {
+    $0.id == selected || fixture.accessibilityFrame(for: "note-tab-\($0.id.uuidString)") == nil
+  }
+  let menu = try await chooseHostedTabOverflowNote(notes[11], in: fixture)
+  #expect(menu.items.map(\.title) == expected.map(\.displayTitle))
+  #expect(menu.items.filter { $0.state == .on }.map(\.title)
+    == expected.filter { $0.id == selected }.map(\.displayTitle))
 
   #expect(fixture.state.workspace.selectedNoteID == notes[11].id)
   #expect(fixture.state.visibleNotes(in: nil).map(\.id) == notes.map(\.id))
-  #expect(fixture.window.childWindows?.contains(where: { $0 === panel }) != true)
+  #expect(fixture.accessibilityFrame(for: "note-tab-\(notes[11].id.uuidString)") != nil)
 }
 
 @Test(arguments: [0, 1, 3])
@@ -659,21 +649,8 @@ func noteTabOverflowTracksDynamicTypeAndKeepsRTLTriggerMenuAccessible() async th
   #expect(visibleTabCount < notes.count)
   #expect(fixture.overflowHiddenCount() == notes.count - visibleTabCount)
 
-  let panel = try await openHostedTabOverflowMenu(in: fixture.host, owner: fixture.window)
-  let triggerFrame = try #require(fixture.accessibilityFrame(for: "note-tab-overflow"))
-  #expect(abs(panel.frame.minX - triggerFrame.minX) <= 1)
-  try #require(
-    hostedPointerElement(panel.contentView, identifier: "note-tab-overflow-menu") != nil
-  )
-  let firstItem = try #require(
-    hostedPointerElement(
-      panel.contentView,
-      identifier: "note-tab-overflow-item-\(notes[0].id.uuidString)"
-    )
-  )
-  #expect(hostedPress(firstItem))
-  await settleTabStripHost(fixture.host)
-  try await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
+  let menu = try await chooseHostedTabOverflowNote(notes[0], in: fixture)
+  #expect(menu.items.first?.title == notes[0].displayTitle)
   #expect(fixture.state.workspace.selectedNoteID == notes[0].id)
 
   await fixture.resize(to: 1_400)
@@ -764,30 +741,18 @@ func hostedNotesPanelRTLDropCommitsTheSemanticSlotInACompressedSlice() async thr
 }
 
 @Test @MainActor
-func hostedNotesPanelOverflowMenuKeepsKeyboardFocusOnTheSameNoteAfterReorder() async throws {
+func hostedNotesPanelOverflowMenuKeepsTheSameNativeCommandAfterReorder() async throws {
   let notes = (0..<12).map { Note(title: "Project note \($0)") }
   let fixture = await NotesPanelTitleFixture(notes: notes, width: 380, origin: NSPoint(x: 40, y: 40))
   defer { fixture.close() }
-  let panel = try await openHostedTabOverflowMenu(in: fixture.host, owner: fixture.window)
-
-  func key(_ characters: String, code: UInt16) throws {
-    let event = try #require(NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-      windowNumber: panel.windowNumber, context: nil, characters: characters,
-      charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
-    ))
-    panel.sendEvent(event)
-  }
-  try key("\u{F701}", code: 125)
-  let focusedID = notes[1].id
+  let target = notes[10]
   var reordered = notes
-  let focused = reordered.remove(at: 1)
-  reordered.insert(focused, at: 6)
-  fixture.state.workspace.notes = reordered
-  await settleTabStripHost(fixture.host)
-  try key("\r", code: 36)
-  try await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
-  #expect(fixture.state.workspace.selectedNoteID == focusedID)
+  let moved = reordered.remove(at: 10)
+  reordered.insert(moved, at: 6)
+  _ = try await chooseHostedTabOverflowNote(target, in: fixture) { _ in
+    fixture.state.workspace.notes = reordered
+  }
+  #expect(fixture.state.workspace.selectedNoteID == target.id)
   #expect(fixture.state.visibleNotes(in: nil).map(\.id) == reordered.map(\.id))
 }
 
@@ -799,33 +764,14 @@ private func assertRTLTabOverflowMenuSelectsSemanticEnds(
   #expect(fixture.hasOverflowControls)
   #expect(fixture.accessibilityLabel(for: "note-tab-overflow") == "Show open notes")
 
-  let lastPanel = try await openHostedTabOverflowMenu(
-    in: fixture.host, owner: fixture.window
-  )
-  let lastItem = try #require(
-    hostedPointerElement(
-      lastPanel.contentView,
-      identifier: "note-tab-overflow-item-\(notes[11].id.uuidString)"
-    )
-  )
-  #expect(hostedPress(lastItem))
-  await settleTabStripHost(fixture.host)
-  try await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
+  let lastMenu = try await chooseHostedTabOverflowNote(notes[11], in: fixture)
+  #expect(lastMenu.items.last?.title == notes[11].displayTitle)
   #expect(fixture.state.workspace.selectedNoteID == notes[11].id)
 
-  let firstPanel = try await openHostedTabOverflowMenu(
-    in: fixture.host, owner: fixture.window
-  )
-  let firstItem = try #require(
-    hostedPointerElement(
-      firstPanel.contentView,
-      identifier: "note-tab-overflow-item-\(notes[0].id.uuidString)"
-    )
-  )
-  #expect(hostedPress(firstItem))
-  await settleTabStripHost(fixture.host)
-  try await waitForHostedTabOverflowMenuDismissal(owner: fixture.window)
+  let firstMenu = try await chooseHostedTabOverflowNote(notes[0], in: fixture)
+  #expect(firstMenu.items.first?.title == notes[0].displayTitle)
   #expect(fixture.state.workspace.selectedNoteID == notes[0].id)
+  #expect(fixture.state.visibleNotes(in: nil).map(\.id) == notes.map(\.id))
 }
 
 @Test func tabContextMenuExposesCurrentFolderMoveDestinations() throws {
@@ -1325,46 +1271,16 @@ private func hostedPress(_ element: NSObject) -> Bool {
 }
 
 @MainActor
-private func drainHostedMainQueue() async {
-  await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-    DispatchQueue.main.async { continuation.resume() }
-  }
-}
-
-@MainActor
-private func hostedTabOverflowPanel(in window: NSWindow) -> NSWindow? {
-  window.childWindows?.first { panel in
-    guard let content = panel.contentView else { return false }
-    return hostedPointerElement(content, identifier: "note-tab-overflow-menu") != nil
-  }
-}
-
-@MainActor
-private func openHostedTabOverflowMenu(in host: NSView, owner: NSWindow) async throws -> NSWindow {
-  try #require(hostedTabOverflowPanel(in: owner) == nil, "The previous menu must be dismissed before reopening")
-  let trigger = try #require(hostedPointerElement(host, identifier: "note-tab-overflow"))
-  try #require(hostedPress(trigger), "The overflow trigger must accept an accessibility press")
-  for _ in 0..<60 {
-    await drainHostedMainQueue()
-    host.layoutSubtreeIfNeeded()
-    if let panel = hostedTabOverflowPanel(in: owner) { return panel }
-    await advanceTabStripHostEventBoundary(host)
-  }
-  throw HostedTabOverflowMenuError.missingPanel
-}
-
-@MainActor
-private func waitForHostedTabOverflowMenuDismissal(owner: NSWindow) async throws {
-  for _ in 0..<60 {
-    if hostedTabOverflowPanel(in: owner) == nil { return }
-    await drainHostedMainQueue()
-    await Task.yield()
-  }
-  try #require(hostedTabOverflowPanel(in: owner) == nil, "Selecting a note must dismiss the overflow menu")
-}
-
-private enum HostedTabOverflowMenuError: Error {
-  case missingPanel
+private func chooseHostedTabOverflowNote(
+  _ note: Note, in fixture: NotesPanelTitleFixture, duringTracking: ((NSMenu) throws -> Void)? = nil
+) async throws -> NSMenu {
+  let menu = try await MonochromeSolidNotesTests.trackNativeNotesMenu(
+    "Show open notes", matchingItem: note.displayTitle, in: fixture.host, owner: fixture.window,
+    choosing: note.displayTitle, openWithAccessibility: true, duringTracking: duringTracking
+  )
+  #expect(menu.title == "Open notes")
+  await settleTabStripHost(fixture.host)
+  return menu
 }
 
 @MainActor

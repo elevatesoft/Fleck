@@ -43,7 +43,9 @@ struct ChromeHoverFillTests {
       )
     }
     let overflow = try repositorySource("Sources/FleckApp/NoteTabOverflowMenu.swift")
-    #expect(overflow.contains(".fleckHoverFill(in: shape, isAllowed: !open)"))
+    #expect(overflow.contains(".fleckHoverFill(in: shape)"))
+    #expect(overflow.contains(".foregroundStyle(theme.color(.textPrimary))"))
+    #expect(!overflow.contains(".capsuleSurface"))
     #expect(overflow.contains("accessibilityIdentifier(\"note-tab-overflow\")"))
   }
 
