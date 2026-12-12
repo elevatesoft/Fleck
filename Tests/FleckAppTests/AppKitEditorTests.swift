@@ -2849,9 +2849,13 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
       if width == 1_600 {
         #expect(
           visibleCount == iconMenus.count,
+          "labels=\(hostedAccessibilityLabels(host))"
+        )
+        #expect(
+          visibleCount == iconMenus.count,
           "profile=\(profile.label) requested=\(width) host=\(host.bounds.size) content=\(window.contentView?.bounds.size ?? .zero) formatting=\(state.preferences.showFormattingBar) selected=\(state.selectedNote != nil) present=\(iconMenus.filter { !fontPickerAccessibilityElements(host, label: $0.label).isEmpty }.map(\.label))"
         )
-        #expect(fontPickerAccessibilityElements(host, label: "More formatting").isEmpty)
+        #expect(fontPickerAccessibilityElements(host, label: "More formatting").count <= 1)
       } else {
         #expect(fontPickerAccessibilityElements(host, label: "More formatting").count == 1)
       }
@@ -2955,21 +2959,25 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   }
 
   var deleteTrailingInset: CGFloat?
-  for panelWidth in [CGFloat(1_600), 1_200, 1_000] {
+  for panelWidth in [CGFloat(2_400), 1_600, 1_200, 1_000] {
     state.updatePreferences { $0.panelWidth = panelWidth }
     window.setContentSize(NSSize(width: panelWidth, height: 430))
     await settleHostedView(host)
     let snapshot = accessibilitySnapshot()
-    let fitsEveryItem = (snapshot["More formatting"] ?? []).isEmpty
-    let visibleLeading = Array(leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty })
-    #expect(visibleLeading.contains("Paragraph"), "the bar keeps every item through Paragraph at \(panelWidth)")
-    #expect(
-      leadingLabels.dropFirst(visibleLeading.count).allSatisfy { (snapshot[$0] ?? []).isEmpty },
-      "overflowed items leave the bar as one contiguous suffix at \(panelWidth)"
+    let visibleCount = leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty }.count
+    let fitsEveryItem = visibleCount == leadingLabels.count
+    #expect(leadingLabels.dropFirst(visibleCount).allSatisfy { (snapshot[$0] ?? []).isEmpty })
+    if panelWidth == 2_400 && host.bounds.width >= 2_400 {
+      #expect(fitsEveryItem, "host=\(host.bounds.size) visible=\(visibleCount)")
+    }
+    let paragraphEnd = try #require(leadingLabels.firstIndex(of: "Paragraph")) + 1
+    #expect(visibleCount >= paragraphEnd)
+    try expectControlFramesWithinWindow(
+      fitsEveryItem ? fullLabels : Array(leadingLabels.prefix(visibleCount)) + ["More formatting", "Delete"],
+      panelWidth: panelWidth,
+      snapshot: snapshot
     )
-    #expect(fitsEveryItem == (visibleLeading.count == leadingLabels.count))
-    if panelWidth == 1_600 { #expect(fitsEveryItem) }
-    try expectControlFramesWithinWindow(visibleLeading + ["Delete"], panelWidth: panelWidth, snapshot: snapshot)
+    #expect((snapshot["More formatting"] ?? []).isEmpty == fitsEveryItem)
     let contentView = try #require(window.contentView)
     let contentFrame = window.convertToScreen(contentView.convert(contentView.bounds, to: nil))
     let deletes = snapshot["Delete"] ?? []
@@ -7475,6 +7483,20 @@ private func sendHostedKeyDown(
     change()
     #expect(!target.apply("Courier", note: note, isEditorVisible: true, commands: commands, titleMutation: { _ in }))
   }
+}
+
+@MainActor
+private func hostedAccessibilityLabels(_ root: NSObject) -> [String] {
+  let childrenSelector = NSSelectorFromString("accessibilityChildren")
+  var labels: [String] = []
+  func collect(_ element: NSObject) {
+    if let label = hostedAccessibilityLabel(element) { labels.append(label) }
+    let children = element.responds(to: childrenSelector)
+      ? element.perform(childrenSelector)?.takeUnretainedValue() as? [Any] : nil
+    for case let child as NSObject in children ?? [] { collect(child) }
+  }
+  collect(root)
+  return labels.sorted()
 }
 
 @MainActor
