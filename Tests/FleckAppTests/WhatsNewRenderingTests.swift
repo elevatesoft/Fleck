@@ -64,6 +64,8 @@ struct WhatsNewRenderingTests {
               .environment(\.colorScheme, appearance == .dark ? .dark : .light)
               .environment(\.dynamicTypeSize, text)
               .environment(\.displayScale, 2)
+              .fleckUIFontFamily(nil, size: text == .accessibility5
+                ? AppPreferences.uiFontSizeRange.upperBound : AppPreferences.defaultUIFontSize)
               .fixedSize()
             )
             let window = NSWindow(
