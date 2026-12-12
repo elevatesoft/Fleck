@@ -156,11 +156,30 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
     commands.refreshFormattingState()
   }
   #expect(notifications == 0)
+
   textView.setSelectedRange(NSRange(location: 0, length: 5))
-  commands.toggleBold()
   commands.refreshFormattingState()
+  #expect(commands.hasSelection)
+  #expect(notifications > 0)
+  notifications = 0
+  commands.refreshFormattingState()
+  #expect(notifications == 0)
+
+  commands.toggleBold()
   #expect(commands.isBold)
   #expect(notifications > 0)
+  notifications = 0
+  textView.setSelectedRange(NSRange(location: 2, length: 0))
+  commands.refreshFormattingState()
+  #expect(!commands.hasSelection)
+  #expect(notifications > 0)
+
+  textView.setSelectedRange(NSRange(location: 0, length: 10))
+  commands.refreshFormattingState()
+  #expect(commands.isBoldMixed)
+  notifications = 0
+  commands.refreshFormattingState()
+  #expect(notifications == 0)
 }
 
 @Test @MainActor func tagAddsASpaceAfterAnEmoji() {

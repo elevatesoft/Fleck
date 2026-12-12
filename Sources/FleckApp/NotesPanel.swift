@@ -5758,7 +5758,7 @@
               }),
             NotesCascadeItem("Change Case", help: "Uses locale-neutral Unicode case conversion.",
               items: EditorTextCase.allCases.map { textCase in
-                NotesCascadeItem(textCase.rawValue, isEnabled: commands.textView?.selectedRange().length != 0) {
+                NotesCascadeItem(textCase.rawValue, isEnabled: commands.hasSelection) {
                   perform { _ = commands.transformCase(textCase) }
                 }
               }),

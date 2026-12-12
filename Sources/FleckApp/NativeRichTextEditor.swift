@@ -154,6 +154,7 @@
     @Published private(set) var isUnderlineMixed = false
     @Published private(set) var isStrikethrough = false
     @Published private(set) var isStrikethroughMixed = false
+    @Published private(set) var hasSelection = false
     @Published var canPasteFormatting = false
     @Published var currentTextStyle: EditorTextStyle?
     @Published var isTextStyleMixed = false
@@ -419,6 +420,7 @@
     func refreshFormattingState() {
       defer { refreshExpandedFormattingState() }
       guard let textView else {
+        assignIfChanged(\.hasSelection, false)
         assignIfChanged(\.isBold, false)
         assignIfChanged(\.isItalic, false)
         assignIfChanged(\.isUnderlined, false)
@@ -450,17 +452,18 @@
       }
 
       let font = attributes[.font] as? NSFont
-      let traits = font.map { NSFontManager.shared.traits(of: $0) } ?? []
-      assignIfChanged(\.isBold, traits.contains(.boldFontMask))
-      assignIfChanged(\.isItalic, traits.contains(.italicFontMask))
-      assignIfChanged(\.isUnderlined, (attributes[.underlineStyle] as? Int ?? 0) != 0)
-      assignIfChanged(\.isStrikethrough, (attributes[.strikethroughStyle] as? Int ?? 0) != 0)
-      assignIfChanged(\.isBoldMixed, false)
-      assignIfChanged(\.isItalicMixed, false)
-      assignIfChanged(\.isUnderlineMixed, false)
-      assignIfChanged(\.isStrikethroughMixed, false)
+      assignIfChanged(\.hasSelection, range.length > 0)
 
       guard range.length > 0, let storage = textView.textStorage, storage.length > 0 else {
+        let traits = font.map { NSFontManager.shared.traits(of: $0) } ?? []
+        assignIfChanged(\.isBold, traits.contains(.boldFontMask))
+        assignIfChanged(\.isItalic, traits.contains(.italicFontMask))
+        assignIfChanged(\.isUnderlined, (attributes[.underlineStyle] as? Int ?? 0) != 0)
+        assignIfChanged(\.isStrikethrough, (attributes[.strikethroughStyle] as? Int ?? 0) != 0)
+        assignIfChanged(\.isBoldMixed, false)
+        assignIfChanged(\.isItalicMixed, false)
+        assignIfChanged(\.isUnderlineMixed, false)
+        assignIfChanged(\.isStrikethroughMixed, false)
         assignIfChanged(\.currentFontFamily, font?.familyName)
         assignIfChanged(\.currentFontSize, font?.pointSize)
         assignIfChanged(\.isFontFamilyMixed, false)
