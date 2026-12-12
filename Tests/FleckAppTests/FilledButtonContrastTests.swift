@@ -14,21 +14,7 @@ import Testing
     )
     let paint = NotesSolidPaint.resolve(family: family.rawValue, appearance: appearance)
     checkNotesPrimaryContrast(paint?.apply(to: theme) ?? theme)
-    for glassWindow in [false, true] {
-      let palette = AgentsConnectPalette.resolve(
-        theme: theme, glassWindow: glassWindow, increasedContrast: increasedContrast
-      )
-      for pressed in [false, true] {
-        let colors = AgentSettingsPaperButton.colors(
-          palette, primary: false, destructive: true, pressed: pressed, hovered: false
-        )
-        #expect(FleckColorContrast.contrastRatio(NSColor(colors.ink), against: NSColor(colors.fill)) >= 4.5)
-        if pressed {
-          #expect(colors.fill == palette.primaryButtonFill)
-          #expect(colors.ink == palette.primaryButtonText)
-        }
-      }
-    }
+    checkRevokeContrast(SettingsPaperStyle.snapshot(theme, preferences: AppPreferences()))
   }
 }
 
@@ -44,6 +30,27 @@ import Testing
     )
     theme.notesSolidTheme = family
     checkNotesPrimaryContrast(paint.apply(to: theme))
+    var preferences = AppPreferences()
+    preferences.notesSolidTheme = family
+    checkRevokeContrast(SettingsPaperStyle.snapshot(theme, preferences: preferences))
+  }
+}
+
+@MainActor private func checkRevokeContrast(_ theme: FleckThemeSnapshot) {
+  for glassWindow in [false, true] {
+    let palette = AgentsConnectPalette.resolve(
+      theme: theme, glassWindow: glassWindow, increasedContrast: theme.increasedContrast
+    )
+    for pressed in [false, true] {
+      let colors = AgentSettingsPaperButton.colors(
+        palette, primary: false, destructive: true, pressed: pressed, hovered: false
+      )
+      #expect(FleckColorContrast.contrastRatio(NSColor(colors.ink), against: NSColor(colors.fill)) >= 4.5)
+      if pressed {
+        #expect(colors.fill == palette.primaryButtonFill)
+        #expect(colors.ink == palette.primaryButtonText)
+      }
+    }
   }
 }
 
