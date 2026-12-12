@@ -2849,13 +2849,9 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
       if width == 1_600 {
         #expect(
           visibleCount == iconMenus.count,
-          "labels=\(hostedAccessibilityLabels(host))"
-        )
-        #expect(
-          visibleCount == iconMenus.count,
           "profile=\(profile.label) requested=\(width) host=\(host.bounds.size) content=\(window.contentView?.bounds.size ?? .zero) formatting=\(state.preferences.showFormattingBar) selected=\(state.selectedNote != nil) present=\(iconMenus.filter { !fontPickerAccessibilityElements(host, label: $0.label).isEmpty }.map(\.label))"
         )
-        #expect(fontPickerAccessibilityElements(host, label: "More formatting").count <= 1)
+        #expect(fontPickerAccessibilityElements(host, label: "More formatting").isEmpty)
       } else {
         #expect(fontPickerAccessibilityElements(host, label: "More formatting").count == 1)
       }
@@ -2967,7 +2963,8 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     let visibleCount = leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty }.count
     let fitsEveryItem = visibleCount == leadingLabels.count
     #expect(leadingLabels.dropFirst(visibleCount).allSatisfy { (snapshot[$0] ?? []).isEmpty })
-    if panelWidth == 2_400 && host.bounds.width >= 2_400 {
+    if panelWidth == 2_400 {
+      try #require(host.bounds.width >= 2_400, "the full-bar check needs a 2,400 pt host")
       #expect(fitsEveryItem, "host=\(host.bounds.size) visible=\(visibleCount)")
     }
     let paragraphEnd = try #require(leadingLabels.firstIndex(of: "Paragraph")) + 1
@@ -7483,20 +7480,6 @@ private func sendHostedKeyDown(
     change()
     #expect(!target.apply("Courier", note: note, isEditorVisible: true, commands: commands, titleMutation: { _ in }))
   }
-}
-
-@MainActor
-private func hostedAccessibilityLabels(_ root: NSObject) -> [String] {
-  let childrenSelector = NSSelectorFromString("accessibilityChildren")
-  var labels: [String] = []
-  func collect(_ element: NSObject) {
-    if let label = hostedAccessibilityLabel(element) { labels.append(label) }
-    let children = element.responds(to: childrenSelector)
-      ? element.perform(childrenSelector)?.takeUnretainedValue() as? [Any] : nil
-    for case let child as NSObject in children ?? [] { collect(child) }
-  }
-  collect(root)
-  return labels.sorted()
 }
 
 @MainActor

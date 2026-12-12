@@ -4820,7 +4820,7 @@
         onVisibleCountChange: { count in
           guard selectedVisibleCount != count else { return }
           selectedVisibleCount = count
-          nativeOverflow.cancel()
+          cancelNativeMenus()
           if popoverOwner == .more { presentedPopover = nil }
         }
       ) { index, measuring in
@@ -4887,7 +4887,7 @@
       .onChange(of: commands.isFontSizeMixed) { _, _ in syncFontSizeText() }
       .onChange(of: appState.selectedNote) { oldNote, newNote in
         if oldNote?.id != newNote?.id || oldNote?.revision != newNote?.revision {
-          nativeOverflow.cancel()
+          cancelNativeMenus()
         }
         if oldNote?.id != newNote?.id {
           presentedPopover = nil
@@ -4898,7 +4898,7 @@
         dismissStaleNoteDataPanel()
       }
       .onChange(of: isEditorVisible) { _, isVisible in
-        if !isVisible { nativeOverflow.cancel() }
+        if !isVisible { cancelNativeMenus() }
         if !isVisible {
           presentedPopover = nil
         }
@@ -4930,7 +4930,7 @@
         if solidChrome.isActive { dismissInvalidFontSizePicker() }
       }
       .onChange(of: solidChrome.isActive) { _, isSolid in
-        nativeOverflow.cancel()
+        cancelNativeMenus()
         presentedPopover = nil
         guard !isSolid, let edit = solidFontSizeEdit else { return }
         discardSolidFontSize(edit.field)
@@ -5407,8 +5407,10 @@
         guard !measuring, isEditorVisible, !bodyCommandDisabled, let note = appState.selectedNote else { return }
         presentedPopover = nil
         let editor = commands.textView
+        let selection = editor?.selectedRange()
         menu.present(items(), title: title) {
-          appState.selectedNote?.id == note.id && commands.textView === editor
+          appState.selectedNote?.id == note.id && appState.selectedNote?.revision == note.revision
+            && commands.textView === editor && commands.textView?.selectedRange() == selection
         }
       } label: {
         ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
@@ -5427,7 +5429,10 @@
 
     private func insertChoices(_ item: FormattingToolbarItem, fromOverflow: Bool) -> [NotesCascadeItem?] {
       let perform = { (command: @escaping () -> Void) in
-        if fromOverflow { performOverflowAction(command) } else if isEditorVisible { command() }
+        if fromOverflow { performOverflowAction(command) } else if isEditorVisible {
+          presentedPopover = nil
+          command()
+        }
       }
       switch item {
       case .callout:
@@ -5512,6 +5517,12 @@
         openOverflowMenu(items)
         return .handled
       }
+    }
+
+    private func cancelNativeMenus() {
+      nativeOverflow.cancel()
+      wordCountMenu.cancel()
+      outlineMenu.cancel()
     }
 
     private func openOverflowMenu(_ items: [FormattingToolbarItem]) {
@@ -5853,10 +5864,9 @@
           performOverflowAction { _ = commands.showEmojiAndSymbols() }
         }
       case .wordCount:
-        return NotesCascadeItem("Word Count", isEnabled: isEnabled, items: isEnabled ? wordCountItems() : [])
+        return NotesCascadeItem(deferred: "Word Count", isEnabled: isEnabled, items: { wordCountItems() })
       case .outline:
-        return NotesCascadeItem("Document Outline", isEnabled: isEnabled,
-          items: isEnabled ? outlineItems(fromOverflow: true) : [])
+        return NotesCascadeItem(deferred: "Document Outline", isEnabled: isEnabled, items: { outlineItems(fromOverflow: true) })
       case .find:
         return find("Find in Note", .showFind, KeyboardShortcut("f", modifiers: [.command, .option]))
       case .replace:

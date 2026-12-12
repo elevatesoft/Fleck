@@ -6,6 +6,7 @@
     enum Action {
       case command(() -> Void)
       case submenu([NotesCascadeItem?])
+      case deferredSubmenu(() -> [NotesCascadeItem?])
     }
 
     let title: String
@@ -58,6 +59,22 @@
       indentationLevel = 0
       action = .submenu(items)
     }
+
+    /// A submenu whose rows are built only when AppKit is about to show it.
+    init(deferred title: String, isEnabled: Bool = true, items deferredItems: @escaping () -> [NotesCascadeItem?]) {
+      self.title = title
+      icon = nil
+      help = nil
+      accessibilityLabel = nil
+      value = nil
+      self.isEnabled = isEnabled
+      isSelected = false
+      isMixed = false
+      role = nil
+      shortcut = nil
+      indentationLevel = 0
+      action = .deferredSubmenu(deferredItems)
+    }
   }
 
   @MainActor
@@ -66,6 +83,7 @@
     private var pendingPresentation: Task<Void, Never>?
     private var trackingMenu: NSMenu?
     private var pendingCommand: (() -> Void)?
+    private var deferredSubmenus: [ObjectIdentifier: (NSMenu, () -> [NotesCascadeItem?])] = [:]
 
     func present(
       _ items: [NotesCascadeItem?], title: String = "More formatting", rightAligned: Bool = false,
@@ -90,6 +108,7 @@
         let command = pendingCommand
         pendingCommand = nil
         trackingMenu = nil
+        deferredSubmenus.removeAll()
         if self.anchor === anchor, anchor.window === window, window.isKeyWindow, isCurrent() {
           command?()
         }
@@ -140,6 +159,13 @@
             item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
           }
           item.submenu = makeMenu(children, title: entry.title)
+        case .deferredSubmenu(let build):
+          let submenu = NSMenu(title: entry.title)
+          submenu.autoenablesItems = false
+          submenu.delegate = self
+          submenu.addItem(NSMenuItem(title: "", action: nil, keyEquivalent: ""))
+          deferredSubmenus[ObjectIdentifier(submenu)] = (submenu, build)
+          item.submenu = submenu
         }
         item.isEnabled = entry.isEnabled
         menu.addItem(item)
@@ -149,6 +175,17 @@
 
     @objc private func choose(_ item: NSMenuItem) {
       pendingCommand = item.representedObject as? () -> Void
+    }
+  }
+
+  extension NotesOverflowMenu: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+      guard let (_, build) = deferredSubmenus.removeValue(forKey: ObjectIdentifier(menu)) else { return }
+      let built = makeMenu(build(), title: menu.title)
+      let items = built.items
+      built.removeAllItems()
+      menu.removeAllItems()
+      for item in items { menu.addItem(item) }
     }
   }
 
@@ -201,6 +238,9 @@
           .keyboardShortcut(item.shortcut)
         case .submenu(let children):
           Menu(item.title) { NotesNativeMenuItems(items: children) }
+            .menuOrder(.fixed)
+        case .deferredSubmenu(let build):
+          Menu(item.title) { NotesNativeMenuItems(items: build()) }
             .menuOrder(.fixed)
         }
       }
