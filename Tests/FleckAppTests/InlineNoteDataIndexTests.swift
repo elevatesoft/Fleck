@@ -6,6 +6,42 @@
 
   @testable import FleckApp
 
+  @MainActor
+  private final class GeometryShiftObserver: NSObject {
+    let prior: String?
+    private(set) var result: Bool?
+
+    init(prior: String?) { self.prior = prior }
+
+    @objc func storageWillProcess(_ notification: Notification) {
+      guard let storage = notification.object as? NSTextStorage else { return }
+      result = InlineNoteDataIndex.isPlainWordCharacterShift(in: storage, from: prior)
+    }
+  }
+
+  @MainActor @Test func geometryShiftRequiresDirectSourceAndAnInertInteriorEdit() {
+    func qualifies(_ body: String, offset: Int, length: Int, replacement: String,
+                   directSource: Bool = true) -> Bool? {
+      let storage = NSTextStorage(string: body)
+      let observer = GeometryShiftObserver(prior: directSource ? body : nil)
+      NotificationCenter.default.addObserver(
+        observer, selector: #selector(GeometryShiftObserver.storageWillProcess(_:)),
+        name: NSTextStorage.willProcessEditingNotification, object: storage
+      )
+      defer { NotificationCenter.default.removeObserver(observer) }
+      storage.replaceCharacters(in: NSRange(location: offset, length: length), with: replacement)
+      return observer.result
+    }
+    #expect(qualifies("# Weekly\n", offset: 5, length: 0, replacement: "x") == true)
+    #expect(qualifies("# Weekxly\n", offset: 6, length: 1, replacement: "") == true)
+    #expect(qualifies("# Weekly\n", offset: 5, length: 0, replacement: "x", directSource: false) == false)
+    #expect(qualifies("# Weekly\n", offset: 5, length: 0, replacement: "|") == false)
+    #expect(qualifies("| Weekly | Total |", offset: 6, length: 0, replacement: "x") == false)
+    #expect(qualifies("# Weekly\n", offset: 1, length: 0, replacement: "x") == false)
+    #expect(qualifies("Café notes\n", offset: 9, length: 0, replacement: "x") == false)
+    #expect(qualifies("Footer", offset: 6, length: 0, replacement: "x") == false)
+  }
+
   @MainActor @Test func inlineDataIndexKeepsExactSourceCoordinatesAcrossEquivalentUnicode() throws {
     let index = InlineNoteDataIndex()
     let table = "| Week | Total |\n| --- | ---: |\n| North | 40 |"

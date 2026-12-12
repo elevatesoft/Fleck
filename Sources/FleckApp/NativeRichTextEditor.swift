@@ -2759,6 +2759,7 @@
   final class ListAwareTextView: NSTextView, @MainActor NSLayoutManagerDelegate {
     private lazy var imageEditing = InlineImageEditingController(textView: self)
     var inlineChartHeights: [Int: CGFloat] = [:]
+    var trackedInlineChartHeights: [Int: CGFloat]?
     private var afterExternalContentWork: [() -> Void] = []
     private(set) var isApplyingExternalContent = false
 
@@ -3166,7 +3167,7 @@
         )
       }
       let extraHeight = maximumImageExtent > 0 ? max(0, maximumImageExtent - baselineOffset.pointee) : 0
-      let chartHeight = inlineChartHeights[characterRange.location] ?? 0
+      let chartHeight = (trackedInlineChartHeights ?? inlineChartHeights)[characterRange.location] ?? 0
       guard extraHeight > 0 || chartHeight > 0 else { return false }
       lineFragmentRect.pointee.size.height += extraHeight + chartHeight
       lineFragmentUsedRect.pointee.size.height += extraHeight + chartHeight

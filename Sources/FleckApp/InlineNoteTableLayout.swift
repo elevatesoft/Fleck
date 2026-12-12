@@ -76,6 +76,8 @@
     private var entries: [Int: Entry] = [:]
     private var shownMarkdown: Int?
     private var hiddenCharacters = IndexSet()
+    private var directDisplaySource: String?
+    private var trackedPresentation: (heights: [Int: CGFloat], hidden: IndexSet)?
     private var trackedCharacterEdit = false
     private var trackedEditKeepsTables = false
 
@@ -104,6 +106,13 @@
       let edited = storage.editedRange
       let delta = storage.changeInLength
       let previousLength = edited.length - delta
+      let directSource = directDisplaySource
+      directDisplaySource = nil
+      let canTranslate = trackedPresentation == nil && directSource != nil
+        && shownMarkdown == nil && commands?.isFocusedDictationActive != true
+        && entries.values.contains { $0.range.location > edited.location }
+        && entries.values.allSatisfy { $0.trackedRange == $0.range }
+        && InlineNoteDataIndex.isPlainWordCharacterShift(in: storage, from: directSource)
       let inserted = (storage.string as NSString).substring(
         with: NSIntersectionRange(edited, NSRange(location: 0, length: (storage.string as NSString).length)))
       let keepsTablesIntact =
@@ -127,6 +136,17 @@
         }
       }
       trackedEditKeepsTables = keepsTablesIntact && outsideTables
+      trackedPresentation = nil
+      if canTranslate && trackedEditKeepsTables {
+        var heights: [Int: CGFloat] = [:]
+        var hidden = IndexSet()
+        for entry in entries.values {
+          guard let range = entry.trackedRange else { continue }
+          if entry.height > 0 { heights[range.location] = entry.height + 8 }
+          hidden.insert(integersIn: range.location..<NSMaxRange(range))
+        }
+        trackedPresentation = (heights, hidden)
+      }
     }
 
     func update(
@@ -191,6 +211,7 @@
 
     func focusedDictationStateChanged() {
       guard source != nil else { return }
+      trackedPresentation = nil
       flushPendingDrafts()
       if commands?.isFocusedDictationActive == true {
         hiddenCharacters.removeAll()
@@ -214,6 +235,9 @@
     ) -> Bool {
       guard commands?.isFocusedDictationActive != true else { return false }
       guard let document, let storage = document.textView.textStorage else { return false }
+      let tracked = trackedPresentation
+      trackedPresentation = nil
+      directDisplaySource = nil
       trackedCharacterEdit = false
       let oldEntries = entries.values.map { ($0, $0.range) }
       let oldKeyed: [(entry: Entry, key: Int, range: NSRange)] = oldEntries.map { entry, range in
@@ -240,9 +264,11 @@
       var next: [Int: Entry] = [:]
       var reused: Set<ObjectIdentifier> = []
       var invalidated: [NSRange] = []
+      var rebased: Set<ObjectIdentifier> = []
       var cells = 0
       if let source, commands != nil {
         let sourceIsDisplay = storage.string.utf8.elementsEqual(source.utf8)
+        if sourceIsDisplay { directDisplaySource = source }
         if sourceIsDisplay || trustsTrackedRanges
           || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(source.utf8)
         {
@@ -302,6 +328,17 @@
               !reused.contains(ObjectIdentifier(entry))
             {
               if entry.range != range {
+                if let tracked, tracked.heights[range.location] == (entry.height > 0 ? entry.height + 8 : nil),
+                  entry.trackedRange == range, entry.block.table == block.table,
+                  entry.block.chart == block.chart, rawDisplayLocation == nil
+                {
+                  rebased.insert(ObjectIdentifier(entry))
+                } else {
+                  invalidated.append(range)
+                }
+              } else if let tracked,
+                tracked.heights[range.location] != (entry.height > 0 ? entry.height + 8 : nil)
+              {
                 invalidated.append(range)
               }
               if entry.block.table != block.table
@@ -327,11 +364,14 @@
         if next[entry.range.location] !== entry {
           entry.host?.removeFromSuperview()
           invalidated.append(oldRange)
-        } else if oldRange != entry.range {
+          if tracked != nil, let tracked = entry.trackedRange, tracked != oldRange {
+            invalidated.append(tracked)
+          }
+        } else if oldRange != entry.range, !rebased.contains(ObjectIdentifier(entry)) {
           invalidated.append(oldRange)
         }
       }
-      guard !invalidated.isEmpty else { return false }
+      guard !invalidated.isEmpty || !rebased.isEmpty else { return false }
       refreshHiddenCharacters()
       for range in invalidated { invalidate(range, glyphs: !trustsTrackedRanges) }
       return true
@@ -470,7 +510,8 @@
     }
 
     func hidesCharacter(at location: Int, in text: NSString) -> Bool {
-      guard hiddenCharacters.contains(location), location < text.length else { return false }
+      let characters = trackedPresentation?.hidden ?? hiddenCharacters
+      guard characters.contains(location), location < text.length else { return false }
       switch text.character(at: location) {
       case 0xA, 0xD, 0x2028, 0x2029: return false
       default: return true
@@ -479,6 +520,10 @@
 
     func linePresentation(at location: Int) -> LinePresentation? {
       guard commands?.isFocusedDictationActive != true else { return nil }
+      if let trackedPresentation {
+        if let height = trackedPresentation.heights[location] { return .grid(height) }
+        return trackedPresentation.hidden.contains(location) ? .hidden : nil
+      }
       if let entry = entries[location], entry.height > 0 {
         return shownMarkdown == entry.block.sourceRange.location
           ? .markdown(entry.height + 8) : .grid(entry.height + 8)
@@ -540,6 +585,7 @@
     }
 
     private func showMarkdown(_ location: Int?) {
+      trackedPresentation = nil
       let affected = entries.values.filter {
         $0.block.sourceRange.location == shownMarkdown || $0.block.sourceRange.location == location
       }

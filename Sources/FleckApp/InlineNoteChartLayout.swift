@@ -47,6 +47,7 @@
     private var isEnabled = true
     private var entries: [Int: Entry] = [:]
     private var hiddenCharacters = IndexSet()
+    private var directDisplaySource: String?
     private var pendingPlots: [Entry] = []
     private weak var observedClipView: NSClipView?
     private var voiceOverObservation: NSKeyValueObservation?
@@ -108,12 +109,20 @@
     }
 
     @objc private func trackStorageEdit(_ notification: Notification) {
-      guard !entries.isEmpty, let storage = notification.object as? NSTextStorage,
+      guard !entries.isEmpty, let textView = document?.textView,
+        let storage = notification.object as? NSTextStorage,
         storage.editedMask.contains(.editedCharacters), storage.editedRange.location != NSNotFound
       else { return }
       let edited = storage.editedRange
       let delta = storage.changeInLength
       let previousLength = edited.length - delta
+      let directSource = directDisplaySource
+      directDisplaySource = nil
+      let canTranslate = textView.trackedInlineChartHeights == nil && directSource != nil
+        && commands?.isFocusedDictationActive != true
+        && entries.values.contains { $0.anchor > edited.location }
+        && entries.values.allSatisfy { $0.hiddenMarker == $0.marker }
+        && InlineNoteDataIndex.isPlainWordCharacterShift(in: storage, from: directSource)
       for entry in entries.values {
         guard let marker = entry.hiddenMarker else { continue }
         if previousLength < 0 {
@@ -127,6 +136,14 @@
         }
       }
       refreshHiddenCharacters()
+      textView.trackedInlineChartHeights = nil
+      if canTranslate && entries.values.allSatisfy({ $0.hiddenMarker != nil }) {
+        var heights: [Int: CGFloat] = [:]
+        for entry in entries.values where entry.height > 0 {
+          if let anchor = entry.hiddenMarker?.location { heights[anchor] = entry.height + 8 }
+        }
+        textView.trackedInlineChartHeights = heights
+      }
     }
 
     private func refreshHiddenCharacters() {
@@ -174,6 +191,7 @@
 
     func focusedDictationStateChanged() {
       guard source != nil, let textView = document?.textView else { return }
+      textView.trackedInlineChartHeights = nil
       if commands?.isFocusedDictationActive == true {
         for entry in entries.values {
           entry.host?.removeFromSuperview()
@@ -193,11 +211,15 @@
       guard let textView = document?.textView, let storage = textView.textStorage else { return false }
       if source != nil, commands?.isFocusedDictationActive == true { return false }
       let oldEntries = Array(entries.values)
+      let trackedHeights = textView.trackedInlineChartHeights
+      textView.trackedInlineChartHeights = nil
+      directDisplaySource = nil
       var next: [Int: Entry] = [:]
       var shifted = false
       if let chartSource = source, commands != nil {
         let displayString = storage.string
         let sourceIsDisplay = displayString.utf8.elementsEqual(chartSource.utf8)
+        if sourceIsDisplay { directDisplaySource = chartSource }
         let raw = chartSource as NSString
         let display = displayString as NSString
         let matchesSource = sourceIsDisplay
@@ -215,14 +237,25 @@
           let markerText = display.substring(with: marker)
           if let entry = reuseEntry(for: block, marker: marker, oldEntries: oldEntries, change: change) {
             let previousAnchor = entry.anchor
+            let trackedHeightMatches = trackedHeights.map {
+              $0[marker.location] == (entry.height > 0 ? entry.height + 8 : nil)
+            } ?? false
             if previousAnchor != marker.location {
-              textView.inlineChartHeights.removeValue(forKey: previousAnchor)
-              if entry.height > 0 {
-                textView.inlineChartHeights[marker.location] = entry.height + 8
+              if trackedHeights == nil {
+                textView.inlineChartHeights.removeValue(forKey: previousAnchor)
+                if entry.height > 0 {
+                  textView.inlineChartHeights[marker.location] = entry.height + 8
+                }
               }
-              invalidate(at: previousAnchor)
-              invalidate(at: marker.location)
+              if !trackedHeightMatches || entry.hiddenMarker != marker
+                || entry.block.table != block.table || entry.block.chart != block.chart
+              {
+                invalidate(at: previousAnchor)
+                invalidate(at: marker.location)
+              }
               shifted = true
+            } else if trackedHeights != nil, !trackedHeightMatches {
+              invalidate(at: marker.location)
             }
             if entry.block.table != block.table || entry.block.chart != block.chart {
               entry.prepared = NoteChartPanel.Prepared(table: block.table, spec: block.chart)
@@ -244,7 +277,14 @@
       for entry in removed {
         entry.host?.removeFromSuperview()
         textView.inlineChartHeights.removeValue(forKey: entry.anchor)
-        invalidate(at: entry.hiddenMarker?.location ?? entry.anchor)
+        let location = entry.hiddenMarker?.location ?? entry.anchor
+        if trackedHeights != nil, location != entry.anchor { invalidate(at: entry.anchor) }
+        invalidate(at: location)
+      }
+      if trackedHeights != nil {
+        var heights: [Int: CGFloat] = [:]
+        for entry in entries.values where entry.height > 0 { heights[entry.anchor] = entry.height + 8 }
+        textView.inlineChartHeights = heights
       }
       return !added.isEmpty || !removed.isEmpty || shifted || entries.values.contains { $0.host == nil }
     }
