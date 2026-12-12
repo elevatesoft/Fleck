@@ -69,8 +69,10 @@ DOCUMENTATION_FILES = frozenset(
         b"CONTRIBUTING.md",
         b".gitmessage",
         b".github/pull_request_template.md",
+        b"BRANDING.md",
     }
 )
+DOCUMENTATION_IMAGE_SUFFIXES = (b".png", b".jpg", b".jpeg")
 CONTRACT_LINKED_TREES = (b"docs/performance/", b"docs/themes/", b"docs/release-notes/")
 
 
@@ -82,6 +84,8 @@ def is_documentation_path(path):
     if path.startswith(CONTRACT_LINKED_TREES):
         return False
     if path.startswith(b"docs/"):
+        if path.startswith(b"docs/images/"):
+            return path.endswith(DOCUMENTATION_IMAGE_SUFFIXES)
         return path.endswith(b".md")
     return path.startswith(b".github/ISSUE_TEMPLATE/")
 

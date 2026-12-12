@@ -3440,10 +3440,14 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   }
   await settleHostedView(host)
 
-  for (label, draft) in [("Font Color", "#123456"), ("Highlight", "#654321")] {
+  for (label, draft) in [("Font Color options", "#123456"), ("Highlight options", "#654321")] {
     await setWidth(measuredTransition.upper)
     let direct = try #require(fontPickerAccessibilityElement(host, label: label))
     try sendHostedAccessibilityPress(direct, to: window)
+    try await Task.sleep(for: .milliseconds(150))
+    await settleHostedView(host)
+    let custom = try #require(visibleAccessibilityElement(label: "Custom color…", owner: window))
+    _ = custom.perform(NSSelectorFromString("accessibilityPerformPress"))
     try await Task.sleep(for: .milliseconds(150))
     await settleHostedView(host)
     let fields = visibleHostedTextFields(

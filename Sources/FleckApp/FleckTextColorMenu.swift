@@ -466,6 +466,8 @@
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .accessibilityLabel(title)
+      .accessibilityValue(trailing ?? "")
     }
 
     private func slider(_ title: String, _ keyPath: WritableKeyPath<FleckColorHSB, Double>) -> some View {
