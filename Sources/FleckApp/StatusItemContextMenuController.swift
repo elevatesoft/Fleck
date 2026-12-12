@@ -158,7 +158,7 @@
       updateMenuItem?.toolTip = updateController.statusText
       updateExplanationItem?.title = updateController.statusText
       updateExplanationItem?.isHidden = switch updateController.state {
-      case .error, .verificationFailure: true
+      case .error, .invalidInstallLocation, .verificationFailure: true
       default: false
       }
     }

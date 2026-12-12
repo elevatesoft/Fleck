@@ -272,7 +272,7 @@
       case .verifying: "Verifying…"
       case .ready: "Install and Relaunch"
       case .installing: "Installing…"
-      case .current, .completed, .error, .verificationFailure, .cancelled: "Check Again"
+      case .current, .completed, .error, .invalidInstallLocation, .verificationFailure, .cancelled: "Check Again"
       case .unavailable, .idle: "Check for Updates…"
       }
     }
@@ -287,7 +287,7 @@
     private var paperUpdateDetailColor: Color {
       switch updateController.state {
       case .current: SettingsPaperStyle.secondary(theme)
-      case .error, .verificationFailure: theme.color(.error)
+      case .error, .invalidInstallLocation, .verificationFailure: theme.color(.error)
       default: SettingsPaperStyle.secondary(theme)
       }
     }
