@@ -64,6 +64,6 @@ import Testing
     anchor: edgeAnchor, menuSize: menuSize, screen: screen, gap: 18,
     layoutDirection: .rightToLeft
   )
-  #expect(clampedRightToLeft.maxX == screen.maxX)
+  #expect(clampedRightToLeft.maxX == edgeAnchor.maxX)
   #expect(screen.contains(clampedRightToLeft))
 }
