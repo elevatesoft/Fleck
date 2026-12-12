@@ -93,8 +93,15 @@
         if surface.isMonochrome {
           #expect(neutral == NSColor(hex: appearance == .light ? "#CBDDE1" : "#191C1F"))
         } else {
-          #expect(neutral == theme.nsColor(.window).blended(withFraction: 0.16, of: theme.nsColor(.accent)))
+          #expect(neutral == theme.nsColor(.window).blended(withFraction: 0.16, of: theme.nsColor(.hoverFill)))
           #expect(surface.panelTint(for: .frosted) == theme.nsColor(.window))
+          if family == .capy {
+            for tint in tints {
+              let srgb = try #require(tint.usingColorSpace(.sRGB))
+              #expect(abs(srgb.redComponent - srgb.greenComponent) < 0.001)
+              #expect(abs(srgb.greenComponent - srgb.blueComponent) < 0.001)
+            }
+          }
         }
       }
       #expect(neutralTints.count > 1)

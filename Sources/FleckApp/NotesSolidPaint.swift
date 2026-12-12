@@ -55,8 +55,10 @@
     }
 
     func apply(to theme: FleckThemeSnapshot) -> FleckThemeSnapshot {
+      let usesPaletteAccent = accent == theme.palette[.accent]
       let accentText = FleckColorContrast.accessibleForeground(
-        NSColor(hex: primary)!, against: NSColor(hex: accent)!
+        usesPaletteAccent ? theme.nsColor(.accentText) : NSColor(hex: primary)!,
+        against: NSColor(hex: accent)!
       )
       return FleckThemeSnapshot(
         revision: theme.revision,
@@ -65,8 +67,10 @@
         appearance: theme.appearance,
         palette: theme.palette.replacing([
           .window: canvas,
+          .sidebar: toolbarHex,
           .editorOpaque: canvas,
           .card: card,
+          .raised: fieldHex,
           .textPrimary: primary,
           .textSecondary: secondary,
           .caption: secondary,
@@ -74,7 +78,8 @@
           .selectionText: primary,
           .accent: accent,
           .accentText: FleckColorHex.hex(from: accentText)!,
-          .focusRing: accent,
+          .hoverFill: fontSelectionHex,
+          .focusRing: usesPaletteAccent ? theme.palette[.focusRing] : accent,
         ]),
         reduceTransparency: theme.reduceTransparency,
         increasedContrast: theme.increasedContrast,
@@ -91,9 +96,6 @@
         revision: resolved.revision, colorTheme: resolved.colorTheme, mode: resolved.mode,
         appearance: resolved.appearance,
         palette: resolved.palette.replacing([
-          .sidebar: toolbarHex,
-          .raised: fieldHex,
-          .hoverFill: fontSelectionHex,
           .border: resolved.increasedContrast ? resolved.palette[.border] : outlineHex,
           .selectionText: FleckColorHex.hex(from: selectedInk)!,
           .error: saveErrorHex,
@@ -120,45 +122,45 @@
         )
       case ("capy", .dark):
         Self(
-          canvas: "#09090A", outlineHex: "#2A2A2B", separatorHex: "#2A2A2B",
-          toolbarHex: "#121213", fieldHex: "#222223", card: "#1A1A1B",
-          primary: "#EBEBEC", secondary: "#99999A", selection: "#1C294A",
-          accent: "#456AF6", fontSearchBorderHex: "#456AF6", fontSelectionHex: "#343435",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#09090A",
-          saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#1E1E1F",
-          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#EBEBEC",
-          bannerMuteHex: "#BEBEBF", inboxOutlineHex: "#FFFFFF14"
+          canvas: "#090909", outlineHex: "#2A2A2A", separatorHex: "#2A2A2A",
+          toolbarHex: "#121212", fieldHex: "#222222", card: "#1A1A1A",
+          primary: "#F2F2F2", secondary: "#B0B0B0", selection: "#29324B",
+          accent: "#456AF6", fontSearchBorderHex: "#7699FB", fontSelectionHex: "#343434",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#090909",
+          saveErrorHex: "#FF8580", saveRetryHex: "#C0C0C0",
+          bannerSurfaceHex: "#1E1E1E",
+          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F2F2F2",
+          bannerMuteHex: "#BEBEBE", inboxOutlineHex: "#FFFFFF14"
         )
       case ("capy", .light):
         Self(
-          canvas: "#FAFAFB", outlineHex: "#EEEEEF", separatorHex: "#F1F1F2",
-          toolbarHex: "#FAFAFB", fieldHex: "#FFFFFF", card: "#FFFFFF",
-          primary: "#1E1E20", secondary: "#5C5C60", selection: "#DFE4FD",
-          accent: "#3B5DE8", fontSearchBorderHex: "#3B5DE8", fontSelectionHex: "#ECECF0",
+          canvas: "#FAFAFA", outlineHex: "#EEEEEE", separatorHex: "#F1F1F1",
+          toolbarHex: "#FAFAFA", fieldHex: "#FFFFFF", card: "#FFFFFF",
+          primary: "#191919", secondary: "#575757", selection: "#E4EAFC",
+          accent: "#3B5DE8", fontSearchBorderHex: "#3B5DE8", fontSelectionHex: "#ECECEC",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFFFF",
-          saveErrorHex: "#B42318", saveRetryHex: "#5C5C60",
-          bannerSurfaceHex: "#EBECEF",
-          bannerOutlineHex: "#00000019", bannerInkHex: "#1E1E20",
-          bannerMuteHex: "#4B4B4E", inboxOutlineHex: "#141E281A"
+          saveErrorHex: "#B42318", saveRetryHex: "#575757",
+          bannerSurfaceHex: "#ECECEC",
+          bannerOutlineHex: "#00000019", bannerInkHex: "#191919",
+          bannerMuteHex: "#4B4B4B", inboxOutlineHex: "#0000001A"
         )
       case ("absolutely", .dark):
         Self(
-          canvas: "#1C1614", outlineHex: "#524742", separatorHex: "#504540",
-          toolbarHex: "#261D1A", fieldHex: "#342923", card: "#261E1A",
-          primary: "#FFF4EF", secondary: "#D0BEB5", selection: "#77382B",
-          accent: "#FF9B7A", fontSearchBorderHex: "#FF9B7A", fontSelectionHex: "#30241F",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#1C1614",
+          canvas: "#1A1716", outlineHex: "#4C4846", separatorHex: "#4A4644",
+          toolbarHex: "#211E1D", fieldHex: "#2E2B2A", card: "#221F1E",
+          primary: "#F9F5F3", secondary: "#C5C1BF", selection: "#4E4948",
+          accent: "#FF9B7A", fontSearchBorderHex: "#FF9B7A", fontSelectionHex: "#2A2624",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#1A1716",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#2E241F",
-          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#FFF4EF",
-          bannerMuteHex: "#D1C6C1", inboxOutlineHex: "#FFFFFF14"
+          bannerSurfaceHex: "#282524",
+          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F9F5F3",
+          bannerMuteHex: "#CBC7C5", inboxOutlineHex: "#FFFFFF14"
         )
       case ("absolutely", .light):
         Self(
           canvas: "#FFFFFF", outlineHex: "#D3D5D7", separatorHex: "#DBDDDE",
           toolbarHex: "#F2F4F6", fieldHex: "#FFFFFF", card: "#FFFFFF",
-          primary: "#17191C", secondary: "#515960", selection: "#FFD7C8",
+          primary: "#17191C", secondary: "#494C4F", selection: "#E1DDDB",
           accent: "#A33C2D", fontSearchBorderHex: "#A33C2D", fontSelectionHex: "#E7EAED",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFFFF",
           saveErrorHex: "#B42318", saveRetryHex: "#515960",
@@ -192,21 +194,21 @@
         )
       case ("codex", .dark):
         Self(
-          canvas: "#111A22", outlineHex: "#47535C", separatorHex: "#45515A",
-          toolbarHex: "#18232B", fieldHex: "#28363F", card: "#1B252D",
-          primary: "#F0F7FA", secondary: "#B8C7CD", selection: "#1B495C",
-          accent: "#83D1F1", fontSearchBorderHex: "#83D1F1", fontSelectionHex: "#273842",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#111A22",
+          canvas: "#17191B", outlineHex: "#4F5255", separatorHex: "#4D5053",
+          toolbarHex: "#202224", fieldHex: "#323436", card: "#222426",
+          primary: "#F2F6F8", secondary: "#C1C5C7", selection: "#414547",
+          accent: "#83D1F1", fontSearchBorderHex: "#83D1F1", fontSelectionHex: "#323638",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#17191B",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#233037",
-          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F0F7FA",
-          bannerMuteHex: "#C3CBCF", inboxOutlineHex: "#FFFFFF14"
+          bannerSurfaceHex: "#2C2F30",
+          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F2F6F8",
+          bannerMuteHex: "#C6CACC", inboxOutlineHex: "#FFFFFF14"
         )
       case ("codex", .light):
         Self(
           canvas: "#FFFFFF", outlineHex: "#D3D5D7", separatorHex: "#DBDDDE",
           toolbarHex: "#F2F4F6", fieldHex: "#FFFFFF", card: "#FFFFFF",
-          primary: "#17191C", secondary: "#515960", selection: "#CCEBF6",
+          primary: "#17191C", secondary: "#494C4F", selection: "#DADEE0",
           accent: "#0D648B", fontSearchBorderHex: "#0D648B", fontSelectionHex: "#E7EAED",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFFFF",
           saveErrorHex: "#B42318", saveRetryHex: "#515960",
@@ -216,21 +218,21 @@
         )
       case ("github", .dark):
         Self(
-          canvas: "#0D1117", outlineHex: "#474E56", separatorHex: "#454B54",
-          toolbarHex: "#161B22", fieldHex: "#21262D", card: "#161B22",
-          primary: "#F0F6FC", secondary: "#B1BAC4", selection: "#153D69",
-          accent: "#79C0FF", fontSearchBorderHex: "#79C0FF", fontSelectionHex: "#202732",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#0D1117",
+          canvas: "#0F1113", outlineHex: "#4B4E51", separatorHex: "#494B4F",
+          toolbarHex: "#191B1D", fieldHex: "#242628", card: "#191B1D",
+          primary: "#F3F6F9", secondary: "#B6B9BC", selection: "#393C3F",
+          accent: "#79C0FF", fontSearchBorderHex: "#79C0FF", fontSelectionHex: "#25272B",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#0F1113",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#1D2128",
-          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F0F6FC",
-          bannerMuteHex: "#C2C7CD", inboxOutlineHex: "#FFFFFF14"
+          bannerSurfaceHex: "#202124",
+          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F3F6F9",
+          bannerMuteHex: "#C4C7CA", inboxOutlineHex: "#FFFFFF14"
         )
       case ("github", .light):
         Self(
           canvas: "#FFFFFF", outlineHex: "#D3D5D7", separatorHex: "#DBDDDE",
           toolbarHex: "#F2F4F6", fieldHex: "#FFFFFF", card: "#FFFFFF",
-          primary: "#17191C", secondary: "#515960", selection: "#CFE5FF",
+          primary: "#17191C", secondary: "#494C4F", selection: "#DBDEE1",
           accent: "#135FA7", fontSearchBorderHex: "#135FA7", fontSelectionHex: "#E7EAED",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFFFF",
           saveErrorHex: "#B42318", saveRetryHex: "#515960",
@@ -240,13 +242,13 @@
         )
       case ("linear", .dark):
         Self(
-          canvas: "#17171A", outlineHex: "#4D4D54", separatorHex: "#4B4B52",
-          toolbarHex: "#1F1F23", fieldHex: "#2D2D33", card: "#202024",
-          primary: "#F2F2F7", secondary: "#C0BEC9", selection: "#423865",
+          canvas: "#17171A", outlineHex: "#4D4D53", separatorHex: "#4B4B51",
+          toolbarHex: "#1F1F23", fieldHex: "#2D2D31", card: "#202024",
+          primary: "#F2F2F7", secondary: "#C0BFC5", selection: "#3F3E44",
           accent: "#C0B6FF", fontSearchBorderHex: "#C0B6FF", fontSelectionHex: "#2A2A30",
           searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#17171A",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#28282D",
+          bannerSurfaceHex: "#28282C",
           bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F2F2F7",
           bannerMuteHex: "#C6C6CB", inboxOutlineHex: "#FFFFFF14"
         )
@@ -254,7 +256,7 @@
         Self(
           canvas: "#FFFFFF", outlineHex: "#D3D5D7", separatorHex: "#DBDDDE",
           toolbarHex: "#F2F4F6", fieldHex: "#FFFFFF", card: "#FFFFFF",
-          primary: "#17191C", secondary: "#515960", selection: "#E1DCFF",
+          primary: "#17191C", secondary: "#494C4F", selection: "#DEDDE3",
           accent: "#5547A5", fontSearchBorderHex: "#5547A5", fontSelectionHex: "#E7EAED",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFFFF",
           saveErrorHex: "#B42318", saveRetryHex: "#515960",
@@ -264,13 +266,13 @@
         )
       case ("notion", .dark):
         Self(
-          canvas: "#161A1B", outlineHex: "#4B5053", separatorHex: "#494E50",
-          toolbarHex: "#1E2224", fieldHex: "#292E30", card: "#1E2224",
-          primary: "#F3F5F4", secondary: "#B9C0BE", selection: "#224565",
-          accent: "#91C8F2", fontSearchBorderHex: "#91C8F2", fontSelectionHex: "#282E30",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#161A1B",
+          canvas: "#171A1B", outlineHex: "#4C5052", separatorHex: "#4A4E50",
+          toolbarHex: "#1F2223", fieldHex: "#2B2E2F", card: "#1F2223",
+          primary: "#F3F5F4", secondary: "#BAC0BE", selection: "#404346",
+          accent: "#91C8F2", fontSearchBorderHex: "#91C8F2", fontSelectionHex: "#2A2E30",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#171A1B",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#24282A",
+          bannerSurfaceHex: "#252829",
           bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F3F5F4",
           bannerMuteHex: "#C5C8C8", inboxOutlineHex: "#FFFFFF14"
         )
@@ -278,7 +280,7 @@
         Self(
           canvas: "#FFFFFF", outlineHex: "#D3D5D7", separatorHex: "#DBDDDE",
           toolbarHex: "#F2F4F6", fieldHex: "#FFFFFF", card: "#FFFFFF",
-          primary: "#17191C", secondary: "#515960", selection: "#D8E6F1",
+          primary: "#17191C", secondary: "#494C4F", selection: "#DBDEE1",
           accent: "#365978", fontSearchBorderHex: "#365978", fontSelectionHex: "#E7EAED",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFFFF",
           saveErrorHex: "#B42318", saveRetryHex: "#515960",
@@ -288,99 +290,99 @@
         )
       case ("everforest", .dark):
         Self(
-          canvas: "#252C30", outlineHex: "#45504C", separatorHex: "#444F4B",
-          toolbarHex: "#232A2E", fieldHex: "#3D484D", card: "#2D353B",
-          primary: "#D3C6AA", secondary: "#BEC7B8", selection: "#425047",
-          accent: "#A7C080", fontSearchBorderHex: "#45504C", fontSelectionHex: "#3D484D",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#2D353B",
+          canvas: "#282B2C", outlineHex: "#494F4D", separatorHex: "#484E4C",
+          toolbarHex: "#26292A", fieldHex: "#3D4041", card: "#323436",
+          primary: "#EDEBE7", secondary: "#DCE0DA", selection: "#494F4B",
+          accent: "#A7C080", fontSearchBorderHex: "#494F4D", fontSelectionHex: "#3C4042",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#323436",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#363F44",
-          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#D3C6AA",
-          bannerMuteHex: "#CCC6B9", inboxOutlineHex: "#141E281A"
+          bannerSurfaceHex: "#3B3E3F",
+          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#DDDBD7",
+          bannerMuteHex: "#D2D0CC", inboxOutlineHex: "#141E281A"
         )
       case ("everforest", .light):
         Self(
-          canvas: "#FFFBEF", outlineHex: "#DADBC9", separatorHex: "#DCDDCB",
-          toolbarHex: "#EFEBD4", fieldHex: "#FFFBEF", card: "#FFFBEF",
-          primary: "#5C6A72", secondary: "#5C6A72", selection: "#EEF1D7",
-          accent: "#596A06", fontSearchBorderHex: "#DADBC9", fontSelectionHex: "#EEEAD5",
-          searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFBEF",
-          saveErrorHex: "#B42318", saveRetryHex: "#5C6A72",
-          bannerSurfaceHex: "#F0EDDA",
-          bannerOutlineHex: "#00000019", bannerInkHex: "#57656C",
-          bannerMuteHex: "#555C5C", inboxOutlineHex: "#FFFFFF14"
+          canvas: "#FCFBF8", outlineHex: "#DADAD4", separatorHex: "#DCDCD6",
+          toolbarHex: "#EBEAE7", fieldHex: "#FCFBF8", card: "#FCFBF8",
+          primary: "#424547", secondary: "#4A4D4F", selection: "#DDDED8",
+          accent: "#596A06", fontSearchBorderHex: "#DADAD4", fontSelectionHex: "#EBEAE5",
+          searchOutlineHex: "#00000024", saveSurfaceHex: "#FCFBF8",
+          saveErrorHex: "#B42318", saveRetryHex: "#4A4D4F",
+          bannerSurfaceHex: "#EDECE9",
+          bannerOutlineHex: "#00000019", bannerInkHex: "#4A4E50",
+          bannerMuteHex: "#494F4F", inboxOutlineHex: "#FFFFFF14"
         )
       case ("evernight", .dark):
         Self(
-          canvas: "#000000", outlineHex: "#37252C", separatorHex: "#36232B",
-          toolbarHex: "#0C0709", fieldHex: "#26191F", card: "#170D12",
-          primary: "#EDE3E6", secondary: "#BBAEB4", selection: "#442631",
-          accent: "#E27284", fontSearchBorderHex: "#37252C", fontSelectionHex: "#26191F",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#170D12",
+          canvas: "#000000", outlineHex: "#2F292B", separatorHex: "#2D272A",
+          toolbarHex: "#0B0709", fieldHex: "#201C1E", card: "#130F11",
+          primary: "#EAE4E6", secondary: "#B6B0B3", selection: "#332D2F",
+          accent: "#E27284", fontSearchBorderHex: "#2F292B", fontSelectionHex: "#211B1E",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#130F11",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#21161B",
-          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#EDE3E6",
-          bannerMuteHex: "#C0B6B9", inboxOutlineHex: "#141E281A"
+          bannerSurfaceHex: "#1C181A",
+          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#EAE4E6",
+          bannerMuteHex: "#BDB7B9", inboxOutlineHex: "#141E281A"
         )
       case ("evernight", .light):
         Self(
-          canvas: "#FFF9FA", outlineHex: "#E4D4DA", separatorHex: "#E5D6DC",
-          toolbarHex: "#EEE2E6", fieldHex: "#FFF9FA", card: "#FFF9FA",
-          primary: "#2A1E22", secondary: "#6D525E", selection: "#EACAD6",
-          accent: "#AA194F", fontSearchBorderHex: "#E4D4DA", fontSelectionHex: "#E9D7DE",
-          searchOutlineHex: "#00000024", saveSurfaceHex: "#FFF9FA",
-          saveErrorHex: "#B42318", saveRetryHex: "#6D525E",
-          bannerSurfaceHex: "#ECDCE2",
-          bannerOutlineHex: "#00000019", bannerInkHex: "#2A1E22",
-          bannerMuteHex: "#55484C", inboxOutlineHex: "#FFFFFF14"
+          canvas: "#FDF9FA", outlineHex: "#DDD7D9", separatorHex: "#DED8DA",
+          toolbarHex: "#E8E4E5", fieldHex: "#FDF9FA", card: "#FDF9FA",
+          primary: "#262022", secondary: "#484245", selection: "#D4CED0",
+          accent: "#AA194F", fontSearchBorderHex: "#DDD7D9", fontSelectionHex: "#E0DADC",
+          searchOutlineHex: "#00000024", saveSurfaceHex: "#FDF9FA",
+          saveErrorHex: "#B42318", saveRetryHex: "#5E585B",
+          bannerSurfaceHex: "#E3DFE1",
+          bannerOutlineHex: "#00000019", bannerInkHex: "#262022",
+          bannerMuteHex: "#4B4547", inboxOutlineHex: "#FFFFFF14"
         )
       case ("firecrawl", .dark):
         Self(
-          canvas: "#161616", outlineHex: "#433833", separatorHex: "#423732",
-          toolbarHex: "#1D1D1D", fieldHex: "#35312F", card: "#262626",
-          primary: "#F9F9F9", secondary: "#BEB8B4", selection: "#4C2C21",
-          accent: "#FA5D19", fontSearchBorderHex: "#433833", fontSelectionHex: "#35312F",
+          canvas: "#161616", outlineHex: "#3D3937", separatorHex: "#3C3836",
+          toolbarHex: "#1D1D1D", fieldHex: "#343130", card: "#262626",
+          primary: "#F9F9F9", secondary: "#C3BFBD", selection: "#3D3937",
+          accent: "#FF753A", fontSearchBorderHex: "#3D3937", fontSelectionHex: "#35312F",
           searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#262626",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#2F2B29",
+          bannerSurfaceHex: "#2E2B2A",
           bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#F9F9F9",
           bannerMuteHex: "#CDCCCB", inboxOutlineHex: "#141E281A"
         )
       case ("firecrawl", .light):
         Self(
-          canvas: "#FFFFFF", outlineHex: "#E5DCD7", separatorHex: "#E6DED9",
+          canvas: "#FFFFFF", outlineHex: "#E1DDDB", separatorHex: "#E3DFDD",
           toolbarHex: "#F0EFEE", fieldHex: "#FFFFFF", card: "#FFFFFF",
-          primary: "#262626", secondary: "#625D59", selection: "#F9DDCF",
-          accent: "#B83B08", fontSearchBorderHex: "#E5DCD7", fontSelectionHex: "#E8E5E2",
+          primary: "#262626", secondary: "#4C4946", selection: "#DDD9D7",
+          accent: "#B83B08", fontSearchBorderHex: "#E1DDDB", fontSelectionHex: "#E8E5E2",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FFFFFF",
-          saveErrorHex: "#B42318", saveRetryHex: "#625D59",
-          bannerSurfaceHex: "#EBE8E5",
+          saveErrorHex: "#B42318", saveRetryHex: "#605D5A",
+          bannerSurfaceHex: "#EAE8E6",
           bannerOutlineHex: "#00000019", bannerInkHex: "#262626",
-          bannerMuteHex: "#515150", inboxOutlineHex: "#FFFFFF14"
+          bannerMuteHex: "#4B4B4A", inboxOutlineHex: "#FFFFFF14"
         )
       case ("tidal", .dark):
         Self(
-          canvas: "#0E2224", outlineHex: "#2C4B49", separatorHex: "#2A4948",
-          toolbarHex: "#0C1C1E", fieldHex: "#213E40", card: "#142F31",
-          primary: "#DFEEEA", secondary: "#B1C8C1", selection: "#254C4B",
-          accent: "#7ECBB9", fontSearchBorderHex: "#2C4B49", fontSelectionHex: "#213E40",
-          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#142F31",
+          canvas: "#1C2020", outlineHex: "#414747", separatorHex: "#3F4545",
+          toolbarHex: "#161A1A", fieldHex: "#363A3A", card: "#282C2C",
+          primary: "#E6ECEA", secondary: "#C6CCCA", selection: "#414747",
+          accent: "#7ECBB9", fontSearchBorderHex: "#414747", fontSelectionHex: "#353B3B",
+          searchOutlineHex: "#FFFFFF24", saveSurfaceHex: "#282C2C",
           saveErrorHex: "#FF8580", saveRetryHex: "#D4D7DA",
-          bannerSurfaceHex: "#1D3738",
-          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#DFEEEA",
-          bannerMuteHex: "#B4C6C3", inboxOutlineHex: "#141E281A"
+          bannerSurfaceHex: "#303434",
+          bannerOutlineHex: "#FFFFFF12", bannerInkHex: "#E6ECEA",
+          bannerMuteHex: "#BDC3C2", inboxOutlineHex: "#141E281A"
         )
       case ("tidal", .light):
         Self(
-          canvas: "#FBFDFB", outlineHex: "#CEDFD9", separatorHex: "#D1E0DB",
-          toolbarHex: "#E6EFEC", fieldHex: "#FBFDFB", card: "#FBFDFB",
-          primary: "#193D38", secondary: "#46615C", selection: "#D1E6DF",
-          accent: "#14675F", fontSearchBorderHex: "#CEDFD9", fontSelectionHex: "#DFEBE6",
+          canvas: "#FBFDFB", outlineHex: "#D6DCDA", separatorHex: "#D8DEDC",
+          toolbarHex: "#EAEEED", fieldHex: "#FBFDFB", card: "#FBFDFB",
+          primary: "#323837", secondary: "#474D4C", selection: "#D8DEDC",
+          accent: "#14675F", fontSearchBorderHex: "#D6DCDA", fontSelectionHex: "#E4EAE8",
           searchOutlineHex: "#00000024", saveSurfaceHex: "#FBFDFB",
-          saveErrorHex: "#B42318", saveRetryHex: "#46615C",
-          bannerSurfaceHex: "#E3EDE9",
-          bannerOutlineHex: "#00000019", bannerInkHex: "#193D38",
-          bannerMuteHex: "#45645F", inboxOutlineHex: "#FFFFFF14"
+          saveErrorHex: "#B42318", saveRetryHex: "#575D5C",
+          bannerSurfaceHex: "#E8ECEA",
+          bannerOutlineHex: "#00000019", bannerInkHex: "#323837",
+          bannerMuteHex: "#484E4D", inboxOutlineHex: "#FFFFFF14"
         )
       default:
         nil

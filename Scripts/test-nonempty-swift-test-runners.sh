@@ -3283,7 +3283,7 @@ if strict_declaration != expected_declaration:
 
 capture_helper_body = test_function(current_tests, "captureHostedGlassAndSolidMenuPanels")
 if hashlib.sha256(capture_helper_body.encode()).hexdigest() != (
-    "b60d6b86dcfc52be2839956bddacb79ab2edeac10820307b412785e60de1c211"
+    "b79f2e51b9996eb4ed0e7fd6b3675d454081a1eb86905aa0fc2a8f650476b434"
 ):
     raise SystemExit("strict native capture helper body changed from its approved fixture")
 
