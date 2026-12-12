@@ -1,5 +1,7 @@
 #if os(macOS)
+  import AppKit
   import CoreGraphics
+  import SwiftUI
   import Testing
 
   @testable import FleckApp
@@ -103,6 +105,44 @@
     }
     #expect(result.visibleRange == 136..<139)
     #expect(measured == Array(result.visibleRange))
+  }
+
+  @Test @MainActor func compressedTitlesUseTheLongestFittingPrefixAtTheTabFloors() {
+    let cases: [(title: String, tabWidth: CGFloat, shared: Bool, active: Bool)] = [
+      ("Roadmap", 84, true, true),
+      ("Untitled", 56, true, false),
+      ("Synthetic tab 5", 56, false, false),
+    ]
+    let fonts: [FleckUIFont] = [.system, FleckUIFont(fontName: "AvenirNext-Regular"), FleckUIFont(fontName: "Menlo-Regular")]
+    for font in fonts {
+      for fixture in cases {
+        let measurer = font.textMeasurer(size: 13, weight: fixture.active ? .medium : .regular)
+        let budget = NoteTabCompression.titleWidth(tabWidth: fixture.tabWidth, pinned: false, shared: fixture.shared)
+        let title = measurer.tailTruncated(fixture.title, to: budget)
+        #expect(title.hasSuffix("…"))
+        #expect(measurer.metrics(title).width <= budget)
+        let rendered = NSHostingView(rootView: Text(title)
+          .font(font.font(size: 13, weight: fixture.active ? .medium : .regular))
+          .fixedSize(horizontal: true, vertical: false))
+        #expect(rendered.fittingSize.width <= budget + 0.5)
+        let prefix = title.dropLast()
+        let remaining = fixture.title.dropFirst(prefix.count)
+        if let next = remaining.first(where: { !$0.isWhitespace }) {
+          let separator = remaining.first?.isWhitespace == true ? " " : ""
+          let oneCharacterMore = String(prefix) + separator + String(next) + "…"
+          #expect(measurer.metrics(oneCharacterMore).width > budget)
+        }
+      }
+    }
+  }
+
+  @Test func fittingATitleKeepsWholeGraphemesAndLeavesFittingTitlesAlone() {
+    let measurer = FleckUIFont.system.textMeasurer(size: 13, weight: .regular)
+    let prefix = "e\u{301}"
+    let budget = measurer.metrics(prefix + "…").width
+    #expect(measurer.tailTruncated(prefix + "xample", to: budget) == prefix + "…")
+    #expect(measurer.tailTruncated("Short", to: 100) == "Short")
+    #expect(measurer.tailTruncated("Short", to: 0).isEmpty)
   }
 
   @Test func emptyInputProducesEmptyLayout() {

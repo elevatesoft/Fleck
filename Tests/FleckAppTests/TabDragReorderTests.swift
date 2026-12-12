@@ -417,13 +417,15 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
       .components(separatedBy: "private var motion").first
   )
   let pinBadge = try #require(tabStrip.range(of: "if note.isPinned"))
-  let title = try #require(tabStrip.range(of: "Text(title)"))
+  let title = try #require(tabStrip.range(of: "Text(slot.fittedTitle)"))
   let sharedBadge = try #require(tabStrip.range(of: "if shared {"))
 
   #expect(pinBadge.lowerBound < title.lowerBound)
   #expect(title.lowerBound < sharedBadge.lowerBound)
   #expect(tabStrip.contains(".lineLimit(1)"))
-  #expect(tabStrip.contains(".truncationMode(.tail)"))
+  #expect(tabStrip.contains(".fixedSize(horizontal: true, vertical: false)"))
+  #expect(tabStrip.contains("measurer.tailTruncated(title, to: titleWidth)"))
+  #expect(tabStrip.contains("fittedTitle: slot.fittedTitle,"))
   #expect(tabStrip.contains(".clipped()"))
   #expect(tabStrip.contains("NoteTabCompression.tabHeight"))
   #expect(!tabStrip.contains("ViewThatFits"))
