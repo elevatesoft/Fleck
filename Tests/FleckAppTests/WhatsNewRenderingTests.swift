@@ -93,7 +93,13 @@ struct WhatsNewRenderingTests {
               let name = "\(notes.version)-\(colorTheme.rawValue)-\(appearance.rawValue)-\(size)"
               host.frame.size = host.fittingSize
               host.layoutSubtreeIfNeeded()
-              let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+              let bitmap = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(ceil(host.bounds.width * 2)),
+                pixelsHigh: Int(ceil(host.bounds.height * 2)), bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0
+              ))
+              bitmap.size = host.bounds.size
               host.cacheDisplay(in: host.bounds, to: bitmap)
               if measure && expectsImage {
                 print("WHATS_NEW_READY \(name) \(start.duration(to: .now)) \(physicalFootprint() - before)")
