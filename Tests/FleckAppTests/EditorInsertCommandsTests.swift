@@ -178,7 +178,7 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect(EditorCommands.nextFootnoteNumber(in: "a[^3] b[^1]") == 4)
 }
 
-@Test @MainActor func imageInsertRunsThroughTheManagedPastePipeline() throws {
+@Test @MainActor func imageInsertRunsThroughTheManagedPastePipeline() async throws {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("FleckInsertImage-\(UUID().uuidString)", isDirectory: true)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -199,12 +199,10 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect(commands.canInsertImages)
   #expect(commands.insertImageFiles([url]))
   let storage = try #require(textView.textStorage)
-  let deadline = Date().addingTimeInterval(5)
-  while !EditorCommands.containsAttachment(in: NSRange(location: 0, length: storage.length), storage: storage),
-    Date() < deadline
-  {
-    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-  }
+  var imageError: String?
+  textView.onInlineImageError = { imageError = $0 }
+  await textView.imagePasteTask?.value
+  #expect(imageError == nil)
   #expect(EditorCommands.containsAttachment(in: NSRange(location: 0, length: storage.length), storage: storage))
   #expect(InlineNoteImageStore.referenceRanges(in: InlineNoteImageProjection.expanded(storage).string).count == 1)
 }
