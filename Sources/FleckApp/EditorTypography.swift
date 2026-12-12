@@ -18,7 +18,13 @@
       HeadingMetrics(scale: 1.6, spacingBefore: 16, spacingAfter: 8),
       HeadingMetrics(scale: 1.35, spacingBefore: 12, spacingAfter: 6),
       HeadingMetrics(scale: 1.15, spacingBefore: 8, spacingAfter: 4),
+      HeadingMetrics(scale: 1.05, spacingBefore: 8, spacingAfter: 4),
+      HeadingMetrics(scale: 1, spacingBefore: 6, spacingAfter: 4),
+      HeadingMetrics(scale: 0.9, spacingBefore: 6, spacingAfter: 4),
     ]
+
+    static let titleMetrics = HeadingMetrics(scale: 2, spacingBefore: 0, spacingAfter: 12)
+    static let subtitleMetrics = HeadingMetrics(scale: 1.3, spacingBefore: 0, spacingAfter: 12)
 
     struct PresetSpacing: Equatable {
       let before: CGFloat
@@ -52,8 +58,12 @@
 
     static func presetScale(for style: EditorTextStyle) -> CGFloat {
       switch style {
-      case .heading1, .heading2, .heading3:
+      case .heading1, .heading2, .heading3, .heading4, .heading5, .heading6:
         headingMetrics(forStyleIndex: style.headingLevel - 1).scale
+      case .title:
+        titleMetrics.scale
+      case .subtitle:
+        subtitleMetrics.scale
       case .normal, .quote, .code:
         1
       }
@@ -63,9 +73,13 @@
       switch style {
       case .normal:
         return PresetSpacing(before: 0, after: bodyParagraphSpacing)
-      case .heading1, .heading2, .heading3:
+      case .heading1, .heading2, .heading3, .heading4, .heading5, .heading6:
         let metrics = headingMetrics(forStyleIndex: style.headingLevel - 1)
         return PresetSpacing(before: metrics.spacingBefore, after: metrics.spacingAfter)
+      case .title:
+        return PresetSpacing(before: titleMetrics.spacingBefore, after: titleMetrics.spacingAfter)
+      case .subtitle:
+        return PresetSpacing(before: subtitleMetrics.spacingBefore, after: subtitleMetrics.spacingAfter)
       case .quote:
         return PresetSpacing(before: quoteParagraphSpacing, after: quoteParagraphSpacing)
       case .code:
@@ -87,11 +101,11 @@
         toNotHaveTrait: [.boldFontMask, .italicFontMask]
       )
       switch style {
-      case .heading1, .heading2, .heading3:
+      case .heading1, .heading2, .heading3, .heading4, .heading5, .heading6, .title:
         font = manager.convert(font, toHaveTrait: .boldFontMask)
       case .quote:
         font = manager.convert(font, toHaveTrait: .italicFontMask)
-      case .normal, .code:
+      case .normal, .code, .subtitle:
         break
       }
       return font

@@ -7,15 +7,23 @@
     case heading1 = "Heading 1"
     case heading2 = "Heading 2"
     case heading3 = "Heading 3"
+    case heading4 = "Heading 4"
+    case heading5 = "Heading 5"
+    case heading6 = "Heading 6"
     case quote = "Quote"
     case code = "Code"
+    case title = "Title"
+    case subtitle = "Subtitle"
 
     var headingLevel: Int {
       switch self {
       case .heading1: 1
       case .heading2: 2
       case .heading3: 3
-      case .normal, .quote, .code: 0
+      case .heading4: 4
+      case .heading5: 5
+      case .heading6: 6
+      case .normal, .quote, .code, .title, .subtitle: 0
       }
     }
   }
@@ -487,8 +495,13 @@
         }
       case .range(let range):
         guard let storage = textView.textStorage else { return nil }
+        guard range.length > 0, range.location < storage.length,
+          let leadingFont = storage.attribute(.font, at: range.location, effectiveRange: nil)
+            as? NSFont
+        else { return nil }
         return EditorTextStyle.allCases.first { style in
           let expectedFont = font(for: style)
+          guard EditorTypography.fontsVisuallyMatch(leadingFont, expectedFont) else { return false }
           var matches = true
           storage.enumerateAttribute(.font, in: range) { value, _, stop in
             guard let actual = value as? NSFont,
@@ -514,8 +527,21 @@
       }
     }
 
-    private func font(for style: EditorTextStyle) -> NSFont {
-      EditorTypography.presetFont(for: style, family: bodyFontFamily, size: bodyFontSize)
+    private static var presetFontCache: (family: String, size: CGFloat, fonts: [EditorTextStyle: NSFont])?
+
+    func font(for style: EditorTextStyle) -> NSFont {
+      if let cache = Self.presetFontCache, cache.family == bodyFontFamily, cache.size == bodyFontSize,
+        let font = cache.fonts[style]
+      {
+        return font
+      }
+      let font = EditorTypography.presetFont(for: style, family: bodyFontFamily, size: bodyFontSize)
+      var fonts = Self.presetFontCache.flatMap {
+        $0.family == bodyFontFamily && $0.size == bodyFontSize ? $0.fonts : nil
+      } ?? [:]
+      fonts[style] = font
+      Self.presetFontCache = (bodyFontFamily, bodyFontSize, fonts)
+      return font
     }
 
     private func styledParagraph(
@@ -601,7 +627,7 @@
       }
     }
 
-    private func mutateAttributedRange(
+    func mutateAttributedRange(
       _ range: NSRange,
       in textView: NSTextView,
       mutation: (NSMutableAttributedString) -> Void
@@ -621,7 +647,7 @@
       )
     }
 
-    private func replaceAttributedRange(
+    func replaceAttributedRange(
       _ range: NSRange,
       in textView: NSTextView,
       with replacement: NSAttributedString,

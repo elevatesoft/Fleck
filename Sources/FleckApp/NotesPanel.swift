@@ -5587,10 +5587,11 @@
       case .textStyles:
         return NotesCascadeItem("Text Style", icon: "text.book.closed", help: "Apply durable visual paragraph styling",
           value: commands.currentTextStyle?.rawValue ?? "Mixed or custom", isEnabled: !bodyCommandDisabled,
-          items: EditorTextStyle.allCases.map { style in
-            NotesCascadeItem(style.rawValue, isSelected: commands.currentTextStyle == style) {
+          items: EditorTextStyle.allCases.flatMap { style -> [NotesCascadeItem?] in
+            let item = NotesCascadeItem(style.rawValue, isSelected: commands.currentTextStyle == style) {
               perform { _ = commands.applyTextStyle(style) }
             }
+            return style == .title ? [nil, item] : [item]
           })
       case .text:
         return NotesCascadeItem("Text", icon: "bold", help: "Text formatting", isEnabled: !bodyCommandDisabled,
@@ -5620,6 +5621,18 @@
                   perform { _ = commands.transformCase(textCase) }
                 }
               }),
+            nil,
+            NotesCascadeItem("Inline Code", help: "Sets the selection in the monospaced code face, or back.") {
+              perform { _ = commands.toggleInlineCode() }
+            },
+            NotesCascadeItem("Character Spacing", items: {
+              let current = commands.currentCharacterSpacing
+              return EditorCharacterSpacing.allCases.map { spacing in
+                NotesCascadeItem(spacing.rawValue, isSelected: current == spacing) {
+                  perform { _ = commands.applyCharacterSpacing(spacing) }
+                }
+              }
+            }()),
           ])
       default:
         let alignments: [(String, NSTextAlignment)] = [
@@ -5655,6 +5668,11 @@
             spacing[0], spacing[1], nil,
             NotesCascadeItem("Increase Indent") { perform { _ = commands.increaseIndent() } },
             NotesCascadeItem("Decrease Indent") { perform { _ = commands.decreaseIndent() } },
+            nil,
+            NotesCascadeItem("Sort Lines", items: [
+              NotesCascadeItem("A to Z") { perform { _ = commands.sortSelectedLines(descending: false) } },
+              NotesCascadeItem("Z to A") { perform { _ = commands.sortSelectedLines(descending: true) } },
+            ]),
           ])
       }
     }
@@ -5703,6 +5721,40 @@
         presentOverflowPicker(request)
       } else {
         request()
+      }
+    }
+
+    private func presentAfterMenu(_ action: @escaping @MainActor @Sendable () -> Void) {
+      guard !bodyCommandDisabled else { return }
+      presentOverflowPicker(action)
+    }
+
+    private func presentImagePicker(fromOverflow: Bool) {
+      presentAfterMenu {
+        guard let window = commands.textView?.window else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Insert"
+        panel.beginSheetModal(for: window) { response in
+          guard response == .OK else { return }
+          _ = commands.insertImageFiles(panel.urls)
+        }
+      }
+    }
+
+    private func presentAttachmentPicker(fromOverflow: Bool) {
+      presentAfterMenu {
+        guard let window = commands.textView?.window else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        panel.beginSheetModal(for: window) { response in
+          guard response == .OK, let url = panel.url else { return }
+          _ = commands.insertFileLink(url)
+        }
       }
     }
 
