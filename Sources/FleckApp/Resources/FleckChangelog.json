@@ -56,7 +56,7 @@
             {
               "type": "text",
               "lead": "Themes.",
-              "text": "Capy uses neutral grays and Capy's blue accent. Other tinted themes use more neutral backgrounds and keep stronger color for controls, selection, and links."
+              "text": "Capy uses neutral grays and Capy's blue accent. Other tinted themes use more neutral backgrounds and selection fills, and keep stronger color for controls and links."
             },
             {
               "type": "text",
