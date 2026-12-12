@@ -3784,6 +3784,7 @@
       _ label: String, matchingItem: String, in root: NSObject, owner: NSWindow, choosing action: String? = nil,
       expecting expectation: NativeMenuTrackingExpectation? = nil,
       openWithAccessibility: Bool = false,
+      pointerLeadingInset: CGFloat? = nil,
       duringTracking: ((NSMenu) throws -> Void)? = nil
     ) async throws -> NSMenu {
       let probe = NativeOptionsProbe(owner: owner, matchingItem: matchingItem, action: action, expectation: expectation,
@@ -3818,7 +3819,8 @@
       } else {
         let screenFrame = try #require(hostedNotesAccessibilityFrame(labeled: label, in: root))
         let frame = owner.convertFromScreen(screenFrame)
-        try clickHostedNotesControl(atWindowPoint: NSPoint(x: frame.midX, y: frame.midY), in: owner)
+        let x = pointerLeadingInset.map { frame.minX + $0 } ?? frame.midX
+        try clickHostedNotesControl(atWindowPoint: NSPoint(x: x, y: frame.midY), in: owner)
       }
       let deadline = ContinuousClock.now + .seconds(2)
       while !probe.didEndTracking && ContinuousClock.now < deadline {

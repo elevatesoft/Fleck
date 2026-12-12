@@ -344,10 +344,212 @@ struct AppleDictationTests {
   }
 
   private func capture(_ view: NSView, to destination: URL) throws {
-    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-    view.cacheDisplay(in: view.bounds, to: bitmap)
+    try capture(view, rect: view.bounds, to: destination)
+  }
+
+  private func capture(_ view: NSView, rect: NSRect, scale: Int? = nil, to destination: URL) throws {
+    let bitmap: NSBitmapImageRep
+    if let scale {
+      bitmap = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int((rect.width * CGFloat(scale)).rounded()),
+        pixelsHigh: Int((rect.height * CGFloat(scale)).rounded()),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+      ))
+      bitmap.size = rect.size
+    } else {
+      bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: rect))
+    }
+    view.cacheDisplay(in: rect, to: bitmap)
     let png = try #require(bitmap.representation(using: .png, properties: [:]))
     try png.write(to: destination, options: .withoutOverwriting)
+  }
+
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["FLECK_TAB_RESIZE_CAPTURES"] != nil))
+  func settingsAndNotesAppearanceCaptures() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["FLECK_TAB_RESIZE_CAPTURES"])
+    let output = URL(fileURLWithPath: path, isDirectory: true)
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    let referenceTitlesURL = output.appendingPathComponent("reference-titles.json")
+    let referenceTitles = try FileManager.default.fileExists(atPath: referenceTitlesURL.path)
+      ? JSONDecoder().decode([String].self, from: Data(contentsOf: referenceTitlesURL))
+      : nil
+    if let referenceTitles { try #require(referenceTitles.count == 4) }
+
+    func descendant<T: NSView>(
+      of root: NSView, matching: (NSView) -> T?
+    ) -> T? {
+      if let match = matching(root) { return match }
+      for child in root.subviews {
+        if let match = descendant(of: child, matching: matching) { return match }
+      }
+      return nil
+    }
+
+    for family in (referenceTitles == nil ? [AppPreferences().colorTheme, .oled, .capy] : [.capy]) {
+      for mode in (family == .capy ? [AppTheme.dark] : [.light, .dark]) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalStore(rootURL: root)
+        var preferences = AppPreferences()
+        preferences.colorTheme = family
+        preferences.theme = mode
+        preferences.chromeAppearance = .solid
+        let titles = referenceTitles ?? ["Roadmap", "A longer title", "Project draft", "Untitled"]
+        let sampleNotes = (0..<24).map { index in
+          Note(title: index < titles.count ? titles[index] : "Synthetic tab \(index + 1)",
+            body: "Synthetic notes.", agentAccess: family == .capy && index < titles.count)
+        }
+        let profiles = AgentProfileStore(
+          profilesURL: root.appendingPathComponent("profiles.json"), secretStore: MemorySecrets()
+        )
+        if family == .capy {
+          _ = try await profiles.create(name: "Local capture fixture")
+        }
+        try await store.save(
+          workspace: Workspace(notes: sampleNotes, selectedNoteID: sampleNotes[0].id), preferences: preferences
+        )
+        let state = AppState(store: store, saveOperation: { _, _, _, _ in .committed }, agentProfileStore: profiles)
+        await state.waitUntilInitialLoad()
+        let suffix = "\(family.rawValue)-\(mode.rawValue)"
+        let window = NSWindow(
+          contentRect: NSRect(x: -10_000, y: -10_000, width: 900, height: 700),
+          styleMask: [.titled, .resizable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: mode == .dark ? .darkAqua : .aqua)
+        defer { window.close() }
+
+        let navigation = SettingsNavigationRuntime()
+        let settings = NSHostingView(rootView: FleckApp.settingsSceneContent(runtime: navigation, appState: state))
+        window.contentView = settings
+        navigation.requestSettings(.dictation)
+        window.orderBack(nil)
+        try await settle {
+          settings.layoutSubtreeIfNeeded()
+          return descendant(of: settings) {
+            $0.accessibilityIdentifier() == SettingsSearchTarget.dictationSpeechRecognitionAccess.accessibilityIdentifier
+              ? $0 : nil
+          } != nil
+        }
+        try capture(settings, rect: settings.bounds, scale: 2,
+          to: output.appendingPathComponent("settings-\(suffix).png"))
+
+        let runtime = AppleToolbarDictation(engine: SyntheticSpeech(), activeEditor: { _ in false })
+        for count in [1, 4, 24] {
+          let notes = Array(sampleNotes.prefix(count))
+          let selected = notes[0]
+          state.workspace = Workspace(notes: notes, selectedNoteID: selected.id)
+          let host = NSHostingView(rootView: NotesPanel(dictationRuntime: runtime, isPinned: true, sizing: .container)
+            .environmentObject(state).fleckTheme(state))
+          host.sizingOptions = []
+          window.contentView = host
+          window.setContentSize(NSSize(width: 900, height: 440))
+          try await settle {
+            host.layoutSubtreeIfNeeded()
+            let strip = descendant(of: host) { $0 as? FluidTabDestinationView }
+            return strip?.sourceFrames()[selected.id]?.isEmpty == false
+          }
+          let strip = try #require(descendant(of: host) { $0 as? FluidTabDestinationView })
+          let frames = strip.sourceFrames()
+          #expect(count == 24 ? frames.count < count : frames.count == count)
+          if family == .capy, count == 4 {
+            let shared = notes[2]
+            try #require(state.isSharedWithAnyActiveProfile(shared.id))
+            let frame = try #require(frames[shared.id])
+            let badgeWidth = NSHostingView(rootView: Image(systemName: "point.3.connected.trianglepath.dotted")
+              .font(.caption2)).fittingSize.width
+            let pinWidth = NSHostingView(rootView: Image(systemName: "pin.fill")
+              .font(.caption2)).fittingSize.width
+            let titleWidth = FleckUIFont.system.textMetrics(shared.displayTitle, size: 13, weight: .medium).width
+            let expectedWidth = NoteTabCompression.intrinsicWidth(titleWidth: titleWidth, pinned: false, shared: true)
+            #expect(abs(badgeWidth - NoteTabCompression.sharedBadgeWidth) <= 0.5)
+            #expect(abs(pinWidth - NoteTabCompression.pinWidth) <= 0.5)
+            #expect(abs(frame.width - max(expectedWidth, NoteTabCompression.minimumWidth)) <= 0.5)
+            #expect(min(titleWidth, NoteTabCompression.maximumTitleWidth) + badgeWidth + 4 + 14 <= frame.width + 0.5)
+            print("FLEC526 title_width_pt=\(titleWidth) badge_width_pt=\(badgeWidth) tab_width_pt=\(frame.width)")
+          }
+          let region = strip.convert(strip.bounds, to: host)
+          let rect = region.insetBy(dx: 0, dy: -2).intersection(host.bounds)
+          try capture(host, rect: rect, scale: 2,
+            to: output.appendingPathComponent("notes-\(count)-\(suffix).png"))
+          if family == .capy, count == 4 {
+            let reference = region.insetBy(dx: 0, dy: -11).intersection(host.bounds)
+            try capture(host, rect: reference, scale: 2,
+              to: output.appendingPathComponent("notes-reference-\(suffix).png"))
+          }
+          if family == .capy, count == 24 {
+            let visibleRange = 0..<frames.count
+            #expect(visibleRange.allSatisfy { frames[notes[$0].id] != nil })
+            let entries = NoteTabOverflowButton.items(for: notes, visibleRange: visibleRange,
+              selectedID: selected.id) { _ in }
+            let presenter = NotesOverflowMenu()
+            let items = presenter.makeMenu(entries, title: "Open notes", showsValues: true).items
+            #expect(items.count == count - frames.count + 1)
+            #expect(items.filter { $0.state == .on }.map(\.title) == [selected.displayTitle])
+            let renderer = ImageRenderer(content: VStack(alignment: .leading, spacing: 0) {
+              ForEach(items.indices, id: \.self) { index in
+                let item = items[index]
+                HStack(spacing: 6) {
+                  Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .medium))
+                    .opacity(item.state == .on ? 1 : 0)
+                    .frame(width: 12)
+                  Text(item.title)
+                    .lineLimit(1)
+                  Spacer(minLength: 0)
+                }
+                .frame(height: 22)
+              }
+            }
+            .font(.system(size: 13))
+            .padding(6)
+            .frame(width: 216)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .environment(\.colorScheme, .dark))
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+            try png.write(to: output.appendingPathComponent("notes-overflow-menu-synthetic-\(suffix).png"),
+              options: .withoutOverwriting)
+          }
+
+          if family == .oled, mode == .dark, count > 1 {
+            let originalSize = strip.frame.size
+            let clock = ContinuousClock()
+            let widths = Array(stride(from: 900, through: count == 4 ? 292 : 380, by: -8))
+            var samples: [Double] = []
+            var changes = 0
+            var previous = frames
+            for sweep in 0...5 {
+              for width in widths + widths.reversed().dropFirst() {
+                let start = clock.now
+                strip.setFrameSize(NSSize(width: CGFloat(width), height: originalSize.height))
+                strip.layoutSubtreeIfNeeded()
+                let elapsed = start.duration(to: clock.now).components
+                let current = strip.sourceFrames()
+                if sweep > 0 {
+                  samples.append(Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15)
+                  if current != previous { changes += 1 }
+                }
+                previous = current
+              }
+            }
+            #expect(changes > 0)
+            let sorted = samples.sorted()
+            print("FLEC526 strip count=\(count) n=\(samples.count) changes=\(changes)"
+              + " median_ms=\(sorted[sorted.count / 2]) p95_ms=\(sorted[sorted.count * 95 / 100])"
+              + " min_ms=\(sorted.first!) max_ms=\(sorted.last!)")
+          }
+        }
+      }
+    }
   }
 
   private func pressToolbar(in root: NSObject) throws {

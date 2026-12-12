@@ -3721,7 +3721,9 @@
             "Open Sound Settings",
             destination: URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension?input")!
           )
-          .buttonStyle(DictationPaperButtonStyle())
+          .buttonStyle(.bordered)
+          .controlSize(.regular)
+          .font(.system(.body))
         }
         .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationMicrophone, request: searchRequest)
@@ -3740,7 +3742,9 @@
           detail: "Allow Fleck to capture audio when you use the Notes toolbar."
         ) {
           Link("Open Microphone Privacy", destination: DictationPrivacyPane.microphone.url)
-            .buttonStyle(DictationPaperButtonStyle())
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .font(.system(.body))
         }
         .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationMicrophoneAccess, request: searchRequest)
@@ -3749,7 +3753,9 @@
           detail: "Allow Fleck to use Apple’s on-device speech recognition."
         ) {
           Link("Open Speech Privacy", destination: DictationPrivacyPane.speechRecognition.url)
-            .buttonStyle(DictationPaperButtonStyle())
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .font(.system(.body))
         }
         .settingsSearchAnchor(.dictationSpeechRecognitionAccess, request: searchRequest)
       }

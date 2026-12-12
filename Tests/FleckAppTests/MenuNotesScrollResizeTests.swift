@@ -17,7 +17,7 @@ import Testing
 // AppKit. No global input, no system accessibility API, no other process
 // windows.
 //
-// Content: wide tab titles (preferred width capped at 196pt) and 5 short folder
+// Content: long tab titles at the shared preferred width and 5 short folder
 // chips by default. The container test measures both overflow crossings from
 // the app itself and derives its widths from them. The stored panel narrows
 // until both strips overflow and widens within its display budget until both
@@ -481,8 +481,8 @@ private func menuScrollAssertStrips(
   #expect(!frames.isEmpty, "The tab strip must publish measured tab frames")
   for frame in frames.values {
     #expect(abs(frame.height - NoteTabCompression.tabHeight) <= 0.5)
-    #expect(frame.width >= NoteTabCompression.minimumInactiveWidth - 0.5)
-    #expect(frame.width <= 196 + 0.5)
+    #expect(frame.width >= NoteTabCompression.minimumWidth - 0.5)
+    #expect(frame.width <= NoteTabCompression.maximumTabWidth + 0.5)
     #expect(frame.minX >= -0.5)
     #expect(frame.maxX <= destination.bounds.width + 0.5)
   }
