@@ -311,7 +311,10 @@
         selection: NSRange(location: insertionPoint + markerText.length, length: 0)
       ) else { return false }
       let end = storage.length
-      let needsBreak = end > 0 && (storage.string as NSString).character(at: end - 1) != 0x0A
+      let needsBreak = end > 0
+        && !CharacterSet.newlines.contains(
+          UnicodeScalar((storage.string as NSString).character(at: end - 1)) ?? "a"
+        )
       let definition = NSAttributedString(
         string: (needsBreak ? "\n" : "") + "[^\(number)]: ",
         attributes: EditorTypography.defaultAttributes(family: bodyFontFamily, size: bodyFontSize)
@@ -348,9 +351,8 @@
       let location = textView.selectedRange().location
       let ns = textView.string as NSString
       let needsSpace = location > 0 && location <= ns.length
-        && !CharacterSet.whitespacesAndNewlines.contains(
-          UnicodeScalar(ns.character(at: location - 1)) ?? " "
-        )
+        && ns.substring(with: ns.rangeOfComposedCharacterSequence(at: location - 1))
+          .unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
       let text = (needsSpace ? " " : "") + "#"
       return insertInline(text, caretOffset: text.utf16.count)
     }
@@ -376,8 +378,8 @@
       )
     }
 
-    /// Runs the chosen image files through the editor's own paste pipeline, so they import,
-    /// project and undo exactly like a pasted Finder image.
+    /// Hands the chosen image files to the editor's own file-paste pipeline, which imports
+    /// them off the main thread and inserts them exactly like a pasted Finder image.
     @discardableResult
     func insertImageFiles(_ urls: [URL]) -> Bool {
       guard canPerformBodyCommand, let textView = textView as? ListAwareTextView,
@@ -386,15 +388,9 @@
       let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.fleck.insert-image.\(UUID().uuidString)"))
       defer { pasteboard.releaseGlobally() }
       pasteboard.clearContents()
-      let items = urls.map { url -> NSPasteboardItem in
-        let item = NSPasteboardItem()
-        item.setString(url.absoluteString, forType: .fileURL)
-        item.setDataProvider(EmptyImagePasteboardProvider.shared, forTypes: [.png])
-        return item
-      }
-      guard pasteboard.writeObjects(items) else { return false }
+      guard pasteboard.writeObjects(urls.map { $0 as NSURL }) else { return false }
       textView.window?.makeFirstResponder(textView)
-      return textView.readSelection(from: pasteboard)
+      return textView.pasteClipboardImage(from: pasteboard)
     }
 
     var canInsertImages: Bool {
@@ -506,9 +502,12 @@
       let ns = textView.string as NSString
       guard NSMaxRange(range) <= ns.length, !Self.containsAttachment(in: range, storage: storage)
       else { return false }
-      let leadingBreak = range.location > 0 && ns.character(at: range.location - 1) != 0x0A
+      let isBreak = { (index: Int) in
+        CharacterSet.newlines.contains(UnicodeScalar(ns.character(at: index)) ?? "a")
+      }
+      let leadingBreak = range.location > 0 && !isBreak(range.location - 1)
       let end = NSMaxRange(range)
-      let followedByText = end < ns.length && ns.character(at: end) != 0x0A
+      let followedByText = end < ns.length && !isBreak(end)
       let bodyAttributes = EditorTypography.defaultAttributes(family: bodyFontFamily, size: bodyFontSize)
       let blockAttributes: [NSAttributedString.Key: Any] = [
         .font: font(for: style),
@@ -538,16 +537,11 @@
       )
       if replaced, caretOffset == nil, end == ns.length {
         textView.typingAttributes = bodyAttributes
+      } else if replaced, block.length == 0 {
+        textView.typingAttributes = blockAttributes
       }
       return replaced
     }
   }
 
-  private final class EmptyImagePasteboardProvider: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
-    static let shared = EmptyImagePasteboardProvider()
-
-    func pasteboard(
-      _ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType
-    ) {}
-  }
 #endif

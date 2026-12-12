@@ -87,6 +87,22 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect(font?.isFixedPitch == true)
 }
 
+@Test @MainActor func emptyCodeBlockBeforeANewlineTypesInTheCodeFace() {
+  let (_, textView, commands) = insertEditor("alpha\nbeta")
+  textView.setSelectedRange(NSRange(location: 5, length: 0))
+  #expect(commands.insertCodeBlock())
+  #expect(textView.string == "alpha\n\nbeta")
+  #expect(textView.selectedRange().location == 6)
+  #expect((textView.typingAttributes[.font] as? NSFont)?.isFixedPitch == true)
+}
+
+@Test @MainActor func tagAddsASpaceAfterAnEmoji() {
+  let (_, textView, commands) = insertEditor("ok 😀")
+  textView.setSelectedRange(NSRange(location: ("ok 😀" as NSString).length, length: 0))
+  #expect(commands.insertTag())
+  #expect(textView.string == "ok 😀 #")
+}
+
 @Test @MainActor func calloutWrapsTheSelectionInAQuoteParagraph() throws {
   let (_, textView, commands) = insertEditor("Remember this")
   textView.setSelectedRange(NSRange(location: 0, length: 13))
@@ -183,6 +199,12 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect(commands.canInsertImages)
   #expect(commands.insertImageFiles([url]))
   let storage = try #require(textView.textStorage)
+  let deadline = Date().addingTimeInterval(5)
+  while !EditorCommands.containsAttachment(in: NSRange(location: 0, length: storage.length), storage: storage),
+    Date() < deadline
+  {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+  }
   #expect(EditorCommands.containsAttachment(in: NSRange(location: 0, length: storage.length), storage: storage))
   #expect(InlineNoteImageStore.referenceRanges(in: InlineNoteImageProjection.expanded(storage).string).count == 1)
 }
