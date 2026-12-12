@@ -24,7 +24,15 @@
     }
 
     static func intrinsicWidth(titleWidth: CGFloat, pinned: Bool, shared: Bool) -> CGFloat {
-      min(titleWidth, maximumTitleWidth) + labelInset * 2
+      min(titleWidth, maximumTitleWidth) + accessoryWidth(pinned: pinned, shared: shared)
+    }
+
+    static func titleWidth(tabWidth: CGFloat, pinned: Bool, shared: Bool) -> CGFloat {
+      min(maximumTitleWidth, max(0, tabWidth - accessoryWidth(pinned: pinned, shared: shared)))
+    }
+
+    private static func accessoryWidth(pinned: Bool, shared: Bool) -> CGFloat {
+      labelInset * 2
         + (pinned ? pinWidth + accessorySpacing : 0)
         + (shared ? sharedBadgeWidth + accessorySpacing : 0)
     }

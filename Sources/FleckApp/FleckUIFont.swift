@@ -19,10 +19,10 @@
     }
 
     func textMetrics(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular) -> CGSize {
-      textMeasurer(size: size, weight: weight)(text)
+      textMeasurer(size: size, weight: weight).metrics(text)
     }
 
-    func textMeasurer(size: CGFloat, weight: NSFont.Weight) -> (String) -> CGSize {
+    func textMeasurer(size: CGFloat, weight: NSFont.Weight) -> TextMeasurer {
       let scaledSize = pointSize(size)
       let font: NSFont
       if let customFont = fontName.flatMap({ NSFont(name: $0, size: scaledSize) }) {
@@ -41,15 +41,59 @@
       } else {
         font = NSFont.systemFont(ofSize: scaledSize, weight: weight)
       }
-      return { text in
-        let sample = NSAttributedString(string: text, attributes: [.font: font])
-        let line = CTLineCreateWithAttributedString(sample)
+      return TextMeasurer(font: font)
+    }
+
+    struct TextMeasurer {
+      fileprivate let font: NSFont
+
+      private func attributed(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: font])
+      }
+
+      func metrics(_ text: String) -> CGSize {
+        let line = CTLineCreateWithAttributedString(attributed(text))
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
         let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
         return CGSize(width: ceil(width),
           height: ceil(max(font.ascender - font.descender + font.leading, ascent + descent + leading)))
+      }
+
+      func tailTruncated(_ text: String, to width: CGFloat) -> String {
+        let title = String(text.prefix { !$0.isNewline })
+        if title == text, metrics(title).width <= width { return title }
+        let ellipsis = "…"
+        let ellipsisWidth = metrics(ellipsis).width
+        guard width >= ellipsisWidth else { return "" }
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed(title))
+        let estimate = CTTypesetterSuggestClusterBreak(typesetter, 0, width - ellipsisWidth)
+        let estimatedEnd = String.Index(utf16Offset: estimate, in: title)
+        var end = title.startIndex
+        while end < title.endIndex {
+          let next = title.index(after: end)
+          if next > estimatedEnd { break }
+          end = next
+        }
+        func label(through end: String.Index) -> String {
+          var trimmedEnd = end
+          while trimmedEnd > title.startIndex {
+            let previous = title.index(before: trimmedEnd)
+            guard title[previous].isWhitespace else { break }
+            trimmedEnd = previous
+          }
+          return String(title[..<trimmedEnd]) + ellipsis
+        }
+        while end > title.startIndex, metrics(label(through: end)).width > width {
+          end = title.index(before: end)
+        }
+        while end < title.endIndex {
+          let next = title.index(after: end)
+          guard metrics(label(through: next)).width <= width else { break }
+          end = next
+        }
+        return label(through: end)
       }
     }
 

@@ -1946,6 +1946,8 @@
       let note: Note
       let shared: Bool
       let width: CGFloat
+      let title: String
+      let fittedTitle: String
       var id: UUID { note.id }
     }
 
@@ -1963,14 +1965,18 @@
         reduceMotion: reduceMotion, capsuleOutset: 0
       ) {
         GeometryReader { proxy in
-          let measureTitle = tabFont.textMeasurer(size: 13, weight: .medium)
+          let medium = tabFont.textMeasurer(size: 13, weight: .medium)
+          let regular = tabFont.textMeasurer(size: 13, weight: .regular)
           let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
+          var titles: [Int: String] = [:]
           let layout = NoteTabCompression.layout(
             count: notes.count, selectedIndex: selectedIndex, availableWidth: proxy.size.width
           ) { index in
             let note = notes[index]
+            let title = note.displayTitle
+            titles[index] = title
             return NoteTabCompression.intrinsicWidth(
-              titleWidth: measureTitle(note.displayTitle).width, pinned: note.isPinned, shared: shared[index])
+              titleWidth: medium.metrics(title).width, pinned: note.isPinned, shared: shared[index])
           }
           let overflowing = layout.hiddenCount > 0
           let inset = min(NoteTabCompression.horizontalInset,
@@ -1978,12 +1984,17 @@
           let triggerReserve = overflowing ? NoteTabCompression.overflowWidth + NoteTabCompression.spacing : 0
           let rowWidth = max(0, proxy.size.width - inset * 2 - triggerReserve)
           let slots = zip(layout.visibleRange, layout.widths).map { index, width in
-            TabSlot(note: notes[index], shared: shared[index], width: width)
+            let note = notes[index]
+            let title = titles[index] ?? note.displayTitle
+            let titleWidth = NoteTabCompression.titleWidth(tabWidth: width, pinned: note.isPinned, shared: shared[index])
+            let measurer = index == selectedIndex ? medium : regular
+            return TabSlot(note: note, shared: shared[index], width: width, title: title,
+              fittedTitle: measurer.tailTruncated(title, to: titleWidth))
           }
           HStack(spacing: NoteTabCompression.spacing) {
             HStack(spacing: NoteTabCompression.spacing) {
               ForEach(slots) { slot in
-                noteTab(slot.note, shared: slot.shared, selected: slot.id == selectedID,
+                noteTab(slot, selected: slot.id == selectedID,
                   visibleRange: layout.visibleRange, theme: tabTheme)
                   .frame(width: slot.width, height: NoteTabCompression.tabHeight)
               }
@@ -2006,11 +2017,13 @@
     }
 
     private func noteTab(
-      _ note: Note, shared: Bool, selected: Bool,
+      _ slot: TabSlot, selected: Bool,
       visibleRange: Range<Int>, theme: FleckThemeSnapshot
     ) -> some View {
       let capsule = Capsule()
-      let title = note.displayTitle
+      let note = slot.note
+      let title = slot.title
+      let shared = slot.shared
       return Button {
         _ = activateNoteAndScope(note.id)
       } label: {
@@ -2019,11 +2032,9 @@
             Image(systemName: "pin.fill")
               .font(.caption2)
           }
-          Text(title)
+          Text(slot.fittedTitle)
             .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(maxWidth: NoteTabCompression.maximumTitleWidth, alignment: .leading)
-            .layoutPriority(-1)
+            .fixedSize(horizontal: true, vertical: false)
           if shared {
             Image(systemName: "point.3.connected.trianglepath.dotted")
               .font(.caption2)
@@ -2092,7 +2103,7 @@
         })
       }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
         activate: { _ = activateNoteAndScope(note.id) }, noteID: note.id,
-        tabLabel: NoteTabLabelState(title: title, color: note.tabColorHex, selected: selected,
+        tabLabel: NoteTabLabelState(title: title, fittedTitle: slot.fittedTitle, color: note.tabColorHex, selected: selected,
           pinned: note.isPinned, shared: shared, theme: theme, font: tabFont, reduceMotion: reduceMotion),
         displacement: fluidTabDrag.inside ? fluidTabDrag.preview?.offset(for: note.id) ?? 0 : 0,
         animatesDisplacement: !motion.reduceMotion && fluidTabDrag.animatesDisplacement))
@@ -6408,10 +6419,7 @@
       case .liquidGlass:
         if isPinned {
           if #available(macOS 26, *) {
-            content.glassEffect(
-              Glass.regular.tint(theme.color(.accent).opacity(0.08)),
-              in: shape
-            )
+            content.glassEffect(.regular, in: shape)
           } else {
             content
               .background {
@@ -7279,6 +7287,7 @@
   // so AppKit receives the real threshold event and a snapshot captured before hiding.
   struct NoteTabLabelState: Equatable {
     let title: String
+    let fittedTitle: String
     let color: String?
     let selected: Bool
     let pinned: Bool

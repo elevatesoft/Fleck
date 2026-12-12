@@ -188,7 +188,7 @@ import Testing
 
   #expect(liquidGlassBranch.contains("if isPinned {"))
   #expect(liquidGlassBranch.contains(
-    "content.glassEffect( Glass.regular.tint(theme.color(.accent).opacity(0.08)), in: shape )"
+    "content.glassEffect(.regular, in: shape)"
   ))
   #expect(liquidGlassBranch.contains("} else { content }"))
   #expect(liquidGlassBranch.contains("shape.fill(.ultraThinMaterial)"))

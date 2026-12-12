@@ -417,13 +417,15 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
       .components(separatedBy: "private var motion").first
   )
   let pinBadge = try #require(tabStrip.range(of: "if note.isPinned"))
-  let title = try #require(tabStrip.range(of: "Text(title)"))
+  let title = try #require(tabStrip.range(of: "Text(slot.fittedTitle)"))
   let sharedBadge = try #require(tabStrip.range(of: "if shared {"))
 
   #expect(pinBadge.lowerBound < title.lowerBound)
   #expect(title.lowerBound < sharedBadge.lowerBound)
   #expect(tabStrip.contains(".lineLimit(1)"))
-  #expect(tabStrip.contains(".truncationMode(.tail)"))
+  #expect(tabStrip.contains(".fixedSize(horizontal: true, vertical: false)"))
+  #expect(tabStrip.contains("measurer.tailTruncated(title, to: titleWidth)"))
+  #expect(tabStrip.contains("fittedTitle: slot.fittedTitle,"))
   #expect(tabStrip.contains(".clipped()"))
   #expect(tabStrip.contains("NoteTabCompression.tabHeight"))
   #expect(!tabStrip.contains("ViewThatFits"))
@@ -572,11 +574,19 @@ func hostedNotesPanelOverflowMenuRevealsHiddenNotes() async throws {
   )
   #expect(hiddenValue.hasSuffix(" hidden"))
 
+  let nextTab = try #require(fixture.accessibilityFrame(for: "note-tab-\(notes[1].id.uuidString)"))
+  let naturalWidth = NoteTabCompression.intrinsicWidth(
+    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false, shared: false)
+  #expect(nextTab.width < naturalWidth)
+  clickHostedPointer(atScreen: NSPoint(x: nextTab.minX + 2, y: nextTab.midY), in: fixture.window)
+  await settleTabStripHost(fixture.host)
+  #expect(fixture.state.workspace.selectedNoteID == notes[1].id)
+
   let selected = try #require(fixture.state.workspace.selectedNoteID)
   let expected = notes.filter {
     $0.id == selected || fixture.accessibilityFrame(for: "note-tab-\($0.id.uuidString)") == nil
   }
-  let menu = try await chooseHostedTabOverflowNote(notes[11], in: fixture)
+  let menu = try await chooseHostedTabOverflowNote(notes[11], in: fixture, pointerLeadingInset: 2)
   #expect(menu.items.map(\.title) == expected.map(\.displayTitle))
   #expect(menu.items.filter { $0.state == .on }.map(\.title)
     == expected.filter { $0.id == selected }.map(\.displayTitle))
@@ -873,6 +883,7 @@ private func assertContextMoves(folderID: UUID?, folders: [Folder]) async throws
   #expect(reorder.contains("partitionLocalDestination"))
   #expect(source.contains("absoluteDestination: destination + visibleRange.lowerBound,"))
   #expect(source.contains("visibleNotes: scopedNotes())"))
+  #expect(source.contains("appState.moveNote(id, inFolderID: note.folderID, toVisibleIndex: localDestination)"))
   #expect(moveFunction.contains("TabDragReorder.partitionLocalDestination"))
   #expect(moveFunction.contains("absoluteDestination: index + offset"))
   #expect(!moveFunction.contains("toVisibleIndex: index + offset"))
@@ -1018,19 +1029,22 @@ private func assertContextMoves(folderID: UUID?, folders: [Folder]) async throws
   #expect(!navigator.contains("of: [FolderDragPayload.noteType, FolderDragPayload.folderType]"))
 }
 
-@Test func tabStripKeepsManualOrderAndPinnedPartitionWithoutRecencySorting() throws {
-  let source = try tabNotesPanelSource()
-  let tabStrip = try #require(
-    source.components(separatedBy: "private var tabStrip").last?
-      .components(separatedBy: "private var motion").first
-  )
+@Test @MainActor func tabStripKeepsManualOrderAndPinnedPartitionWithoutRecencySorting() async throws {
+  let notes = [
+    Note(title: "Zulu pinned", modifiedAt: Date(timeIntervalSince1970: 1), isPinned: true),
+    Note(title: "Alpha pinned", modifiedAt: Date(timeIntervalSince1970: 4), isPinned: true),
+    Note(title: "Zulu loose", modifiedAt: Date(timeIntervalSince1970: 2)),
+    Note(title: "Alpha loose", modifiedAt: Date(timeIntervalSince1970: 3)),
+  ]
+  let fixture = await NotesPanelTitleFixture(notes: notes, width: 800)
+  defer { fixture.close() }
 
-  #expect(tabStrip.contains("let notes = visibleNotes"))
-  #expect(tabStrip.contains("notes.indices.map"))
-  #expect(tabStrip.contains("inFolderID: note.folderID"))
-  #expect(tabStrip.contains("toVisibleIndex: localDestination"))
-  #expect(!tabStrip.contains("modifiedAt"))
-  #expect(!tabStrip.contains("sorted("))
+  let frames = try notes.map { note in
+    try #require(fixture.accessibilityFrame(for: "note-tab-\(note.id.uuidString)"))
+  }
+  for (leading, trailing) in zip(frames, frames.dropFirst()) {
+    #expect(leading.maxX <= trailing.minX)
+  }
 }
 
 @Test func FolderNavigatorFocusMovesOnlyVertically() {
@@ -1285,11 +1299,13 @@ private func hostedPress(_ element: NSObject) -> Bool {
 
 @MainActor
 private func chooseHostedTabOverflowNote(
-  _ note: Note, in fixture: NotesPanelTitleFixture, duringTracking: ((NSMenu) throws -> Void)? = nil
+  _ note: Note, in fixture: NotesPanelTitleFixture, pointerLeadingInset: CGFloat? = nil,
+  duringTracking: ((NSMenu) throws -> Void)? = nil
 ) async throws -> NSMenu {
   let menu = try await MonochromeSolidNotesTests.trackNativeNotesMenu(
     "Show open notes", matchingItem: note.displayTitle, in: fixture.host, owner: fixture.window,
-    choosing: note.displayTitle, openWithAccessibility: true, duringTracking: duringTracking
+    choosing: note.displayTitle, openWithAccessibility: pointerLeadingInset == nil,
+    pointerLeadingInset: pointerLeadingInset, duringTracking: duringTracking
   )
   #expect(menu.title == "Open notes")
   await settleTabStripHost(fixture.host)
@@ -1564,9 +1580,10 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
     return view.subviews.lazy.compactMap { findDestination($0) }.first
   }
   let destination = try #require(findDestination(host))
-  let noteSourceFrames = destination.sourceFrames()
-  #expect(noteSourceFrames[firstNote.id]?.width ?? 0 > 20)
-  #expect(noteSourceFrames[selectedNote.id]?.width ?? 0 > 20)
+  let initialFirstFrame = try #require(destination.sourceFrames()[firstNote.id])
+  let initialSecondFrame = try #require(destination.sourceFrames()[selectedNote.id])
+  #expect(initialFirstFrame.width > 20)
+  #expect(initialSecondFrame.width > 20)
 
   func click(identifier: String, x: (NSRect) -> CGFloat) async throws {
     let element = try #require(hostedPointerElement(host, identifier: identifier))
@@ -1577,7 +1594,7 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
     await settleTabStripHost(host)
   }
   func clickNote(_ noteID: UUID, x: (NSRect) -> CGFloat) async throws {
-    let frame = try #require(noteSourceFrames[noteID])
+    let frame = try #require(destination.sourceFrames()[noteID])
     let screenFrame = window.convertToScreen(destination.convert(frame, to: nil))
     clickHostedPointer(
       atScreen: NSPoint(x: x(screenFrame), y: screenFrame.midY), in: window
@@ -1587,6 +1604,11 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
 
   try await clickNote(firstNote.id, x: { $0.midX })
   #expect(state.workspace.selectedNoteID == firstNote.id)
+  let currentFirstFrame = try #require(destination.sourceFrames()[firstNote.id])
+  let currentSecondFrame = try #require(destination.sourceFrames()[selectedNote.id])
+  #expect(currentFirstFrame.width > initialFirstFrame.width)
+  #expect(currentFirstFrame.maxX <= currentSecondFrame.minX)
+  #expect(initialSecondFrame.minX + 2 < currentSecondFrame.minX)
   try await clickNote(selectedNote.id, x: { $0.minX + 2 })
   #expect(state.workspace.selectedNoteID == selectedNote.id)
   try await clickNote(selectedNote.id, x: { $0.midX })

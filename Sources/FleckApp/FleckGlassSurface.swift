@@ -57,9 +57,15 @@
       case .palette(let palette):
         let base = NSColor(hex: palette[.window])!
         if style == .frosted { return base }
-        let accent = NSColor(hex: palette[.accent])!
-        let neutral = base.blended(withFraction: 0.16, of: accent) ?? base
+        let hover = NSColor(hex: palette[.hoverFill])!
+        let neutral = base.blended(withFraction: 0.16, of: hover) ?? base
         if style == .neutral { return neutral }
+        if palette.family == .capy {
+          let gray = style == .smoke ? (isDark ? "#242424" : "#C5C5C5")
+            : (isDark ? "#333333" : "#EDEDED")
+          let grayTint = NSColor(hex: gray)!
+          return neutral.blended(withFraction: 0.42, of: grayTint) ?? neutral
+        }
         return neutral.blended(withFraction: 0.42, of: referenceTint) ?? neutral
       }
     }

@@ -951,7 +951,7 @@
   }
 
   struct FleckRailColors: Equatable {
-    static let shellHex = "#17151C"
+    static let shellHex = "#171717"
     static let shellOpacity = 0.96
     private static let textContrastMinimum = 5.2
     private static let signalContrastMinimum = 3.6
