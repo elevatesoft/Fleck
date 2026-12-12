@@ -273,7 +273,7 @@
     let currentHex: String?
     let onApply: (String?) -> Void
     let onClose: () -> Void
-    let beginScreenSample: () -> (() -> Bool)?
+    let beginScreenSample: () -> (@MainActor @Sendable () -> Bool)?
     var recents: FleckRecentColors
     @State private var isCustomExpanded = false
     @State private var pendingCustomHex: String?
@@ -284,7 +284,7 @@
     init(
       kind: FleckTextColorKind, currentHex: String?, recents: FleckRecentColors? = nil,
       onApply: @escaping (String?) -> Void, onClose: @escaping () -> Void,
-      beginScreenSample: @escaping () -> (() -> Bool)? = { { true } }
+      beginScreenSample: @escaping () -> (@MainActor @Sendable () -> Bool)? = { { true } }
     ) {
       self.kind = kind
       self.currentHex = currentHex.flatMap(FleckColorHex.normalized)
@@ -557,16 +557,22 @@
       record(hex)
     }
 
-    @MainActor static var showScreenSampler: (@escaping (NSColor?) -> Void) -> Void = { completion in
-      NSColorSampler().show { color in MainActor.assumeIsolated { completion(color) } }
-    }
+    @MainActor static var screenSamplerOverride: ((@escaping (NSColor?) -> Void) -> Void)?
 
     private func pickFromScreen() {
       guard let isTargetCurrent = beginScreenSample() else { return }
-      Self.showScreenSampler { color in
-        guard isTargetCurrent(), let hex = FleckColorHex.hex(from: color?.withAlphaComponent(1)) else { return }
-        pick(hex)
+      if let override = Self.screenSamplerOverride {
+        override { color in finishScreenSample(color, isTargetCurrent: isTargetCurrent) }
+        return
       }
+      NSColorSampler().show { color in
+        MainActor.assumeIsolated { finishScreenSample(color, isTargetCurrent: isTargetCurrent) }
+      }
+    }
+
+    private func finishScreenSample(_ color: NSColor?, isTargetCurrent: @MainActor @Sendable () -> Bool) {
+      guard isTargetCurrent(), let hex = FleckColorHex.hex(from: color?.withAlphaComponent(1)) else { return }
+      pick(hex)
     }
   }
 #endif

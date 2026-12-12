@@ -276,10 +276,9 @@
       let recentKeys = ["FleckRecentTextColors", "FleckRecentHighlightColors"]
       let savedRecents = recentKeys.map { UserDefaults.standard.object(forKey: $0) }
       var pending: [(NSColor?) -> Void] = []
-      let showSampler = FleckTextColorMenu.showScreenSampler
-      FleckTextColorMenu.showScreenSampler = { pending.append($0) }
+      FleckTextColorMenu.screenSamplerOverride = { pending.append($0) }
       defer {
-        FleckTextColorMenu.showScreenSampler = showSampler
+        FleckTextColorMenu.screenSamplerOverride = nil
         for (key, value) in zip(recentKeys, savedRecents) { UserDefaults.standard.set(value, forKey: key) }
       }
       let commands = EditorCommands()
