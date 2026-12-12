@@ -895,7 +895,7 @@
       if typeSize <= .large, font == .system {
         return SettingsPaperStyle.scaled(44, for: typeSize)
       }
-      return uniformRowHeight(base: 44, title: 13, detail: 11, spacing: 0, for: typeSize, font: font)
+      return uniformRowHeight(base: 44, title: 13, detail: 11, spacing: 2, for: typeSize, font: font)
     }
 
     private static func uniformRowHeight(
@@ -952,9 +952,9 @@
           .onKeyPress(keys: [.escape], phases: .down) { press in
             handleCancel(press)
           }
-          .onChange(of: highlightedTarget) { previous, target in
-            guard previous != nil, let target else { return }
-            proxy.scrollTo(target)
+          .onChange(of: highlightedTarget, initial: true) { _, target in
+            guard let target else { return }
+            proxy.scrollTo(target, anchor: .center)
           }
         }
         .opacity(results.isEmpty ? 0 : 1)
@@ -1091,7 +1091,7 @@
                 .accessibilityHidden(true)
             }
           }
-          VStack(alignment: .leading, spacing: fromIconRail ? 0 : 2) {
+          VStack(alignment: .leading, spacing: 2) {
             Text(result.title)
               .font(fromIconRail ? uiFont.font(size: railTitleSize, weight: .semibold)
                 : darkSolid ? uiFont.font(size: titleSize, weight: .medium) : nil)

@@ -168,6 +168,13 @@
 
       selection.target = last.target
       try #require(try await Self.wait { visibleHighlight(last.target) != nil })
+      let middleIndex = results.count / 2
+      let middle = results[middleIndex]
+      selection.target = middle.target
+      try #require(try await Self.wait {
+        visibleHighlight(middle.target) != nil
+          && abs(table.rect(ofRow: middleIndex).midY - table.visibleRect.midY) <= 4
+      })
       selection.target = first.target
       try #require(try await Self.wait { visibleHighlight(first.target) != nil })
     }
