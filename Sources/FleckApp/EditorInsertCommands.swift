@@ -584,10 +584,11 @@
       )
       if replaced, caretOffset == nil, end == ns.length {
         textView.typingAttributes = bodyAttributes
+        refreshFormattingState()
       } else if replaced, block.length == 0 {
         textView.typingAttributes = blockAttributes
+        refreshFormattingState()
       }
-      if replaced { refreshFormattingState() }
       return replaced
     }
   }
