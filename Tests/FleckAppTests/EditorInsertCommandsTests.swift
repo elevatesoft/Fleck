@@ -114,6 +114,22 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect((textView.typingAttributes[.font] as? NSFont)?.isFixedPitch == true)
 }
 
+@Test @MainActor func codeBlockOnAnEmptyCRLFLineStylesBothBreakUnitsAndUndoes() throws {
+  let (_, textView, commands) = insertEditor("a\r\n\r\nb")
+  textView.setSelectedRange(NSRange(location: 3, length: 0))
+  #expect(commands.insertCodeBlock())
+  #expect(textView.string == "a\r\n\r\nb")
+  for index in [3, 4] {
+    let font = try #require(textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+    #expect(font.isFixedPitch)
+  }
+  textView.undoManager?.undo()
+  for index in [3, 4] {
+    let font = try #require(textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+    #expect(!font.isFixedPitch)
+  }
+}
+
 @Test @MainActor func tagAddsASpaceAfterAnEmoji() {
   let (_, textView, commands) = insertEditor("ok 😀")
   textView.setSelectedRange(NSRange(location: ("ok 😀" as NSString).length, length: 0))

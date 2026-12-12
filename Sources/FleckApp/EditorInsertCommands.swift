@@ -525,9 +525,14 @@
         replacement.append(NSAttributedString(string: "\n", attributes: previous))
       }
       if block.length == 0, !leadingBreak, end < ns.length, !followedByText {
-        let breakRange = NSRange(location: end, length: 1)
-        _ = mutateAttributedRange(breakRange, in: textView) { paragraph in
-          paragraph.addAttributes(blockAttributes, range: NSRange(location: 0, length: paragraph.length))
+        let breakRange = ns.paragraphRange(for: NSRange(location: end, length: 0))
+        let current = storage.attributedSubstring(from: breakRange)
+        let styled = NSMutableAttributedString(attributedString: current)
+        styled.addAttributes(blockAttributes, range: NSRange(location: 0, length: styled.length))
+        if styled != current {
+          guard mutateAttributedRange(breakRange, in: textView, mutation: { paragraph in
+            paragraph.addAttributes(blockAttributes, range: NSRange(location: 0, length: paragraph.length))
+          }) else { return false }
         }
         textView.setSelectedRange(NSRange(location: end, length: 0))
         textView.typingAttributes = blockAttributes

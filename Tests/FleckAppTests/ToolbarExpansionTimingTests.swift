@@ -176,8 +176,10 @@ struct ToolbarExpansionTimingTests {
     }
     _ = measure("visible.wordCount", runs: 50, flushing: textView) { _ = commands.wordCount() }
     _ = measure("visible.outline", runs: 50, flushing: textView) { _ = commands.documentOutline() }
+    #expect(!commands.documentOutline().isEmpty)
     _ = measure("visible.outlineReveal", runs: 30, flushing: textView) {
       let entries = commands.documentOutline()
+      guard !entries.isEmpty else { return }
       commands.revealOutlineEntry(entries[entries.count / 2])
       commands.revealOutlineEntry(entries[0])
     }
