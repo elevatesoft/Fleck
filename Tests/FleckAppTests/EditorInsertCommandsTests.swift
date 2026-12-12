@@ -276,6 +276,33 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect(textView.textStorage?.attribute(.kern, at: 0, effectiveRange: nil) == nil)
 }
 
+@Test @MainActor func characterSpacingPublishesWhenOnlyKernChanges() {
+  let (_, textView, commands) = insertEditor("alpha beta")
+  textView.textStorage?.addAttribute(.kern, value: EditorCharacterSpacing.loose.kern, range: NSRange(location: 6, length: 4))
+  textView.setSelectedRange(NSRange(location: 1, length: 0))
+  commands.refreshFormattingState()
+  #expect(commands.currentCharacterSpacing == .normal)
+  var notifications = 0
+  let subscription = commands.objectWillChange.sink { notifications += 1 }
+  defer { subscription.cancel() }
+
+  textView.setSelectedRange(NSRange(location: 8, length: 0))
+  commands.refreshFormattingState()
+  #expect(!commands.hasSelection)
+  #expect(commands.currentCharacterSpacing == .loose)
+  #expect(notifications > 0)
+
+  notifications = 0
+  textView.typingAttributes[.kern] = EditorCharacterSpacing.tighter.kern
+  commands.refreshFormattingState()
+  #expect(commands.currentCharacterSpacing == .tighter)
+  #expect(notifications > 0)
+
+  notifications = 0
+  commands.refreshFormattingState()
+  #expect(notifications == 0)
+}
+
 @Test @MainActor func wordCountCoversSelectionOrNote() {
   let (_, textView, commands) = insertEditor("One two three.\n\nFour five")
   let note = commands.wordCount()

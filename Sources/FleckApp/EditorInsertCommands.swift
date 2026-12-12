@@ -194,9 +194,8 @@
       }
     }
 
-    /// The tracking of the first selected character, read only when a menu asks for it.
-    var currentCharacterSpacing: EditorCharacterSpacing? {
-      guard let textView else { return nil }
+    /// The tracking of the first selected character, or of the typing attributes at a caret.
+    func selectedCharacterSpacing(in textView: NSTextView) -> EditorCharacterSpacing? {
       let range = textView.selectedRange()
       let value: Any?
       if range.length > 0, let storage = textView.textStorage, range.location < storage.length {

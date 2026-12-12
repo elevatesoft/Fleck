@@ -164,6 +164,7 @@
     @Published var currentParagraphSpacingBefore: CGFloat?
     @Published var currentParagraphSpacingAfter: CGFloat?
     @Published var currentBaseline: EditorBaseline?
+    @Published var currentCharacterSpacing: EditorCharacterSpacing?
 
     weak var textView: NSTextView? {
       didSet {
@@ -437,9 +438,11 @@
         assignIfChanged(\.currentBackgroundColor, nil)
         assignIfChanged(\.isForegroundColorMixed, false)
         assignIfChanged(\.isBackgroundColorMixed, false)
+        assignIfChanged(\.currentCharacterSpacing, nil)
         return
       }
 
+      assignIfChanged(\.currentCharacterSpacing, selectedCharacterSpacing(in: textView))
       let range = textView.selectedRange()
       let attributes: [NSAttributedString.Key: Any]
       if range.length > 0, let storage = textView.textStorage, storage.length > 0 {
