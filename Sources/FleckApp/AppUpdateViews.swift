@@ -304,16 +304,48 @@ struct AppWhatsNewSheet: View {
   let notes: BundledReleaseNotes
   var width: CGFloat? = 500
   var onShowChangelog: (() -> Void)? = nil
+  var changelogURL = Bundle.main.url(forResource: "FleckChangelog", withExtension: "json")
+  var mediaRoot = FleckChangelogWindowView.defaultMediaRoot()
   let onDone: () -> Void
+  @State private var media: [FleckChangelogItem] = []
 
   var body: some View {
+    Group {
+      if width == nil {
+        ViewThatFits(in: .vertical) {
+          sheet.fixedSize(horizontal: false, vertical: true)
+          sheet
+        }
+      } else {
+        sheet
+      }
+    }
+    .task(id: notes.version) {
+      guard let changelogURL, mediaRoot != nil, onShowChangelog != nil else { return }
+      let items = await Self.releaseMedia(at: changelogURL, version: notes.version)
+      guard !Task.isCancelled else { return }
+      media = items
+    }
+  }
+
+  private var sheet: some View {
     UpdateSummarySheet(eyebrow: "Installed · \(notes.version)", title: "What’s new in Fleck",
-      version: notes.version, notes: notes, width: width, onShowChangelog: onShowChangelog) {
+      version: notes.version, notes: notes, width: width, onShowChangelog: onShowChangelog,
+      media: media, mediaRoot: mediaRoot) {
       EmptyView()
     } actions: {
       Button("Done", action: onDone).keyboardShortcut(.defaultAction)
         .buttonStyle(UpdateSurfaceButtonStyle(prominent: true))
     }
+  }
+
+  @concurrent nonisolated private static func releaseMedia(
+    at url: URL, version: String
+  ) async -> [FleckChangelogItem] {
+    guard !Task.isCancelled,
+      let release = FleckChangelog.load(contentsOf: url)?.release(version: version)
+    else { return [] }
+    return release.sections.flatMap(\.items).filter { $0.type == .image }
   }
 }
 
@@ -328,15 +360,7 @@ struct AppWhatsNewPanelOverlay: View {
       Color.black.opacity(0.28)
         .ignoresSafeArea()
         .accessibilityHidden(true)
-      ViewThatFits(in: .vertical) {
-        AppWhatsNewSheet(
-          notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone
-        )
-        .fixedSize(horizontal: false, vertical: true)
-        AppWhatsNewSheet(
-          notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone
-        )
-      }
+      AppWhatsNewSheet(notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone)
       .frame(maxWidth: 500)
       .clipShape(RoundedRectangle(cornerRadius: 14))
       .shadow(radius: 20, y: 8)
@@ -364,6 +388,8 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
   let notes: BundledReleaseNotes?
   let width: CGFloat?
   var onShowChangelog: (() -> Void)? = nil
+  var media: [FleckChangelogItem] = []
+  var mediaRoot: URL? = nil
   @ViewBuilder let detail: () -> Detail
   @ViewBuilder let actions: () -> Actions
   @Environment(\.fleckThemeSnapshot) private var theme
@@ -413,6 +439,9 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
         }
       }
       detail().padding(.top, notes == nil ? 0 : 6)
+      if !media.isEmpty, let mediaRoot, let onShowChangelog {
+        WhatsNewMediaPreview(items: media, root: mediaRoot, onOpen: onShowChangelog)
+      }
     }
     .font(font.font(size: bodySize))
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -432,6 +461,83 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
       .buttonStyle(UpdateSurfaceButtonStyle())
       .accessibilityHint("Opens the release notes in your browser")
     }
+  }
+}
+
+private struct WhatsNewMediaPreview: View {
+  static let maximumHeight: CGFloat = 96
+  let items: [FleckChangelogItem]
+  let root: URL
+  let onOpen: () -> Void
+
+  var body: some View {
+    GeometryReader { geometry in
+      if items.count == 1, let item = items.first {
+        tile(item, availableWidth: geometry.size.width)
+      } else {
+        ScrollView(.horizontal) {
+          LazyHStack(alignment: .top, spacing: 8) {
+            ForEach(items.indices, id: \.self) { index in
+              tile(items[index], availableWidth: geometry.size.width)
+            }
+          }
+        }
+      }
+    }
+    .frame(height: Self.maximumHeight)
+  }
+
+  @ViewBuilder
+  private func tile(_ item: FleckChangelogItem, availableWidth: CGFloat) -> some View {
+    if let file = item.file, let ratio = item.aspectRatio, availableWidth > 0 {
+      let width = min(availableWidth, Self.maximumHeight * ratio)
+      WhatsNewMediaTile(
+        item: item, url: root.appendingPathComponent(file),
+        size: CGSize(width: width, height: width / ratio), onOpen: onOpen
+      )
+    }
+  }
+}
+
+private struct WhatsNewMediaTile: View {
+  let item: FleckChangelogItem
+  let url: URL
+  let size: CGSize
+  let onOpen: () -> Void
+  @Environment(\.displayScale) private var displayScale
+  @Environment(\.fleckThemeSnapshot) private var theme
+  @State private var image: CGImage?
+  @State private var isMissing = false
+
+  var body: some View {
+    let maximumPixelEdge = max(1, Int(ceil(max(size.width, size.height) * displayScale)))
+    Button(action: onOpen) {
+      ChangelogMediaArtwork(
+        item: item, image: image, isMissing: isMissing, palette: .resolve(theme)
+      )
+      .frame(width: size.width, height: size.height)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(item.alt ?? "Release image")
+    .accessibilityHint("Opens the changelog in Fleck")
+    .accessibilityIdentifier(image == nil ? "app-whats-new-media-placeholder" : "app-whats-new-media")
+    .task(id: Request(url: url, maximumPixelEdge: maximumPixelEdge)) {
+      let loaded = await Self.thumbnail(at: url, maximumPixelEdge: maximumPixelEdge)
+      guard !Task.isCancelled else { return }
+      image = loaded
+      isMissing = loaded == nil
+    }
+  }
+
+  private struct Request: Equatable {
+    let url: URL
+    let maximumPixelEdge: Int
+  }
+
+  @concurrent nonisolated private static func thumbnail(at url: URL, maximumPixelEdge: Int) async -> CGImage? {
+    guard !Task.isCancelled else { return nil }
+    return ChangelogMediaArtwork.decode(at: url, maximumPixelEdge: maximumPixelEdge)
   }
 }
 
