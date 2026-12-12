@@ -301,6 +301,13 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   notifications = 0
   commands.refreshFormattingState()
   #expect(notifications == 0)
+
+  textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+  textView.typingAttributes[.kern] = EditorCharacterSpacing.loose.kern
+  commands.refreshFormattingState()
+  #expect(commands.currentCharacterSpacing == .loose)
+  #expect(commands.insertCodeBlock())
+  #expect(commands.currentCharacterSpacing == .normal)
 }
 
 @Test @MainActor func wordCountCoversSelectionOrNote() {

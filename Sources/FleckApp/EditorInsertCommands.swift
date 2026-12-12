@@ -567,6 +567,7 @@
         }
         textView.setSelectedRange(NSRange(location: end, length: 0))
         textView.typingAttributes = blockAttributes
+        refreshFormattingState()
         return true
       }
       let blockStart = replacement.length
@@ -586,6 +587,7 @@
       } else if replaced, block.length == 0 {
         textView.typingAttributes = blockAttributes
       }
+      if replaced { refreshFormattingState() }
       return replaced
     }
   }
