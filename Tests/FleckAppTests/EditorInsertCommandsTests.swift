@@ -130,6 +130,19 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   }
 }
 
+@Test @MainActor func codeBlockOnAnEmptyLineSeparatorLineLeavesItsNeighboursAlone() throws {
+  let (_, textView, commands) = insertEditor("a\u{2028}\u{2028}b")
+  textView.setSelectedRange(NSRange(location: 2, length: 0))
+  #expect(commands.insertCodeBlock())
+  #expect(textView.string == "a\u{2028}\u{2028}b")
+  let styled = try #require(textView.textStorage?.attribute(.font, at: 2, effectiveRange: nil) as? NSFont)
+  #expect(styled.isFixedPitch)
+  for index in [0, 1, 3] {
+    let font = try #require(textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+    #expect(!font.isFixedPitch)
+  }
+}
+
 @Test @MainActor func tagAddsASpaceAfterAnEmoji() {
   let (_, textView, commands) = insertEditor("ok 😀")
   textView.setSelectedRange(NSRange(location: ("ok 😀" as NSString).length, length: 0))

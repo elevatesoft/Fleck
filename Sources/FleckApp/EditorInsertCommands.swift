@@ -525,7 +525,8 @@
         replacement.append(NSAttributedString(string: "\n", attributes: previous))
       }
       if block.length == 0, !leadingBreak, end < ns.length, !followedByText {
-        let breakRange = ns.paragraphRange(for: NSRange(location: end, length: 0))
+        let isCRLF = ns.character(at: end) == 0x0D && end + 1 < ns.length && ns.character(at: end + 1) == 0x0A
+        let breakRange = NSRange(location: end, length: isCRLF ? 2 : 1)
         let current = storage.attributedSubstring(from: breakRange)
         let styled = NSMutableAttributedString(attributedString: current)
         styled.addAttributes(blockAttributes, range: NSRange(location: 0, length: styled.length))
