@@ -71,8 +71,8 @@
       _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
       forCharacterRange charRange: NSRange, color: NSColor
     ) {
-      guard rectCount > 0, color.alphaComponent >= 1, let graphics = NSGraphicsContext.current,
-        graphics.isDrawingToScreen
+      guard rectCount > 0, color.alphaComponent >= 1, NSPrintOperation.current == nil,
+        let graphics = NSGraphicsContext.current
       else {
         super.fillBackgroundRectArray(
           rectArray, count: rectCount, forCharacterRange: charRange, color: color)
