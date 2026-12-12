@@ -76,6 +76,102 @@
       return condition()
     }
 
+    private final class ResultSelection: ObservableObject {
+      @Published var target: SettingsSearchTarget?
+
+      init(_ target: SettingsSearchTarget) { self.target = target }
+    }
+
+    private struct ResultHost: View {
+      @ObservedObject var selection: ResultSelection
+      let results: [SettingsSearchResult]
+      let accent: SettingsAccentPresentation
+
+      var body: some View {
+        SettingsSearchResultsView(
+          results: results, highlightedTarget: selection.target, accentPresentation: accent,
+          onHighlight: { selection.target = $0 }, onActivate: { _ in }, onCancel: {},
+          fromIconRail: true
+        )
+      }
+    }
+
+    @Test(arguments: [DynamicTypeSize.large, .accessibility3])
+    func resultRowsFitTheViewportAndKeepOffscreenTargetsReachable(size: DynamicTypeSize) async throws {
+      _ = NSApplication.shared
+      let results = SettingsSearchIndex.catalog
+      let first = try #require(results.first)
+      let last = try #require(results.last)
+      let selection = ResultSelection(first.target)
+      let theme = FleckThemeSnapshot.resolve(
+        colorTheme: .monochrome, mode: .dark, systemAppearance: .dark,
+        reduceTransparency: false, increasedContrast: false
+      )
+      let host = NSHostingView(rootView: ResultHost(
+        selection: selection, results: results, accent: SettingsAccentPresentation(theme: theme)
+      )
+      .environment(\.fleckThemeSnapshot, theme)
+      .environment(\.fleckChromeAppearance, .solid)
+      .environment(\.dynamicTypeSize, size))
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 262, height: 144), styleMask: [.borderless],
+        backing: .buffered, defer: false
+      )
+      window.isReleasedWhenClosed = false
+      window.contentView = host
+      window.orderBack(nil)
+      defer {
+        window.orderOut(nil)
+        window.contentView = nil
+      }
+
+      func descendants(in view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(in: $0) }
+      }
+      func visibleHighlight(_ target: SettingsSearchTarget) -> SettingsSearchProbe.ProbeView? {
+        host.layoutSubtreeIfNeeded()
+        return descendants(in: host).compactMap { $0 as? SettingsSearchProbe.ProbeView }.first {
+          $0.probeIdentifier == "settings-search-highlight-\(target.identifier)" && !$0.visibleRect.isEmpty
+        }
+      }
+
+      try #require(try await Self.wait { visibleHighlight(first.target) != nil })
+      let table = try #require(descendants(in: host).compactMap { $0 as? NSTableView }.first)
+      #expect(table.numberOfRows == results.count)
+      let visibleRows = table.rows(in: table.visibleRect)
+      #expect(visibleRows.location == 0)
+      let rows = descendants(in: table).compactMap { $0 as? SettingsSearchProbe.ProbeView }.filter {
+        $0.probeIdentifier.hasPrefix("settings-search-result-") && !$0.bounds.isEmpty
+      }
+      let height = try #require(rows.first).bounds.height
+      if size == .large {
+        #expect(height == 44)
+      } else {
+        #expect(height >= 76.56)
+      }
+      #expect(rows.allSatisfy { abs($0.bounds.height - height) <= 1 })
+      let preparedRows = table.rows(in: table.preparedContentRect)
+      try #require(preparedRows.location != NSNotFound)
+      #expect(NSIntersectionRange(visibleRows, preparedRows) == visibleRows)
+      #expect(preparedRows.length < results.count)
+      var nativePreparedIDs: Set<String> = []
+      table.enumerateAvailableRowViews { _, index in
+        if NSLocationInRange(index, preparedRows), results.indices.contains(index) {
+          nativePreparedIDs.insert("settings-search-result-\(results[index].target.identifier)")
+        }
+      }
+      let probeIDs = Set(rows.map(\.probeIdentifier))
+      #expect(probeIDs.count == rows.count)
+      #expect(probeIDs.isSubset(of: nativePreparedIDs),
+        "Expected no attached result rows beyond AppKit's prepared scrolling region")
+      #expect(visibleHighlight(last.target) == nil)
+
+      selection.target = last.target
+      try #require(try await Self.wait { visibleHighlight(last.target) != nil })
+      selection.target = first.target
+      try #require(try await Self.wait { visibleHighlight(first.target) != nil })
+    }
+
     private static func render(_ field: NSSearchField) throws -> Frame {
       field.superview?.layoutSubtreeIfNeeded()
       field.displayIfNeeded()

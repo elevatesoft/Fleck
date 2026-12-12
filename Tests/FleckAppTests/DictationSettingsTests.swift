@@ -48,6 +48,10 @@ import Testing
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearance = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let runtimeSource = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/FleckApp.swift"),
     encoding: .utf8
@@ -87,11 +91,11 @@ import Testing
   #expect(source.contains("ModelsBrowserView("))
   #expect(source.contains("if section == .models"))
   #expect(source.contains("if result.destination == .models"))
-  #expect(source.contains("selectedSection = .models"))
+  #expect(source.contains("showSettingsSection(.models)"))
   #expect(!source.contains("ModelLibraryLayout.windowIdentifier"))
-  #expect(source.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
-  #expect(source.contains(".settingsSearchAnchor(.appearanceColorTheme, request: searchRequest)"))
-  #expect(source.contains("SettingsPreferenceRow(\n          \"Width\""))
+  #expect(appearance.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
+  #expect(appearance.contains(".settingsSearchAnchor(.appearanceColorTheme, request: searchRequest)"))
+  #expect(appearance.contains("SettingsPreferenceRow(\n          \"Width\""))
   #expect(source.contains("ScrollView"))
   #expect(runtimeSource.contains(".defaultSize(width: 840, height: 600)"))
   #expect(runtimeSource.contains(".windowResizability(.contentMinSize)"))
@@ -1003,6 +1007,10 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearanceSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let agentSource = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/AgentSettingsView.swift"),
     encoding: .utf8
@@ -1014,12 +1022,13 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Create lists automatically\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Confirm before moving notes to Trash\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Launch at login\""))
-  #expect(settingsSource.contains("SettingsPreferenceRow(\"Mode\", detail:"))
-  #expect(settingsSource.contains(".settingsSearchAnchor(.appearanceChromeAppearance, request: searchRequest)"))
+  #expect(appearanceSource.contains("SettingsPreferenceRow(\"Mode\", detail:"))
+  #expect(appearanceSource.contains(".settingsSearchAnchor(.appearanceChromeAppearance, request: searchRequest)"))
   #expect(settingsSource.contains("SettingsPreferenceRow(\n          \"Modifier key\""))
   #expect(settingsSource.contains("SettingsToggleRow(\n          title: \"Show status capsule\""))
-  #expect(settingsSource.contains("SettingsPreferenceRow(\n          \"Blur amount\""))
-  #expect(settingsSource.contains(".disabled(!appState.preferences.showScrollEdgeBlur)"))
+  #expect(appearanceSource.contains("SettingsPreferenceRow(\n          \"Blur amount\""))
+  #expect(appearanceSource.contains("SettingsAppearanceToggleValue(appState: appState, keyPath: \\.showScrollEdgeBlur)"))
+  #expect(appearanceSource.contains(".disabled(!scrollEdgeBlur.wrappedValue)"))
   #expect(!settingsSource.contains("SettingsSectionCard(\"Behavior\")"))
   #expect(!settingsSource.contains("JSON workspace manifest"))
   #expect(agentSource.contains("paperProviderRow("))
@@ -2402,7 +2411,6 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
   let initialDetailScroll = try #require(
     settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
   )
-  var previousDetailScroll = initialDetailScroll
   let initialDocument = try #require(initialDetailScroll.documentView)
   let initialBounds = initialDetailScroll.contentView.bounds
   let initialDocumentFrame = initialDocument.frame
@@ -2427,8 +2435,6 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
     let detailScroll = try #require(
       settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
     )
-    #expect(detailScroll !== previousDetailScroll)
-    previousDetailScroll = detailScroll
     let detailDocument = try #require(detailScroll.documentView)
     let pageTitle = try #require(
       settingsView(withAccessibilityIdentifier: "settings-page-header", in: detailDocument)
@@ -2437,6 +2443,35 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
     #expect(!pageTitleFrame.isEmpty)
     #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
   }
+
+  try await select(.appearance)
+  let appearanceScroll = try #require(
+    settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
+  )
+  let appearanceDocument = try #require(appearanceScroll.documentView)
+  let appearanceTop = appearanceScroll.contentView.bounds.origin
+  let appearanceBottom = max(
+    appearanceDocument.frame.minY,
+    appearanceDocument.frame.maxY - appearanceScroll.contentView.bounds.height
+  )
+  try #require(appearanceBottom > appearanceTop.y + 1)
+  appearanceScroll.contentView.scroll(to: NSPoint(x: appearanceTop.x, y: appearanceBottom))
+  appearanceScroll.reflectScrolledClipView(appearanceScroll.contentView)
+  await settleSettingsHost(host)
+  #expect(appearanceScroll.contentView.bounds.origin.y > appearanceTop.y + 1)
+
+  try await select(.editing)
+  #expect(appearanceScroll.window == nil)
+  try await select(.appearance)
+  let returnedScroll = try #require(
+    settingsHostedScrollViews(of: host).first { $0 !== sidebarScroll }
+  )
+  #expect(abs(returnedScroll.contentView.bounds.origin.y - appearanceTop.y) <= 1)
+  let returnedDocument = try #require(returnedScroll.documentView)
+  let appearanceTheme = try #require(
+    settingsView(withAccessibilityIdentifier: "settings-search-target-appearance-theme", in: returnedDocument)
+  )
+  #expect(appearanceTheme.window === window)
 
   window.contentView = nil
   window.orderOut(nil)
@@ -3078,6 +3113,10 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearance = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let agents = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/AgentSettingsView.swift"),
     encoding: .utf8
@@ -3089,13 +3128,17 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
 
   #expect(settings.contains("SettingsSearchField("))
   #expect(settings.contains("SettingsSearchResultsView("))
-  #expect(settings.contains("SettingsSearchIndex.results(for: searchQuery)"))
+  #expect(settings.contains("@State private var search = SettingsSearchQuery()"))
+  #expect(settings.contains("let next = SettingsSearchQuery(searchInput.text)"))
+  #expect(settings.contains("search = next"))
+  #expect(settings.contains("highlightedSearchTarget = next.results.first(where: isSearchResultAvailable)?.target"))
+  #expect(settings.contains("search.results"))
   #expect(settings.contains("onSubmit: submitHighlightedSearchResult"))
   #expect(settings.contains("searchRequest = SettingsSearchRequest(target: result.target, anchor: anchor)"))
   #expect(settings.contains("if result.destination == .models"))
   #expect(settings.contains("if section == .models"))
   #expect(settings.contains("private func openModelsFromSettingsNavigation()"))
-  #expect(settings.contains("selectedSection = .models"))
+  #expect(settings.contains("showSettingsSection(.models)"))
   #expect(settings.contains("ModelsBrowserView("))
   #expect(!settings.contains("openWindow(id: ModelLibraryLayout.windowIdentifier)"))
   #expect(!settings.contains("private var modelLibraryDestination: some View"))
@@ -3104,8 +3147,9 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(settings.contains("proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)"))
   #expect(settings.contains(".id(SettingsSearchTarget.vocabularyTransferFooter)"))
   #expect(settings.contains("if searchRequest.anchor.usesVocabularyFocusLifecycle"))
-  #expect(settings.contains(".environment(\\.settingsSearchRequest, searchRequest)"))
-  #expect(settings.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
+  #expect(settings.contains("let request = section == selectedSection ? searchRequest : nil"))
+  #expect(settings.contains(".environment(\\.settingsSearchRequest, request)"))
+  #expect(appearance.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
   #expect(settings.contains(".settingsSearchAnchor(.dictationPrivacy, request: searchRequest)"))
   #expect(
     settings.range(
@@ -3129,7 +3173,7 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   )
   #expect(
     settings.range(
-      of: #"if selectedSection != \.vocabulary && !\(usesPaperPane && selectedSection == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: settingsHeaderAccessory\s*\)\s*\}"#,
+      of: #"if section == \.vocabulary \{[\s\S]*?\} else \{\s*VStack\(alignment: \.leading, spacing: sectionSpacing\) \{\s*if !\(usesPaper && section == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: section,\s*searchRequest: request,\s*accessory: section == selectedSection \? settingsHeaderAccessory : nil\s*\)\s*\}"#,
       options: .regularExpression
     ) != nil
   )
@@ -3155,10 +3199,16 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
 
 @Test @MainActor func DictationSettingsPendingRouteIsDurableAndConsumedOnce() async throws {
   let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  let startingRevision = fixture.runtime.settingsRouteRevision
   fixture.runtime.requestSettings(.dictation)
   #expect(fixture.runtime.pendingSettingsSection == .dictation)
+  #expect(fixture.runtime.settingsRouteRevision == startingRevision &+ 1)
   #expect(fixture.runtime.consumePendingSettingsSection() == .dictation)
   #expect(fixture.runtime.consumePendingSettingsSection() == nil)
+  #expect(fixture.runtime.settingsRouteRevision == startingRevision &+ 1)
+  fixture.runtime.requestSettings(.dictation)
+  #expect(fixture.runtime.settingsRouteRevision == startingRevision &+ 2)
+  #expect(fixture.runtime.consumePendingSettingsSection() == .dictation)
 }
 
 @Test @MainActor func DictationSettingsBridgeLifecycleOpensOnceAndSettingsViewConsumesRoute()

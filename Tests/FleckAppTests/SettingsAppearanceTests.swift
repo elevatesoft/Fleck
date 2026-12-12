@@ -174,6 +174,10 @@ func settingsPrimaryButtonLabelsStayLegible(
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearanceSource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let themeSource = try String(
     contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"),
     encoding: .utf8
@@ -183,8 +187,8 @@ func settingsPrimaryButtonLabelsStayLegible(
       .components(separatedBy: "private var reloadControl").first
   )
   let opacitySlider = try #require(
-    settingsSource.components(separatedBy: "struct SettingsGlassOpacitySlider: View").last?
-      .components(separatedBy: "\n  struct SettingsView").first
+    appearanceSource.components(separatedBy: "struct SettingsGlassOpacitySlider: View").last?
+      .components(separatedBy: "\n  struct SettingsAppearanceInputs").first
   )
   let opacitySliderControl = opacitySlider.components(separatedBy: ".overlay {").first ?? ""
 
@@ -194,14 +198,19 @@ func settingsPrimaryButtonLabelsStayLegible(
     ".fleckNeutralControlOutline(isFocused: isSortFocused, cornerRadius: 7)"
   ))
   #expect(!sortControl.contains("theme.color(.focusRing)"))
-  #expect(settingsSource.contains("let opacity = preferenceBinding(\\.panelOpacity)"))
-  #expect(settingsSource.contains("SettingsGlassOpacitySlider(value: opacity, usesPaperTrack: true)"))
-  #expect(settingsSource.contains(".disabled(appState.preferences.chromeAppearance == .solid)"))
+  #expect(appearanceSource.contains("let opacity = preferenceBinding(\\.panelOpacity)"))
+  #expect(appearanceSource.contains("SettingsGlassOpacitySlider(value: opacity, usesPaperTrack: true)"))
+  #expect(appearanceSource.contains(".disabled(appState.preferences.chromeAppearance == .solid)"))
   #expect(themeSource.contains("private struct FleckNeutralControlOutline: ViewModifier"))
   #expect(themeSource.contains("@Environment(\\.fleckThemeSnapshot) private var theme"))
   #expect(themeSource.contains("Color.primary.opacity(isHighContrast ? 1 : 0.72)"))
   #expect(themeSource.contains("lineWidth: isHighContrast ? 2 : 1.5"))
-  #expect(opacitySlider.contains("Slider(value: stepped, in: 0.55...1, step: 0.01)"))
+  #expect(opacitySlider.contains("\"Glass opacity\", value: stepped, range: 0.55...1"))
+  #expect(opacitySlider.contains("final class Control: NSSlider"))
+  #expect(opacitySlider.contains("control.numberOfTickMarks = 0"))
+  #expect(!opacitySlider.contains("step: 0.01"))
+  #expect(opacitySlider.contains("override func accessibilityPerformIncrement()"))
+  #expect(opacitySlider.contains("override func accessibilityPerformDecrement()"))
   #expect(opacitySlider.contains("DragGesture(minimumDistance: 0)"))
   #expect(opacitySlider.contains("guard isEnabled, trackWidth > 0 else { return }"))
   #expect(!opacitySlider.contains(".allowsHitTesting(false)"))
@@ -210,8 +219,8 @@ func settingsPrimaryButtonLabelsStayLegible(
   #expect(opacitySlider.contains("SettingsGlassOpacitySliderMetrics.resolve("))
   #expect(!opacitySliderControl.contains(".environment(\\.layoutDirection, .leftToRight)"))
   #expect(opacitySlider.contains(".environment(\\.layoutDirection, .leftToRight)"))
-  #expect(opacitySlider.contains(".accessibilityLabel(\"Glass opacity\")"))
-  #expect(opacitySlider.contains(".accessibilityValue("))
+  #expect(opacitySlider.contains("control.setAccessibilityLabel(title)"))
+  #expect(opacitySlider.contains("override func accessibilityValueDescription()"))
   #expect(opacitySlider.contains("Capsule()"))
   #expect(opacitySlider.contains("Circle()"))
 }
@@ -291,6 +300,10 @@ func settingsColorThemePickerRetainsEightNamedNativeOptions() throws {
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let appearanceSource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
   let pickerSource = try #require(
     settingsSource.components(separatedBy: "  struct SettingsColorThemePicker: View").last?
       .components(separatedBy: "\n  struct SettingsView: View").first
@@ -310,9 +323,9 @@ func settingsColorThemePickerRetainsEightNamedNativeOptions() throws {
   #expect(pickerSource.contains(".labelsHidden()"))
   #expect(pickerSource.contains(".pickerStyle(.menu)"))
   #expect(!pickerSource.contains("selectionDisabled"))
-  #expect(settingsSource.contains("get: { NotesSolidThemeChoice(preferences: appState.preferences) }"))
+  #expect(appearanceSource.contains("get: { NotesSolidThemeChoice(preferences: appState.preferences) }"))
   let appearance = try #require(
-    settingsSource.components(separatedBy: "private var appearance: some View {").dropFirst().first?
+    appearanceSource.components(separatedBy: "struct SettingsAppearancePane: View, Equatable").dropFirst().first?
       .components(separatedBy: "private var appearanceMenuControls").first
   )
   #expect(appearance.components(separatedBy: "SettingsPaperPaletteGrid(").count - 1 == 1)
@@ -731,11 +744,11 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
   let settingsRow = try component(
     settingsSource,
     from: "struct SettingsPreferenceRow<Accessory: View>",
-    until: "private enum SettingsToggleRowStyle"
+    until: "enum SettingsToggleRowStyle"
   )
   let settingsToggle = try component(
     settingsSource,
-    from: "private struct SettingsToggleRow: View",
+    from: "struct SettingsToggleRow: View",
     until: "struct SettingsView: View"
   )
   let dictionaryEmptyState = try component(
@@ -1078,6 +1091,85 @@ func settingsGlassOpacitySliderRespondsToThumbDragAndTrackClickAtAnchoredSetting
     #expect(state.value < valueAfterDrag)
     #expect(abs(state.value - clickedValue) < 0.04)
   }
+}
+
+@Test @MainActor
+func settingsGlassOpacityAccessibilityAdjustsOnePercent() async throws {
+  let previousAX = settingsEnableAccessibilityDiagnostic()
+  defer { settingsRestoreAccessibilityDiagnostic(previousAX) }
+  let application = NSApplication.shared
+  let previousActivationPolicy = application.activationPolicy()
+  if previousActivationPolicy != .regular { _ = application.setActivationPolicy(.regular) }
+  defer { _ = application.setActivationPolicy(previousActivationPolicy) }
+
+  let state = SettingsGlassOpacityBindingProbe(value: 0.68)
+  let host = NSHostingView(rootView: SettingsOpacityAccessibilityFixture(state: state))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 420, height: 96),
+    styleMask: [.titled], backing: .buffered, defer: false
+  )
+  window.contentView = host
+  NSApp.activate(ignoringOtherApps: true)
+  window.makeKeyAndOrderFront(nil)
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+  }
+  let ready = try await settingsAppearanceWait(in: host) {
+    window.isKeyWindow && host.window === window
+  }
+  try #require(ready)
+  var slider: NSObject?
+  let sliderReady = try await settingsAppearanceWait(in: host) {
+    var visited: Set<ObjectIdentifier> = []
+    slider = settingsSliderAccessibilityElement(in: host, visited: &visited)
+    return slider != nil
+  }
+  try #require(sliderReady)
+  #expect(host.fittingSize.height >= 18)
+  let element = try #require(slider)
+  try #require(settingsPerformAccessibilityAdjustment(element, "accessibilityPerformIncrement"))
+  #expect(try await settingsAppearanceWait(in: host) { state.value == 0.69 })
+  try #require(settingsPerformAccessibilityAdjustment(element, "accessibilityPerformDecrement"))
+  #expect(try await settingsAppearanceWait(in: host) { state.value == 0.68 })
+}
+
+@MainActor
+private struct SettingsOpacityAccessibilityFixture: View {
+  @ObservedObject var state: SettingsGlassOpacityBindingProbe
+
+  var body: some View {
+    SettingsGlassOpacitySlider(value: $state.value)
+  }
+}
+
+@MainActor
+private func settingsSliderAccessibilityElement(
+  in value: Any, visited: inout Set<ObjectIdentifier>
+) -> NSObject? {
+  guard let object = value as? NSObject,
+    visited.insert(ObjectIdentifier(object)).inserted
+  else { return nil }
+  let role = NSSelectorFromString("accessibilityRole")
+  if object.responds(to: role), object.perform(role)?.takeUnretainedValue() as? String == "AXSlider" {
+    return object
+  }
+  let children = NSSelectorFromString("accessibilityChildren")
+  guard object.responds(to: children),
+    let values = object.perform(children)?.takeUnretainedValue() as? [Any]
+  else { return nil }
+  for child in NSAccessibility.unignoredChildren(from: values) {
+    if let match = settingsSliderAccessibilityElement(in: child, visited: &visited) { return match }
+  }
+  return nil
+}
+
+@MainActor
+private func settingsPerformAccessibilityAdjustment(_ object: NSObject, _ name: String) -> Bool {
+  let selector = NSSelectorFromString(name)
+  guard object.responds(to: selector), let implementation = object.method(for: selector) else { return false }
+  let action = unsafeBitCast(implementation, to: (@convention(c) (NSObject, Selector) -> ObjCBool).self)
+  return action(object, selector).boolValue
 }
 
 @Test @MainActor

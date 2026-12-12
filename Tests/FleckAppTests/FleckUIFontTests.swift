@@ -164,8 +164,9 @@
     let theme = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"), encoding: .utf8)
     let settings = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"), encoding: .utf8)
     let typography = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckUIFont.swift"), encoding: .utf8)
-    let rowStart = try #require(settings.range(of: "    private var appearanceFont: some View"))
-    let suffix = settings[rowStart.lowerBound...]
+    let appearance = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"), encoding: .utf8)
+    let rowStart = try #require(appearance.range(of: "    private var appearanceFont: some View"))
+    let suffix = appearance[rowStart.lowerBound...]
     let rowEnd = try #require(suffix.range(of: "    private var appearanceWindow: some View"))
     let row = suffix[..<rowEnd.lowerBound]
     #expect(theme.contains(".fleckUIFontFamily(appState.preferences.uiFontFamily, size: appState.preferences.uiFontSize)"))
@@ -175,7 +176,7 @@
     #expect(row.contains("SettingsNumericValue(label: \"Interface font size\", value: preferenceBinding(\\.uiFontSize)"))
     #expect(!row.contains("$0.fontFamily"))
     #expect(!row.contains("commands."))
-    #expect(settings.contains("(unavailable — using System)"))
+    #expect(appearance.contains("(unavailable — using System)"))
     #expect(settings.contains("@ScaledMetric(relativeTo: .body) private var generalTitleSize"))
     #expect(settings.contains("uiFont.font(size: generalTitleSize"))
     #expect(typography.contains(".transformEnvironment(\\.font)"))

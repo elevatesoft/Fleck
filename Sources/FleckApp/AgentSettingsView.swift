@@ -210,6 +210,76 @@
   }
 
   struct AgentSettingsView: View {
+    private struct Provider: Identifiable {
+      let id: AgentSetupRowID
+      let title: String
+      let detail: String
+      let mark: AgentSettingsPaperProviderMark
+      let anchor: SettingsSearchTarget
+    }
+
+    private static let installProviders: [Provider] = [
+      Provider(
+        id: .client(.cursor),
+        title: AgentInstallClient.cursor.rawValue,
+        detail: "Installs from Cursor",
+        mark: .cursor,
+        anchor: .agentsCursor
+      ),
+      Provider(
+        id: .client(.visualStudioCode),
+        title: AgentInstallClient.visualStudioCode.rawValue,
+        detail: "Installs from VS Code · also GitHub Copilot",
+        mark: .visualStudioCode,
+        anchor: .agentsVisualStudioCode
+      ),
+    ]
+
+    private static let copyProviders: [Provider] = [
+      Provider(
+        id: .integration(.claudeCode),
+        title: AgentIntegrationKind.claudeCode.settingsTitle,
+        detail: "Terminal command",
+        mark: .claude,
+        anchor: .agentIntegration(.claudeCode)
+      ),
+      Provider(
+        id: .integration(.codex),
+        title: AgentIntegrationKind.codex.settingsTitle,
+        detail: "Terminal command",
+        mark: .codex,
+        anchor: .agentIntegration(.codex)
+      ),
+      Provider(
+        id: .integration(.openCode),
+        title: AgentIntegrationKind.openCode.settingsTitle,
+        detail: "opencode.json",
+        mark: .openCode,
+        anchor: .agentsOpenCode
+      ),
+      Provider(
+        id: .integration(.githubCopilot),
+        title: "GitHub Copilot CLI",
+        detail: "~/.copilot/mcp-config.json",
+        mark: .githubCopilot,
+        anchor: .agentsGitHubCopilot
+      ),
+      Provider(
+        id: .integration(.antigravity),
+        title: AgentIntegrationKind.antigravity.settingsTitle,
+        detail: "mcp_config.json",
+        mark: .antigravity,
+        anchor: .agentsAntigravity
+      ),
+      Provider(
+        id: .integration(.genericCLI),
+        title: AgentIntegrationKind.genericCLI.settingsTitle,
+        detail: "JSON or command & arguments",
+        mark: .other,
+        anchor: .agentIntegration(.genericCLI)
+      ),
+    ]
+
     @EnvironmentObject private var appState: AppState
     @Environment(\.settingsSearchRequest) private var searchRequest
     @Environment(\.fleckThemeSnapshot) private var theme
@@ -218,6 +288,7 @@
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckUIFont) private var uiFont
+    @State private var presentation = PresentationCache()
     @State private var cursorSetupTask: Task<Void, Never>?
     @State private var cursorAttemptID = UUID()
     @State private var expiredCursorNotice: CursorSetupNotice?
@@ -255,7 +326,7 @@
     }
 
     private var palette: AgentsConnectPalette {
-      AgentsConnectPalette.resolve(
+      presentation.palette(
         theme: theme,
         glassWindow: glassWindow,
         increasedContrast: colorSchemeContrast == .increased || theme.increasedContrast
@@ -280,23 +351,12 @@
         revealSearchTarget()
       }
       .onChange(of: appState.cursorSetupStatus, initial: true) { _, status in
-        guard status == .manualFallback || status == .profileSelectionRequired else {
-          return
-        }
-        if expandedProvider == nil { expandedProvider = .client(.cursor) }
+        revealCursorSetup(status)
       }
       .onChange(of: appState.visualStudioCodeSetupStatus, initial: true) { _, status in
-        guard status == .manualFallback || status == .profileSelectionRequired else {
-          return
-        }
-        if expandedProvider == nil { expandedProvider = .client(.visualStudioCode) }
+        revealVisualStudioCodeSetup(status)
       }
-      .onDisappear {
-        cancelCursorSetup()
-        visualStudioCodeSetupTask?.cancel()
-        promptSetupTask?.cancel()
-        manualProfileTask?.cancel()
-      }
+      .onDisappear(perform: cancelPendingSetup)
       .confirmationDialog(
         "Revoke access for this profile?",
         isPresented: Binding(get: { profilePendingRevocation != nil }, set: {
@@ -338,6 +398,25 @@
         .frame(minWidth: 520, minHeight: 420)
       }
       .environment(\.agentsConnectPalette, palette)
+    }
+
+    private func revealCursorSetup(_ status: CursorSetupStatus) {
+      if expandedProvider == nil, status == .manualFallback || status == .profileSelectionRequired {
+        expandedProvider = .client(.cursor)
+      }
+    }
+
+    private func revealVisualStudioCodeSetup(_ status: AgentInstallSetupStatus) {
+      if expandedProvider == nil, status == .manualFallback || status == .profileSelectionRequired {
+        expandedProvider = .client(.visualStudioCode)
+      }
+    }
+
+    private func cancelPendingSetup() {
+      cancelCursorSetup()
+      visualStudioCodeSetupTask?.cancel()
+      promptSetupTask?.cancel()
+      manualProfileTask?.cancel()
     }
 
     private func revealSearchTarget() {
@@ -384,74 +463,25 @@
     private var paperConnectionProviders: some View {
       VStack(alignment: .leading, spacing: 10) {
         paperProviderGroup("Open in app") {
-          paperProviderSection(
-            .client(.cursor),
-            title: AgentInstallClient.cursor.rawValue,
-            detail: "Installs from Cursor",
-            mark: .cursor,
-            anchor: .agentsCursor
-          )
-          paperRowSeparator
-          paperProviderSection(
-            .client(.visualStudioCode),
-            title: AgentInstallClient.visualStudioCode.rawValue,
-            detail: "Installs from VS Code · also GitHub Copilot",
-            mark: .visualStudioCode,
-            anchor: .agentsVisualStudioCode
-          )
+          paperProviderSections(Self.installProviders)
         }
         paperProviderGroup("Copy setup") {
-          paperProviderSection(
-            .integration(.claudeCode),
-            title: AgentIntegrationKind.claudeCode.settingsTitle,
-            detail: "Terminal command",
-            mark: .claude,
-            anchor: .agentIntegration(.claudeCode)
-          )
-          paperRowSeparator
-          paperProviderSection(
-            .integration(.codex),
-            title: AgentIntegrationKind.codex.settingsTitle,
-            detail: "Terminal command",
-            mark: .codex,
-            anchor: .agentIntegration(.codex)
-          )
-          paperRowSeparator
-          paperProviderSection(
-            .integration(.openCode),
-            title: AgentIntegrationKind.openCode.settingsTitle,
-            detail: "opencode.json",
-            mark: .openCode,
-            anchor: .agentsOpenCode
-          )
-          paperRowSeparator
-          paperProviderSection(
-            .integration(.githubCopilot),
-            title: "GitHub Copilot CLI",
-            detail: "~/.copilot/mcp-config.json",
-            mark: .githubCopilot,
-            anchor: .agentsGitHubCopilot
-          )
-          paperRowSeparator
-          paperProviderSection(
-            .integration(.antigravity),
-            title: AgentIntegrationKind.antigravity.settingsTitle,
-            detail: "mcp_config.json",
-            mark: .antigravity,
-            anchor: .agentsAntigravity
-          )
-          paperRowSeparator
-          paperProviderSection(
-            .integration(.genericCLI),
-            title: AgentIntegrationKind.genericCLI.settingsTitle,
-            detail: "JSON or command & arguments",
-            mark: .other,
-            anchor: .agentIntegration(.genericCLI)
-          )
-          .settingsSearchAnchor(.agentsSetup, request: searchRequest)
+          paperProviderSections(Self.copyProviders)
         }
       }
       .settingsSearchAnchor(.agentsConnectedProfiles, request: searchRequest)
+    }
+
+    private func paperProviderSections(_ providers: [Provider]) -> some View {
+      ForEach(providers) { provider in
+        if provider.id != providers.first?.id { paperRowSeparator }
+        if provider.id == .integration(.genericCLI) {
+          paperProviderSection(provider)
+            .settingsSearchAnchor(.agentsSetup, request: searchRequest)
+        } else {
+          paperProviderSection(provider)
+        }
+      }
     }
 
     private func paperProviderGroup<Content: View>(
@@ -494,36 +524,31 @@
         .allowsHitTesting(false)
     }
 
-    private func paperProviderSection(
-      _ row: AgentSetupRowID,
-      title: String,
-      detail: String,
-      mark: AgentSettingsPaperProviderMark,
-      anchor: SettingsSearchTarget
-    ) -> some View {
+    private func paperProviderSection(_ provider: Provider) -> some View {
+      let row = provider.id
       let profiles = managedProfiles(for: row)
       let isExpanded = expandedProvider == row
       let disclosureTitle = isExpanded ? "Hide" : profiles.isEmpty ? "Set up" : "Manage"
       return VStack(alignment: .leading, spacing: 0) {
         paperProviderRow(
-          title: title,
-          detail: providerRowDetail(row, fallback: detail),
-          mark: mark,
+          title: provider.title,
+          detail: providerRowDetail(row, hasProfiles: !profiles.isEmpty, fallback: provider.detail),
+          mark: provider.mark,
           disclosureTitle: disclosureTitle,
           isExpanded: isExpanded,
-          accessibilityLabel: "\(disclosureTitle) \(title)",
+          accessibilityLabel: "\(disclosureTitle) \(provider.title)",
           onToggle: { toggleProvider(row) }
         )
         if isExpanded {
           Group {
-            if showsSetupSteps(for: row) {
+            if showsSetupSteps(for: row, hasProfiles: !profiles.isEmpty) {
               paperSetupSteps(for: row)
                 .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 16 : 60)
                 .padding(.trailing, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 16)
             } else {
-              paperManagePanel(for: row)
+              paperManagePanel(for: row, profiles: profiles)
                 .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 16 : 60)
                 .padding(.trailing, 16)
                 .padding(.bottom, 14)
@@ -533,9 +558,10 @@
         }
       }
       .accessibilityElement(children: .contain)
-      .settingsSearchAnchor(anchor, request: searchRequest)
+      .settingsSearchAnchor(provider.anchor, request: searchRequest)
     }
 
+    @ViewBuilder
     private func paperProviderRow(
       title: String,
       detail: Text,
@@ -545,39 +571,47 @@
       accessibilityLabel: String,
       onToggle: @escaping () -> Void
     ) -> some View {
-      let layout = dynamicTypeSize.isAccessibilitySize
-        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-        : AnyLayout(HStackLayout(spacing: 12))
-      return layout {
-        HStack(spacing: 12) {
-          mark
-            .frame(width: 32, height: 32)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 1) {
-            Text(title)
-              .font(paperFont(13, weight: .medium))
-              .foregroundStyle(palette.primaryText)
-            detail
-              .lineLimit(1)
-              .truncationMode(.tail)
+      let badge = mark.frame(width: 32, height: 32).accessibilityHidden(true)
+      let caption = VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+          .font(paperFont(13, weight: .medium))
+          .foregroundStyle(palette.primaryText)
+        detail
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      let disclosure = AgentProviderDisclosure(
+        title: disclosureTitle,
+        isExpanded: isExpanded,
+        accessibilityLabel: accessibilityLabel,
+        action: onToggle
+      )
+      Group {
+        if dynamicTypeSize.isAccessibilitySize {
+          VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+              badge
+              caption
+            }
+            disclosure
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+          HStack(spacing: 12) {
+            badge
+            caption
+            disclosure
+          }
         }
-        AgentProviderDisclosure(
-          title: disclosureTitle,
-          isExpanded: isExpanded,
-          accessibilityLabel: accessibilityLabel,
-          action: onToggle
-        )
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 8)
       .frame(minHeight: 52, alignment: .leading)
     }
 
-    private func showsSetupSteps(for row: AgentSetupRowID) -> Bool {
+    private func showsSetupSteps(for row: AgentSetupRowID, hasProfiles: Bool) -> Bool {
       if setupStepReveal.contains(row) { return true }
-      if managedProfiles(for: row).isEmpty { return true }
+      if !hasProfiles { return true }
       guard let client = row.client else { return false }
       let status =
         client == .cursor ? cursorPresentationStatus : visualStudioCodePresentationStatus
@@ -605,31 +639,8 @@
       }
     }
 
-    private var activeProfiles: [AgentIntegrationProfile] {
-      AgentProfilesPresentation.active(appState.agentProfiles)
-    }
-
-    private static let namedProviderDisplayNames: Set<String> = [
-      AgentInstallClient.cursor.rawValue,
-      AgentInstallClient.visualStudioCode.rawValue,
-      AgentIntegrationKind.codex.displayName,
-      AgentIntegrationKind.claudeCode.displayName,
-      AgentIntegrationKind.openCode.displayName,
-      AgentIntegrationKind.antigravity.displayName,
-      AgentIntegrationKind.githubCopilot.displayName,
-    ]
-
     private func managedProfiles(for row: AgentSetupRowID) -> [AgentIntegrationProfile] {
-      switch row {
-      case .client(let client):
-        return activeProfiles.filter { $0.displayName == client.rawValue }
-      case .integration(.genericCLI):
-        return activeProfiles.filter {
-          !Self.namedProviderDisplayNames.contains($0.displayName)
-        }
-      case .integration(let integration):
-        return activeProfiles.filter { $0.displayName == integration.displayName }
-      }
+      presentation.profiles(for: row, in: appState.agentProfiles)
     }
 
     private func setupProfiles(for row: AgentSetupRowID) -> [AgentIntegrationProfile] {
@@ -665,22 +676,23 @@
       }
     }
 
-    private func providerRowDetail(_ row: AgentSetupRowID, fallback: String) -> Text {
-      let profiles = managedProfiles(for: row)
-      guard !profiles.isEmpty else {
+    private func providerRowDetail(
+      _ row: AgentSetupRowID, hasProfiles: Bool, fallback: String
+    ) -> Text {
+      guard hasProfiles else {
         return Text(fallback)
           .font(paperFont(11))
           .foregroundColor(palette.tertiaryText)
       }
-      let latest = profiles.max { lhs, rhs in
-        (lhs.lastConnectedAt ?? .distantPast) < (rhs.lastConnectedAt ?? .distantPast)
-      }
-      guard let latest, let lastContact = latest.lastConnectedAt else {
+      guard
+        let latest = presentation.latestProfile(for: row),
+        let lastContact = latest.lastConnectedAt
+      else {
         return Text("Waiting for first request · profile ready")
           .font(paperFont(11))
           .foregroundColor(palette.tertiaryText)
       }
-      let count = noteCount(for: latest)
+      let count = presentation.scope(for: latest, in: appState)?.noteCount ?? 0
       let relative = lastContact.formatted(
         .relative(presentation: .named, unitsStyle: .abbreviated)
       )
@@ -695,10 +707,11 @@
     private func paperSetupSteps(for row: AgentSetupRowID) -> some View {
       let profiles = setupProfiles(for: row)
       let hasProfile = !profiles.isEmpty
+      let values = paperSetupValues(for: row, profiles: profiles)
       return VStack(alignment: .leading, spacing: 16) {
         paperProfileStep(row: row, profiles: profiles)
-        paperProviderStep(for: row, hasProfile: hasProfile)
-        paperVerifyStep(for: row, hasProfile: hasProfile)
+        paperProviderStep(for: row, hasProfile: hasProfile, values: values)
+        paperVerifyStep(for: row, hasProfile: hasProfile, serverName: values?.serverName ?? "fleck-example")
         paperSetupFooter(row: row)
       }
     }
@@ -781,21 +794,23 @@
       .accessibilityValue(current.map(AgentProfilesPresentation.title) ?? "None")
     }
 
-    private func paperProviderStep(for row: AgentSetupRowID, hasProfile: Bool) -> some View {
+    private func paperProviderStep(
+      for row: AgentSetupRowID, hasProfile: Bool, values: AgentPaperSetupValues?
+    ) -> some View {
       Group {
         switch row {
         case .client(let client):
           paperClientInstallStep(for: client)
         case .integration(.claudeCode), .integration(.codex):
           if let integration = row.integration {
-            paperTerminalSetupStep(for: integration)
+            paperTerminalSetupStep(for: integration, values: values)
           }
         case .integration(.openCode), .integration(.antigravity), .integration(.githubCopilot):
           if let integration = row.integration {
-            paperConfigurationSetupStep(for: integration)
+            paperConfigurationSetupStep(for: integration, values: values)
           }
         case .integration(.genericCLI):
-          paperManualSetupStep(hasProfile: hasProfile)
+          paperManualSetupStep(showsExample: values == nil)
         case .integration(.kimi):
           EmptyView()
         }
@@ -803,9 +818,10 @@
       .opacity(hasProfile ? 1 : 0.55)
     }
 
-    private func paperTerminalSetupStep(for integration: AgentIntegrationKind) -> some View {
+    private func paperTerminalSetupStep(
+      for integration: AgentIntegrationKind, values: AgentPaperSetupValues?
+    ) -> some View {
       let row = AgentSetupRowID.integration(integration)
-      let values = paperSetupValues(for: row)
       let command = values?.terminalCommand(for: integration)
       let isExample = command == nil
       let action: AgentSetupCopy = isExample ? .terminalExample(integration) : .terminal(integration)
@@ -828,9 +844,9 @@
       }
     }
 
-    private func paperConfigurationSetupStep(for integration: AgentIntegrationKind) -> some View {
-      let row = AgentSetupRowID.integration(integration)
-      let values = paperSetupValues(for: row)
+    private func paperConfigurationSetupStep(
+      for integration: AgentIntegrationKind, values: AgentPaperSetupValues?
+    ) -> some View {
       let configuration = values?.configuration(for: integration)
         ?? AgentPaperSetupValues.exampleConfiguration(for: integration)
       let action = values.map { AgentSetupCopy.configuration($0.profileID) }
@@ -895,9 +911,7 @@
       }
     }
 
-    private func paperManualSetupStep(hasProfile: Bool) -> some View {
-      let values = paperSetupValues(for: .integration(.genericCLI))
-      let showsExample = values == nil
+    private func paperManualSetupStep(showsExample: Bool) -> some View {
       return paperSetupStep(2, title: "Add a local server") {
         VStack(alignment: .leading, spacing: 8) {
           paperCaption(
@@ -961,9 +975,10 @@
       }
     }
 
-    private func paperVerifyStep(for row: AgentSetupRowID, hasProfile: Bool) -> some View {
-      let serverName = paperSetupValues(for: row)?.serverName ?? "fleck-example"
-      return paperSetupStep(3, title: "Check the connection") {
+    private func paperVerifyStep(
+      for row: AgentSetupRowID, hasProfile: Bool, serverName: String
+    ) -> some View {
+      paperSetupStep(3, title: "Check the connection") {
         paperVerifyText(for: row, serverName: serverName)
           .fixedSize(horizontal: false, vertical: true)
           .multilineTextAlignment(.leading)
@@ -1055,7 +1070,7 @@
 
     private func clientManualConfiguration(for client: AgentInstallClient) -> some View {
       let profiles = setupProfiles(for: .client(client))
-      let selected = selectedSetupProfileID(for: .client(client))
+      let selected = selectedSetupProfileID(for: .client(client), profiles: profiles)
       let profile = profiles.first { $0.id == selected }
         ?? (profiles.count == 1 ? profiles.first : nil)
       return VStack(alignment: .leading, spacing: 8) {
@@ -1097,13 +1112,18 @@
       .accessibilityIdentifier("settings-agents-cursor-manual-instructions")
     }
 
-    private func paperManagePanel(for row: AgentSetupRowID) -> some View {
-      let profiles = managedProfiles(for: row)
+    private func paperManagePanel(
+      for row: AgentSetupRowID, profiles: [AgentIntegrationProfile]
+    ) -> some View {
+      let helper = try? AgentBridgeInstaller.live().installedHelperURL
       return VStack(alignment: .leading, spacing: 0) {
         rectangleRule
         ForEach(Array(profiles.enumerated()), id: \.element.id) { index, profile in
           if index > 0 { paperPanelSeparator }
-          paperProfileManageBlock(profile, showsRevoke: profiles.count > 1)
+          let serverName = helper.map {
+            AgentClientSetup(installedHelperURL: $0, profileID: profile.id).connectionServerName
+          }
+          paperProfileManageBlock(profile, serverName: serverName, showsRevoke: profiles.count > 1)
         }
         paperPanelSeparator
         paperManageFooter(row: row, profiles: profiles)
@@ -1115,12 +1135,9 @@
     }
 
     private func paperProfileManageBlock(
-      _ profile: AgentIntegrationProfile, showsRevoke: Bool
+      _ profile: AgentIntegrationProfile, serverName: String?, showsRevoke: Bool
     ) -> some View {
-      let capabilities = appState.capabilityProfile(profile.id)
-      let scope = capabilities.map {
-        paperProfileScope($0, hasContact: profile.lastConnectedAt != nil)
-      }
+      let scope = presentation.scope(for: profile, in: appState)
       let lastRequest = profile.lastConnectedAt.map {
         $0.formatted(.relative(presentation: .named, unitsStyle: .wide))
       } ?? "No request yet"
@@ -1129,9 +1146,10 @@
           if renamingProfileID == profile.id {
             profileRenameField(profile)
           } else {
+            let identity = profileIdentity(profile, serverName: serverName)
             ViewThatFits(in: .horizontal) {
               HStack(alignment: .center, spacing: 8) {
-                profileIdentity(profile)
+                identity
                 Spacer(minLength: 8)
                 renameProfileButton(profile)
                 if showsRevoke {
@@ -1140,7 +1158,7 @@
                 }
               }
               VStack(alignment: .leading, spacing: 8) {
-                profileIdentity(profile)
+                identity
                 renameProfileButton(profile)
                 if showsRevoke {
                   revokeProfileButton(profile)
@@ -1153,15 +1171,16 @@
         paperPanelSeparator
         paperManageRow("Note access") {
           if let scope {
+            let value = scopeValue(scope)
             ViewThatFits(in: .horizontal) {
               HStack(alignment: .center, spacing: 8) {
-                scopeValue(scope)
+                value
                 Spacer(minLength: 8)
                 editCapabilitiesButton(profile)
                   .buttonStyle(AgentSettingsPaperButton())
               }
               VStack(alignment: .leading, spacing: 8) {
-                scopeValue(scope)
+                value
                 editCapabilitiesButton(profile)
                   .buttonStyle(AgentSettingsPaperButton())
               }
@@ -1172,14 +1191,15 @@
         }
         paperPanelSeparator
         paperManageRow("Last request") {
+          let value = paperManageValue(lastRequest)
           ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: 8) {
-              paperManageValue(lastRequest)
+              value
               Spacer(minLength: 8)
               agentActivityButton()
             }
             VStack(alignment: .leading, spacing: 8) {
-              paperManageValue(lastRequest)
+              value
               agentActivityButton()
             }
           }
@@ -1187,7 +1207,7 @@
       }
     }
 
-    private func profileIdentity(_ profile: AgentIntegrationProfile) -> some View {
+    private func profileIdentity(_ profile: AgentIntegrationProfile, serverName: String?) -> some View {
       VStack(alignment: .leading, spacing: 3) {
         Text(
           "\(AgentProfilesPresentation.title(profile)) · "
@@ -1195,7 +1215,7 @@
         )
         .font(paperFont(12))
         .foregroundStyle(palette.primaryText)
-        if let serverName = serverName(for: profile) {
+        if let serverName {
           Text(serverName)
             .font(.system(size: scaled(11), design: .monospaced))
             .foregroundStyle(palette.tertiaryText)
@@ -1591,7 +1611,7 @@
       if cursorSetupTask != nil && status.isError { return .preparing }
       guard status == .requestSent else { return status }
       guard let request = appState.cursorInstallRequest,
-        activeProfiles.contains(where: request.awaitsContact(from:))
+        appState.agentProfiles.contains(where: { !$0.isRevoked && request.awaitsContact(from: $0) })
       else { return .idle }
       return .requestSent
     }
@@ -1600,7 +1620,7 @@
       let status = appState.visualStudioCodeSetupStatus
       guard status == .requestSent else { return status }
       guard let request = appState.visualStudioCodeInstallRequest,
-        activeProfiles.contains(where: request.awaitsContact(from:))
+        appState.agentProfiles.contains(where: { !$0.isRevoked && request.awaitsContact(from: $0) })
       else { return .idle }
       return .requestSent
     }
@@ -1717,68 +1737,176 @@
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func paperProfileScope(
-      _ capabilities: AgentProfileCapabilities,
-      hasContact: Bool
-    ) -> (title: String, detail: String, noteCount: Int) {
-      guard appState.isAgentWorkspaceAvailable else {
-        return ("Unavailable", "Note access can’t be verified while the workspace is unavailable.", 0)
+    @MainActor
+    private final class PresentationCache {
+      private typealias Scope = (title: String, detail: String, noteCount: Int)
+
+      private struct ScopeInputs: Equatable {
+        let workspaceGeneration: UInt64
+        let privateNotes: Set<UUID>
+        let privateFolders: Set<UUID>
+        let capabilities: [UUID: AgentProfileCapabilities]
       }
-      let workspace = appState.workspace
-      let authorization = AgentCapabilityPolicy.authorizationSnapshot(for: capabilities, workspace: workspace)
-      let privateNoteIDs = Set(workspace.notes.compactMap { note -> UUID? in
-        let excluded = appState.agentPrivateNoteIDs.contains(note.id)
-          || note.folderID.map { appState.agentPrivateFolderIDs.contains($0) } == true
-        return excluded ? note.id : nil
-      })
-      let readable = authorization.availableCapabilities.contains(.readNotes)
-        ? authorization.readableNoteIDs : []
-      let writable = authorization.availableCapabilities.contains(.writeNotes)
-        ? authorization.writableNoteIDs : []
-      let affected = readable.union(writable)
-      let noteCount = affected.subtracting(privateNoteIDs).count
-      let readOnly = readable.subtracting(writable).subtracting(privateNoteIDs).count
-      let writeOnly = writable.subtracting(readable).subtracting(privateNoteIDs).count
-      let readWrite = readable.intersection(writable).subtracting(privateNoteIDs).count
-      guard noteCount > 0 else {
-        if !affected.isEmpty {
+
+      private struct PaletteInputs: Equatable {
+        let theme: FleckThemeSnapshot
+        let glassWindow: Bool
+        let increasedContrast: Bool
+      }
+
+      private static let namedRows: [String: AgentSetupRowID] = [
+        AgentInstallClient.cursor.rawValue: .client(.cursor),
+        AgentInstallClient.visualStudioCode.rawValue: .client(.visualStudioCode),
+        AgentIntegrationKind.codex.displayName: .integration(.codex),
+        AgentIntegrationKind.claudeCode.displayName: .integration(.claudeCode),
+        AgentIntegrationKind.openCode.displayName: .integration(.openCode),
+        AgentIntegrationKind.antigravity.displayName: .integration(.antigravity),
+        AgentIntegrationKind.githubCopilot.displayName: .integration(.githubCopilot),
+      ]
+
+      private var sourceProfiles: [AgentIntegrationProfile] = []
+      private var providerProfiles: [AgentSetupRowID: [AgentIntegrationProfile]] = [:]
+      private var latestProfiles: [AgentSetupRowID: AgentIntegrationProfile] = [:]
+      private var resolvedPalette: (inputs: PaletteInputs, value: AgentsConnectPalette)?
+      private weak var scopeOwner: AppState?
+      private var scopeInputs: ScopeInputs?
+      private var privateNoteIDs: Set<UUID>?
+      private var scopes: [UUID: (hasContact: Bool, scope: Scope)] = [:]
+
+      func palette(
+        theme: FleckThemeSnapshot, glassWindow: Bool, increasedContrast: Bool
+      ) -> AgentsConnectPalette {
+        let inputs = PaletteInputs(theme: theme, glassWindow: glassWindow, increasedContrast: increasedContrast)
+        if let resolvedPalette, resolvedPalette.inputs == inputs { return resolvedPalette.value }
+        let value = AgentsConnectPalette.resolve(
+          theme: theme, glassWindow: glassWindow, increasedContrast: increasedContrast
+        )
+        resolvedPalette = (inputs, value)
+        return value
+      }
+
+      func profiles(
+        for row: AgentSetupRowID, in profiles: [AgentIntegrationProfile]
+      ) -> [AgentIntegrationProfile] {
+        if profiles != sourceProfiles {
+          sourceProfiles = profiles
+          providerProfiles.removeAll(keepingCapacity: true)
+          for profile in profiles where !profile.isRevoked {
+            let row = Self.namedRows[profile.displayName] ?? .integration(.genericCLI)
+            providerProfiles[row, default: []].append(profile)
+            if profile.displayName == AgentIntegrationKind.kimi.displayName {
+              providerProfiles[.integration(.kimi), default: []].append(profile)
+            }
+          }
+          latestProfiles = providerProfiles.compactMapValues { profiles in
+            profiles.max { lhs, rhs in
+              (lhs.lastConnectedAt ?? .distantPast) < (rhs.lastConnectedAt ?? .distantPast)
+            }
+          }
+        }
+        return providerProfiles[row] ?? []
+      }
+
+      func latestProfile(for row: AgentSetupRowID) -> AgentIntegrationProfile? {
+        latestProfiles[row]
+      }
+
+      func scope(
+        for profile: AgentIntegrationProfile, in appState: AppState
+      ) -> (title: String, detail: String, noteCount: Int)? {
+        guard let capabilities = appState.capabilityProfile(profile.id) else { return nil }
+        guard appState.isAgentWorkspaceAvailable else {
+          return ("Unavailable", "Note access can’t be verified while the workspace is unavailable.", 0)
+        }
+        let inputs = ScopeInputs(
+          workspaceGeneration: appState.persistenceGeneration,
+          privateNotes: appState.agentPrivateNoteIDs,
+          privateFolders: appState.agentPrivateFolderIDs,
+          capabilities: appState.agentCapabilityState.profiles
+        )
+        if scopeOwner !== appState || scopeInputs != inputs {
+          scopeOwner = appState
+          scopeInputs = inputs
+          privateNoteIDs = nil
+          scopes.removeAll(keepingCapacity: true)
+        }
+        let hasContact = profile.lastConnectedAt != nil
+        if let cached = scopes[profile.id], cached.hasContact == hasContact { return cached.scope }
+
+        let scope = profileScope(
+          for: capabilities, hasContact: hasContact, in: appState.workspace, inputs: inputs
+        )
+        scopes[profile.id] = (hasContact, scope)
+        return scope
+      }
+
+      private func profileScope(
+        for capabilities: AgentProfileCapabilities,
+        hasContact: Bool,
+        in workspace: Workspace,
+        inputs: ScopeInputs
+      ) -> Scope {
+        if capabilities.grants.isEmpty {
+          return (
+            "None",
+            hasContact
+              ? "Connecting doesn’t grant access to any notes."
+              : "No notes have been granted to this profile.",
+            0
+          )
+        }
+        let authorization = AgentCapabilityPolicy.authorizationSnapshot(for: capabilities, workspace: workspace)
+        let readable = authorization.availableCapabilities.contains(.readNotes)
+          ? authorization.readableNoteIDs : []
+        let writable = authorization.availableCapabilities.contains(.writeNotes)
+          ? authorization.writableNoteIDs : []
+        if readable.isEmpty, writable.isEmpty {
+          return (
+            "None",
+            !authorization.readableNoteIDs.isEmpty
+              ? "No note reading or writing tools are enabled for this profile."
+              : hasContact
+                ? "Connecting doesn’t grant access to any notes."
+                : "No current notes are in scope for this profile.",
+            0
+          )
+        }
+        let excluded = privateNoteIDs ?? resolvePrivateNoteIDs(in: workspace, inputs: inputs)
+        privateNoteIDs = excluded
+        var readOnly = 0
+        var writeOnly = 0
+        var readWrite = 0
+        for id in readable where !excluded.contains(id) {
+          if writable.contains(id) { readWrite += 1 } else { readOnly += 1 }
+        }
+        for id in writable where !readable.contains(id) && !excluded.contains(id) {
+          writeOnly += 1
+        }
+        let noteCount = readOnly + writeOnly + readWrite
+        guard noteCount > 0 else {
           return ("None", "Global privacy excludes the notes granted to this profile.", 0)
         }
-        if !authorization.readableNoteIDs.isEmpty {
-          return ("None", "No note reading or writing tools are enabled for this profile.", 0)
-        }
-        return (
-          "None",
-          hasContact
-            ? "Connecting doesn’t grant access to any notes."
-            : capabilities.grants.isEmpty
-              ? "No notes have been granted to this profile."
-              : "No current notes are in scope for this profile.",
-          0
-        )
+        let counts = [
+          readOnly > 0 ? "\(readOnly) read only" : nil,
+          writeOnly > 0 ? "\(writeOnly) write only" : nil,
+          readWrite > 0 ? "\(readWrite) read & write" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+        let title = readWrite > 0 || (readOnly > 0 && writeOnly > 0)
+          ? "Read + write" : writeOnly > 0 ? "Write only" : "Read only"
+        return ("\(title) · \(noteCount == 1 ? "1 note" : "\(noteCount) notes")", counts, noteCount)
       }
-      let counts = [
-        readOnly > 0 ? "\(readOnly) read only" : nil,
-        writeOnly > 0 ? "\(writeOnly) write only" : nil,
-        readWrite > 0 ? "\(readWrite) read & write" : nil,
-      ].compactMap { $0 }.joined(separator: " · ")
-      let title = readWrite > 0 || (readOnly > 0 && writeOnly > 0)
-        ? "Read + write" : writeOnly > 0 ? "Write only" : "Read only"
-      return ("\(title) · \(noteCount == 1 ? "1 note" : "\(noteCount) notes")", counts, noteCount)
-    }
 
-    private func noteCount(for profile: AgentIntegrationProfile) -> Int {
-      guard let capabilities = appState.capabilityProfile(profile.id) else { return 0 }
-      return paperProfileScope(
-        capabilities, hasContact: profile.lastConnectedAt != nil
-      ).noteCount
-    }
-
-    private func serverName(for profile: AgentIntegrationProfile) -> String? {
-      guard let helper = try? AgentBridgeInstaller.live().installedHelperURL else { return nil }
-      return AgentPaperSetupValues(
-        setup: AgentClientSetup(installedHelperURL: helper, profileID: profile.id)
-      )?.serverName
+      private func resolvePrivateNoteIDs(in workspace: Workspace, inputs: ScopeInputs) -> Set<UUID> {
+        var excluded = inputs.privateNotes
+        if !inputs.privateFolders.isEmpty {
+          for note in workspace.notes {
+            if let folderID = note.folderID, inputs.privateFolders.contains(folderID) {
+              excluded.insert(note.id)
+            }
+          }
+        }
+        return excluded
+      }
     }
 
     private func editCapabilitiesButton(_ profile: AgentIntegrationProfile) -> some View {
@@ -1830,10 +1958,12 @@
       failedCopy = nil
     }
 
-    private func paperSetupValues(for row: AgentSetupRowID) -> AgentPaperSetupValues? {
+    private func paperSetupValues(
+      for row: AgentSetupRowID, profiles: [AgentIntegrationProfile]? = nil
+    ) -> AgentPaperSetupValues? {
       guard
         appState.isAgentConnectorInstalled, appState.isAgentWorkspaceAvailable,
-        let id = selectedSetupProfileID(for: row),
+        let id = selectedSetupProfileID(for: row, profiles: profiles),
         let helper = try? AgentBridgeInstaller.live().installedHelperURL
       else { return nil }
       return AgentPaperSetupValues(setup: AgentClientSetup(installedHelperURL: helper, profileID: id))
