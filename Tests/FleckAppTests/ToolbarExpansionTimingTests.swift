@@ -60,16 +60,19 @@ struct ToolbarExpansionTimingTests {
       body()
       samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
     }
+    let first = samples.first ?? 0
+    let rest = Array(samples.dropFirst()).sorted()
     samples.sort()
     let median = samples[samples.count / 2]
     let worst = samples.last ?? 0
-    print("TOOLBAR_TIMING \(name) median=\(String(format: "%.3f", median))ms worst=\(String(format: "%.3f", worst))ms")
+    let worstAfterFirst = rest.last ?? 0
+    print("TOOLBAR_TIMING \(name) median=\(String(format: "%.3f", median))ms worst=\(String(format: "%.3f", worst))ms first=\(String(format: "%.3f", first))ms worstAfterFirst=\(String(format: "%.3f", worstAfterFirst))ms")
     return worst
   }
 
   @Test func timings() throws {
     let (window, textView, commands) = makeEditor()
-    defer { window.close() }
+    defer { closeEditorTestWindow(window) }
     let length = (textView.string as NSString).length
     var caret = 200
     _ = measure("selectionChange.caret", runs: 200) {
@@ -85,6 +88,16 @@ struct ToolbarExpansionTimingTests {
     _ = measure("wordCount.note") { _ = commands.wordCount() }
     _ = measure("documentOutline") { _ = commands.documentOutline() }
     _ = measure("nextFootnoteNumber") { _ = EditorCommands.nextFootnoteNumber(in: textView.string) }
+    _ = measure("baseline.typeReturn+undo", runs: 15) {
+      textView.setSelectedRange(NSRange(location: 500, length: 0))
+      textView.insertText("\n", replacementRange: textView.selectedRange())
+      textView.undoManager?.undo()
+    }
+    _ = measure("baseline.typeCharacter+undo", runs: 15) {
+      textView.setSelectedRange(NSRange(location: 500, length: 0))
+      textView.insertText("x", replacementRange: textView.selectedRange())
+      textView.undoManager?.undo()
+    }
     _ = measure("insertDivider+undo", runs: 15) {
       textView.setSelectedRange(NSRange(location: 500, length: 0))
       _ = commands.insertDivider()
