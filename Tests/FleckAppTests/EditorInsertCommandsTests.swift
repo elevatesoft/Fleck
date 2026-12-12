@@ -157,7 +157,7 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect(outline.map(\.level) == [0, 1, 5])
 }
 
-@Test func footnoteNumberingSkipsPastTheHighestMarker() {
+@Test @MainActor func footnoteNumberingSkipsPastTheHighestMarker() {
   #expect(EditorCommands.nextFootnoteNumber(in: "no notes") == 1)
   #expect(EditorCommands.nextFootnoteNumber(in: "a[^3] b[^1]") == 4)
 }
