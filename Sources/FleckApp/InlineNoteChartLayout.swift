@@ -171,7 +171,7 @@
       }
       let chartSource = isVisible && source.contains("fleck-table-chart") ? source : nil
       if chartSource == nil && self.source == nil { return false }
-      if !remap, let chartSource, self.source?.utf8.elementsEqual(chartSource.utf8) == true,
+      if !remap, let chartSource, let source = self.source, inlineSourceBytesMatch(source, chartSource),
         entries.values.allSatisfy({ $0.hiddenMarker == $0.marker && $0.host != nil })
       {
         return presentationChanged && !entries.isEmpty
@@ -179,7 +179,7 @@
       let previousSource = self.source
       let change: SourceChange?
       if let previousSource, let chartSource,
-        !previousSource.utf8.elementsEqual(chartSource.utf8)
+        !inlineSourceBytesMatch(previousSource, chartSource)
       {
         change = dataIndex.change(from: previousSource, to: chartSource)
       } else {
@@ -218,12 +218,12 @@
       var shifted = false
       if let chartSource = source, commands != nil {
         let displayString = storage.string
-        let sourceIsDisplay = displayString.utf8.elementsEqual(chartSource.utf8)
+        let sourceIsDisplay = inlineSourceBytesMatch(displayString, chartSource)
         if sourceIsDisplay { directDisplaySource = chartSource }
         let raw = chartSource as NSString
         let display = displayString as NSString
         let matchesSource = sourceIsDisplay
-          || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(chartSource.utf8)
+          || inlineSourceBytesMatch(InlineNoteImageProjection.expanded(storage).string, chartSource)
         let blocks = matchesSource ? dataIndex.blocks(in: chartSource) : []
         for block in blocks {
           guard let sourceMarker = block.chartRange else { continue }

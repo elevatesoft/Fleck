@@ -157,7 +157,7 @@
       self.commands = commands
       self.currentNote = currentNote
       let noteChanged = self.noteID != noteID
-      if noteChanged || self.source.map({ !$0.utf8.elementsEqual(source.utf8) }) == true {
+      if noteChanged || self.source.map({ !inlineSourceBytesMatch($0, source) }) == true {
         flushPendingDrafts()
       }
       let presentationChanged =
@@ -173,8 +173,8 @@
       let keepsMarkdownAnchor = !noteChanged && shownMarkdown != nil && !source.isEmpty
       let tableSource = isVisible && (containsTableSyntax || keepsMarkdownAnchor) ? source : nil
       if tableSource == nil, self.source == nil { return false }
-      if !noteChanged, !remap, !trackedCharacterEdit, let tableSource,
-        self.source?.utf8.elementsEqual(tableSource.utf8) == true
+      if !noteChanged, !remap, !trackedCharacterEdit, let tableSource, let previous = self.source,
+        inlineSourceBytesMatch(previous, tableSource)
       {
         return presentationChanged && !entries.isEmpty
       }
@@ -185,7 +185,7 @@
       let change: SourceChange?
       if !keepsTablesAndShiftsOnly, !noteChanged, let oldSource, let tableSource,
         shownMarkdown != nil || (!useTrackedRanges && !entries.isEmpty),
-        !oldSource.utf8.elementsEqual(tableSource.utf8)
+        !inlineSourceBytesMatch(oldSource, tableSource)
       {
         change = document?.inlineCharts.dataIndex.change(from: oldSource, to: tableSource)
       } else {
@@ -267,10 +267,10 @@
       var rebased: Set<ObjectIdentifier> = []
       var cells = 0
       if let source, commands != nil {
-        let sourceIsDisplay = storage.string.utf8.elementsEqual(source.utf8)
+        let sourceIsDisplay = inlineSourceBytesMatch(storage.string, source)
         if sourceIsDisplay { directDisplaySource = source }
         if sourceIsDisplay || trustsTrackedRanges
-          || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(source.utf8)
+          || inlineSourceBytesMatch(InlineNoteImageProjection.expanded(storage).string, source)
         {
           let blocks = document.inlineCharts.dataIndex.blocks(in: source)
           struct Plan {

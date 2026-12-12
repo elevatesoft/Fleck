@@ -6,6 +6,22 @@
 
   @testable import FleckApp
 
+  @Test func inlineSourceComparisonPreservesExactBytesThroughStorageBridging() {
+    let prefix = String(repeating: "Long 🧪 prefix. ", count: 2048)
+    for (lhs, rhs) in [
+      ("", ""), ("", "\0"), ("a\0z", "a\0x"), ("é", "e\u{301}"),
+      (prefix + "x", prefix + "y"), (prefix + "👩🏽‍💻", prefix + "👩🏽‍💻"),
+      (prefix + "\r\n", prefix + "\n"),
+    ] {
+      let storage = NSMutableString(string: lhs)
+      let display = storage as String
+      var normalized = rhs
+      normalized.makeContiguousUTF8()
+      #expect(inlineSourceBytesMatch(display, normalized) == lhs.utf8.elementsEqual(rhs.utf8))
+      #expect(inlineSourceBytesMatch(normalized, display) == rhs.utf8.elementsEqual(lhs.utf8))
+    }
+  }
+
   @MainActor
   private final class GeometryShiftObserver: NSObject {
     let prior: String?

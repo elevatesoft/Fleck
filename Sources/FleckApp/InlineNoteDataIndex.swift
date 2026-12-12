@@ -3,6 +3,18 @@
   import FleckCore
   import Foundation
 
+  func inlineSourceBytesMatch(_ lhs: String, _ rhs: String) -> Bool {
+    var lhs = lhs
+    var rhs = rhs
+    return lhs.withUTF8 { left in
+      rhs.withUTF8 { right in
+        guard left.count == right.count else { return false }
+        guard let a = left.baseAddress, let b = right.baseAddress else { return left.isEmpty }
+        return a == b || memcmp(a, b, left.count) == 0
+      }
+    }
+  }
+
   @MainActor
   final class InlineNoteDataIndex {
     static func isPlainWordCharacterShift(
@@ -68,14 +80,14 @@
     }
 
     func blocks(in source: String) -> [NoteMarkdownTable.Block] {
-      if let previous = self.source, previous.utf8.elementsEqual(source.utf8) {
+      if let previous = self.source, inlineSourceBytesMatch(previous, source) {
         return parsed
       }
-      if let validatedEdit, validatedEdit.source.utf8.elementsEqual(source.utf8) {
+      if let validatedEdit, inlineSourceBytesMatch(validatedEdit.source, source) {
         parsed = validatedEdit.blocks
       } else if let previous = self.source, let lastChange,
-        lastChange.previous.utf8.elementsEqual(previous.utf8),
-        lastChange.current.utf8.elementsEqual(source.utf8),
+        inlineSourceBytesMatch(lastChange.previous, previous),
+        inlineSourceBytesMatch(lastChange.current, source),
         let shifted = lastChange.result.rebaseBlocks(parsed, from: previous, to: source)
       {
         parsed = shifted
@@ -88,8 +100,8 @@
 
     func change(from previous: String, to current: String) -> SourceChange {
       if let lastChange,
-        lastChange.previous.utf8.elementsEqual(previous.utf8),
-        lastChange.current.utf8.elementsEqual(current.utf8)
+        inlineSourceBytesMatch(lastChange.previous, previous),
+        inlineSourceBytesMatch(lastChange.current, current)
       {
         return lastChange.result
       }

@@ -2098,6 +2098,10 @@
       usesLocalEditCoordinates: Bool = false
     ) -> Bool {
       guard let noteDataContext else { return false }
+      var source = source
+      if document.inlineCharts.hasHiddenCharacters || document.inlineTables.hasHiddenCharacters {
+        source.makeContiguousUTF8()
+      }
       let chartsChanged = document.inlineCharts.update(
         source: source, theme: theme, appearance: chromeAppearance,
         isVisible: isVisible, isEnabled: isEnabled, remap: remap,
