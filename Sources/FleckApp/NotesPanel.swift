@@ -4886,22 +4886,6 @@
         Text(appleDictationError ?? "")
       }
       #endif
-      .popover(item: popoverBinding(for: .toolbar), arrowEdge: .bottom) { popover in
-        let fontGlass = popover == .font ? glassSurface : nil
-        popoverContent(popover)
-          .environment(\.fleckThemeSnapshot, theme)
-          .environment(\.colorScheme, theme.colorScheme)
-          .foregroundStyle(theme.color(.textPrimary))
-          .tint(theme.color(.accent))
-          .presentationBackground {
-            if let fontGlass {
-              fontGlass.fontPopover
-            } else {
-              theme.color(.card)
-            }
-          }
-          .background(fontGlass == nil ? theme.color(.card) : .clear)
-      }
       .onAppear(perform: syncFontSizeText)
       .onChange(of: commands.currentFontSize) { _, _ in syncFontSizeText() }
       .onChange(of: commands.isFontSizeMixed) { _, _ in syncFontSizeText() }
@@ -4982,7 +4966,7 @@
     }
 
     private func showPopover(_ popover: PresentedPopover, from owner: PopoverOwner) {
-      popoverOwner = solidChrome.isActive ? owner : .toolbar
+      popoverOwner = owner
       presentedPopover = popover
     }
 
@@ -4998,10 +4982,15 @@
     private func formattingPopover<Trigger: View>(
       _ owner: PopoverOwner, attachedTo trigger: Trigger, measuring: Bool
     ) -> some View {
-      if solidChrome.isActive && !measuring {
+      if !measuring {
+        let solid = solidChrome.isActive
         trigger.background {
           NotesAnchoredPanel(
-            item: popoverBinding(for: owner), chrome: solidChrome, theme: theme, followsThemeAppearance: true
+            item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
+            glassSurface: !solid && owner == .control(.font) ? glassSurface : nil,
+            followsThemeAppearance: true,
+            surfaceColor: solid ? nil : theme.color(.card),
+            outlineColor: solid ? nil : theme.color(.border)
           ) { popover in
             popoverContent(popover)
           }
