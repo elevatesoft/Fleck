@@ -6408,10 +6408,7 @@
       case .liquidGlass:
         if isPinned {
           if #available(macOS 26, *) {
-            content.glassEffect(
-              Glass.regular.tint(theme.color(.accent).opacity(0.08)),
-              in: shape
-            )
+            content.glassEffect(.regular, in: shape)
           } else {
             content
               .background {

@@ -76,11 +76,24 @@ import Testing
     #expect(light[.editorOpaque] == "#FFFFFF")
     #expect(light[.card] == "#FFFFFF")
     #expect(light[.raised] == "#FFFFFF")
-    #expect(light[.sidebar] == "#F2F4F6")
+    #expect(light[.sidebar] == (family == .capy ? "#F4F4F4" : "#F2F4F6"))
   }
   let oledDark = FleckThemePalette.resolve(family: .oled, appearance: .dark)
   #expect(oledDark[.window] == "#000000")
   #expect(oledDark[.editorOpaque] == "#000000")
+}
+
+@Test(arguments: FleckThemeAppearance.allCases)
+func capyChromeUsesAchromaticColors(appearance: FleckThemeAppearance) {
+  let capy = FleckThemePalette.resolve(family: .capy, appearance: appearance)
+  for role in [FleckThemeColor.window, .sidebar, .editorOpaque, .card, .raised,
+    .hoverFill, .border, .capsuleSurface, .capsuleBorder, .textPrimary, .textSecondary,
+    .caption, .capsuleText]
+  {
+    let rgb = capy[role].dropFirst()
+    #expect(rgb.prefix(2) == rgb.dropFirst(2).prefix(2))
+    #expect(rgb.prefix(2) == rgb.suffix(2))
+  }
 }
 
 private func contrast(_ foreground: String, against background: String) -> Double {
