@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import FleckApp
@@ -63,6 +64,35 @@ import Testing
   #expect(EditorListEngine.parse("* Legacy")?.style == .bullet(.disc))
   #expect(EditorListEngine.parse("+ Legacy")?.style == .bullet(.disc))
   #expect(EditorListEngine.parse("1) Legacy")?.style == .number(.decimal))
+}
+
+@Test func checklistPrefixProbePreservesParsingAtUTF16ParagraphOffsets() {
+  let prefix = "👩🏽‍💻 Lead\r\n"
+  let samples = [
+    "○ Open 👩🏽‍💻", "    ● Done", "        ○ ", " ○ Not indented",
+    "\u{2028}○ After a line separator", "\u{000B}    ● After a vertical tab",
+    "●\u{FE0F} Variation", "○ \u{301}Combined space", "○\tTab",
+    "- [ ] Markdown", "• Bullet", "1. Number", "Prose ○ within", "        ", "",
+  ]
+  for sample in samples {
+    let text = (prefix + sample + "\r\n") as NSString
+    let start = prefix.utf16.count
+    let range = text.paragraphRange(for: NSRange(location: start, length: 0))
+    #expect(range.location == start)
+    let parsed = EditorListEngine.parse(
+      text.substring(with: range).trimmingCharacters(in: .newlines)
+    )
+    if sample.hasPrefix("\u{2028}") || sample.hasPrefix("\u{000B}") {
+      #expect(parsed?.style == .checklist)
+    }
+    let possible = EditorListEngine.mayStartChecklist(in: range, text: text)
+    if parsed?.style == .checklist {
+      #expect(possible, "Native prefix at UTF-16 offset \(start): \(sample)")
+    }
+    if sample == "Prose ○ within" || sample == "- [ ] Markdown" {
+      #expect(!possible)
+    }
+  }
 }
 
 @Test func togglingListsReplacesOrRemovesMarkers() {

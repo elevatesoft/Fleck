@@ -1125,6 +1125,16 @@
       updateCanvasColor()
     }
 
+    override func beginDocument() {
+      inlineCharts.materializePlotsForOutput()
+      super.beginDocument()
+    }
+
+    override func dataWithPDF(inside rect: NSRect) -> Data {
+      inlineCharts.materializePlotsForOutput()
+      return super.dataWithPDF(inside: rect)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
       super.viewDidChangeEffectiveAppearance()
       updateCanvasColor()
@@ -1340,16 +1350,20 @@
       isLayingOutDocument = true
       defer { isLayingOutDocument = false }
       let contentOrigin = contentView.bounds.origin
+      let viewportSize = contentView.bounds.size
       documentView.updateLayout(
-        width: contentView.bounds.width,
-        minimumHeight: contentView.bounds.height
+        width: viewportSize.width,
+        minimumHeight: viewportSize.height
       )
-      if let restore = pendingScrollRestore {
-        pendingScrollRestore = nil
+      if let restore = pendingScrollRestore,
+        viewportSize.width > documentView.textView.textContainerInset.width * 2,
+        viewportSize.height > 0
+      {
         contentView.scroll(to: scrollOrigin(restoring: restore.offset))
         if restore.revealsCaret {
           revealCaretIfHidden(in: documentView)
         }
+        pendingScrollRestore = nil
       } else {
         contentView.scroll(to: contentOrigin)
       }
@@ -1363,7 +1377,9 @@
       super.reflectScrolledClipView(cView)
       if cView === contentView {
         updateScrollEdgeEffect()
-        scrollMemory?.remember(contentView.bounds.origin.y, forNote: noteID)
+        if pendingScrollRestore == nil {
+          scrollMemory?.remember(contentView.bounds.origin.y, forNote: noteID)
+        }
       }
     }
 
@@ -1903,6 +1919,12 @@
         height: CGFloat.greatestFiniteMagnitude
       )
       textView.setAccessibilityLabel("Note body")
+      let documentView = NativeEditorDocumentView(
+        titleField: titleField,
+        textView: textView,
+        titleTextColor: titleTextColor
+      )
+      scrollView.documentView = documentView
       loadContent(into: textView)
       textView.automaticLists = automaticLists
       textView.checklistAccentColor = theme.nsColor(.accent)
@@ -1912,18 +1934,13 @@
       applyColors(to: textView)
       Self.applyAccentAppearance(to: textView, palette: theme.palette)
       configureNoteLinks(on: textView)
-      let documentView = NativeEditorDocumentView(
-        titleField: titleField,
-        textView: textView,
-        titleTextColor: titleTextColor,
-        canvasColor: theme.nsColor(.editorOpaque)
-      )
+      documentView.setCanvasColor(theme.nsColor(.editorOpaque), titleTextColor: titleTextColor)
       documentView.drawsCanvasBackground = !usesTranslucentCanvas
       documentView.photoInkHalo = usesTranslucentCanvas ? photoInkHalo : nil
       documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
-      scrollView.documentView = documentView
       _ = updateInlineNoteData(in: documentView, source: text)
       documentView.autoresizingMask = [.width]
+      scrollView.scheduleScrollRestore(rememberedScrollOffset, revealingCaretIfNeeded: false)
       scrollView.scrollMemory = commands.scrollMemory
       scrollView.noteID = noteID
       context.coordinator.scrollView = scrollView
@@ -1936,7 +1953,6 @@
         commands.textView = textView
         commands.refreshFormattingState()
       }
-      scrollView.scheduleScrollRestore(rememberedScrollOffset, revealingCaretIfNeeded: false)
       scrollView.relayoutDocument()
       scrollView.reflectScrolledClipView(scrollView.contentView)
       context.coordinator.presentationInputs = presentationInputs(
@@ -1955,6 +1971,7 @@
       textView.onRequestNoteLink = nil
       textView.onOpenNoteLink = nil
       textView.onUnavailableNoteLink = nil
+      textView.cancelDeferredHistoryPresentation()
       textView.delegate = nil
       if textView.layoutManager?.delegate === textView {
         textView.layoutManager?.delegate = nil
@@ -1983,6 +2000,9 @@
         textView.drawsBackground = drawsTextBackground
       }
       let coordinator = context.coordinator
+      if coordinator.parent.noteID != noteID || coordinator.parent.commands !== commands {
+        textView.cancelDeferredHistoryPresentation()
+      }
       coordinator.parent = self
       coordinator.scrollView = scrollView
       let currentInputs = presentationInputs(for: scrollView.contentView.bounds.size)
@@ -2325,14 +2345,21 @@
     }
 
     private func loadContent(_ content: ResolvedContent, into textView: NSTextView) {
-      textView.textStorage?.setAttributedString(content.attributedString)
       if content.usesRichText {
-        applyTypingFont(to: textView)
-        (textView as? ListAwareTextView)?.migrateLegacyTypography(
-          family: fontFamily,
-          size: fontSize
-        )
+        if let storage = textView.textStorage {
+          storage.beginEditing()
+          storage.setAttributedString(content.attributedString)
+          if let listView = textView as? ListAwareTextView {
+            listView.configuredBodyFontFamily = fontFamily
+            listView.configuredBodyFontSize = fontSize
+            listView.normalizeListMarkerFonts()
+            listView.migrateLegacyTypography(family: fontFamily, size: fontSize)
+          }
+          storage.endEditing()
+        }
+        applyTypingFont(to: textView, normalizeListMarkers: false)
       } else {
+        textView.textStorage?.setAttributedString(content.attributedString)
         applyDefaultFont(to: textView)
       }
     }
@@ -2487,15 +2514,23 @@
       textView.selectedTextAttributes = selectionAttributes
     }
 
-    private static func applyDefaultForegroundColor(_ color: NSColor, to textView: NSTextView) {
-      (textView as? ListAwareTextView)?.defaultInkColor = color
+    private static func applyDefaultForegroundColor(
+      _ color: NSColor, to textView: NSTextView, dirtyRange: NSRange? = nil
+    ) {
+      let listView = textView as? ListAwareTextView
       guard let storage = textView.textStorage, let layoutManager = textView.layoutManager else {
+        listView?.defaultInkColor = color
         return
       }
-      let range = NSRange(location: 0, length: storage.length)
+      if dirtyRange == nil || listView?.defaultInkColor != color {
+        listView?.defaultInkColor = color
+      }
+      listView?.resetDefaultInkEdits(in: storage)
+      let range = dirtyRange ?? NSRange(location: 0, length: storage.length)
+      guard range.length > 0 else { return }
       layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range)
-      storage.enumerateAttributes(in: range) { attributes, subrange, _ in
-        let foregroundColor = attributes[.foregroundColor] as? NSColor
+      storage.enumerateAttribute(.foregroundColor, in: range) { value, subrange, _ in
+        let foregroundColor = value as? NSColor
         guard foregroundColor == nil || foregroundColor?.isEqual(NSColor.textColor) == true else {
           return
         }
@@ -2503,7 +2538,7 @@
       }
     }
 
-    private func applyTypingFont(to textView: NSTextView) {
+    private func applyTypingFont(to textView: NSTextView, normalizeListMarkers: Bool = true) {
       if let listView = textView as? ListAwareTextView {
         listView.configuredBodyFontFamily = fontFamily
         listView.configuredBodyFontSize = fontSize
@@ -2517,7 +2552,8 @@
         uniquingKeysWith: { _, new in new }
       )
       textView.typingAttributes = attributes
-      guard let listView = textView as? ListAwareTextView, listView.textStorage?.length ?? 0 > 0
+      guard normalizeListMarkers,
+        let listView = textView as? ListAwareTextView, listView.textStorage?.length ?? 0 > 0
       else { return }
       listView.normalizeListMarkerFonts()
     }
@@ -2563,8 +2599,38 @@
         lastModelRichTextRTF = parent.richTextRTF
       }
 
+      fileprivate func refreshEditedBaseInk(in textView: NSTextView, allowDirtyInk: Bool) {
+        let linkTextView = textView as? ListAwareTextView
+        if allowDirtyInk, let linkTextView, !linkTextView.hasRangeBoundInkPresentation,
+          !parent.commands.isFocusedDictationActive,
+          let dirtyRange = linkTextView.defaultInkDirtyParagraphs(),
+          let foreground = NSColor(hex: parent.theme.palette[.textPrimary]),
+          foreground == linkTextView.defaultInkColor,
+          textView.drawsBackground == parent.drawsTextBackground,
+          textView.backgroundColor == NSColor(hex: parent.theme.palette[.editorOpaque])
+        {
+          linkTextView.clearNoteLinkPresentation()
+          NativeRichTextEditor.applyDefaultForegroundColor(
+            foreground, to: textView, dirtyRange: dirtyRange
+          )
+        } else {
+          parent.applyColors(to: textView)
+        }
+      }
+
+      fileprivate func refreshEditedNoteLinks(in textView: ListAwareTextView) {
+        textView.refreshNoteLinks(
+          accentColorHex: parent.theme.palette[.accent],
+          liveNoteIDs: parent.liveNoteIDs,
+          noteLinkTitles: parent.noteLinkTitles,
+          ensuringLayout: false
+        )
+      }
+
       func textDidChange(_ notification: Notification) {
-        guard !isApplyingExternalContent else { return }
+        guard !isApplyingExternalContent, let textView = notification.object as? NSTextView else {
+          return
+        }
         let signpostState = FleckPerformanceSignposts.signposter.beginInterval(
           FleckPerformanceSignposts.editorChange
         )
@@ -2575,12 +2641,29 @@
           )
         }
 
-        guard let textView = notification.object as? NSTextView else { return }
         if let undoManager = textView.undoManager {
           self.undoManager = undoManager
         }
-        (textView as? ListAwareTextView)?.clearNoteLinkPresentation()
-        parent.applyColors(to: textView)
+        if let linkTextView = textView as? ListAwareTextView,
+          linkTextView.deferHistoryPublication(for: self)
+        {
+          if parent.noteDataContext != nil,
+            let document = scrollView?.documentView as? NativeEditorDocumentView,
+            let storage = textView.textStorage
+          {
+            parent.updateInlineNoteData(
+              in: document, source: InlineNoteImageProjection.expanded(storage).string,
+              remap: true, usesLocalEditCoordinates: true
+            )
+          }
+          return
+        }
+        publishEdit(in: textView, completingHistory: false)
+      }
+
+      fileprivate func publishEdit(in textView: NSTextView, completingHistory: Bool) {
+        guard !isApplyingExternalContent else { return }
+        refreshEditedBaseInk(in: textView, allowDirtyInk: !completingHistory)
         guard let displaySnapshot = parent.commands.attributedBindingSnapshot(for: textView) else {
           return
         }
@@ -2601,11 +2684,7 @@
         text = snapshot.string
         richTextRTF = updatedRTF
         if let linkTextView = textView as? ListAwareTextView {
-          linkTextView.refreshNoteLinks(
-            accentColorHex: parent.theme.palette[.accent],
-            liveNoteIDs: parent.liveNoteIDs,
-            noteLinkTitles: parent.noteLinkTitles
-          )
+          refreshEditedNoteLinks(in: linkTextView)
         }
         parent.onChange(snapshot.string, updatedRTF)
         parent.commands.refreshFormattingState()
@@ -2622,7 +2701,8 @@
         }
         if let document = scrollView?.documentView as? NativeEditorDocumentView {
           parent.updateInlineNoteData(
-            in: document, source: snapshot.string, remap: true, usesLocalEditCoordinates: true
+            in: document, source: snapshot.string,
+            remap: !completingHistory, usesLocalEditCoordinates: true
           )
         }
         scrollView?.relayoutDocument()
@@ -2679,6 +2759,7 @@
   final class ListAwareTextView: NSTextView, @MainActor NSLayoutManagerDelegate {
     private lazy var imageEditing = InlineImageEditingController(textView: self)
     var inlineChartHeights: [Int: CGFloat] = [:]
+    var trackedInlineChartHeights: [Int: CGFloat]?
     private var afterExternalContentWork: [() -> Void] = []
     private(set) var isApplyingExternalContent = false
 
@@ -2689,7 +2770,10 @@
 
     func setApplyingExternalContent(_ applying: Bool) {
       isApplyingExternalContent = applying
-      guard !applying else { return }
+      if applying {
+        cancelDeferredHistoryPresentation()
+        return
+      }
       let work = afterExternalContentWork
       afterExternalContentWork = []
       for action in work { action() }
@@ -2896,7 +2980,7 @@
     private var noteLinkPresentationLinks: [NoteLink] = []
     private var noteLinkAccentColorHex: String?
     private var noteLinkPresentationGeneration = -1
-    private var hiddenNoteLinkDestinationRanges: [NSRange] = []
+    private var hiddenNoteLinkDestinations = IndexSet()
     private var hiddenNoteLinkTokenRanges: [NSRange] = []
     private var temporaryChecklistSlices: [TemporaryAttributeSlice] = []
     private var checklistTrackingArea: NSTrackingArea?
@@ -2925,6 +3009,34 @@
     private var isApplyingPasteOption = false
     private var textChangeGeneration = 0
     private var pendingEditRange: NSRange?
+    private weak var trackedDefaultInkStorage: NSTextStorage?
+    private var defaultInkEdit: NSRange?
+    private var hasMultipleDefaultInkEdits = false
+    @MainActor
+    private struct DeferredHistoryEdit {
+      weak var coordinator: NativeRichTextEditor.Coordinator?
+      let noteID: UUID?
+      let commands: EditorCommands
+      let storage: NSTextStorage
+      var needsPublication = false
+
+      func stillOwns(_ view: ListAwareTextView, coordinator: NativeRichTextEditor.Coordinator) -> Bool {
+        self.coordinator === coordinator && view.delegate === coordinator
+          && noteID == coordinator.parent.noteID && commands === coordinator.parent.commands
+          && storage === view.textStorage
+      }
+    }
+    private var deferredHistoryEdit: DeferredHistoryEdit?
+    private var historyPresentationObserver: NSObjectProtocol?
+    private var deferredHistoryScrollRange: NSRange?
+    fileprivate var isDeferringHistoryPresentation: Bool {
+      historyPresentationObserver != nil && canDeferHistoryPresentation
+    }
+    private var canDeferHistoryPresentation: Bool {
+      !isApplyingExternalContent && !hasMarkedText() && compositionInkRange == nil
+        && (delegate as? NativeRichTextEditor.Coordinator)?.parent.commands.isFocusedDictationActive
+          == false
+    }
     private var pasteOptionsBoundsObserver: NSObjectProtocol?
     private var pasteOptionsFocusObservers: [NSObjectProtocol] = []
     private var pasteOptionsClickMonitor: Any?
@@ -2988,9 +3100,7 @@
         let paragraphRange = ns.paragraphRange(
           for: NSRange(location: location, length: 0)
         )
-        if let item = parsedListItem(in: paragraphRange, string: ns),
-          item.parsed.style == .checklist
-        {
+        if let item = parsedChecklistItem(in: paragraphRange, string: ns) {
           widths[item.markerRange.location] = ChecklistMarkerDrawing.markerDiameter
           widths[NSMaxRange(item.markerRange)] = ChecklistMarkerDrawing.minimumContentGap
         }
@@ -3057,7 +3167,7 @@
         )
       }
       let extraHeight = maximumImageExtent > 0 ? max(0, maximumImageExtent - baselineOffset.pointee) : 0
-      let chartHeight = inlineChartHeights[characterRange.location] ?? 0
+      let chartHeight = (trackedInlineChartHeights ?? inlineChartHeights)[characterRange.location] ?? 0
       guard extraHeight > 0 || chartHeight > 0 else { return false }
       lineFragmentRect.pointee.size.height += extraHeight + chartHeight
       lineFragmentUsedRect.pointee.size.height += extraHeight + chartHeight
@@ -3073,66 +3183,58 @@
       font aFont: NSFont,
       forGlyphRange glyphRange: NSRange
     ) -> Int {
-      var outputGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: glyphRange.length))
-      var outputProperties = Array(UnsafeBufferPointer(start: props, count: glyphRange.length))
-      let outputCharacterIndexes = Array(
-        UnsafeBufferPointer(start: charIndexes, count: glyphRange.length)
-      )
-      guard let firstCharacter = outputCharacterIndexes.min(),
-        let lastCharacter = outputCharacterIndexes.max()
-      else {
-        return 0
+      let characters = UnsafeBufferPointer(start: charIndexes, count: glyphRange.length)
+      guard let first = characters.first else { return 0 }
+      var firstCharacter = first
+      var lastCharacter = first
+      for character in characters.dropFirst() {
+        firstCharacter = min(firstCharacter, character)
+        lastCharacter = max(lastCharacter, character)
       }
       let prefixWidths = checklistPrefixWidths(
         in: NSRange(location: firstCharacter, length: lastCharacter - firstCharacter + 1)
       )
-      var changed = false
-      for index in outputCharacterIndexes.indices
-      where prefixWidths[outputCharacterIndexes[index]] != nil {
+      let document = superview as? NativeEditorDocumentView
+      let tables = document?.inlineTables
+      let charts = document?.inlineCharts
+      let hidesChartSource = charts?.hasHiddenCharacters == true
+      let tableText = tables?.hasHiddenCharacters == true ? string as NSString : nil
+      let hidesLinkSource = !hiddenNoteLinkDestinations.isEmpty
+      guard !prefixWidths.isEmpty || tableText != nil || hidesChartSource || hidesLinkSource
+      else { return 0 }
+
+      var outputGlyphs: [CGGlyph] = []
+      var outputProperties: [NSLayoutManager.GlyphProperty] = []
+      for (index, character) in characters.enumerated() {
+        let property: NSLayoutManager.GlyphProperty
+        if hidesChartSource, charts?.hidesCharacter(at: character) == true {
+          property = .controlCharacter
+        } else if let tableText, tables?.hidesCharacter(at: character, in: tableText) == true {
+          property = .controlCharacter
+        } else if hidesLinkSource, hiddenNoteLinkDestinations.contains(character) {
+          property = .null
+        } else if prefixWidths[character] != nil {
+          property = .controlCharacter
+        } else {
+          continue
+        }
+        if outputGlyphs.isEmpty {
+          outputGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: glyphRange.length))
+          outputProperties = Array(UnsafeBufferPointer(start: props, count: glyphRange.length))
+        }
         outputGlyphs[index] = 0
-        outputProperties[index] = .controlCharacter
-        changed = true
+        outputProperties[index] = property
       }
-      if !hiddenNoteLinkDestinationRanges.isEmpty {
-        for index in outputCharacterIndexes.indices {
-          let characterIndex = outputCharacterIndexes[index]
-          guard hiddenNoteLinkDestinationRanges.contains(where: {
-            characterIndex >= $0.location && characterIndex < NSMaxRange($0)
-          }) else { continue }
-          outputGlyphs[index] = 0
-          outputProperties[index] = .null
-          changed = true
-        }
-      }
-      if let tables = (superview as? NativeEditorDocumentView)?.inlineTables, tables.hasHiddenCharacters {
-        let text = string as NSString
-        for index in outputCharacterIndexes.indices
-        where tables.hidesCharacter(at: outputCharacterIndexes[index], in: text) {
-          outputGlyphs[index] = 0
-          outputProperties[index] = .controlCharacter
-          changed = true
-        }
-      }
-      if let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters {
-        for index in outputCharacterIndexes.indices
-        where charts.hidesCharacter(at: outputCharacterIndexes[index]) {
-          outputGlyphs[index] = 0
-          outputProperties[index] = .controlCharacter
-          changed = true
-        }
-      }
-      guard changed else { return 0 }
+      guard !outputGlyphs.isEmpty else { return 0 }
       outputGlyphs.withUnsafeBufferPointer { glyphBuffer in
         outputProperties.withUnsafeBufferPointer { propertyBuffer in
-          outputCharacterIndexes.withUnsafeBufferPointer { characterBuffer in
-            layoutManager.setGlyphs(
-              glyphBuffer.baseAddress!,
-              properties: propertyBuffer.baseAddress!,
-              characterIndexes: characterBuffer.baseAddress!,
-              font: aFont,
-              forGlyphRange: glyphRange
-            )
-          }
+          layoutManager.setGlyphs(
+            glyphBuffer.baseAddress!,
+            properties: propertyBuffer.baseAddress!,
+            characterIndexes: charIndexes,
+            font: aFont,
+            forGlyphRange: glyphRange
+          )
         }
       }
       return glyphRange.length
@@ -3161,8 +3263,7 @@
       let paragraphRange = ns.paragraphRange(
         for: NSRange(location: charIndex, length: 0)
       )
-      guard let item = parsedListItem(in: paragraphRange, string: ns),
-        item.parsed.style == .checklist,
+      guard let item = parsedChecklistItem(in: paragraphRange, string: ns),
         item.contentRange.length > 0,
         item.contentRange.location == charIndex,
         ns.rangeOfComposedCharacterSequence(at: charIndex).location == charIndex
@@ -3286,16 +3387,17 @@
     }
 
     private func clearChecklistPresentation() {
-      if let layoutManager {
+      if let layoutManager, !temporaryChecklistSlices.isEmpty || !temporaryScaledMarkerSlices.isEmpty {
+        let textLength = (string as NSString).length
         restoreTemporaryAttributeSlices(
           temporaryChecklistSlices,
           in: layoutManager,
-          textLength: (string as NSString).length
+          textLength: textLength
         )
         restoreTemporaryAttributeSlices(
           temporaryScaledMarkerSlices,
           in: layoutManager,
-          textLength: (string as NSString).length
+          textLength: textLength
         )
       }
       temporaryChecklistSlices = []
@@ -3347,11 +3449,19 @@
       refreshScaledListMarkers(items: items, storage: storage, layoutManager: layoutManager)
     }
 
+    fileprivate var hasRangeBoundInkPresentation: Bool {
+      !hiddenNoteLinkTokenRanges.isEmpty
+        || !temporaryNoteLinkPresentations.isEmpty
+        || !temporaryChecklistSlices.isEmpty
+        || !scaledListMarkers.isEmpty
+    }
+
     func clearNoteLinkPresentation() {
+      let hadPresentation = hasRangeBoundInkPresentation
       clearChecklistPresentation()
       noteLinkPresentationGeneration = -1
       let collapsedTokens = hiddenNoteLinkTokenRanges
-      hiddenNoteLinkDestinationRanges = []
+      hiddenNoteLinkDestinations.removeAll()
       hiddenNoteLinkTokenRanges = []
       invalidateNoteLinkGlyphs(tokens: collapsedTokens, layoutManager: layoutManager)
       noteLinkPresentationLinks = []
@@ -3364,18 +3474,19 @@
         textLength: (string as NSString).length
       )
       temporaryNoteLinkPresentations = []
-      needsDisplay = true
+      if hadPresentation { invalidateAttachedLinkDisplay() }
     }
 
     func refreshNoteLinks(
       accentColorHex: String,
       liveNoteIDs: Set<UUID>,
-      noteLinkTitles: [UUID: String] = [:]
+      noteLinkTitles: [UUID: String] = [:],
+      ensuringLayout: Bool = true
     ) {
       self.liveNoteIDs = liveNoteIDs
       self.noteLinkTitles = noteLinkTitles
       noteLinkAccentColorHex = accentColorHex
-      refreshNoteLinkPresentation(ensuringLayout: true)
+      refreshNoteLinkPresentation(ensuringLayout: ensuringLayout)
     }
 
     /// Re-collapses the links after an edit. Clearing the presentation to let an
@@ -3396,7 +3507,7 @@
       updateNoteLinkGlyphVisibility()
       refreshChecklistPresentation(linkRanges: noteLinkPresentationLinks.map(\.range))
       noteLinkPresentationGeneration = textChangeGeneration
-      needsDisplay = true
+      invalidateAttachedLinkDisplay()
     }
 
     private func refreshNoteLinkPresentation(ensuringLayout: Bool) {
@@ -3411,7 +3522,7 @@
       noteLinkPresentationGeneration = textChangeGeneration
       guard !links.isEmpty, textLength > 0 else {
         refreshChecklistPresentation(linkRanges: [])
-        needsDisplay = true
+        invalidateAttachedLinkDisplay()
         return
       }
       if ensuringLayout {
@@ -3456,7 +3567,7 @@
       }
       updateNoteLinkGlyphVisibility()
       refreshChecklistPresentation(linkRanges: links.map(\.range))
-      needsDisplay = true
+      invalidateAttachedLinkDisplay()
     }
 
     /// AppKit inserts composing text without a foreground attribute, so the marked
@@ -3516,7 +3627,7 @@
       guard let layoutManager else { return }
       let selection = selectedRange()
       let textLength = (string as NSString).length
-      var destinations: [NSRange] = []
+      var destinations = IndexSet()
       var tokens: [NSRange] = []
       for link in noteLinkPresentationLinks {
         let intersects = selection.length == 0
@@ -3527,16 +3638,22 @@
           range.location >= 0 && NSMaxRange(range) <= textLength
         }
         guard !parts.isEmpty else { continue }
-        destinations.append(contentsOf: parts)
+        for part in parts {
+          destinations.insert(integersIn: part.location..<NSMaxRange(part))
+        }
         tokens.append(link.range)
       }
       guard tokens != hiddenNoteLinkTokenRanges else { return }
       let collapsed = tokens.filter { !hiddenNoteLinkTokenRanges.contains($0) }
       let revealed = hiddenNoteLinkTokenRanges.filter { !tokens.contains($0) }
-      hiddenNoteLinkDestinationRanges = destinations
+      hiddenNoteLinkDestinations = destinations
       hiddenNoteLinkTokenRanges = tokens
       invalidateNoteLinkGlyphs(tokens: collapsed + revealed, layoutManager: layoutManager)
-      needsDisplay = true
+      invalidateAttachedLinkDisplay()
+    }
+
+    private func invalidateAttachedLinkDisplay() {
+      if window != nil { needsDisplay = true }
     }
 
     /// Regenerates the glyphs of whole link tokens, widened by one character on each side so the
@@ -6051,6 +6168,7 @@
       pendingPaste = nil
       pasteOptionsButton?.removeFromSuperview()
       pasteOptionsButton = nil
+      removePasteOptionsBoundsObserver()
       removePasteOptionsClickMonitor()
     }
 
@@ -6120,6 +6238,7 @@
       pasteOptionsButton = button
       positionPasteOptionsButton(anchor: anchor)
       guard self.pendingPaste != nil, pasteOptionsButton != nil else { return }
+      installPasteOptionsBoundsObserver()
       installPasteOptionsClickMonitor()
     }
 
@@ -6633,11 +6752,122 @@
     }
 
     override func didChangeText() {
+      beginDeferringHistoryPresentationIfNeeded()
       textChangeGeneration += 1
       let edited = pendingEditRange
       pendingEditRange = nil
       normalizeListMarkerFonts(in: editedParagraphRange(for: edited))
       super.didChangeText()
+      guard !isDeferringHistoryPresentation else { return }
+      finishEditPresentation()
+    }
+
+    fileprivate func resetDefaultInkEdits(in storage: NSTextStorage) {
+      if trackedDefaultInkStorage !== storage {
+        if let trackedDefaultInkStorage {
+          NotificationCenter.default.removeObserver(
+            self, name: NSTextStorage.didProcessEditingNotification, object: trackedDefaultInkStorage
+          )
+        }
+        trackedDefaultInkStorage = storage
+        NotificationCenter.default.addObserver(
+          self,
+          selector: #selector(trackDefaultInkEdit(_:)),
+          name: NSTextStorage.didProcessEditingNotification,
+          object: storage
+        )
+      }
+      defaultInkEdit = nil
+      hasMultipleDefaultInkEdits = false
+    }
+
+    @objc private func trackDefaultInkEdit(_ notification: Notification) {
+      guard let storage = notification.object as? NSTextStorage else { return }
+      hasMultipleDefaultInkEdits = hasMultipleDefaultInkEdits || defaultInkEdit != nil
+      defaultInkEdit = storage.editedRange
+    }
+
+    fileprivate func defaultInkDirtyParagraphs() -> NSRange? {
+      guard !hasMarkedText(), compositionInkRange == nil,
+        let storage = textStorage, trackedDefaultInkStorage === storage,
+        !hasMultipleDefaultInkEdits, let range = defaultInkEdit,
+        range.location != NSNotFound, NSMaxRange(range) <= storage.length
+      else { return nil }
+      let text = storage.string as NSString
+      guard text.length > 0 else { return NSRange(location: 0, length: 0) }
+      let start = min(range.location, text.length - 1)
+      return text.paragraphRange(for: NSRange(
+        location: start, length: min(range.length, text.length - start)
+      ))
+    }
+
+    private func beginDeferringHistoryPresentationIfNeeded() {
+      guard historyPresentationObserver == nil, canDeferHistoryPresentation,
+        let manager = undoManager, let storage = textStorage,
+        let coordinator = delegate as? NativeRichTextEditor.Coordinator
+      else { return }
+      let completion: Notification.Name
+      if manager.isUndoing {
+        completion = .NSUndoManagerDidUndoChange
+      } else if manager.isRedoing {
+        completion = .NSUndoManagerDidRedoChange
+      } else {
+        return
+      }
+      deferredHistoryEdit = DeferredHistoryEdit(
+        coordinator: coordinator, noteID: coordinator.parent.noteID,
+        commands: coordinator.parent.commands, storage: storage
+      )
+      historyPresentationObserver = NotificationCenter.default.addObserver(
+        forName: completion, object: manager, queue: nil
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.finishHistoryPresentation() }
+      }
+      clearNoteLinkPresentation()
+    }
+
+    fileprivate func deferHistoryPublication(for coordinator: NativeRichTextEditor.Coordinator) -> Bool {
+      guard isDeferringHistoryPresentation, let edit = deferredHistoryEdit,
+        edit.stillOwns(self, coordinator: coordinator)
+      else {
+        deferredHistoryEdit?.needsPublication = false
+        return false
+      }
+      deferredHistoryEdit?.needsPublication = true
+      return true
+    }
+
+    fileprivate func cancelDeferredHistoryPresentation() {
+      if let historyPresentationObserver {
+        NotificationCenter.default.removeObserver(historyPresentationObserver)
+      }
+      historyPresentationObserver = nil
+      deferredHistoryEdit = nil
+      deferredHistoryScrollRange = nil
+    }
+
+    private func finishHistoryPresentation() {
+      guard historyPresentationObserver != nil, let edit = deferredHistoryEdit else { return }
+      let deferredScroll = deferredHistoryScrollRange
+      cancelDeferredHistoryPresentation()
+      guard let coordinator = edit.coordinator, edit.stillOwns(self, coordinator: coordinator)
+      else { return }
+      if edit.needsPublication {
+        coordinator.publishEdit(in: self, completingHistory: true)
+      } else {
+        coordinator.refreshEditedBaseInk(in: self, allowDirtyInk: false)
+        coordinator.refreshEditedNoteLinks(in: self)
+      }
+      guard edit.stillOwns(self, coordinator: coordinator) else { return }
+      if let deferredScroll, deferredScroll.location != NSNotFound,
+        NSMaxRange(deferredScroll) <= (string as NSString).length
+      {
+        revealEditorRange(deferredScroll)
+      }
+      finishEditPresentation()
+    }
+
+    private func finishEditPresentation() {
       // The coordinator refreshes presentation while handling the native change
       // notification. Standalone views still need that work, but doing it before
       // the notification rebuilds every link and marker twice per keystroke.
@@ -6657,6 +6887,14 @@
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
+      if isDeferringHistoryPresentation {
+        deferredHistoryScrollRange = range
+        return
+      }
+      revealEditorRange(range)
+    }
+
+    private func revealEditorRange(_ range: NSRange) {
       if range.length == 0,
         (superview as? NativeEditorDocumentView)?.inlineTables.revealGrid(containing: range.location)
           == true
@@ -6851,24 +7089,16 @@
       removePasteOptionsClickMonitor()
       guard let window else { return }
       installPasteOptionsFocusObservers(for: window)
-      if let clipView = enclosingScrollView?.contentView {
-        clipView.postsBoundsChangedNotifications = true
-        pasteOptionsBoundsObserver = NotificationCenter.default.addObserver(
-          forName: NSView.boundsDidChangeNotification,
-          object: clipView,
-          queue: .main
-        ) { [weak self] _ in
-          DispatchQueue.main.async { [weak self] in
-            self?.updatePasteOptionsPlacement()
-          }
-        }
-      }
       if pendingPaste != nil, pasteOptionsButton != nil {
+        installPasteOptionsBoundsObserver()
         installPasteOptionsClickMonitor()
       }
     }
 
     isolated deinit {
+      if let historyPresentationObserver {
+        NotificationCenter.default.removeObserver(historyPresentationObserver)
+      }
       if let observer = pasteOptionsBoundsObserver {
         NotificationCenter.default.removeObserver(observer)
       }
@@ -6890,6 +7120,21 @@
         return
       }
       positionPasteOptionsButton(anchor: anchor)
+    }
+
+    private func installPasteOptionsBoundsObserver() {
+      guard pasteOptionsBoundsObserver == nil, let clipView = enclosingScrollView?.contentView
+      else { return }
+      clipView.postsBoundsChangedNotifications = true
+      pasteOptionsBoundsObserver = NotificationCenter.default.addObserver(
+        forName: NSView.boundsDidChangeNotification,
+        object: clipView,
+        queue: .main
+      ) { [weak self] _ in
+        DispatchQueue.main.async { [weak self] in
+          self?.updatePasteOptionsPlacement()
+        }
+      }
     }
 
     private func removePasteOptionsBoundsObserver() {
@@ -7462,6 +7707,13 @@
         ),
         parsed: parsed
       )
+    }
+
+    private func parsedChecklistItem(in paragraphRange: NSRange, string ns: NSString) -> ParsedListItem? {
+      guard EditorListEngine.mayStartChecklist(in: paragraphRange, text: ns),
+        let item = parsedListItem(in: paragraphRange, string: ns), item.parsed.style == .checklist
+      else { return nil }
+      return item
     }
 
     private func bulletListItem(at location: Int, string ns: NSString) -> (

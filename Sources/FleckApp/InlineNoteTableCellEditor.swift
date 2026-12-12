@@ -26,13 +26,12 @@
   }
 
   final class InlineTableCellTextField: NSTextField {
-    var autoFocus = false
+    var onAttach: (() -> Void)?
     var needsEditingSession = false
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
-      guard autoFocus, let window, window.firstResponder !== currentEditor() else { return }
-      window.makeFirstResponder(self)
+      if window != nil { onAttach?() }
     }
   }
 
@@ -43,7 +42,8 @@
     let alignment: NSTextAlignment
     let handle: InlineTableCellFieldHandle
     let cell: InlineNoteTableCell
-    let onRefocus: () -> Void
+    let isActive: () -> Bool
+    let onRefocus: () -> Bool
     let onCommit: (String) -> Void
     let onTab: (Bool) -> Void
     let onReturn: () -> Void
@@ -66,28 +66,32 @@
       field.cell?.isScrollable = true
       field.cell?.truncatesLastVisibleLine = true
       field.delegate = context.coordinator
-      field.autoFocus = true
       field.stringValue = text
       field.alignment = alignment
       field.font = font
       field.textColor = ink
+      field.setAccessibilityIdentifier("\(cell.accessibilityIdentifier).editor")
       handle.field = field
       handle.cell = cell
       handle.liveText = text
       context.coordinator.field = field
+      field.onAttach = { [weak coordinator = context.coordinator] in
+        coordinator?.focusIfNeeded(onAttach: true)
+      }
       return field
     }
 
     func updateNSView(_ field: InlineTableCellTextField, context: Context) {
       let movedCell = context.coordinator.cell != cell
       context.coordinator.parent = self
-      context.coordinator.cell = cell
-      field.alignment = alignment
-      field.font = font
-      field.textColor = ink
+      if field.alignment != alignment { field.alignment = alignment }
+      if field.font != font { field.font = font }
+      if field.textColor != ink { field.textColor = ink }
       handle.cell = cell
       if movedCell {
+        context.coordinator.moveFocus(to: cell)
         field.needsEditingSession = false
+        field.setAccessibilityIdentifier("\(cell.accessibilityIdentifier).editor")
         handle.liveText = text
         if let editor = field.currentEditor() as? NSTextView {
           editor.string = text
@@ -98,14 +102,11 @@
       } else if field.currentEditor() == nil, field.stringValue != text {
         field.stringValue = text
       }
-      if movedCell, field.currentEditor() == nil {
-        context.coordinator.focusIfNeeded(force: true)
-      } else {
-        context.coordinator.focusIfNeeded()
-      }
+      context.coordinator.focusIfNeeded()
     }
 
     static func dismantleNSView(_ field: InlineTableCellTextField, coordinator: Coordinator) {
+      field.onAttach = nil
       field.delegate = nil
       if coordinator.handle.field === field { coordinator.handle.field = nil }
     }
@@ -113,55 +114,76 @@
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
       var parent: InlineNoteTableCellEditor
-      var cell: InlineNoteTableCell?
+      private(set) var cell: InlineNoteTableCell
       weak var field: InlineTableCellTextField?
-      private var hasFocused = false
+      private var awaitingFocus = true
+      private var focusGeneration = 0
       private var isEnding = false
 
       init(parent: InlineNoteTableCellEditor) {
         self.parent = parent
+        cell = parent.cell
       }
 
       var handle: InlineTableCellFieldHandle { parent.handle }
 
-      func focusIfNeeded(force: Bool = false) {
-        guard force || !hasFocused, let field else { return }
-        hasFocused = true
-        attemptFocus(field, attempts: 12)
+      func moveFocus(to cell: InlineNoteTableCell) {
+        self.cell = cell
+        focusGeneration += 1
+        awaitingFocus = true
       }
 
-      private func attemptFocus(_ field: InlineTableCellTextField, attempts: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self, weak field] in
-          guard let self, let field else { return }
-          guard field.superview != nil, let window = field.window else {
-            if attempts > 0 {
-              self.attemptFocus(field, attempts: attempts - 1)
-            } else {
-              self.hasFocused = false
-            }
-            return
-          }
-          if let editor = field.currentEditor() as? NSTextView,
-            editor === window.firstResponder
-          {
-            return
-          }
-          window.makeFirstResponder(field)
-          if let editor = field.currentEditor() as? NSTextView {
+      func focusIfNeeded(onAttach: Bool = false) {
+        guard awaitingFocus, let field, field.window != nil, field.superview != nil else { return }
+        awaitingFocus = false
+        let generation = focusGeneration
+        if onAttach {
+          attemptFocus(generation: generation, retries: 2)
+          return
+        }
+        DispatchQueue.main.async { [weak self] in
+          self?.attemptFocus(generation: generation, retries: 2)
+        }
+      }
+
+      private func attemptFocus(generation: Int, retries: Int) {
+        guard generation == focusGeneration, let field, handle.field === field,
+          handle.cell == cell, parent.isActive()
+        else { return }
+        guard field.superview != nil, let window = field.window else {
+          awaitingFocus = true
+          return
+        }
+        if let editor = field.currentEditor(), editor === window.firstResponder {
+          field.scrollToVisible(field.bounds)
+          return
+        }
+        window.makeFirstResponder(field)
+        guard handle.field === field, handle.cell == cell, parent.isActive() else { return }
+        if let editor = field.currentEditor() as? NSTextView, editor === window.firstResponder {
+          if !editor.hasMarkedText() {
             editor.selectedRange = NSRange(location: 0, length: editor.string.utf16.count)
           }
           field.scrollToVisible(field.bounds)
-          if field.currentEditor() == nil, attempts > 0 {
-            self.attemptFocus(field, attempts: attempts - 1)
+        } else if retries > 0 {
+          let responder = window.firstResponder
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+            [weak self, weak window, weak responder] in
+            guard let window, window.firstResponder === responder else { return }
+            self?.attemptFocus(generation: generation, retries: retries - 1)
           }
         }
       }
 
       private func resumeEditingIfNeeded(_ field: InlineTableCellTextField) {
-        guard field.needsEditingSession else { return }
+        guard field.needsEditingSession, parent.onRefocus() else { return }
         field.needsEditingSession = false
-        parent.onRefocus()
         handle.cell = parent.cell
+      }
+
+      func controlTextDidBeginEditing(_ notification: Notification) {
+        guard !isEnding, let field, handle.field === field else { return }
+        resumeEditingIfNeeded(field)
       }
 
       func controlTextDidChange(_ notification: Notification) {
@@ -187,7 +209,8 @@
       func control(
         _ control: NSControl, textView: NSTextView, doCommandBy selector: Selector
       ) -> Bool {
-        guard let field, field === control, handle.field === field else { return false }
+        guard let field, field === control, handle.field === field, !textView.hasMarkedText()
+        else { return false }
         let command: () -> Void
         switch selector {
         case #selector(NSResponder.insertTab(_:)):

@@ -164,6 +164,48 @@ private func scrollEditor(_ scrollView: NSScrollView, to offset: CGFloat) {
   #expect(abs(restoredScrollView.contentView.bounds.origin.y - rememberedOffset) <= 16 * 1.6)
 }
 
+@Test @MainActor func returningToNoteRestoresOffsetOnFirstUsableLayout() async throws {
+  let commands = EditorCommands()
+  let first = ScrollMemoryNote(id: UUID(), text: longScrollMemoryBody())
+  let second = ScrollMemoryNote(id: UUID(), text: "A short note.")
+  func editor(_ note: ScrollMemoryNote, width: CGFloat? = nil) -> some View {
+    ScrollMemoryHarness(note: note, commands: commands).frame(width: width)
+  }
+  let host = NSHostingView(rootView: editor(first))
+  let window = makeScrollMemoryWindow(host: host)
+  defer { window.orderOut(nil) }
+  await settleScrollMemoryHost(host)
+
+  let originalScrollView = try #require(hostedEditorScrollView(in: host))
+  let editorSize = originalScrollView.frame.size
+  scrollEditor(originalScrollView, to: 1200)
+  let rememberedOffset = originalScrollView.contentView.bounds.origin.y
+  try #require(rememberedOffset == 1200)
+
+  host.rootView = editor(second)
+  await settleScrollMemoryHost(host)
+  let secondScrollView = try #require(hostedEditorScrollView(in: host))
+  try #require(secondScrollView !== originalScrollView)
+  #expect(secondScrollView.contentView.bounds.origin.y == 0)
+  #expect(commands.scrollMemory.offset(forNote: first.id) == rememberedOffset)
+
+  host.rootView = editor(first, width: 24)
+  await settleScrollMemoryHost(host)
+  let restoredScrollView = try #require(hostedEditorScrollView(in: host))
+  try #require(restoredScrollView !== secondScrollView)
+  try #require(restoredScrollView.contentView.bounds.width <= 24)
+  #expect(commands.scrollMemory.offset(forNote: first.id) == rememberedOffset)
+
+  restoredScrollView.setFrameSize(editorSize)
+  restoredScrollView.relayoutDocument()
+  try #require(restoredScrollView.contentView.bounds.width > 24)
+  #expect(restoredScrollView.contentView.bounds.origin.y == rememberedOffset)
+  host.rootView = editor(first)
+  await settleScrollMemoryHost(host)
+  try #require(hostedEditorScrollView(in: host) === restoredScrollView)
+  #expect(restoredScrollView.contentView.bounds.origin.y == rememberedOffset)
+}
+
 @Test @MainActor func shorterNoteClampsTheRememberedOffsetToItsContent() async throws {
   let commands = EditorCommands()
   let noteID = UUID()
