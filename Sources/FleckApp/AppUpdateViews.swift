@@ -255,6 +255,13 @@ struct UpdateSurfaceButtonStyle: ButtonStyle {
   var prominent = false
   var outlined = false
 
+  static func primaryFill(_ palette: UpdateSurfacePalette, pressed: Bool) -> NSColor {
+    guard pressed else { return palette.accent }
+    let shade: NSColor = FleckColorContrast.contrastRatio(.white, against: palette.accentText)
+      < FleckColorContrast.contrastRatio(.black, against: palette.accentText) ? .black : .white
+    return FleckColorContrast.composite(shade.withAlphaComponent(0.16), over: palette.accent)
+  }
+
   func makeBody(configuration: Configuration) -> some View {
     let palette = palette ?? UpdateSurfacePalette(theme: theme, appearance: appearance, role: .sheet)
     let shape = RoundedRectangle(cornerRadius: 6)
@@ -265,7 +272,10 @@ struct UpdateSurfaceButtonStyle: ButtonStyle {
       .padding(.vertical, 3)
       .frame(minHeight: 28)
       .contentShape(Rectangle())
-      .background(prominent ? Color(nsColor: palette.accent) : .clear, in: shape)
+      .background(
+        prominent ? Color(nsColor: Self.primaryFill(palette, pressed: configuration.isPressed)) : .clear,
+        in: shape
+      )
       .fleckHoverFill(in: shape, opacity: 0.12)
       .overlay {
         shape.strokeBorder(
@@ -274,7 +284,7 @@ struct UpdateSurfaceButtonStyle: ButtonStyle {
         )
           .allowsHitTesting(false)
       }
-      .opacity(configuration.isPressed ? 0.8 : 1)
+      .opacity(configuration.isPressed && !prominent ? 0.8 : 1)
   }
 }
 

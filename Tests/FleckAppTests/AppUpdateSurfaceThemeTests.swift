@@ -46,6 +46,8 @@ import Testing
     #expect(FleckColorContrast.contrastRatio(text, against: palette.surface) >= 4.5)
   }
   #expect(FleckColorContrast.contrastRatio(palette.accentText, against: palette.accent) >= 4.5)
+  let pressedFill = UpdateSurfaceButtonStyle.primaryFill(palette, pressed: true)
+  #expect(FleckColorContrast.contrastRatio(palette.accentText, against: pressedFill) >= 4.5)
   #expect(FleckColorContrast.contrastRatio(palette.focus, against: palette.surface) >= 3)
   if theme.increasedContrast {
     #expect(FleckColorContrast.contrastRatio(palette.border, against: palette.surface) >= 3)
