@@ -77,7 +77,7 @@ import Testing
   let paragraph = try #require(items.firstIndex(of: .paragraph))
   #expect(Array(items[(paragraph + 1)...]) == FormattingToolbarItem.toolButtons)
   #expect(!items.contains(.delete))
-  #expect(FormattingToolbarItem.toolButtons.filter(\.hasSeparatorBefore) == [.webLink, .insertTable, .find])
+  #expect(FormattingToolbarItem.toolButtons.filter(\.hasSeparatorBefore) == [.webLink, .insertTable, .image, .find, .wordCount])
 }
 
 private struct HostedToolbarOverflowView: View {

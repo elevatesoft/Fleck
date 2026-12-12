@@ -24,10 +24,22 @@
     case insertTable
     case editTable
     case tableChart
+    case image
+    case attachment
+    case divider
+    case codeBlock
+    case callout
+    case math
+    case footnote
+    case dateTime
+    case tag
+    case emoji
     case find
     case replace
     case findNext
     case findPrevious
+    case wordCount
+    case outline
     case delete
 
     var id: Self { self }
@@ -35,7 +47,8 @@
     /// Insert, link and find commands, each with its own toolbar button.
     static let toolButtons: [Self] = [
       .webLink, .noteLink, .insertTable, .editTable, .tableChart,
-      .find, .replace, .findNext, .findPrevious,
+      .image, .attachment, .divider, .codeBlock, .callout, .math, .footnote, .dateTime, .tag, .emoji,
+      .find, .replace, .findNext, .findPrevious, .wordCount, .outline,
     ]
 
     static let barItems: [Self] = allCases.filter { $0 != .delete }
@@ -45,7 +58,7 @@
     var hasSeparatorBefore: Bool {
       self == .undo || self == .bold || self == .textStyles || self == .text
         || self == .paragraph || self == .webLink || self == .insertTable
-        || self == .find
+        || self == .image || self == .find || self == .wordCount
     }
   }
 

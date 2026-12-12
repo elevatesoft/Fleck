@@ -2752,11 +2752,16 @@
             #expect(paragraphActions.first { $0.title.hasPrefix(title) }?.submenu != nil)
           }
           let items = menu.items.filter { !$0.isHidden && !$0.isSeparatorItem }
-          #expect(Array(items.map(\.title).suffix(9)) == [
+          #expect(Array(items.map(\.title).suffix(21)) == [
             "Web Link…", "Link to Note…", "Insert Table…", "Edit Table…", "Table Chart…",
-            "Find in Note", "Replace in Note", "Find Next", "Find Previous",
+            "Image…", "Attachment…", "Divider", "Code Block", "Callout", "Math", "Footnote",
+            "Date and Time", "Tag", "Emoji and Symbols",
+            "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
           ])
-          #expect(Array(items.suffix(4)).map(\.keyEquivalent) == ["f", "f", "g", "g"])
+          #expect(Array(items.dropLast(2).suffix(4)).map(\.keyEquivalent) == ["f", "f", "g", "g"])
+          for title in ["Callout", "Math", "Date and Time", "Word Count", "Document Outline"] {
+            #expect(items.first { $0.title == title }?.submenu != nil, "\(title) submenu")
+          }
         }
         #expect(!more.items.contains { $0.title == "Tools / Insert" })
         #expect(NSApp.keyWindow === window)
@@ -2862,7 +2867,9 @@
         try #require(window.makeFirstResponder(editor))
         let toolButtons = [
           "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
-          "Find in Note", "Replace in Note", "Find Next", "Find Previous",
+          "Image", "Attachment", "Divider", "Code Block", "Callout", "Math", "Footnote",
+          "Date and Time", "Tag", "Emoji and Symbols",
+          "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
         ]
         let captures = try Self.evidenceDirectory() != nil
         let pointerBefore = captures ? CGEvent(source: nil)?.location : nil

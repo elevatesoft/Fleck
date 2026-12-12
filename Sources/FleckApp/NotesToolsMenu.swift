@@ -18,15 +18,17 @@
     let isMixed: Bool
     let role: ButtonRole?
     let shortcut: KeyboardShortcut?
+    let indentationLevel: Int
     let action: Action
 
     init(
       _ title: String, help: String? = nil,
       accessibilityLabel: String? = nil, value: String? = nil, shortcut: KeyboardShortcut? = nil,
       isEnabled: Bool = true, isSelected: Bool = false, isMixed: Bool = false, role: ButtonRole? = nil,
-      perform: @escaping () -> Void
+      indentationLevel: Int = 0, perform: @escaping () -> Void
     ) {
       self.title = title
+      self.indentationLevel = indentationLevel
       icon = nil
       self.help = help
       self.accessibilityLabel = accessibilityLabel
@@ -53,6 +55,7 @@
       isMixed = false
       role = nil
       shortcut = nil
+      indentationLevel = 0
       action = .submenu(items)
     }
   }
@@ -116,6 +119,7 @@
         }
         let item = NSMenuItem(title: displayTitle, action: nil, keyEquivalent: "")
         item.toolTip = entry.help
+        item.indentationLevel = min(entry.indentationLevel, 15)
         item.state = entry.isMixed ? .mixed : entry.isSelected ? .on : .off
         switch entry.action {
         case .command(let command):
