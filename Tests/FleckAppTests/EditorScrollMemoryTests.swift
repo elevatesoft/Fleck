@@ -206,6 +206,42 @@ private func scrollEditor(_ scrollView: NSScrollView, to offset: CGFloat) {
   #expect(restoredScrollView.contentView.bounds.origin.y == rememberedOffset)
 }
 
+@Test @MainActor func provisionalEditorRelayoutWaitsForUsableViewport() throws {
+  let textView = ListAwareTextView(frame: .zero)
+  textView.textContainerInset = NSSize(width: 12, height: 8)
+  textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+  textView.font = NSFont.systemFont(ofSize: 16)
+  textView.string = longScrollMemoryBody()
+  let titleField = NSTextField(frame: .zero)
+  let document = NativeEditorDocumentView(titleField: titleField, textView: textView)
+  let scrollView = NativeEditorScrollView(frame: .zero)
+  let noteID = UUID()
+  let memory = EditorScrollMemory()
+  memory.remember(1200, forNote: noteID)
+  scrollView.noteID = noteID
+  scrollView.scrollMemory = memory
+  scrollView.scheduleScrollRestore(1200, revealingCaretIfNeeded: false)
+  scrollView.documentView = document
+  try #require(scrollView.contentView.bounds.size == .zero)
+
+  titleField.frame = .zero
+  scrollView.needsLayout = false
+  scrollView.relayoutDocument()
+  #expect(scrollView.needsLayout)
+  #expect(titleField.frame == .zero)
+  #expect(scrollView.contentView.bounds.origin == .zero)
+  #expect(memory.offset(forNote: noteID) == 1200)
+
+  scrollView.setFrameSize(NSSize(width: 420, height: 320))
+  scrollView.layoutSubtreeIfNeeded()
+  try #require(scrollView.contentView.bounds.width > 24)
+  try #require(scrollView.contentView.bounds.height > 0)
+  #expect(titleField.frame.width > 0)
+  #expect(document.bounds.height > 1200 + scrollView.contentView.bounds.height)
+  #expect(scrollView.contentView.bounds.origin.y == 1200)
+  #expect(memory.offset(forNote: noteID) == 1200)
+}
+
 @Test @MainActor func shorterNoteClampsTheRememberedOffsetToItsContent() async throws {
   let commands = EditorCommands()
   let noteID = UUID()

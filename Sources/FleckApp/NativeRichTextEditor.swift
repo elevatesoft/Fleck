@@ -1356,8 +1356,7 @@
         minimumHeight: viewportSize.height
       )
       if let restore = pendingScrollRestore,
-        viewportSize.width > documentView.textView.textContainerInset.width * 2,
-        viewportSize.height > 0
+        hasUsableViewport(viewportSize, for: documentView)
       {
         contentView.scroll(to: scrollOrigin(restoring: restore.offset))
         if restore.revealsCaret {
@@ -1491,7 +1490,16 @@
 
     func relayoutDocument() {
       needsLayout = true
+      if let document = documentView as? NativeEditorDocumentView,
+        !hasUsableViewport(contentView.bounds.size, for: document)
+      {
+        return
+      }
       layoutSubtreeIfNeeded()
+    }
+
+    private func hasUsableViewport(_ size: NSSize, for document: NativeEditorDocumentView) -> Bool {
+      size.width > document.textView.textContainerInset.width * 2 && size.height > 0
     }
 
     private func suppressFocusRingsInFindBar() {
