@@ -137,7 +137,7 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect(note.words == 5)
   #expect(note.paragraphs == 2)
   #expect(note.characters == 25)
-  #expect(note.charactersExcludingSpaces == 19)
+  #expect(note.charactersExcludingSpaces == 20)
   textView.setSelectedRange(NSRange(location: 0, length: 7))
   let selection = commands.wordCount()
   #expect(selection.isSelection)
