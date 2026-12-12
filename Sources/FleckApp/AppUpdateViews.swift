@@ -158,7 +158,7 @@ struct AppUpdateBanner: View {
     case .verificationFailure:
       Notice(title: "Couldn’t verify the update", detail: "Nothing was installed.",
         action: "Try again", dismissible: true, isError: true)
-    case .error:
+    case .error, .invalidInstallLocation:
       switch controller.failurePhase {
       case .downloading:
         Notice(title: "Couldn’t download the update", detail: "Check your connection, then try again.",
@@ -170,7 +170,7 @@ struct AppUpdateBanner: View {
         Notice(title: "Couldn’t install the update", detail: "Fleck is still running its installed version.",
           action: "Try again", dismissible: true, isError: true)
       default:
-        Notice(title: "Couldn’t check for updates", detail: "Check your connection, then try again.",
+        Notice(title: "Couldn’t check for updates", detail: controller.checkFailureDetail,
           action: "Try again", dismissible: true, isError: true)
       }
     default:
@@ -216,7 +216,7 @@ struct AppUpdateBanner: View {
             controller.cancelUpdateDownload()
           case .ready:
             controller.installAndRelaunch()
-          case .error, .verificationFailure:
+          case .error, .invalidInstallLocation, .verificationFailure:
             controller.checkForUpdates()
           default: break
           }
@@ -262,18 +262,31 @@ struct UpdateSurfaceButtonStyle: ButtonStyle {
     return FleckColorContrast.composite(shade.withAlphaComponent(0.16), over: palette.accent)
   }
 
+  static func primaryForeground(_ palette: UpdateSurfacePalette, against fill: NSColor) -> NSColor {
+    let onAccent = palette.accentText
+    if FleckColorContrast.contrastRatio(.white, against: onAccent)
+      > FleckColorContrast.contrastRatio(.black, against: onAccent),
+      FleckColorContrast.contrastRatio(.white, against: fill) >= 4.5
+    {
+      return .white
+    }
+    return FleckColorContrast.accessibleForeground(onAccent, against: fill)
+  }
+
   func makeBody(configuration: Configuration) -> some View {
     let palette = palette ?? UpdateSurfacePalette(theme: theme, appearance: appearance, role: .sheet)
     let shape = RoundedRectangle(cornerRadius: 6)
+    let fill = Self.primaryFill(palette, pressed: prominent && configuration.isPressed)
+    let foreground = prominent ? Self.primaryForeground(palette, against: fill) : palette.title
     configuration.label
       .font(font.font(size: size, weight: .semibold))
-      .foregroundStyle(Color(nsColor: prominent ? palette.accentText : palette.title))
+      .foregroundStyle(Color(nsColor: foreground))
       .padding(.horizontal, 8)
       .padding(.vertical, 3)
       .frame(minHeight: 28)
       .contentShape(Rectangle())
       .background(
-        prominent ? Color(nsColor: Self.primaryFill(palette, pressed: configuration.isPressed)) : .clear,
+        prominent ? Color(nsColor: fill) : .clear,
         in: shape
       )
       .fleckHoverFill(in: shape, opacity: 0.12)
