@@ -8,7 +8,6 @@
 
     var title: String { self == .text ? "Text color" : "Highlight" }
     var resetTitle: String { self == .text ? "Automatic" : "No Color" }
-    var separateNote: String { self == .text ? "Highlight is separate" : "Text color is separate" }
     var fallbackHex: String { self == .text ? "#FF4245" : "#FFD600" }
   }
 
@@ -123,91 +122,68 @@
     }
   }
 
-  struct FleckColorBarIcon: View {
+  struct FleckFontColorIcon: View {
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
-    let kind: FleckTextColorKind
     let barColor: Color?
     var isMixed = false
 
+    static let size: CGFloat = 17
+    static let barRect = CGRect(x: 3.5, y: 19, width: 17, height: 3.5)
+    static let mixedStripes = ["#FF4245", "#FFD600", "#30D158", "#0091FF"]
+
+    static let glyph: Path = {
+      var path = Path()
+      path.move(to: CGPoint(x: 6.5, y: 16))
+      path.addLine(to: CGPoint(x: 12, y: 3.5))
+      path.addLine(to: CGPoint(x: 17.5, y: 16))
+      path.move(to: CGPoint(x: 8.6, y: 11.2))
+      path.addLine(to: CGPoint(x: 15.4, y: 11.2))
+      return path
+    }()
+
     var body: some View {
-      let size: CGFloat = 17
-      let scale = size / 24
-      let transform = CGAffineTransform(scaleX: scale, y: scale)
-      let stroke = StrokeStyle(lineWidth: 2 * scale, lineCap: .round, lineJoin: .round)
-      let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
-      ZStack(alignment: .topLeading) {
-        Group {
-          if chrome.isActive {
-            Self.glyph(kind).applying(transform).stroke(ink(chrome), style: stroke)
-          } else {
-            Self.glyph(kind).applying(transform).stroke(.primary, style: stroke)
+      let ink = self.ink(NotesSolidChrome(theme: theme, appearance: appearance))
+      let secondary = theme.color(.textSecondary)
+      Canvas { context, _ in
+        context.scaleBy(x: Self.size / 24, y: Self.size / 24)
+        context.stroke(Self.glyph, with: .color(ink), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        let bar = Path(roundedRect: Self.barRect, cornerRadius: 1.2)
+        if isMixed {
+          context.clip(to: bar)
+          let stripe = Self.barRect.width / CGFloat(Self.mixedStripes.count)
+          for (index, hex) in Self.mixedStripes.enumerated() {
+            context.fill(
+              Path(CGRect(x: Self.barRect.minX + stripe * CGFloat(index), y: Self.barRect.minY, width: stripe, height: Self.barRect.height)),
+              with: .color(FleckColorGrid.color(hex)))
           }
+        } else if let barColor {
+          context.fill(bar, with: .color(barColor))
+        } else {
+          context.stroke(bar, with: .color(secondary), lineWidth: 1)
         }
-        bar.frame(width: 17 * scale, height: 3.5 * scale)
-          .offset(x: 3.5 * scale, y: 19 * scale)
       }
-      .frame(width: size, height: size)
+      .frame(width: Self.size, height: Self.size)
       .accessibilityHidden(true)
     }
 
-    @ViewBuilder private var bar: some View {
-      let shape = RoundedRectangle(cornerRadius: 1.2 * 17 / 24)
-      if isMixed {
-        HStack(spacing: 0) {
-          ForEach(["#FF4245", "#FFD600", "#30D158", "#0091FF"], id: \.self) { hex in
-            Rectangle().fill(FleckColorGrid.color(hex))
-          }
-        }
-        .clipShape(shape)
-      } else if let barColor {
-        shape.fill(barColor)
-      } else {
-        shape.stroke(.secondary, lineWidth: 0.75)
-      }
-    }
-
     private func ink(_ chrome: NotesSolidChrome) -> Color {
+      guard chrome.isActive else { return .primary }
       if chrome.paint != nil {
         return theme.color(theme.increasedContrast ? .textPrimary : .textSecondary)
       }
       return Color(nsColor: NSColor(hex: theme.increasedContrast ? "#F2F2F0" : "#C4C7CA")!)
     }
-
-    static func glyph(_ kind: FleckTextColorKind) -> Path {
-      var path = Path()
-      func poly(_ points: [CGPoint], closed: Bool) {
-        guard let first = points.first else { return }
-        path.move(to: first)
-        points.dropFirst().forEach { path.addLine(to: $0) }
-        if closed { path.closeSubpath() }
-      }
-      switch kind {
-      case .text:
-        poly([CGPoint(x: 6.5, y: 16), CGPoint(x: 12, y: 3.5), CGPoint(x: 17.5, y: 16)], closed: false)
-        poly([CGPoint(x: 8.6, y: 11.2), CGPoint(x: 15.4, y: 11.2)], closed: false)
-      case .highlight:
-        poly([
-          CGPoint(x: 15.70, y: 1.10), CGPoint(x: 19.10, y: 4.50), CGPoint(x: 12.17, y: 11.43),
-          CGPoint(x: 10.33, y: 12.13), CGPoint(x: 8.92, y: 13.55), CGPoint(x: 5.38, y: 12.56),
-          CGPoint(x: 8.07, y: 9.87), CGPoint(x: 8.77, y: 8.03),
-        ], closed: true)
-        poly([CGPoint(x: 13.44, y: 3.37), CGPoint(x: 16.83, y: 6.76)], closed: false)
-        poly([CGPoint(x: 8.77, y: 8.03), CGPoint(x: 12.17, y: 11.43)], closed: false)
-      }
-      return path
-    }
   }
 
-  struct FleckColorSplitButton: View {
+  struct FleckColorSplitButton<Icon: View>: View {
     @Environment(\.fleckChromeAppearance) private var appearance
-    @Environment(\.fleckThemeSnapshot) var theme
+    @Environment(\.fleckThemeSnapshot) private var theme
     let kind: FleckTextColorKind
-    let barColor: Color?
-    let isMixed: Bool
     let isMenuOpen: Bool
     let onApply: () -> Void
     let onOpenMenu: () -> Void
+    @ViewBuilder let icon: () -> Icon
     @State private var hoveredHalf: Int?
 
     var body: some View {
@@ -215,7 +191,7 @@
       let pressed = chrome.isActive ? chrome.toolbarField : theme.color(.selectionFill)
       HStack(spacing: 0) {
         Button(action: onApply) {
-          FleckColorBarIcon(kind: kind, barColor: barColor, isMixed: isMixed)
+          icon()
             .frame(width: 28, height: chrome.isActive ? 28 : 26)
             .background(
               hoveredHalf == 0 ? pressed.opacity(0.7) : .clear,
@@ -228,8 +204,8 @@
         .help(kind == .text ? "Apply text color" : "Apply highlight")
         .accessibilityLabel(kind == .text ? "Font Color" : "Highlight")
         Button(action: onOpenMenu) {
-          Self.chevron
-            .stroke(chevronInk(chrome), style: StrokeStyle(lineWidth: 2.6 * 9 / 24, lineCap: .round, lineJoin: .round))
+          FleckSplitChevron.path
+            .stroke(FleckSplitChevron.ink(chrome, theme: theme), style: StrokeStyle(lineWidth: 2.6 * 9 / 24, lineCap: .round, lineJoin: .round))
             .frame(width: 9, height: 9)
             .frame(width: 12, height: chrome.isActive ? 28 : 26)
             .background(
@@ -246,8 +222,8 @@
     }
   }
 
-  extension FleckColorSplitButton {
-    static let chevron: Path = {
+  enum FleckSplitChevron {
+    static let path: Path = {
       var path = Path()
       path.move(to: CGPoint(x: 6, y: 9))
       path.addLine(to: CGPoint(x: 12, y: 15))
@@ -255,7 +231,7 @@
       return path.applying(CGAffineTransform(scaleX: 9.0 / 24, y: 9.0 / 24))
     }()
 
-    func chevronInk(_ chrome: NotesSolidChrome) -> Color {
+    static func ink(_ chrome: NotesSolidChrome, theme: FleckThemeSnapshot) -> Color {
       guard chrome.isActive else { return .primary }
       if chrome.paint != nil {
         return theme.color(theme.increasedContrast ? .textPrimary : .textSecondary)
@@ -303,7 +279,6 @@
         HStack {
           Text(kind.title).font(.system(size: 13, weight: .semibold))
           Spacer()
-          Text(kind.separateNote).font(.system(size: 11)).foregroundStyle(theme.color(.textSecondary))
         }
         .padding(.horizontal, 6)
         Button { pick(nil) } label: {

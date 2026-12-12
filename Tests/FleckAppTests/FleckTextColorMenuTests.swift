@@ -78,9 +78,15 @@ import Testing
   }
   try capture(
     HStack(spacing: 6) {
-      FleckColorSplitButton(kind: .text, barColor: FleckColorGrid.color("#FF4245"), isMixed: false, isMenuOpen: false, onApply: {}, onOpenMenu: {})
-      FleckColorSplitButton(kind: .highlight, barColor: FleckColorGrid.color("#FFD600"), isMixed: false, isMenuOpen: true, onApply: {}, onOpenMenu: {})
-      FleckColorSplitButton(kind: .text, barColor: nil, isMixed: true, isMenuOpen: false, onApply: {}, onOpenMenu: {})
+      FleckColorSplitButton(kind: .text, isMenuOpen: false, onApply: {}, onOpenMenu: {}) {
+        FleckFontColorIcon(barColor: FleckColorGrid.color("#FF4245"))
+      }
+      FleckColorSplitButton(kind: .highlight, isMenuOpen: true, onApply: {}, onOpenMenu: {}) {
+        NotesPaperIcon(glyph: .highlighter, highlightInk: FleckColorGrid.color("#FFD600"))
+      }
+      FleckColorSplitButton(kind: .highlight, isMenuOpen: false, onApply: {}, onOpenMenu: {}) {
+        NotesPaperIcon(glyph: .highlighter, highlightInk: FleckColorGrid.color("#30D158"))
+      }
     }
     .padding(8)
     .background(Color(nsColor: NSColor(hex: "#222426")!)),
@@ -192,4 +198,36 @@ private func medianMilliseconds(warmup: Int = 3, samples: Int = 15, _ body: () t
   #expect(grid.cell(at: CGPoint(x: 12, y: 75)).map { [$0.0, $0.1] } == [2, 0])
   let recent = FleckSwatchLayout(rowCount: 1, emphasizedRow: nil)
   #expect(recent.size == CGSize(width: 234, height: 24))
+}
+
+@MainActor
+@Test func fontColorBarExtendsEquallyPastBothLegsOfTheA() throws {
+  let scale: CGFloat = 8
+  let side = FleckFontColorIcon.size * scale
+  let host = NSHostingView(
+    rootView: FleckFontColorIcon(barColor: .red)
+      .environment(\.colorScheme, .light)
+      .scaleEffect(scale, anchor: .topLeading)
+      .frame(width: side, height: side, alignment: .topLeading)
+      .background(Color.white)
+  )
+  host.frame = CGRect(x: 0, y: 0, width: side, height: side)
+  host.layoutSubtreeIfNeeded()
+  let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+  host.cacheDisplay(in: host.bounds, to: image)
+  func extent(row: Int, matching: (NSColor) -> Bool) -> ClosedRange<Int>? {
+    let xs = (0..<image.pixelsWide).filter { x in
+      image.colorAt(x: x, y: row).flatMap { $0.usingColorSpace(.sRGB) }.map(matching) ?? false
+    }
+    guard let first = xs.first, let last = xs.last else { return nil }
+    return first...last
+  }
+  let pixelsPerUnit = CGFloat(image.pixelsWide) / 24
+  let barRow = Int((FleckFontColorIcon.barRect.midY * pixelsPerUnit).rounded())
+  let legRow = Int((15.5 * pixelsPerUnit).rounded())
+  let bar = try #require(extent(row: barRow) { $0.redComponent > 0.8 && $0.greenComponent < 0.3 })
+  let legs = try #require(extent(row: legRow) { $0.brightnessComponent < 0.5 })
+  let left = legs.lowerBound - bar.lowerBound
+  let right = bar.upperBound - legs.upperBound
+  #expect(abs(left - right) <= 2, "bar overhang left \(left)px, right \(right)px")
 }

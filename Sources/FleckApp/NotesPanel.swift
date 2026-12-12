@@ -5275,8 +5275,6 @@
       let isMixed = kind == .text ? commands.isForegroundColorMixed : commands.isBackgroundColorMixed
       return FleckColorSplitButton(
         kind: kind,
-        barColor: barHex.map(FleckColorGrid.color),
-        isMixed: false,
         isMenuOpen: presentedPopover == popover,
         onApply: {
           guard isEditorVisible else { return }
@@ -5286,7 +5284,15 @@
           guard isEditorVisible else { return }
           showPopover(popover, from: owner)
         }
-      )
+      ) {
+        if kind == .text {
+          FleckFontColorIcon(barColor: barHex.map(FleckColorGrid.color))
+        } else if solidChrome.isActive {
+          NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
+        } else {
+          HighlighterMarkerIcon(backgroundColor: barHex.flatMap { FleckColorHex.nsColor(from: $0) }, isMixed: false)
+        }
+      }
       .accessibilityElement(children: .contain)
       .accessibilityValue(
         colorAccessibilityValue(
