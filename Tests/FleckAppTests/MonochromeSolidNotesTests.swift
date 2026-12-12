@@ -344,11 +344,13 @@
       let secondText = secondEditor.string as NSString
       try #require(secondText.range(of: "charlie").location != NSNotFound, "The editor shows the second note")
       secondEditor.setSelectedRange(NSRange(location: 0, length: secondText.length))
-      pending.removeFirst()(sampled)
+      let recentsBefore = FleckRecentColors(kind: .text).colors
+      pending.removeFirst()(try #require(FleckColorHex.nsColor(from: "#DB34F2")))
       try await Self.settle(host)
       for location in 0..<secondText.length {
-        #expect(foreground(secondEditor, at: location) != "#30D158", "A late sample leaves the other note alone")
+        #expect(foreground(secondEditor, at: location) != "#DB34F2", "A late sample leaves the other note alone")
       }
+      #expect(FleckRecentColors(kind: .text).colors == recentsBefore, "A late sample records no recent colour")
       #expect(foreground(firstEditor, at: bravo.location) == bravoBefore)
       #expect(state.selectedNote?.body == second.body)
       await runtime.shutdown()
