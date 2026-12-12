@@ -26,9 +26,10 @@
         let above = anchor.maxY + gap
         let belowRoom = anchor.minY - screen.minY
         let aboveRoom = screen.maxY - anchor.maxY
-        x = layoutDirection == .rightToLeft
-          ? anchor.minX
-          : anchor.maxX - menuSize.width
+        let trailingX = layoutDirection == .rightToLeft ? anchor.minX : anchor.maxX - menuSize.width
+        let leadingX = layoutDirection == .rightToLeft ? anchor.maxX - menuSize.width : anchor.minX
+        let fits = trailingX >= screen.minX && trailingX + menuSize.width <= screen.maxX
+        x = fits ? trailingX : leadingX
         y = below >= screen.minY || belowRoom >= aboveRoom ? below : above
       case .alongside:
         let right = anchor.maxX + gap

@@ -66,6 +66,44 @@
       super.showCGGlyphs(glyphs, positions: positions, count: count, font: font,
         textMatrix: textMatrix, attributes: attributes, in: graphicsContext)
     }
+
+    override func fillBackgroundRectArray(
+      _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+      forCharacterRange charRange: NSRange, color: NSColor
+    ) {
+      guard rectCount > 0, color.alphaComponent >= 1, let graphics = NSGraphicsContext.current,
+        graphics.isDrawingToScreen
+      else {
+        super.fillBackgroundRectArray(
+          rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+        return
+      }
+      let transform = graphics.cgContext.userSpaceToDeviceSpaceTransform
+      let aligned = (0..<rectCount).map {
+        HighlightRunGeometry.deviceAlignedOutward(rectArray[$0], userToDevice: transform)
+      }
+      aligned.withUnsafeBufferPointer { buffer in
+        super.fillBackgroundRectArray(
+          buffer.baseAddress!, count: rectCount, forCharacterRange: charRange, color: color)
+      }
+    }
+  }
+
+  enum HighlightRunGeometry {
+    static func deviceAlignedOutward(
+      _ rect: CGRect, userToDevice transform: CGAffineTransform
+    ) -> CGRect {
+      guard !rect.isEmpty, !rect.isInfinite else { return rect }
+      let device = rect.applying(transform)
+      let tolerance: CGFloat = 0.001
+      let minX = (device.minX + tolerance).rounded(.down)
+      let minY = (device.minY + tolerance).rounded(.down)
+      let snapped = CGRect(
+        x: minX, y: minY,
+        width: (device.maxX - tolerance).rounded(.up) - minX,
+        height: (device.maxY - tolerance).rounded(.up) - minY)
+      return snapped.applying(transform.inverted())
+    }
   }
 
   private func editorTextExactlyMatches(_ lhs: String, _ rhs: String) -> Bool {

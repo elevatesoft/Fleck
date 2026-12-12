@@ -19,14 +19,33 @@
     case textStyles
     case text
     case paragraph
-    case tools
+    case webLink
+    case noteLink
+    case insertTable
+    case editTable
+    case tableChart
+    case find
+    case replace
+    case findNext
+    case findPrevious
     case delete
 
     var id: Self { self }
 
+    /// Insert, link and find commands, each with its own toolbar button.
+    static let toolButtons: [Self] = [
+      .webLink, .noteLink, .insertTable, .editTable, .tableChart,
+      .find, .replace, .findNext, .findPrevious,
+    ]
+
+    static let barItems: [Self] = allCases.filter { $0 != .delete }
+
+    var isToolButton: Bool { Self.toolButtons.contains(self) }
+
     var hasSeparatorBefore: Bool {
       self == .undo || self == .bold || self == .textStyles || self == .text
-        || self == .paragraph || self == .tools
+        || self == .paragraph || self == .webLink || self == .insertTable
+        || self == .find
     }
   }
 

@@ -72,6 +72,14 @@ import Testing
   }
 }
 
+@Test func insertAndFindButtonsFollowParagraphWithNoWrench() throws {
+  let items = FormattingToolbarItem.barItems
+  let paragraph = try #require(items.firstIndex(of: .paragraph))
+  #expect(Array(items[(paragraph + 1)...]) == FormattingToolbarItem.toolButtons)
+  #expect(!items.contains(.delete))
+  #expect(FormattingToolbarItem.toolButtons.filter(\.hasSeparatorBefore) == [.webLink, .insertTable, .find])
+}
+
 private struct HostedToolbarOverflowView: View {
   let itemWidths: [CGFloat]
 

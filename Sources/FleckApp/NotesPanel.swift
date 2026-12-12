@@ -4718,7 +4718,7 @@
   }
 
   private struct FormattingBar: View {
-    private static let overflowableItems = Array(FormattingToolbarItem.allCases.dropLast())
+    private static let overflowableItems = FormattingToolbarItem.barItems
 
     private enum PopoverOwner: Equatable {
       case toolbar
@@ -4795,6 +4795,7 @@
     @State private var webLinkTarget: EditorWebLinkTarget?
     @State private var noteDataPresentation: NoteDataPresentation?
     @State private var presentedPopover: PresentedPopover?
+    @State private var recentColorRevision = 0
     @State private var popoverOwner: PopoverOwner = .toolbar
     @State private var selectedVisibleCount: Int?
     @State private var nativeOverflow = NotesOverflowMenu()
@@ -4879,22 +4880,6 @@
         Text(appleDictationError ?? "")
       }
       #endif
-      .popover(item: popoverBinding(for: .toolbar), arrowEdge: .bottom) { popover in
-        let fontGlass = popover == .font ? glassSurface : nil
-        popoverContent(popover)
-          .environment(\.fleckThemeSnapshot, theme)
-          .environment(\.colorScheme, theme.colorScheme)
-          .foregroundStyle(theme.color(.textPrimary))
-          .tint(theme.color(.accent))
-          .presentationBackground {
-            if let fontGlass {
-              fontGlass.fontPopover
-            } else {
-              theme.color(.card)
-            }
-          }
-          .background(fontGlass == nil ? theme.color(.card) : .clear)
-      }
       .onAppear(perform: syncFontSizeText)
       .onChange(of: commands.currentFontSize) { _, _ in syncFontSizeText() }
       .onChange(of: commands.isFontSizeMixed) { _, _ in syncFontSizeText() }
@@ -4902,7 +4887,7 @@
         if oldNote?.id != newNote?.id || oldNote?.revision != newNote?.revision {
           nativeOverflow.cancel()
         }
-        if solidChrome.isActive && oldNote?.id != newNote?.id {
+        if oldNote?.id != newNote?.id {
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
@@ -4912,7 +4897,7 @@
       }
       .onChange(of: isEditorVisible) { _, isVisible in
         if !isVisible { nativeOverflow.cancel() }
-        if solidChrome.isActive && !isVisible {
+        if !isVisible {
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
@@ -4959,7 +4944,7 @@
     }
 
     private func showPopover(_ popover: PresentedPopover, from owner: PopoverOwner) {
-      popoverOwner = solidChrome.isActive ? owner : .toolbar
+      popoverOwner = owner
       presentedPopover = popover
     }
 
@@ -4975,10 +4960,15 @@
     private func formattingPopover<Trigger: View>(
       _ owner: PopoverOwner, attachedTo trigger: Trigger, measuring: Bool
     ) -> some View {
-      if solidChrome.isActive && !measuring {
+      if !measuring {
+        let solid = solidChrome.isActive
         trigger.background {
           NotesAnchoredPanel(
-            item: popoverBinding(for: owner), chrome: solidChrome, theme: theme, followsThemeAppearance: true
+            item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
+            glassSurface: !solid && owner == .control(.font) ? glassSurface : nil,
+            followsThemeAppearance: true,
+            surfaceColor: solid ? nil : theme.color(.card),
+            outlineColor: solid ? nil : theme.color(.border)
           ) { popover in
             popoverContent(popover)
           }
@@ -5115,11 +5105,48 @@
         .disabled(bodyCommandDisabled)
       case .textStyles, .text, .paragraph:
         directFormattingMenu(item)
-      case .tools:
+      case .webLink:
         formattingPopover(
-          .control(.tools), attachedTo: toolsInsertMenu(measuring: measuring),
+          .control(.webLink),
+          attachedTo: toolButton("Web Link", systemImage: "link", glyph: .webLink) {
+            presentWebLinkEditor(from: .control(.webLink))
+          },
           measuring: measuring
         )
+      case .noteLink:
+        toolButton("Link to Note", systemImage: "doc.text", glyph: .noteLink) {
+          requestNoteLink(fromOverflow: false)
+        }
+      case .insertTable, .editTable, .tableChart:
+        let (title, systemImage, glyph, action): (String, String, NotesPaperIcon.Glyph, EditorNoteDataTarget.Action) =
+          switch item {
+          case .insertTable: ("Insert Table", "tablecells", .insertTable, .insert)
+          case .editTable: ("Edit Table", "tablecells.badge.ellipsis", .editTable, .edit)
+          default: ("Table Chart", "chart.bar", .tableChart, .chart)
+          }
+        formattingPopover(
+          .control(item),
+          attachedTo: toolButton(title, systemImage: systemImage, glyph: glyph) {
+            presentNoteData(action, afterOverflow: false, from: .control(item))
+          },
+          measuring: measuring
+        )
+      case .find:
+        toolButton("Find in Note", systemImage: "magnifyingglass", glyph: .find) {
+          _ = commands.performFind(.showFind)
+        }
+      case .replace:
+        toolButton("Replace in Note", systemImage: "arrow.left.arrow.right", glyph: .replace) {
+          _ = commands.performFind(.showReplace)
+        }
+      case .findNext:
+        toolButton("Find Next", systemImage: "chevron.down", glyph: .findNext) {
+          _ = commands.performFind(.nextMatch)
+        }
+      case .findPrevious:
+        toolButton("Find Previous", systemImage: "chevron.up", glyph: .findPrevious) {
+          _ = commands.performFind(.previousMatch)
+        }
       case .delete:
         Button(role: .destructive) {
           guard isEditorVisible else { return }
@@ -5233,51 +5260,60 @@
     }
 
     private var foregroundColorButton: some View {
-      Button {
-        guard isEditorVisible else { return }
-        showPopover(.foregroundColor, from: .control(.fontColor))
-      } label: {
-        ToolbarIconLabel(systemImage: "paintpalette", paperGlyph: solidChrome.isActive ? .palette : nil)
-      }
-      .accessibilityLabel("Font Color")
-      .accessibilityValue(
-        colorAccessibilityValue(
-          color: commands.currentForegroundColor,
-          isMixed: commands.isForegroundColorMixed,
-          emptyName: "Automatic"
-        )
-      )
-      .disabled(bodyCommandDisabled)
+      colorSplitButton(.text)
     }
 
     private var backgroundColorButton: some View {
-      Button {
-        guard isEditorVisible else { return }
-        showPopover(.backgroundColor, from: .control(.highlight))
-      } label: {
-        if solidChrome.isActive {
-          NotesPaperIcon(
-            glyph: .highlighter,
-            highlightInk: commands.isBackgroundColorMixed ? nil : commands.currentBackgroundColor.map(Color.init(nsColor:))
-          )
-          .frame(width: 28, height: 26)
-          .contentShape(RoundedRectangle(cornerRadius: 5))
+      colorSplitButton(.highlight)
+    }
+
+    private func colorSplitButton(_ kind: FleckTextColorKind) -> some View {
+      let popover: PresentedPopover = kind == .text ? .foregroundColor : .backgroundColor
+      let owner: PopoverOwner = .control(kind == .text ? .fontColor : .highlight)
+      let barHex = repeatColorHex(kind)
+      let color = kind == .text ? commands.currentForegroundColor : commands.currentBackgroundColor
+      let isMixed = kind == .text ? commands.isForegroundColorMixed : commands.isBackgroundColorMixed
+      return FleckColorSplitButton(
+        kind: kind,
+        isMenuOpen: presentedPopover == popover,
+        currentValue: colorAccessibilityValue(
+          color: color, isMixed: isMixed, emptyName: kind == .text ? "Automatic" : "No Highlight"
+        ),
+        onApply: {
+          guard isEditorVisible else { return }
+          applyTextColor(kind, hex: barHex, recordsRecent: true)
+        },
+        onOpenMenu: {
+          guard isEditorVisible else { return }
+          showPopover(popover, from: owner)
+        }
+      ) {
+        if kind == .text {
+          FleckFontColorIcon(barColor: barHex.map(FleckColorGrid.color))
+        } else if solidChrome.isActive {
+          NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
         } else {
-          HighlighterMarkerIcon(
-            backgroundColor: commands.currentBackgroundColor,
-            isMixed: commands.isBackgroundColorMixed
-          )
+          HighlighterMarkerIcon(backgroundColor: barHex.flatMap { FleckColorHex.nsColor(from: $0) }, isMixed: false)
         }
       }
-      .accessibilityLabel("Highlight")
-      .accessibilityValue(
-        colorAccessibilityValue(
-          color: commands.currentBackgroundColor,
-          isMixed: commands.isBackgroundColorMixed,
-          emptyName: "No Highlight"
-        )
-      )
+      .accessibilityElement(children: .contain)
       .disabled(bodyCommandDisabled)
+    }
+
+    private func repeatColorHex(_ kind: FleckTextColorKind) -> String? {
+      _ = recentColorRevision
+      return FleckRecentColors(kind: kind).lastUsed ?? kind.fallbackHex
+    }
+
+    private func applyTextColor(_ kind: FleckTextColorKind, hex: String?, recordsRecent: Bool) {
+      let color = hex.flatMap { FleckColorHex.nsColor(from: $0) }
+      if kind == .text {
+        commands.applyForegroundColor(color)
+      } else {
+        commands.applyBackgroundColor(color)
+      }
+      if recordsRecent, let hex { FleckRecentColors(kind: kind).record(hex) }
+      recentColorRevision += 1
     }
 
     private var bulletsButton: some View {
@@ -5303,6 +5339,22 @@
         commands.applyAutomaticList(.numbers)
       }
       .accessibilityLabel("Numbers")
+      .disabled(bodyCommandDisabled)
+    }
+
+    private func toolButton(
+      _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph,
+      action: @escaping () -> Void
+    ) -> some View {
+      Button {
+        guard isEditorVisible, !bodyCommandDisabled else { return }
+        presentedPopover = nil
+        action()
+      } label: {
+        ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
+      }
+      .accessibilityLabel(title)
+      .help(title)
       .disabled(bodyCommandDisabled)
     }
 
@@ -5371,7 +5423,8 @@
     private func overflowItems(_ items: [FormattingToolbarItem]) -> [NotesCascadeItem?] {
       items.flatMap { item in
         let row = overflowItem(item)
-        let separates = solidChrome.isActive ? item == .tools : item.hasSeparatorBefore
+        let separates = item.hasSeparatorBefore
+          && (!solidChrome.isActive || item == .webLink)
         return separates && item != items.first ? [nil, row] : [row]
       }
     }
@@ -5476,9 +5529,9 @@
         }
       case .textStyles, .text, .paragraph:
         return formattingBranch(item, fromOverflow: true)
-      case .tools:
-        return NotesCascadeItem("Tools / Insert", icon: "link", help: "Links, tables, charts, and find tools",
-          isEnabled: enabled, items: toolsInsertActions(fromOverflow: true, includesShortcuts: solidChrome.isActive))
+      case .webLink, .noteLink, .insertTable, .editTable, .tableChart,
+        .find, .replace, .findNext, .findPrevious:
+        return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
         return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
           isEnabled: enabled, role: .destructive) {
@@ -5606,65 +5659,51 @@
       }
     }
 
-    private func toolsInsertActions(fromOverflow: Bool, includesShortcuts: Bool = false) -> [NotesCascadeItem?] {
-      let perform = { (command: () -> Void) in
-        if solidChrome.isActive { performOverflowAction(command) }
-        else { command() }
+    private func toolOverflowItem(_ item: FormattingToolbarItem, isEnabled: Bool) -> NotesCascadeItem {
+      let shortcuts = solidChrome.isActive
+      func find(_ title: String, _ action: EditorFindAction, _ shortcut: KeyboardShortcut) -> NotesCascadeItem {
+        NotesCascadeItem(title, shortcut: shortcuts ? shortcut : nil, isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.performFind(action) }
+        }
       }
-      return [
-        NotesCascadeItem("Web Link…") {
-          if fromOverflow { presentWebLinkEditor(afterOverflow: true) }
-          else { perform { presentWebLinkEditor() } }
-        },
-        NotesCascadeItem("Link to Note…") {
-          guard isEditorVisible, let textView = commands.textView as? ListAwareTextView,
-            let note = appState.selectedNote
-          else { return }
-          let range = textView.selectedRange()
-          let request: @MainActor @Sendable () -> Void = { [weak textView] in
-            guard let textView, commands.textView === textView,
-              appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
-            else { return }
-            textView.onRequestNoteLink?(range)
-          }
-          if fromOverflow {
-            presentOverflowPicker(request)
-          } else {
-            request()
-          }
-        },
-        nil,
-        NotesCascadeItem("Insert Table…") { presentNoteData(.insert, afterOverflow: fromOverflow) },
-        NotesCascadeItem("Edit Table…") { presentNoteData(.edit, afterOverflow: fromOverflow) },
-        NotesCascadeItem("Table Chart…") { presentNoteData(.chart, afterOverflow: fromOverflow) },
-        nil,
-        NotesCascadeItem("Find in Note",
-          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option]) : nil
-        ) { perform { _ = commands.performFind(.showFind) } },
-        NotesCascadeItem("Replace in Note",
-          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option, .shift]) : nil
-        ) { perform { _ = commands.performFind(.showReplace) } },
-        NotesCascadeItem("Find Next",
-          shortcut: includesShortcuts ? KeyboardShortcut("g") : nil
-        ) { perform { _ = commands.performFind(.nextMatch) } },
-        NotesCascadeItem("Find Previous",
-          shortcut: includesShortcuts ? KeyboardShortcut("g", modifiers: [.command, .shift]) : nil
-        ) { perform { _ = commands.performFind(.previousMatch) } },
-      ]
+      switch item {
+      case .webLink:
+        return NotesCascadeItem("Web Link…", isEnabled: isEnabled) { presentWebLinkEditor(afterOverflow: true) }
+      case .noteLink:
+        return NotesCascadeItem("Link to Note…", isEnabled: isEnabled) { requestNoteLink(fromOverflow: true) }
+      case .insertTable:
+        return NotesCascadeItem("Insert Table…", isEnabled: isEnabled) { presentNoteData(.insert, afterOverflow: true) }
+      case .editTable:
+        return NotesCascadeItem("Edit Table…", isEnabled: isEnabled) { presentNoteData(.edit, afterOverflow: true) }
+      case .tableChart:
+        return NotesCascadeItem("Table Chart…", isEnabled: isEnabled) { presentNoteData(.chart, afterOverflow: true) }
+      case .find:
+        return find("Find in Note", .showFind, KeyboardShortcut("f", modifiers: [.command, .option]))
+      case .replace:
+        return find("Replace in Note", .showReplace, KeyboardShortcut("f", modifiers: [.command, .option, .shift]))
+      case .findNext:
+        return find("Find Next", .nextMatch, KeyboardShortcut("g"))
+      default:
+        return find("Find Previous", .previousMatch, KeyboardShortcut("g", modifiers: [.command, .shift]))
+      }
     }
 
-    private func toolsInsertMenu(measuring: Bool) -> some View {
-      Menu {
-        NotesNativeMenuItems(items: toolsInsertActions(
-          fromOverflow: false, includesShortcuts: solidChrome.isActive && !measuring
-        ))
-      } label: {
-        FormattingMenuIconLabel(systemImage: "wrench.adjustable")
+    private func requestNoteLink(fromOverflow: Bool) {
+      guard isEditorVisible, let textView = commands.textView as? ListAwareTextView,
+        let note = appState.selectedNote
+      else { return }
+      let range = textView.selectedRange()
+      let request: @MainActor @Sendable () -> Void = { [weak textView] in
+        guard let textView, commands.textView === textView,
+          appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
+        else { return }
+        textView.onRequestNoteLink?(range)
       }
-      .menuIndicator(.hidden)
-      .disabled(bodyCommandDisabled)
-      .accessibilityLabel("Tools")
-      .help("Links, tables, charts, and find tools")
+      if fromOverflow {
+        presentOverflowPicker(request)
+      } else {
+        request()
+      }
     }
 
     private var bodyCommandDisabled: Bool {
@@ -5753,49 +5792,30 @@
     }
 
     private var foregroundColorPickerContent: some View {
-      FleckColorPicker(
-        currentHex: commands.isForegroundColorMixed
-          ? nil
-          : FleckColorHex.hex(from: commands.currentForegroundColor),
-        currentLabel: colorAccessibilityValue(
-          color: commands.currentForegroundColor,
-          isMixed: commands.isForegroundColorMixed,
-          emptyName: "Automatic"
-        ),
-        resetTitle: "Automatic",
-        onCommit: { hex in
-          guard isEditorVisible else {
-            presentedPopover = nil
-            return
-          }
-          commands.applyForegroundColor(hex.flatMap { NSColor(hex: $0) })
-          presentedPopover = nil
-        },
-        onCancel: { presentedPopover = nil }
-      )
+      textColorMenu(.text)
     }
 
     private var backgroundColorPickerContent: some View {
-      FleckColorPicker(
-        currentHex: commands.isBackgroundColorMixed
-          ? nil
-          : FleckColorHex.hex(from: commands.currentBackgroundColor),
-        currentLabel: colorAccessibilityValue(
-          color: commands.currentBackgroundColor,
-          isMixed: commands.isBackgroundColorMixed,
-          emptyName: "No Highlight"
-        ),
-        resetTitle: "No Highlight",
-        fallbackHex: "#FFD600",
-        onCommit: { hex in
+      textColorMenu(.highlight)
+    }
+
+    private func textColorMenu(_ kind: FleckTextColorKind) -> some View {
+      let color = kind == .text ? commands.currentForegroundColor : commands.currentBackgroundColor
+      let isMixed = kind == .text ? commands.isForegroundColorMixed : commands.isBackgroundColorMixed
+      return FleckTextColorMenu(
+        kind: kind,
+        currentHex: isMixed ? nil : FleckColorHex.hex(from: color),
+        onApply: { hex in
           guard isEditorVisible else {
             presentedPopover = nil
             return
           }
-          commands.applyBackgroundColor(hex.flatMap { NSColor(hex: $0) })
-          presentedPopover = nil
+          applyTextColor(kind, hex: hex, recordsRecent: false)
         },
-        onCancel: { presentedPopover = nil }
+        onClose: {
+          recentColorRevision += 1
+          presentedPopover = nil
+        }
       )
     }
 
@@ -5890,7 +5910,7 @@
       if fontPickerTarget != nil { showPopover(.font, from: owner) }
     }
 
-    private func presentWebLinkEditor(afterOverflow: Bool = false) {
+    private func presentWebLinkEditor(afterOverflow: Bool = false, from owner: PopoverOwner = .control(.webLink)) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorWebLinkTarget(note: note, commands: commands)
       else { return }
@@ -5906,7 +5926,7 @@
         }
       } else {
         webLinkTarget = target
-        showPopover(.webLink, from: .control(.tools))
+        showPopover(.webLink, from: owner)
       }
     }
 
@@ -5923,7 +5943,9 @@
       }
     }
 
-    private func presentNoteData(_ action: EditorNoteDataTarget.Action, afterOverflow: Bool) {
+    private func presentNoteData(
+      _ action: EditorNoteDataTarget.Action, afterOverflow: Bool, from owner: PopoverOwner = .more
+    ) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorNoteDataTarget(action: action, note: note, commands: commands)
       else { return }
@@ -5947,7 +5969,7 @@
           content = .guidance("Place the cursor in a Markdown table, then try again.")
         }
         noteDataPresentation = NoteDataPresentation(target: target, content: content)
-        showPopover(.noteData, from: afterOverflow ? .more : .control(.tools))
+        showPopover(.noteData, from: afterOverflow ? .more : owner)
       }
       if afterOverflow {
         presentOverflowPicker(open)
