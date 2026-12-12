@@ -278,7 +278,7 @@
         return insertBlock(text, style: .code, caretOffset: caret)
       }
       return insertInline(text, caretOffset: caret) { inserted in
-        let size = (inserted.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? bodyFontSize
+        let size = (inserted.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? self.bodyFontSize
         inserted.addAttribute(
           .font, value: NSFont.monospacedSystemFont(ofSize: size, weight: .regular),
           range: NSRange(location: 0, length: inserted.length)
