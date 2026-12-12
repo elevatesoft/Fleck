@@ -18,7 +18,7 @@ Fleck is a native, local-first macOS notes workspace. It combines fast menu-bar 
 
 Calm, capable, native.
 
-Fleck should feel considered rather than decorated: quiet when the user is writing, precise when the user acts, and gently expressive only when motion clarifies a relationship or confirms a meaningful state change. It should feel native to macOS and recognizably its own, with visual confidence coming from its four-tile mark and violet accent rather than decoration.
+Fleck should feel considered rather than decorated: quiet when the user is writing, precise when the user acts, and gently expressive only when motion clarifies a relationship or confirms a meaningful state change. It should feel native to macOS and recognizably its own, with visual confidence coming from its blob mark and violet accent rather than decoration.
 
 ## Anti-references
 
