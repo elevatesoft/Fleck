@@ -67,9 +67,24 @@ import Testing
   #expect(FleckColorContrast.contrastRatio(palette.accentText, against: palette.accent) >= 4.5)
   let pressedFill = UpdateSurfaceButtonStyle.primaryFill(palette, pressed: true)
   #expect(FleckColorContrast.contrastRatio(palette.accentText, against: pressedFill) >= 4.5)
+  for fill in [palette.accent, pressedFill] {
+    let label = UpdateSurfaceButtonStyle.primaryForeground(palette, against: fill)
+    #expect(FleckColorContrast.contrastRatio(label, against: fill) >= 4.5)
+  }
   #expect(FleckColorContrast.contrastRatio(palette.focus, against: palette.surface) >= 3)
   if theme.increasedContrast {
     #expect(FleckColorContrast.contrastRatio(palette.border, against: palette.surface) >= 3)
   }
+}
+
+@Test @MainActor func UpdatePrimaryButtonPrefersReadableWhiteOverDarkInkOnBlue() throws {
+  let theme = FleckThemeSnapshot(
+    revision: 0, colorTheme: .capy, mode: .dark, appearance: .dark,
+    palette: FleckThemePalette.resolve(family: .capy, appearance: .dark).replacing([.accentText: "#000000"]),
+    reduceTransparency: false, increasedContrast: false
+  )
+  let palette = UpdateSurfacePalette(theme: theme, role: .sheet)
+  let label = UpdateSurfaceButtonStyle.primaryForeground(palette, against: palette.accent)
+  #expect(FleckColorHex.hex(from: label) == "#FFFFFF")
 }
 #endif
