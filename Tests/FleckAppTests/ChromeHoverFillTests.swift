@@ -43,15 +43,21 @@ struct ChromeHoverFillTests {
       )
     }
     let overflow = try repositorySource("Sources/FleckApp/NoteTabOverflowMenu.swift")
-    #expect(overflow.contains(".fleckHoverFill(in: shape, isAllowed: !open)"))
+    #expect(overflow.contains(".fleckHoverFill(in: shape)"))
+    #expect(overflow.contains(".foregroundStyle(theme.color(.textPrimary))"))
+    #expect(!overflow.contains(".capsuleSurface"))
     #expect(overflow.contains("accessibilityIdentifier(\"note-tab-overflow\")"))
   }
 
   @Test func selectedNoteTabKeepsItsOwnCapsule() throws {
     let source = try notesPanelSource()
 
-    #expect(source.contains("let fill: Color = selected"))
-    #expect(source.contains(".background(fill, in: capsule)"))
+    let tab = try #require(
+      source.components(separatedBy: "private func noteTab(").dropFirst().first?
+        .components(separatedBy: ".buttonStyle(.plain)").first
+    )
+    #expect(tab.contains(".background {\n          if !selected, note.tabColorHex != nil {"))
+    #expect(tab.contains("capsule.fill(tabColor(for: note, opacity: 0.10))"))
     let nativeHover = try #require(
       source.components(separatedBy: "private func syncHoverFrame()").dropFirst().first?
         .components(separatedBy: "func updateSelection(").first

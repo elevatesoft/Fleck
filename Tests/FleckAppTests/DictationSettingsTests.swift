@@ -599,7 +599,9 @@ func DictationSettingsHostedSidebarSelectionUsesPaletteInKeyWindow() async throw
       if family == .monochrome {
         #expect(abs(fill.redComponent - fill.greenComponent) < 0.04)
       } else {
-        #expect(fill.greenComponent > fill.redComponent + 0.07)
+        #expect(theme.palette[.selectionFill] == "#29324B")
+        #expect(fill.blueComponent > fill.greenComponent)
+        #expect(FleckColorContrast.contrastRatio(expectedInk, against: fill) >= 4.5)
       }
 
       if let captureDirectory = ProcessInfo.processInfo.environment[
