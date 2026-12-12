@@ -622,6 +622,7 @@
             isDisabled ? .caption : isDone ? .accentText : isDestructive ? .error : .textPrimary
           ),
           surface: isDone ? theme.color(.accent) : chrome.toolbarField,
+          prominent: isDone,
           outline: isDone ? .clear : chrome.outline
         ))
         .focused($focusedControl, equals: control)
