@@ -4718,7 +4718,7 @@
   }
 
   private struct FormattingBar: View {
-    private static let overflowableItems = Array(FormattingToolbarItem.allCases.dropLast())
+    private static let overflowableItems = FormattingToolbarItem.barItems
 
     private enum PopoverOwner: Equatable {
       case toolbar
@@ -4835,10 +4835,17 @@
           directItem(item, measuring: measuring)
         }
       } overflow: { range, measuring in
-        formattingPopover(
-          .more, attachedTo: overflowMenu(items: Array(Self.overflowableItems[range]), measuring: measuring),
-          measuring: measuring
-        )
+        let hidden = Array(Self.overflowableItems[range])
+        if measuring {
+          ZStack {
+            moreOverflow(hidden, measuring: true)
+            wrenchOverflow(measuring: true)
+          }
+        } else if hidden.allSatisfy(\.isWrenchCommand) {
+          wrenchOverflow(measuring: false)
+        } else {
+          moreOverflow(hidden, measuring: false)
+        }
       } trailing: { measuring in
         HStack(spacing: solidChrome.isActive ? 2 : 8) {
           if solidChrome.isActive { compactSeparator.padding(.horizontal, 5) }
@@ -4948,6 +4955,22 @@
         guard !isSolid, let edit = solidFontSizeEdit else { return }
         discardSolidFontSize(edit.field)
         syncFontSizeText()
+      }
+    }
+
+    private func moreOverflow(_ items: [FormattingToolbarItem], measuring: Bool) -> some View {
+      formattingPopover(.more, attachedTo: overflowMenu(items: items, measuring: measuring), measuring: measuring)
+    }
+
+    /// When only wrench buttons are hidden, the wrench itself is the overflow control.
+    private func wrenchOverflow(measuring: Bool) -> some View {
+      HStack(spacing: solidChrome.isActive ? 2 : 8) {
+        if solidChrome.isActive {
+          compactSeparator.padding(.horizontal, 6)
+        } else {
+          Divider().frame(height: 15)
+        }
+        directItem(.tools, measuring: measuring)
       }
     }
 
@@ -5120,6 +5143,48 @@
           .control(.tools), attachedTo: toolsInsertMenu(measuring: measuring),
           measuring: measuring
         )
+      case .webLink:
+        formattingPopover(
+          .control(.webLink),
+          attachedTo: toolButton("Web Link", systemImage: "link", glyph: .webLink) {
+            presentWebLinkEditor(from: .control(.webLink))
+          },
+          measuring: measuring
+        )
+      case .noteLink:
+        toolButton("Link to Note", systemImage: "doc.text", glyph: .noteLink) {
+          requestNoteLink(fromOverflow: false)
+        }
+      case .insertTable, .editTable, .tableChart:
+        let (title, systemImage, glyph, action): (String, String, NotesPaperIcon.Glyph, EditorNoteDataTarget.Action) =
+          switch item {
+          case .insertTable: ("Insert Table", "tablecells", .insertTable, .insert)
+          case .editTable: ("Edit Table", "tablecells.badge.ellipsis", .editTable, .edit)
+          default: ("Table Chart", "chart.bar", .tableChart, .chart)
+          }
+        formattingPopover(
+          .control(item),
+          attachedTo: toolButton(title, systemImage: systemImage, glyph: glyph) {
+            presentNoteData(action, afterOverflow: false, from: .control(item))
+          },
+          measuring: measuring
+        )
+      case .find:
+        toolButton("Find in Note", systemImage: "magnifyingglass", glyph: .find) {
+          _ = commands.performFind(.showFind)
+        }
+      case .replace:
+        toolButton("Replace in Note", systemImage: "arrow.left.arrow.right", glyph: .replace) {
+          _ = commands.performFind(.showReplace)
+        }
+      case .findNext:
+        toolButton("Find Next", systemImage: "chevron.down", glyph: .findNext) {
+          _ = commands.performFind(.nextMatch)
+        }
+      case .findPrevious:
+        toolButton("Find Previous", systemImage: "chevron.up", glyph: .findPrevious) {
+          _ = commands.performFind(.previousMatch)
+        }
       case .delete:
         Button(role: .destructive) {
           guard isEditorVisible else { return }
@@ -5306,6 +5371,22 @@
       .disabled(bodyCommandDisabled)
     }
 
+    private func toolButton(
+      _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph,
+      action: @escaping () -> Void
+    ) -> some View {
+      Button {
+        guard isEditorVisible, !bodyCommandDisabled else { return }
+        presentedPopover = nil
+        action()
+      } label: {
+        ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
+      }
+      .accessibilityLabel(title)
+      .help(title)
+      .disabled(bodyCommandDisabled)
+    }
+
     private func overflowMenu(items: [FormattingToolbarItem], measuring: Bool) -> some View {
       Button {
         if !measuring { openOverflowMenu(items) }
@@ -5369,9 +5450,10 @@
     }
 
     private func overflowItems(_ items: [FormattingToolbarItem]) -> [NotesCascadeItem?] {
-      items.flatMap { item in
+      let firstWrenchCommand = items.first(where: \.isWrenchCommand)
+      return items.filter { !$0.isWrenchCommand || $0 == firstWrenchCommand }.flatMap { item in
         let row = overflowItem(item)
-        let separates = solidChrome.isActive ? item == .tools : item.hasSeparatorBefore
+        let separates = item.isWrenchCommand || (!solidChrome.isActive && item.hasSeparatorBefore)
         return separates && item != items.first ? [nil, row] : [row]
       }
     }
@@ -5476,7 +5558,8 @@
         }
       case .textStyles, .text, .paragraph:
         return formattingBranch(item, fromOverflow: true)
-      case .tools:
+      case .tools, .webLink, .noteLink, .insertTable, .editTable, .tableChart,
+        .find, .replace, .findNext, .findPrevious:
         return NotesCascadeItem("Tools / Insert", icon: "link", help: "Links, tables, charts, and find tools",
           isEnabled: enabled, items: toolsInsertActions(fromOverflow: true, includesShortcuts: solidChrome.isActive))
       case .delete:
@@ -5616,23 +5699,7 @@
           if fromOverflow { presentWebLinkEditor(afterOverflow: true) }
           else { perform { presentWebLinkEditor() } }
         },
-        NotesCascadeItem("Link to Note…") {
-          guard isEditorVisible, let textView = commands.textView as? ListAwareTextView,
-            let note = appState.selectedNote
-          else { return }
-          let range = textView.selectedRange()
-          let request: @MainActor @Sendable () -> Void = { [weak textView] in
-            guard let textView, commands.textView === textView,
-              appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
-            else { return }
-            textView.onRequestNoteLink?(range)
-          }
-          if fromOverflow {
-            presentOverflowPicker(request)
-          } else {
-            request()
-          }
-        },
+        NotesCascadeItem("Link to Note…") { requestNoteLink(fromOverflow: fromOverflow) },
         nil,
         NotesCascadeItem("Insert Table…") { presentNoteData(.insert, afterOverflow: fromOverflow) },
         NotesCascadeItem("Edit Table…") { presentNoteData(.edit, afterOverflow: fromOverflow) },
@@ -5653,13 +5720,31 @@
       ]
     }
 
+    private func requestNoteLink(fromOverflow: Bool) {
+      guard isEditorVisible, let textView = commands.textView as? ListAwareTextView,
+        let note = appState.selectedNote
+      else { return }
+      let range = textView.selectedRange()
+      let request: @MainActor @Sendable () -> Void = { [weak textView] in
+        guard let textView, commands.textView === textView,
+          appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
+        else { return }
+        textView.onRequestNoteLink?(range)
+      }
+      if fromOverflow {
+        presentOverflowPicker(request)
+      } else {
+        request()
+      }
+    }
+
     private func toolsInsertMenu(measuring: Bool) -> some View {
       Menu {
         NotesNativeMenuItems(items: toolsInsertActions(
           fromOverflow: false, includesShortcuts: solidChrome.isActive && !measuring
         ))
       } label: {
-        FormattingMenuIconLabel(systemImage: "wrench.adjustable")
+        FormattingMenuIconLabel(systemImage: "wrench.adjustable", paperGlyph: .wrench)
       }
       .menuIndicator(.hidden)
       .disabled(bodyCommandDisabled)
@@ -5890,7 +5975,7 @@
       if fontPickerTarget != nil { showPopover(.font, from: owner) }
     }
 
-    private func presentWebLinkEditor(afterOverflow: Bool = false) {
+    private func presentWebLinkEditor(afterOverflow: Bool = false, from owner: PopoverOwner = .control(.tools)) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorWebLinkTarget(note: note, commands: commands)
       else { return }
@@ -5906,7 +5991,7 @@
         }
       } else {
         webLinkTarget = target
-        showPopover(.webLink, from: .control(.tools))
+        showPopover(.webLink, from: owner)
       }
     }
 
@@ -5923,7 +6008,9 @@
       }
     }
 
-    private func presentNoteData(_ action: EditorNoteDataTarget.Action, afterOverflow: Bool) {
+    private func presentNoteData(
+      _ action: EditorNoteDataTarget.Action, afterOverflow: Bool, from owner: PopoverOwner = .control(.tools)
+    ) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorNoteDataTarget(action: action, note: note, commands: commands)
       else { return }
@@ -5947,7 +6034,7 @@
           content = .guidance("Place the cursor in a Markdown table, then try again.")
         }
         noteDataPresentation = NoteDataPresentation(target: target, content: content)
-        showPopover(.noteData, from: afterOverflow ? .more : .control(.tools))
+        showPopover(.noteData, from: afterOverflow ? .more : owner)
       }
       if afterOverflow {
         presentOverflowPicker(open)
@@ -7877,11 +7964,16 @@
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
     let systemImage: String
+    var paperGlyph: NotesPaperIcon.Glyph? = nil
 
     var body: some View {
       let solid = NotesSolidChrome(theme: theme, appearance: appearance).isActive
       HStack(spacing: 3) {
-        if solid {
+        if solid, let paperGlyph {
+          NotesPaperIcon(glyph: paperGlyph)
+            .accessibilityRepresentation { Image(systemName: systemImage) }
+            .frame(width: 18, height: 28)
+        } else if solid {
           Image(systemName: systemImage).frame(width: 18, height: 28)
         } else {
           ToolbarIconLabel(systemImage: systemImage)

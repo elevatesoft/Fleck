@@ -72,6 +72,15 @@ import Testing
   }
 }
 
+@Test func wrenchButtonsFillInBeforeTheWrenchWhichStaysLast() throws {
+  let items = FormattingToolbarItem.barItems
+  let paragraph = try #require(items.firstIndex(of: .paragraph))
+  #expect(Array(items[(paragraph + 1)...]) == FormattingToolbarItem.toolButtons + [.tools])
+  #expect(!items.contains(.delete))
+  #expect(FormattingToolbarItem.allCases.filter(\.isWrenchCommand) == [.tools] + FormattingToolbarItem.toolButtons)
+  #expect(FormattingToolbarItem.toolButtons.filter(\.hasSeparatorBefore) == [.webLink, .insertTable, .find])
+}
+
 private struct HostedToolbarOverflowView: View {
   let itemWidths: [CGFloat]
 

@@ -20,13 +20,37 @@
     case text
     case paragraph
     case tools
+    case webLink
+    case noteLink
+    case insertTable
+    case editTable
+    case tableChart
+    case find
+    case replace
+    case findNext
+    case findPrevious
     case delete
 
     var id: Self { self }
 
+    /// Wrench (Tools / Insert) commands shown as their own buttons when the bar has room.
+    static let toolButtons: [Self] = [
+      .webLink, .noteLink, .insertTable, .editTable, .tableChart,
+      .find, .replace, .findNext, .findPrevious,
+    ]
+
+    /// Overflowable bar order: the wrench follows its own buttons, so the buttons fill in
+    /// from the left and the wrench keeps every Tools / Insert command reachable.
+    static let barItems: [Self] = allCases.filter { $0 != .tools && $0 != .delete } + [.tools]
+
+    var isToolButton: Bool { Self.toolButtons.contains(self) }
+
+    var isWrenchCommand: Bool { self == .tools || isToolButton }
+
     var hasSeparatorBefore: Bool {
       self == .undo || self == .bold || self == .textStyles || self == .text
-        || self == .paragraph || self == .tools
+        || self == .paragraph || self == .tools || self == .webLink || self == .insertTable
+        || self == .find
     }
   }
 

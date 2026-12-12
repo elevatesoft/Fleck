@@ -10,6 +10,9 @@
       case bold, italic, underline, strikethrough
       case folder, inbox, folderTrash, editorTrash, undo, redo, palette, fontDisclosure
       case microphone, toolsDocument, toolsReplace
+      case wrench, webLink, noteLink, embedNote, insertTable, editTable, tableChart
+      case image, attachment, divider, codeBlock, callout, math, footnote, dateTime, tag, emoji
+      case find, replace, findNext, findPrevious, wordCount, outline
 
       var size: CGFloat {
         switch self {
@@ -19,6 +22,9 @@
         case .fontDisclosure: 10
         case .toolsDocument, .toolsReplace: 15
         case .highlighter, .bullets, .numbers, .checklist, .overflow, .bold, .italic, .underline, .strikethrough: 17
+        case .wrench, .webLink, .noteLink, .embedNote, .insertTable, .editTable, .tableChart: 17
+        case .image, .attachment, .divider, .codeBlock, .callout, .math, .footnote, .dateTime, .tag, .emoji: 17
+        case .find, .replace, .findNext, .findPrevious, .wordCount, .outline: 17
         }
       }
 
@@ -39,6 +45,33 @@
         }
         func circle(_ x: CGFloat, _ y: CGFloat, radius: CGFloat) {
           path.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
+        }
+        func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, radius: CGFloat) {
+          path.addRoundedRect(
+            in: CGRect(x: x, y: y, width: width, height: height),
+            cornerSize: CGSize(width: radius, height: radius)
+          )
+        }
+        func polyline(_ points: (CGFloat, CGFloat)...) {
+          guard let first = points.first else { return }
+          move(first.0, first.1)
+          for point in points.dropFirst() { line(point.0, point.1) }
+        }
+        func note() {
+          move(13.5, 3)
+          line(6.75, 3)
+          arc(2.25, 4.5, 5.25, clockwise: false)
+          line(4.5, 18.75)
+          arc(2.25, 6.75, 21, clockwise: false)
+          line(17.25, 21)
+          arc(2.25, 19.5, 18.75, clockwise: false)
+          line(19.5, 9)
+          path.closeSubpath()
+          polyline((13.5, 3), (13.5, 9), (19.5, 9))
+        }
+        func findLens() {
+          circle(9, 9, radius: 5.25)
+          line(12.75, 12.75, 14.7, 14.7)
         }
         // The editable Paper SVGs use short, circular endpoint arcs. Preserve their
         // centerlines instead of substituting a similarly named symbol font.
@@ -303,6 +336,147 @@
         case .options:
           circle(12, 12, radius: 10)
           for x: CGFloat in [7, 12, 17] { line(x, 12, x + 0.01, 12) }
+        // Paper "Wrench tool icons" (Pa4): 16 pt drawings at 1.4 pt, scaled to this 24 pt grid.
+        case .wrench:
+          move(15.75, 3.75)
+          arc(4.5, 11.4, 9.45, clockwise: false)
+          line(4.5, 16.35)
+          arc(1.95, 7.2, 19.05, clockwise: false)
+          line(14.1, 12.15)
+          arc(4.5, 19.8, 7.8, clockwise: false)
+          line(17.4, 10.2)
+          line(15.15, 9.6)
+          line(14.55, 7.35)
+          path.closeSubpath()
+        case .webLink:
+          line(9.9, 14.1, 14.1, 9.9)
+          move(11.1, 7.2)
+          line(12.45, 5.85)
+          arc(4.05, 18.15, 11.55, clockwise: true)
+          line(16.8, 12.9)
+          move(12.9, 16.8)
+          line(11.55, 18.15)
+          arc(4.05, 5.85, 12.45, clockwise: true)
+          line(7.2, 11.1)
+        case .noteLink:
+          note()
+          line(9, 16.8, 14.1, 11.7)
+          polyline((9.9, 11.7), (14.1, 11.7), (14.1, 15.9))
+        case .embedNote:
+          note()
+          rect(8.4, 12.6, 7.2, 5.1, radius: 1.2)
+        case .insertTable:
+          rect(3.75, 4.5, 16.5, 15, radius: 2.25)
+          line(3.75, 9.75, 20.25, 9.75)
+          line(3.75, 14.625, 20.25, 14.625)
+          line(9.75, 9.75, 9.75, 19.5)
+        case .editTable:
+          rect(3, 3.75, 13.5, 12, radius: 1.95)
+          line(3, 8.25, 16.5, 8.25)
+          line(8.25, 8.25, 8.25, 15.75)
+          move(14.4, 20.7)
+          line(15, 18)
+          line(19.5, 13.5)
+          arc(1.5, 21.6, 15.6, clockwise: true)
+          line(17.1, 20.1)
+          path.closeSubpath()
+        case .tableChart:
+          line(3.75, 20.25, 20.25, 20.25)
+          line(7.125, 16.5, 7.125, 12.75)
+          line(12, 16.5, 12, 6.75)
+          line(16.875, 16.5, 16.875, 9.75)
+        case .image:
+          rect(3, 4.5, 18, 15, radius: 2.25)
+          circle(8.4, 9.6, radius: 0.5)
+          polyline((3.75, 17.25), (8.55, 12.45), (12.75, 16.65), (15.15, 14.25), (20.25, 18.9))
+        case .attachment:
+          move(18.9, 11.4)
+          line(11.55, 18.75)
+          arc(4.2, 5.55, 12.75, clockwise: true)
+          line(13.65, 4.65)
+          arc(2.85, 17.7, 8.7, clockwise: true)
+          line(9.75, 16.5)
+          arc(1.35, 7.8, 14.55, clockwise: true)
+          line(14.85, 7.5)
+        case .divider:
+          line(3.75, 12, 20.25, 12)
+          polyline((8.25, 7.5), (12, 3.75), (15.75, 7.5))
+          polyline((15.75, 16.5), (12, 20.25), (8.25, 16.5))
+        case .codeBlock:
+          rect(3, 4.5, 18, 15, radius: 3)
+          polyline((9.3, 9.6), (6.9, 12), (9.3, 14.4))
+          polyline((14.7, 9.6), (17.1, 12), (14.7, 14.4))
+          line(12.9, 8.7, 11.1, 15.3)
+        case .callout:
+          move(5.25, 4.2)
+          line(18.75, 4.2)
+          arc(2.25, 21, 6.45, clockwise: true)
+          line(21, 15.3)
+          arc(2.25, 18.75, 17.55, clockwise: true)
+          line(10.8, 17.55)
+          line(6.6, 21)
+          line(6.6, 17.55)
+          line(5.25, 17.55)
+          arc(2.25, 3, 15.3, clockwise: true)
+          line(3, 6.45)
+          arc(2.25, 5.25, 4.2, clockwise: true)
+          path.closeSubpath()
+          line(12, 7.95, 12, 11.85)
+          line(12, 14.85, 12, 14.86)
+        case .math:
+          polyline((18, 5.25), (6.75, 5.25), (12.9, 12), (6.75, 18.75), (18, 18.75))
+        case .footnote:
+          line(3.75, 9.75, 13.5, 9.75)
+          line(3.75, 14.625, 17.25, 14.625)
+          line(3.75, 19.5, 12.75, 19.5)
+          polyline((17.1, 4.65), (19.2, 3.3), (19.2, 9.75))
+        case .dateTime:
+          rect(3.75, 5.25, 16.5, 15, radius: 2.25)
+          line(3.75, 10.2, 20.25, 10.2)
+          line(8.25, 3, 8.25, 7.2)
+          line(15.75, 3, 15.75, 7.2)
+          for x: CGFloat in [8.25, 12, 15.75] { circle(x, 14.1, radius: 0.5) }
+          circle(8.25, 17.4, radius: 0.5)
+        case .tag:
+          line(9.6, 3.75, 7.5, 20.25)
+          line(16.5, 3.75, 14.4, 20.25)
+          line(4.5, 9, 20.25, 9)
+          line(3.75, 15, 19.5, 15)
+        case .emoji:
+          circle(12, 12, radius: 8.7)
+          move(8.55, 14.1)
+          arc(4.05, 15.45, 14.1, clockwise: false)
+          circle(9, 9.9, radius: 0.5)
+          circle(15, 9.9, radius: 0.5)
+        case .find:
+          circle(10.5, 10.5, radius: 6.45)
+          line(15.3, 15.3, 20.25, 20.25)
+        case .replace:
+          line(3.75, 8.25, 19.5, 8.25)
+          polyline((15.75, 4.5), (19.5, 8.25), (15.75, 12))
+          line(20.25, 15.75, 4.5, 15.75)
+          polyline((8.25, 12), (4.5, 15.75), (8.25, 19.5))
+        case .findNext:
+          findLens()
+          line(18.75, 12.75, 18.75, 20.25)
+          polyline((15.75, 17.25), (18.75, 20.25), (21.75, 17.25))
+        case .findPrevious:
+          findLens()
+          line(18.75, 20.25, 18.75, 12.75)
+          polyline((15.75, 15.75), (18.75, 12.75), (21.75, 15.75))
+        case .wordCount:
+          line(3.75, 5.25, 20.25, 5.25)
+          line(3.75, 10.5, 20.25, 10.5)
+          line(3.75, 15.75, 9.75, 15.75)
+          for x: CGFloat in [14.25, 16.875, 19.5] { line(x, 14.25, x, 20.25) }
+          line(12.9, 19.2, 20.85, 15.3)
+        case .outline:
+          line(3.75, 4.5, 14.25, 4.5)
+          line(6, 6.9, 6, 18)
+          line(6, 12, 9.3, 12)
+          line(6, 18, 9.3, 18)
+          line(12.3, 12, 20.25, 12)
+          line(12.3, 18, 20.25, 18)
         case .sliders:
           line(21, 4, 14, 4)
           line(10, 4, 3, 4)
