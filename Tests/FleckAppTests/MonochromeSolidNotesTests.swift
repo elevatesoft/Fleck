@@ -227,20 +227,32 @@
 
       let layout = try #require(editor.layoutManager)
       let container = try #require(editor.textContainer)
-      let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: charlie.location, length: NSMaxRange(tail) - charlie.location), actualCharacterRange: nil)
-      var band = layout.boundingRect(forGlyphRange: glyphs, in: container)
-      band = band.offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y)
+      let origin = editor.textContainerOrigin
+      let line = layout.lineFragmentRect(
+        forGlyphAt: layout.glyphIndexForCharacter(at: tail.location), effectiveRange: nil
+      ).offsetBy(dx: origin.x, dy: origin.y)
+      let space = layout.boundingRect(
+        forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: tail.location, length: 1), actualCharacterRange: nil),
+        in: container
+      ).offsetBy(dx: origin.x, dy: origin.y)
+      let band = CGRect(x: space.minX - 2, y: line.minY, width: 6, height: line.height).integral
       let image = try #require(editor.bitmapImageRepForCachingDisplay(in: band))
       editor.cacheDisplay(in: band, to: image)
       let scale = CGFloat(image.pixelsWide) / band.width
       #expect(scale == window.backingScaleFactor)
+      let boundary = Int(((space.minX - band.minX) * scale).rounded())
+      let rows = 1..<max(2, Int(CGFloat(image.pixelsHigh) * 0.2))
       var gaps = 0
-      for row in [1, image.pixelsHigh - 2] {
-        for x in 2..<(image.pixelsWide - 2) {
-          guard let pixel = image.colorAt(x: x, y: row)?.usingColorSpace(.sRGB) else { continue }
-          if pixel.redComponent < 0.9 || pixel.greenComponent < 0.75 || pixel.blueComponent > 0.7 { gaps += 1 }
+      var samples = 0
+      for row in rows {
+        for x in max(0, boundary - 2)..<min(image.pixelsWide, boundary + 3) {
+          samples += 1
+          guard let pixel = image.colorAt(x: x, y: row)?.usingColorSpace(.sRGB),
+            pixel.redComponent >= 0.9, pixel.greenComponent >= 0.75, pixel.blueComponent <= 0.7
+          else { gaps += 1; continue }
         }
       }
+      #expect(samples >= 10)
       try Self.captureIfRequested(editor, name: "live-highlight-seam-\(appearance.rawValue)")
       #expect(gaps == 0, "Adjacent highlight runs paint continuously at \(scale)x")
       await runtime.shutdown()

@@ -3345,6 +3345,11 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
 }
 
 @Test @MainActor func toolbarDirectPickersAndPendingSizeSurviveMeasuredPrefixTransition() async throws {
+  let recentKeys = ["FleckRecentTextColors", "FleckRecentHighlightColors"]
+  let savedRecents = recentKeys.map { UserDefaults.standard.object(forKey: $0) }
+  defer {
+    for (key, value) in zip(recentKeys, savedRecents) { UserDefaults.standard.set(value, forKey: key) }
+  }
   let previousAXEnhancedUserInterface = enableHostedAccessibility()
   defer { restoreHostedAccessibility(previousAXEnhancedUserInterface) }
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -3486,8 +3491,10 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     #expect(transitionedFields.first?.stringValue == draft)
     #expect(fontPickerAccessibilityElement(host, label: label) != nil)
     #expect(fontPickerAccessibilityElement(host, label: "More formatting") != nil)
-    _ = visibleAccessibilityElement(label: "Cancel", owner: window)?
-      .perform(NSSelectorFromString("accessibilityPerformPress"))
+    let menuWindow = try #require(transitionedFields.first?.window)
+    #expect(NSApp.sendAction(#selector(NSResponder.cancelOperation(_:)), to: nil, from: nil))
+    for _ in 0..<40 where menuWindow.isVisible { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(!menuWindow.isVisible, "Escape closes the custom colour menu")
     await settleHostedView(host)
   }
 
