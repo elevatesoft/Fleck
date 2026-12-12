@@ -96,7 +96,7 @@ for the current release gates.
 
 ## What is here
 
-![Fleck Notes design preview in Capy Dark showing folders, note tabs, the formatting toolbar, and a release checklist.](docs/images/fleck-workspace.png)
+![Fleck Notes design preview in Capy Dark showing folders, note tabs, the formatting toolbar, and a release checklist.](docs/images/fleck-workspace.jpg)
 
 Fleck Notes design preview, rendered from Paper.
 
