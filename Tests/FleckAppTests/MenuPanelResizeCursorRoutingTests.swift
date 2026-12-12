@@ -24,21 +24,21 @@ import Testing
     )
     fixture.resetObservations()
     NSCursor.arrow.set()
-    fixture.hover(atHostPoint: point)
+    let movement = try #require(fixture.hover(atHostPoint: point))
     #expect(
       fixture.window.dispatchedTypes == [.mouseMoved],
       "\(name) movement did not pass through to the window"
     )
     #expect(
-      fixture.content.mouseMovedCount == 1,
-      "\(name) movement did not pass through exactly once to the content"
+      fixture.content.receivedOnly(movement),
+      "\(name) movement did not pass through to the content"
     )
     #expect(NSCursor.current === cursor, "\(name) movement did not set its resize cursor")
   }
 
   fixture.resetObservations()
   NSCursor.arrow.set()
-  fixture.hover(atHostPoint: CGPoint(x: bounds.midX, y: bounds.midY))
+  let interiorMovement = try #require(fixture.hover(atHostPoint: CGPoint(x: bounds.midX, y: bounds.midY)))
   #expect(
     fixture.window.dispatchedTypes == [.mouseMoved],
     "interior movement was consumed or the fixture window was not key"
@@ -48,8 +48,8 @@ import Testing
     "fixture content is not first responder"
   )
   #expect(
-    fixture.content.mouseMovedCount >= 1,
-    "interior movement never reached the content or the fixture window was not key"
+    fixture.content.receivedOnly(interiorMovement),
+    "Interior movement did not pass through to the content"
   )
   #expect(NSCursor.current === NSCursor.arrow)
 
@@ -101,12 +101,15 @@ import Testing
   #expect(marginLayout.handle(at: sidePoint) == nil)
 
   fixture.resetObservations()
-  fixture.hover(atHostPoint: sidePoint)
+  let disabledControlMovement = try #require(fixture.hover(atHostPoint: sidePoint))
   #expect(
     fixture.window.dispatchedTypes == [.mouseMoved],
     "disabled-control band movement did not pass through to the window"
   )
-  #expect(fixture.content.mouseMovedCount == 1)
+  #expect(
+    fixture.content.receivedOnly(disabledControlMovement),
+    "Disabled-control movement did not pass through to the content"
+  )
   #expect(NSCursor.current === NSCursor.resizeLeftRight)
 
   fixture.resetObservations()
@@ -1633,7 +1636,7 @@ private final class CursorRoutingDispatchSpyWindow: NSWindow {
 
 @MainActor
 private final class CursorRoutingTrackingChild: NSView {
-  private(set) var mouseMovedCount = 0
+  private var mouseMoves: [CursorRoutingMouseMove] = []
   private var hoverTrackingArea: NSTrackingArea?
 
   override var acceptsFirstResponder: Bool { true }
@@ -1654,13 +1657,37 @@ private final class CursorRoutingTrackingChild: NSView {
   }
 
   override func mouseMoved(with event: NSEvent) {
-    mouseMovedCount += 1
+    mouseMoves.append(CursorRoutingMouseMove(event))
     NSCursor.arrow.set()
     super.mouseMoved(with: event)
   }
 
-  func resetMouseMovedCount() {
-    mouseMovedCount = 0
+  func resetMouseMoves() {
+    mouseMoves.removeAll()
+  }
+
+  func receivedOnly(_ expected: CursorRoutingMouseMove) -> Bool {
+    let matches = Set(mouseMoves) == [expected]
+    if mouseMoves.count != 1 || !matches {
+      print("Resize hover expected \(expected); content callbacks: \(mouseMoves)")
+    }
+    return matches
+  }
+}
+
+private struct CursorRoutingMouseMove: Hashable {
+  let eventNumber: Int
+  let timestamp: TimeInterval
+  let windowNumber: Int
+  let x: CGFloat
+  let y: CGFloat
+
+  init(_ event: NSEvent) {
+    eventNumber = event.eventNumber
+    timestamp = event.timestamp
+    windowNumber = event.windowNumber
+    x = event.locationInWindow.x
+    y = event.locationInWindow.y
   }
 }
 
@@ -1797,7 +1824,8 @@ private final class CursorRoutingFixture {
     host.cursorUpdate(with: event)
   }
 
-  func hover(atHostPoint point: CGPoint) {
+  @discardableResult
+  func hover(atHostPoint point: CGPoint) -> CursorRoutingMouseMove? {
     setSyntheticLivePointer(atHostPoint: point)
     eventNumber += 1
     guard
@@ -1814,10 +1842,11 @@ private final class CursorRoutingFixture {
       )
     else {
       Issue.record("could not create mouseMoved event")
-      return
+      return nil
     }
     NSApplication.shared.sendEvent(event)
     nativeCursorUpdate(atHostPoint: point)
+    return CursorRoutingMouseMove(event)
   }
 
   func exit(atHostPoint point: CGPoint) {
@@ -2026,7 +2055,7 @@ private final class CursorRoutingFixture {
 
   func resetObservations() {
     window.resetDispatchedTypes()
-    content.resetMouseMovedCount()
+    content.resetMouseMoves()
   }
 
   func contentHit(atHostPoint point: CGPoint) -> NSView? {

@@ -66,7 +66,7 @@ information, and the checksum. Earlier downloads are in
 
 ### First launch
 
-1. Look for Fleck's four-tile icon in the **macOS menu bar** and click it to
+1. Look for Fleck's blob icon in the **macOS menu bar** and click it to
    open the workspace. Fleck is a menu-bar app, so don't look for it in the Dock.
 2. Create a note, give it a title, and start typing. Fleck saves it
    automatically on your Mac; you don't need dictation or agent access to write.
@@ -96,7 +96,7 @@ for the current release gates.
 
 ## What is here
 
-![Fleck Notes design preview in Capy Dark showing folders, note tabs, the formatting toolbar, and a release checklist.](docs/images/fleck-workspace.png)
+![Fleck Notes design preview in Capy Dark showing folders, note tabs, the formatting toolbar, and a release checklist.](docs/images/fleck-workspace.jpg)
 
 Fleck Notes design preview, rendered from Paper.
 

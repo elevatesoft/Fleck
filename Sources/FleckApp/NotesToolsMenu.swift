@@ -64,7 +64,10 @@
     private var trackingMenu: NSMenu?
     private var pendingCommand: (() -> Void)?
 
-    func present(_ items: [NotesCascadeItem?], isCurrent: @escaping @MainActor () -> Bool) {
+    func present(
+      _ items: [NotesCascadeItem?], title: String = "More formatting", rightAligned: Bool = false,
+      isCurrent: @escaping @MainActor () -> Bool
+    ) {
       guard pendingPresentation == nil, trackingMenu == nil, let anchor, let window = anchor.window
       else { return }
       pendingPresentation = Task { @MainActor [weak self, weak anchor, weak window] in
@@ -73,11 +76,12 @@
         guard let anchor, let window, self.anchor === anchor, anchor.window === window,
           window.isKeyWindow, !anchor.bounds.isEmpty, isCurrent()
         else { return }
-        let menu = makeMenu(items, title: "More formatting", showsValues: true)
+        let menu = makeMenu(items, title: title, showsValues: true)
         trackingMenu = menu
+        let x = rightAligned ? anchor.bounds.maxX - menu.size.width : anchor.bounds.minX
         menu.popUp(
           positioning: nil,
-          at: NSPoint(x: anchor.bounds.minX, y: anchor.isFlipped ? anchor.bounds.maxY : anchor.bounds.minY),
+          at: NSPoint(x: x, y: anchor.isFlipped ? anchor.bounds.maxY : anchor.bounds.minY),
           in: anchor
         )
         let command = pendingCommand
@@ -96,7 +100,7 @@
       trackingMenu?.cancelTracking()
     }
 
-    private func makeMenu(_ items: [NotesCascadeItem?], title: String, showsValues: Bool = false) -> NSMenu {
+    func makeMenu(_ items: [NotesCascadeItem?], title: String, showsValues: Bool = false) -> NSMenu {
       let menu = NSMenu(title: title)
       menu.autoenablesItems = false
       for entry in items {
