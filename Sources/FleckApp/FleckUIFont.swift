@@ -18,18 +18,39 @@
       textMetrics(text, size: size).height
     }
 
-    func textMetrics(_ text: String, size: CGFloat) -> CGSize {
+    func textMetrics(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular) -> CGSize {
+      textMeasurer(size: size, weight: weight)(text)
+    }
+
+    func textMeasurer(size: CGFloat, weight: NSFont.Weight) -> (String) -> CGSize {
       let scaledSize = pointSize(size)
-      let font = fontName.flatMap { NSFont(name: $0, size: scaledSize) }
-        ?? NSFont.systemFont(ofSize: scaledSize)
-      let sample = NSAttributedString(string: text, attributes: [.font: font])
-      let line = CTLineCreateWithAttributedString(sample)
-      var ascent: CGFloat = 0
-      var descent: CGFloat = 0
-      var leading: CGFloat = 0
-      let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
-      return CGSize(width: ceil(width),
-        height: ceil(max(font.ascender - font.descender + font.leading, ascent + descent + leading)))
+      let font: NSFont
+      if let customFont = fontName.flatMap({ NSFont(name: $0, size: scaledSize) }) {
+        if weight != .regular, let family = customFont.familyName {
+          let descriptor = NSFontDescriptor(fontAttributes: [
+            .family: family, .traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue],
+          ])
+          if let adjusted = NSFont(descriptor: descriptor, size: scaledSize), adjusted.familyName == family {
+            font = adjusted
+          } else {
+            font = customFont
+          }
+        } else {
+          font = customFont
+        }
+      } else {
+        font = NSFont.systemFont(ofSize: scaledSize, weight: weight)
+      }
+      return { text in
+        let sample = NSAttributedString(string: text, attributes: [.font: font])
+        let line = CTLineCreateWithAttributedString(sample)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+        return CGSize(width: ceil(width),
+          height: ceil(max(font.ascender - font.descender + font.leading, ascent + descent + leading)))
+      }
     }
 
     func font(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> Font {

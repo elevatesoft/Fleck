@@ -56,7 +56,7 @@
             {
               "type": "text",
               "lead": "Open-note tabs.",
-              "text": "Tabs start at the same width and shrink together only when space runs out, with the active tab keeping a slightly wider minimum. When tabs no longer fit, the native **+N** menu lists hidden notes in tab order and checks the current note. Pick a hidden note to bring it into view without moving it."
+              "text": "Tabs size to their titles, with long titles truncated. As space runs out, the widest tabs shrink first. The active tab keeps a slightly wider minimum. When tabs no longer fit, the native **+N** menu lists hidden notes in tab order and checks the current note. Pick a hidden note to bring it into view without moving it."
             },
             {
               "type": "text",

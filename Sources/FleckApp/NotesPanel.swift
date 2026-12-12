@@ -1945,6 +1945,7 @@
     private struct TabSlot: Identifiable {
       let note: Note
       let shared: Bool
+      let width: CGFloat
       var id: UUID { note.id }
     }
 
@@ -1953,7 +1954,6 @@
       let selectedID = appState.workspace.selectedNoteID
       let selectedIndex = notes.firstIndex { $0.id == selectedID }
       let tabTheme = theme
-      let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
       let selectedColor = selectedIndex.map { index in
         Color(nsColor: selectedTabCapsuleFill(for: notes[index]))
       }
@@ -1963,24 +1963,29 @@
         reduceMotion: reduceMotion, capsuleOutset: 0
       ) {
         GeometryReader { proxy in
+          let measureTitle = tabFont.textMeasurer(size: 13, weight: .medium)
+          let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
           let layout = NoteTabCompression.layout(
             count: notes.count, selectedIndex: selectedIndex, availableWidth: proxy.size.width
-          )
+          ) { index in
+            let note = notes[index]
+            return NoteTabCompression.intrinsicWidth(
+              titleWidth: measureTitle(note.displayTitle).width, pinned: note.isPinned, shared: shared[index])
+          }
           let overflowing = layout.hiddenCount > 0
           let inset = min(NoteTabCompression.horizontalInset,
             max(0, (proxy.size.width - NoteTabCompression.overflowWidth - NoteTabCompression.spacing) / 2))
           let triggerReserve = overflowing ? NoteTabCompression.overflowWidth + NoteTabCompression.spacing : 0
           let rowWidth = max(0, proxy.size.width - inset * 2 - triggerReserve)
-          let slots = layout.visibleRange.map { index in
-            TabSlot(note: notes[index], shared: shared[index])
+          let slots = zip(layout.visibleRange, layout.widths).map { index, width in
+            TabSlot(note: notes[index], shared: shared[index], width: width)
           }
           HStack(spacing: NoteTabCompression.spacing) {
             HStack(spacing: NoteTabCompression.spacing) {
               ForEach(slots) { slot in
                 noteTab(slot.note, shared: slot.shared, selected: slot.id == selectedID,
                   visibleRange: layout.visibleRange, theme: tabTheme)
-                  .frame(width: slot.id == selectedID ? layout.activeTabWidth : layout.tabWidth,
-                    height: NoteTabCompression.tabHeight)
+                  .frame(width: slot.width, height: NoteTabCompression.tabHeight)
               }
             }
             .frame(width: rowWidth, height: NoteTabCompression.stripHeight, alignment: .leading)
@@ -2009,7 +2014,7 @@
       return Button {
         _ = activateNoteAndScope(note.id)
       } label: {
-        HStack(spacing: 4) {
+        HStack(spacing: NoteTabCompression.accessorySpacing) {
           if note.isPinned {
             Image(systemName: "pin.fill")
               .font(.caption2)
@@ -2017,6 +2022,7 @@
           Text(title)
             .lineLimit(1)
             .truncationMode(.tail)
+            .frame(maxWidth: NoteTabCompression.maximumTitleWidth, alignment: .leading)
             .layoutPriority(-1)
           if shared {
             Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -2026,7 +2032,7 @@
         }
         .foregroundStyle(selected ? selectedTabLabelInk(for: note) : theme.color(.textPrimary))
         .font(tabFont.font(size: 13, weight: selected ? .medium : .regular))
-        .padding(.horizontal, 7)
+        .padding(.horizontal, NoteTabCompression.labelInset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: NoteTabCompression.tabHeight)
         .clipped()

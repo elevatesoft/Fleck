@@ -16,7 +16,7 @@ struct WhatsNewRenderingTests {
   private static let notes = BundledReleaseNotes(
     version: "1.15.0", title: "Edit tables, make charts, and keep more notes in view", bullets: [
       "Type straight into a table, move between cells with Tab or Return, and turn the table into a chart in one click.",
-      "Open-note tabs start at the same width and shrink together as space runs out. Use the +N menu to jump to a hidden note without reordering.",
+      "Open-note tabs size to their titles and shrink as space runs out. Use the +N menu to jump to a hidden note without reordering.",
       "Background photos get blur, dimming, fade, and grain controls, and dark-theme buttons are easier to read.",
     ])
   private static let noImageNotes = BundledReleaseNotes(

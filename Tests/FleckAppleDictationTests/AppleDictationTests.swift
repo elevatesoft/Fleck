@@ -465,10 +465,14 @@ struct AppleDictationTests {
             let frame = try #require(frames[shared.id])
             let badgeWidth = NSHostingView(rootView: Image(systemName: "point.3.connected.trianglepath.dotted")
               .font(.caption2)).fittingSize.width
-            let titleWidth = FleckUIFont.system.textMetrics(shared.displayTitle, size: 13).width
-            #expect(badgeWidth > 0)
-            #expect(abs(frame.width - NoteTabCompression.preferredWidth) <= 0.5)
-            #expect(titleWidth + badgeWidth + 4 + 14 <= frame.width)
+            let pinWidth = NSHostingView(rootView: Image(systemName: "pin.fill")
+              .font(.caption2)).fittingSize.width
+            let titleWidth = FleckUIFont.system.textMetrics(shared.displayTitle, size: 13, weight: .medium).width
+            let expectedWidth = NoteTabCompression.intrinsicWidth(titleWidth: titleWidth, pinned: false, shared: true)
+            #expect(abs(badgeWidth - NoteTabCompression.sharedBadgeWidth) <= 0.5)
+            #expect(abs(pinWidth - NoteTabCompression.pinWidth) <= 0.5)
+            #expect(abs(frame.width - max(expectedWidth, NoteTabCompression.minimumWidth)) <= 0.5)
+            #expect(min(titleWidth, NoteTabCompression.maximumTitleWidth) + badgeWidth + 4 + 14 <= frame.width + 0.5)
             print("FLEC526 title_width_pt=\(titleWidth) badge_width_pt=\(badgeWidth) tab_width_pt=\(frame.width)")
           }
           let region = strip.convert(strip.bounds, to: host)
@@ -519,7 +523,7 @@ struct AppleDictationTests {
           if family == .oled, mode == .dark, count > 1 {
             let originalSize = strip.frame.size
             let clock = ContinuousClock()
-            let widths = Array(stride(from: 900, through: 380, by: -8))
+            let widths = Array(stride(from: 900, through: count == 4 ? 292 : 380, by: -8))
             var samples: [Double] = []
             var changes = 0
             var previous = frames

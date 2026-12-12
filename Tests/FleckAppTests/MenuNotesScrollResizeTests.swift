@@ -482,7 +482,7 @@ private func menuScrollAssertStrips(
   for frame in frames.values {
     #expect(abs(frame.height - NoteTabCompression.tabHeight) <= 0.5)
     #expect(frame.width >= NoteTabCompression.minimumWidth - 0.5)
-    #expect(frame.width <= NoteTabCompression.preferredWidth + 0.5)
+    #expect(frame.width <= NoteTabCompression.maximumTabWidth + 0.5)
     #expect(frame.minX >= -0.5)
     #expect(frame.maxX <= destination.bounds.width + 0.5)
   }
@@ -497,16 +497,7 @@ private func menuScrollAssertStrips(
     frames[selected],
     "The selected tab must stay visible while the strip compresses"
   )
-  let inactiveFrames = frames.filter { $0.key != selected }.values
-  if let inactive = inactiveFrames.first {
-    #expect(inactiveFrames.allSatisfy { abs($0.width - inactive.width) <= 0.5 })
-    #expect(selectedFrame.width >= inactive.width - 0.5)
-    if inactive.width < NoteTabCompression.minimumActiveWidth - 0.5 {
-      #expect(abs(selectedFrame.width - NoteTabCompression.minimumActiveWidth) <= 0.5)
-    } else {
-      #expect(abs(selectedFrame.width - inactive.width) <= 0.5)
-    }
-  }
+  #expect(selectedFrame.width >= NoteTabCompression.minimumActiveWidth - 0.5)
 
   let trigger = menuScrollElement(fixture.host, identifier: "note-tab-overflow")
   if tabOverflow {
