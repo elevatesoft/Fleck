@@ -1705,7 +1705,10 @@ import Testing
   #expect(snapshot.workspace.notes == workspace.notes)
 }
 
-@Test func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot() throws {
+@Test(arguments: [false, true])
+func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot(
+  recoveryItemIsDirectory: Bool
+) throws {
   let root = temporaryStoreURL()
   defer { try? FileManager.default.removeItem(at: root) }
   let writer = LocalStoreSnapshotWriter(rootURL: root, hooks: .init(beforeManifestCommit: {
@@ -1720,7 +1723,12 @@ import Testing
 
   let recovery = root.appendingPathComponent("Recovery")
   let stale = recovery.appendingPathComponent("\(unchanged.id.uuidString.lowercased()).rtf")
-  try Data([4, 5, 6]).write(to: stale)
+  if recoveryItemIsDirectory {
+    try FileManager.default.removeItem(at: stale)
+    try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: false)
+  } else {
+    try Data([4, 5, 6]).write(to: stale)
+  }
   var interrupted = workspace
   interrupted.notes[0].body = "third"
   #expect(throws: SnapshotTestError.failed) {

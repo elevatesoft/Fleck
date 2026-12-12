@@ -922,6 +922,23 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
   }
 
   private func createRecovery(from root: LoadedCandidate) throws {
+    #if canImport(Darwin)
+      var recoveryInfo = stat()
+      if Self.supportsIntegrity(root.manifest.snapshotIntegrityVersion),
+        lstat(recoveryURL.path, &recoveryInfo) == 0,
+        recoveryInfo.st_mode & S_IFMT == S_IFDIR
+      {
+        do {
+          try writeRecovery(from: root, incremental: true)
+          return
+        } catch {
+        }
+      }
+    #endif
+    try writeRecovery(from: root, incremental: false)
+  }
+
+  private func writeRecovery(from root: LoadedCandidate, incremental: Bool) throws {
     let staging = rootURL.appendingPathComponent(
       "Recovery.staging",
       isDirectory: true
@@ -932,14 +949,6 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       withIntermediateDirectories: true
     )
     do {
-      #if canImport(Darwin)
-        var recoveryInfo = stat()
-        let incremental = Self.supportsIntegrity(root.manifest.snapshotIntegrityVersion)
-          && lstat(recoveryURL.path, &recoveryInfo) == 0
-          && recoveryInfo.st_mode & S_IFMT == S_IFDIR
-      #else
-        let incremental = false
-      #endif
       var filenames: [(String, String?)] = []
       let preferencesSource = root.directory.appendingPathComponent(
         "preferences.json"
