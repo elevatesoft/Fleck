@@ -5903,14 +5903,17 @@
 
     private func presentImagePicker(fromOverflow: Bool) {
       presentAfterMenu {
-        guard let window = commands.textView?.window else { return }
+        guard let window = commands.textView?.window,
+          let target = commands.insertionTarget(note: appState.selectedNote)
+        else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.prompt = "Insert"
         panel.beginSheetModal(for: window) { response in
-          guard response == .OK else { return }
+          guard response == .OK, target.isCurrent(note: appState.selectedNote, commands: commands)
+          else { return }
           _ = commands.insertImageFiles(panel.urls)
         }
       }
@@ -5918,13 +5921,17 @@
 
     private func presentAttachmentPicker(fromOverflow: Bool) {
       presentAfterMenu {
-        guard let window = commands.textView?.window else { return }
+        guard let window = commands.textView?.window,
+          let target = commands.insertionTarget(note: appState.selectedNote)
+        else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.prompt = "Attach"
         panel.beginSheetModal(for: window) { response in
-          guard response == .OK, let url = panel.url else { return }
+          guard response == .OK, let url = panel.url,
+            target.isCurrent(note: appState.selectedNote, commands: commands)
+          else { return }
           _ = commands.insertFileLink(url)
         }
       }

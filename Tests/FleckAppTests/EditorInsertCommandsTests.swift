@@ -143,6 +143,50 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   }
 }
 
+@Test @MainActor func insertionSheetTargetInsertsIntoTheNoteItWasOpenedFor() throws {
+  let (_, textView, commands) = insertEditor("alpha")
+  let note = Note(title: "A", body: "alpha", revision: 3)
+  textView.setSelectedRange(NSRange(location: 5, length: 0))
+  let target = try #require(commands.insertionTarget(note: note))
+  #expect(target.isCurrent(note: note, commands: commands))
+  let url = URL(fileURLWithPath: "/tmp/report.pdf")
+  #expect(commands.insertFileLink(url))
+  #expect(textView.string.hasPrefix("alpha") && textView.string.contains("report.pdf"))
+}
+
+@Test @MainActor func insertionSheetTargetRefusesAnotherNoteARevisedNoteOrAMovedSelection() throws {
+  let (_, textView, commands) = insertEditor("alpha")
+  let note = Note(title: "A", body: "alpha", revision: 3)
+  textView.setSelectedRange(NSRange(location: 5, length: 0))
+  let target = try #require(commands.insertionTarget(note: note))
+
+  let other = Note(title: "B", body: "beta", revision: 3)
+  #expect(!target.isCurrent(note: other, commands: commands))
+  #expect(!target.isCurrent(note: nil, commands: commands))
+  var revised = note
+  revised.revision = 4
+  #expect(!target.isCurrent(note: revised, commands: commands))
+  textView.setSelectedRange(NSRange(location: 2, length: 0))
+  #expect(!target.isCurrent(note: note, commands: commands))
+  textView.setSelectedRange(NSRange(location: 5, length: 0))
+  #expect(target.isCurrent(note: note, commands: commands))
+  #expect(textView.string == "alpha")
+}
+
+@Test @MainActor func insertionSheetTargetRefusesAnEditorReboundToAnotherNote() throws {
+  let (_, textView, commands) = insertEditor("alpha")
+  let note = Note(title: "A", body: "alpha", revision: 1)
+  textView.setSelectedRange(NSRange(location: 5, length: 0))
+  let target = try #require(commands.insertionTarget(note: note))
+  let (_, otherView, _) = insertEditor("beta")
+  commands.textView = otherView
+  #expect(!target.isCurrent(note: note, commands: commands))
+  commands.textView = textView
+  #expect(!target.isCurrent(note: note, commands: commands))
+  #expect(otherView.string == "beta")
+  #expect(textView.string == "alpha")
+}
+
 @Test @MainActor func tagAddsASpaceAfterAnEmoji() {
   let (_, textView, commands) = insertEditor("ok 😀")
   textView.setSelectedRange(NSRange(location: ("ok 😀" as NSString).length, length: 0))

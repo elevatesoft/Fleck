@@ -3,6 +3,27 @@
   import FleckCore
   import UniformTypeIdentifiers
 
+  /// The note, editor session and selection an Image or Attachment sheet was opened for.
+  /// Confirming inserts only while all of them are still current; otherwise nothing is inserted.
+  @MainActor
+  struct EditorInsertionTarget {
+    let noteID: UUID
+    let revision: UInt64
+    let generation: UInt64
+    weak var editor: NSTextView?
+    weak var storage: NSTextStorage?
+    let selection: NSRange
+
+    func isCurrent(note: Note?, commands: EditorCommands) -> Bool {
+      guard note?.id == noteID, note?.revision == revision,
+        commands.canPerformBodyCommand, commands.editorSessionGeneration == generation,
+        let editor, commands.textView === editor, let storage, editor.textStorage === storage,
+        !editor.hasMarkedText(), editor.selectedRange() == selection
+      else { return false }
+      return true
+    }
+  }
+
   enum EditorCalloutKind: String, CaseIterable, Hashable {
     case note = "Note"
     case tip = "Tip"
@@ -392,6 +413,16 @@
       guard pasteboard.writeObjects(urls.map { $0 as NSURL }) else { return false }
       textView.window?.makeFirstResponder(textView)
       return textView.pasteClipboardImage(from: pasteboard)
+    }
+
+    /// Pins an insertion to the note, editor session and selection captured when a sheet opens.
+    func insertionTarget(note: Note?) -> EditorInsertionTarget? {
+      guard canPerformBodyCommand, let note, let textView, let storage = textView.textStorage
+      else { return nil }
+      return EditorInsertionTarget(
+        noteID: note.id, revision: note.revision, generation: editorSessionGeneration,
+        editor: textView, storage: storage, selection: textView.selectedRange()
+      )
     }
 
     var canInsertImages: Bool {
