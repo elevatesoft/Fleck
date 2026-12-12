@@ -4548,28 +4548,37 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
     finalText: "saved",
     capsuleEnabled: false,
     preferredDock: .left,
-    waitForInitialLoadBeforeRuntime: false
+    waitForInitialLoadBeforeRuntime: false,
+    injectCapsuleController: false
   )
 
   #expect(fixture.runtime.currentCapsuleStatus == nil)
-  #expect(!fixture.runtime.capsuleController.panel.isVisible)
+  #expect(fixture.runtime.presentedCapsule == nil)
 
   await fixture.appState.waitUntilInitialLoad()
   await fixture.runtime.awaitStartupAssessment()
 
   #expect(fixture.runtime.currentCapsuleStatus == nil)
-  #expect(!fixture.runtime.capsuleController.panel.isVisible)
+  #expect(fixture.runtime.presentedCapsule == nil)
 
   fixture.appState.updatePreferences { $0.dictationCapsuleEnabled = true }
   fixture.runtime.preferencesDidChange()
   #expect(fixture.runtime.currentCapsuleStatus == .idle)
-  #expect(fixture.runtime.capsuleController.currentDock == .bottom)
-  #expect(fixture.runtime.capsuleController.panel.isVisible)
+  let capsule = try #require(fixture.runtime.presentedCapsule)
+  #expect(capsule.currentDock == .bottom)
+  #expect(capsule.panel.isVisible)
 
   fixture.appState.updatePreferences { $0.dictationCapsuleEnabled = false }
   fixture.runtime.preferencesDidChange()
   #expect(fixture.runtime.currentCapsuleStatus == nil)
-  #expect(!fixture.runtime.capsuleController.panel.isVisible)
+  #expect(!capsule.panel.isVisible)
+
+  fixture.appState.updatePreferences { $0.dictationCapsuleEnabled = true }
+  fixture.runtime.preferencesDidChange()
+  #expect(fixture.runtime.presentedCapsule === capsule)
+  #expect(capsule.panel.isVisible)
+  await fixture.runtime.shutdown()
+  #expect(!capsule.panel.isVisible)
 }
 
 @Test @MainActor func DictationRuntimeKeepsListeningWhenRepairCompletesAcrossCapsuleReenable()
@@ -7317,6 +7326,7 @@ private final class RuntimeFixture {
     preferredModifier: DictationModifierKey = .rightOption,
     preferredDock: DictationCapsuleDock = .bottom,
     waitForInitialLoadBeforeRuntime: Bool = true,
+    injectCapsuleController: Bool = true,
     blockInitialLoad: Bool = false,
     monitorAccessGranted: Bool = true,
     monitorRequestAccessResult: Bool = true,
@@ -7478,7 +7488,7 @@ private final class RuntimeFixture {
       engineProvider: provider,
       coordinator: coordinator,
       shortcutController: shortcut,
-      capsuleController: DictationCapsuleController(),
+      capsuleController: injectCapsuleController ? DictationCapsuleController() : nil,
       historyController: history,
       permissionController: permissionController,
       editorRegistry: editorRegistry,

@@ -128,7 +128,18 @@
 
     private struct PreparedResponse: Sendable {
       let response: AgentWireResponse
+      let frame: Data?
       let disposition: (@Sendable (Bool) async -> Void)?
+
+      init(
+        response: AgentWireResponse,
+        frame: Data? = nil,
+        disposition: (@Sendable (Bool) async -> Void)?
+      ) {
+        self.response = response
+        self.frame = frame ?? (try? AgentWireFraming.encode(response))
+        self.disposition = disposition
+      }
     }
 
     let maximumActiveClients: Int
@@ -430,7 +441,7 @@
           error: AgentWorkspaceError(code: .internalSaveFailure)
         )
       }
-      guard (try? AgentWireFraming.encode(response)) != nil else {
+      guard let frame = try? AgentWireFraming.encode(response) else {
         await responseDisposition?(false)
         return PreparedResponse(
           response: .failure(
@@ -443,6 +454,7 @@
       }
       return PreparedResponse(
         response: response,
+        frame: frame,
         disposition: responseDisposition
       )
     }
@@ -666,7 +678,6 @@
         let responseTask = Task { [weak self, weak client] in
           guard let self else { return }
           let preparedResponse = await self.preparedResponse(to: request)
-          let frame = try? AgentWireFraming.encode(preparedResponse.response)
           self.queue.async { [weak self, weak client] in
             guard
               let self,
@@ -682,7 +693,7 @@
               client.responseTask = nil
               client.source.cancel()
             }
-            if let frame {
+            if let frame = preparedResponse.frame {
               client.responseDisposition = preparedResponse.disposition
               self.beginWrite(frame, to: client)
             } else {

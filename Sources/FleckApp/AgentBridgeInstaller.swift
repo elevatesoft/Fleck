@@ -283,11 +283,11 @@
 
     private func isInstalledHelperCurrent() -> Bool {
       guard
-        verifiedInstalledHelperURL() == installedHelperURL,
-        verifiedLegacyLauncherURL() == legacyLauncherURL,
+        let installedReceipt = verifiedInstalledHelperReceipt(),
+        verifiedLegacyLauncherURL(verifiedCanonicalSHA256: installedReceipt.sha256)
+          == legacyLauncherURL,
         let bundledData = try? fileSystem.data(at: bundledHelperURL),
-        let installedData = try? fileSystem.data(at: installedHelperURL),
-        sha256(bundledData) == sha256(installedData)
+        sha256(bundledData) == installedReceipt.sha256
       else { return false }
       return true
     }
@@ -306,6 +306,10 @@
     }
 
     func verifiedInstalledHelperURL() -> URL? {
+      verifiedInstalledHelperReceipt().map { _ in installedHelperURL }
+    }
+
+    private func verifiedInstalledHelperReceipt() -> AgentBridgeInstallationReceipt? {
       guard
         fileSystem.fileExists(at: installedHelperURL),
         let receipt = try? receipt(),
@@ -315,10 +319,14 @@
         let installedData = try? fileSystem.data(at: installedHelperURL),
         receipt.sha256 == sha256(installedData)
       else { return nil }
-      return installedHelperURL
+      return receipt
     }
 
     func verifiedLegacyLauncherURL() -> URL? {
+      verifiedLegacyLauncherURL(verifiedCanonicalSHA256: nil)
+    }
+
+    private func verifiedLegacyLauncherURL(verifiedCanonicalSHA256: String?) -> URL? {
       guard
         fileSystem.fileExists(at: legacyLauncherURL),
         fileSystem.fileExists(at: installedHelperURL),
@@ -332,9 +340,10 @@
         marker.launcherDestination == legacyLauncherURL.path,
         marker.installedVersion == installedVersion,
         marker.bundleIdentifier == Self.ownerBundleIdentifier,
-        let canonicalData = try? fileSystem.data(at: installedHelperURL),
+        let canonicalSHA256 =
+          verifiedCanonicalSHA256 ?? (try? fileSystem.data(at: installedHelperURL)).map(sha256),
         let launcherData = try? fileSystem.data(at: legacyLauncherURL),
-        marker.canonicalSHA256 == sha256(canonicalData),
+        marker.canonicalSHA256 == canonicalSHA256,
         marker.launcherSHA256 == sha256(launcherData)
       else { return nil }
       return legacyLauncherURL

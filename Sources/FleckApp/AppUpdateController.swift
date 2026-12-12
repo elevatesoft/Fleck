@@ -491,9 +491,10 @@ final class AppUpdateController: ObservableObject {
   @Published private(set) var availableVersion: String?
   @Published private(set) var failurePhase: AppUpdateState?
   @Published private var reviewOwner: UUID?
-  let installedNotes: BundledReleaseNotes?
+  private(set) lazy var installedNotes: BundledReleaseNotes? = loadInstalledNotes?()
+  private let loadInstalledNotes: (() -> BundledReleaseNotes?)?
   private let notesHistory: InstalledReleaseNotesHistory
-  private var pendingNotes: Bool
+  private(set) var hasPendingWhatsNew = false
   private var offerDecision: (@MainActor (Bool) -> Void)?
   private var cancelDownload: (@MainActor () -> Void)?
   private var relaunch: (@MainActor () -> Void)?
@@ -530,7 +531,7 @@ final class AppUpdateController: ObservableObject {
     infoDictionary: [String: Any]?,
     bundleIdentifier: String?,
     checkerFactory: AppUpdateCheckerFactory?,
-    releaseNotes: ((String) -> BundledReleaseNotes?) = { BundledReleaseNotes.installed(version: $0) },
+    releaseNotes: @escaping (String) -> BundledReleaseNotes? = { BundledReleaseNotes.installed(version: $0) },
     defaults: UserDefaults = .standard
   ) {
     self.configuration = AppUpdateConfiguration(infoDictionary: infoDictionary)
@@ -540,19 +541,22 @@ final class AppUpdateController: ObservableObject {
     self.checkerFactory = checkerFactory
     let history = InstalledReleaseNotesHistory(defaults: defaults)
     notesHistory = history
+    let stableVersion: String?
     if let version = infoDictionary?["CFBundleShortVersionString"] as? String,
       let semanticVersion = AppUpdateSemanticVersion(version), !semanticVersion.isPrerelease,
       infoDictionary?["FleckVersion"] as? String == version {
-      let notes = releaseNotes(version)
-      installedNotes = notes
-      pendingNotes = history.isPending(version: version, hasSummary: notes != nil)
+      stableVersion = version
+      loadInstalledNotes = { releaseNotes(version) }
     } else {
-      installedNotes = nil
-      pendingNotes = false
+      stableVersion = nil
+      loadInstalledNotes = nil
     }
     self.state = configuration != nil && currentIdentity != nil && checkerFactory != nil
       ? .idle
       : .unavailable("Update checking is unavailable.")
+    if let version = stableVersion {
+      hasPendingWhatsNew = history.isPending(version: version, hasSummary: installedNotes != nil)
+    }
   }
 
   var canCheckForUpdates: Bool {
@@ -594,8 +598,8 @@ final class AppUpdateController: ObservableObject {
   }
 
   func claimWhatsNew() -> BundledReleaseNotes? {
-    guard pendingNotes, let installedNotes else { return nil }
-    pendingNotes = false
+    guard hasPendingWhatsNew, let installedNotes else { return nil }
+    hasPendingWhatsNew = false
     notesHistory.markShown(installedNotes.version)
     return installedNotes
   }

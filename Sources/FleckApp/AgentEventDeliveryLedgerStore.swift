@@ -382,6 +382,11 @@ enum AgentEventDeliveryLedgerReservationDecision: Equatable, Sendable {
 }
 
 final class AgentEventDeliveryLedgerStore: @unchecked Sendable {
+  struct OwnerSummarySnapshot: Sendable {
+    let lastReceipts: [UUID: [String: Date]]
+    let retryingBindings: Set<AgentEventCallbackVerificationBinding>
+  }
+
   private struct State: Equatable {
     var records: [AgentEventDeliveryLedgerRecord]
     var bindingGenerations: [AgentEventDeliveryLedgerBindingGeneration]
@@ -450,17 +455,25 @@ final class AgentEventDeliveryLedgerStore: @unchecked Sendable {
     }
   }
 
-  func lastReceiptAt(profileID: UUID, subscriptionID: String) throws -> Date? {
-    try Self.stateLock.withLock {
-      try loadState().records
-        .filter {
-          $0.binding.profileID == profileID
-            && $0.binding.subscriptionID == subscriptionID
-            && $0.status == .receipt
-        }
-        .compactMap(\.receiptAt)
-        .max()
+  func ownerSummarySnapshot() throws -> OwnerSummarySnapshot {
+    let records = try Self.stateLock.withLock { try loadState().records }
+    var lastReceipts: [UUID: [String: Date]] = [:]
+    var retryingBindings: Set<AgentEventCallbackVerificationBinding> = []
+    for record in records {
+      switch record.status {
+      case .receipt:
+        guard let date = record.receiptAt else { continue }
+        let profileID = record.binding.profileID
+        let subscriptionID = record.binding.subscriptionID
+        let existing = lastReceipts[profileID]?[subscriptionID]
+        lastReceipts[profileID, default: [:]][subscriptionID] = max(existing ?? date, date)
+      case .retryWaiting, .reserved:
+        retryingBindings.insert(record.binding)
+      default:
+        continue
+      }
     }
+    return OwnerSummarySnapshot(lastReceipts: lastReceipts, retryingBindings: retryingBindings)
   }
 
   func reconcileAndReserve(

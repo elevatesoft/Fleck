@@ -6020,8 +6020,8 @@ private actor CoordinatorBlockingAppleSpeechSession: AppleSpeechSession {
   }
 
   func start(
-    provisional _: @escaping @MainActor @Sendable (String) -> Void,
-    level _: @escaping @MainActor @Sendable (Float) -> Void
+    provisional _: (@MainActor @Sendable (String) -> Void)?,
+    level _: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
     observation.blockStart()
   }

@@ -82,12 +82,22 @@ public struct FleckProductMigration {
         return .failed(canonical, .unsafeLegacyRoot)
       }
 
-      let legacyHasWorkspace = legacyExists && containsWorkspaceData(legacy)
+      guard legacyExists && containsWorkspaceData(legacy) else {
+        if canonicalExists {
+          return .alreadyMigrated(canonical)
+        }
+        try fileManager.createDirectory(
+          at: canonical,
+          withIntermediateDirectories: false
+        )
+        return .freshInstall(canonical)
+      }
+
       let canonicalHasWorkspace =
         canonicalExists && containsWorkspaceData(canonical)
       let canonicalIsDisposable =
         canonicalExists && containsOnlyEmptyGeneratedScaffolding(canonical)
-      if legacyHasWorkspace && canonicalHasWorkspace && !canonicalIsDisposable {
+      if canonicalHasWorkspace && !canonicalIsDisposable {
         if canIgnoreRecreatedLegacyWorkspace(
           legacy: legacy,
           canonical: canonical
@@ -103,21 +113,10 @@ public struct FleckProductMigration {
         )
       }
       if canonicalExists {
-        if legacyHasWorkspace {
-          guard canonicalIsDisposable else {
-            return .failed(canonical, .filesystemFailure)
-          }
-          try fileManager.removeItem(at: canonical)
-          return migrate(legacy: legacy, canonical: canonical)
+        guard canonicalIsDisposable else {
+          return .failed(canonical, .filesystemFailure)
         }
-        return .alreadyMigrated(canonical)
-      }
-      guard legacyHasWorkspace else {
-        try fileManager.createDirectory(
-          at: canonical,
-          withIntermediateDirectories: false
-        )
-        return .freshInstall(canonical)
+        try fileManager.removeItem(at: canonical)
       }
 
       return migrate(legacy: legacy, canonical: canonical)

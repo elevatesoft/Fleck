@@ -1,5 +1,6 @@
 #if os(macOS)
   import Darwin
+  import Dispatch
   import Foundation
   import Logging
   import MCP
@@ -7,12 +8,15 @@
   actor FleckMCPBoundedStdioTransport: Transport {
     nonisolated let logger = Logger(label: "mcp.transport.fleck.stdio")
 
-    private let messageStream: AsyncThrowingStream<Data, Error>
-    private let messageContinuation: AsyncThrowingStream<Data, Error>.Continuation
     private let inputDescriptor: Int32
     private let outputDescriptor: Int32
     private var isConnected = false
     private var readTask: Task<Void, Never>?
+    private var inputFrames: [Data] = []
+    private var inputEnded = false
+    private var inputFailure: (any Error)?
+    private var inputConsumer: CheckedContinuation<Data?, any Error>?
+    private var inputCapacity: CheckedContinuation<Void, Never>?
     private var outputIsBusy = false
     private var outputWaiters: [OutputWaiter] = []
 
@@ -26,13 +30,6 @@
     ) {
       self.inputDescriptor = inputDescriptor
       self.outputDescriptor = outputDescriptor
-      var continuation: AsyncThrowingStream<Data, Error>.Continuation!
-      messageStream = AsyncThrowingStream(
-        bufferingPolicy: .bufferingOldest(
-          FleckMCPModernDispatcher.maximumConcurrentRequests
-        )
-      ) { continuation = $0 }
-      messageContinuation = continuation
     }
 
     func connect() throws {
@@ -43,6 +40,7 @@
       try Self.setNonBlocking(inputDescriptor)
       try Self.setNonBlocking(outputDescriptor)
       isConnected = true
+      guard !inputEnded else { return }
       readTask = Task { [weak self] in
         guard let self else { return }
         await self.readLoop()
@@ -52,14 +50,13 @@
     func disconnect() {
       guard isConnected else { return }
       isConnected = false
-      readTask?.cancel()
+      finishInput()
       let waiting = outputWaiters.map(\.continuation)
       outputWaiters.removeAll()
       outputIsBusy = false
       for waiter in waiting {
         waiter.resume(throwing: FleckMCPBoundedStdioError.notConnected)
       }
-      messageContinuation.finish()
     }
 
     func send(_ data: Data) async throws {
@@ -104,7 +101,66 @@
       }
     }
 
-    func receive() -> AsyncThrowingStream<Data, Error> { messageStream }
+    func receive() -> AsyncThrowingStream<Data, Error> {
+      AsyncThrowingStream(unfolding: { try await self.nextInputFrame() })
+    }
+
+    private func nextInputFrame() async throws -> Data? {
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+          if Task.isCancelled {
+            cancelInput()
+            continuation.resume(returning: nil)
+          } else if !inputFrames.isEmpty {
+            let frame = inputFrames.removeFirst()
+            resumeInputProducer()
+            continuation.resume(returning: frame)
+          } else if inputEnded {
+            if let inputFailure {
+              self.inputFailure = nil
+              continuation.resume(throwing: inputFailure)
+            } else {
+              continuation.resume(returning: nil)
+            }
+          } else {
+            precondition(inputConsumer == nil, "Concurrent stdio input consumers")
+            inputConsumer = continuation
+          }
+        }
+      } onCancel: {
+        Task { await self.cancelInput() }
+      }
+    }
+
+    private func cancelInput() {
+      inputFrames.removeAll()
+      inputFailure = nil
+      finishInput()
+    }
+
+    private func finishInput(throwing error: (any Error)? = nil) {
+      guard !inputEnded else { return }
+      inputEnded = true
+      readTask?.cancel()
+      readTask = nil
+      resumeInputProducer()
+      if let consumer = inputConsumer {
+        inputConsumer = nil
+        if let error {
+          consumer.resume(throwing: error)
+        } else {
+          consumer.resume(returning: nil)
+        }
+      } else {
+        inputFailure = error
+      }
+    }
+
+    private func resumeInputProducer() {
+      let producer = inputCapacity
+      inputCapacity = nil
+      producer?.resume()
+    }
 
     private func readLoop() async {
       let maximumBytes = FleckMCPModernDispatcher.maximumMessageBytes
@@ -118,19 +174,26 @@
         }
         if bytesRead == 0 {
           if !pending.isEmpty || discardingOversizedMessage {
-            messageContinuation.finish(throwing: FleckMCPBoundedStdioError.truncatedMessage)
+            finishInput(throwing: FleckMCPBoundedStdioError.truncatedMessage)
             return
           }
-          messageContinuation.finish()
+          finishInput()
           return
         }
         if bytesRead < 0 {
           if errno == EAGAIN || errno == EWOULDBLOCK {
-            try? await Task.sleep(for: .milliseconds(10))
+            do {
+              let readiness = try Self.readReadiness(for: inputDescriptor)
+              var iterator = readiness.makeAsyncIterator()
+              _ = await iterator.next()
+            } catch {
+              finishInput(throwing: error)
+              return
+            }
             continue
           }
           if errno == EINTR { continue }
-          messageContinuation.finish(throwing: FleckMCPBoundedStdioError.systemCall(errno))
+          finishInput(throwing: FleckMCPBoundedStdioError.systemCall(errno))
           return
         }
 
@@ -152,24 +215,36 @@
             }
           }
         }
+        if discardingOversizedMessage { await Task.yield() }
       }
-      messageContinuation.finish()
     }
 
     private func yield(_ message: Data) async -> Bool {
-      while isConnected, !Task.isCancelled {
-        switch messageContinuation.yield(message) {
-        case .enqueued:
-          return true
-        case .dropped:
-          await Self.waitForRetry()
-        case .terminated:
-          return false
-        @unknown default:
-          return false
-        }
+      if inputFrames.count == FleckMCPModernDispatcher.maximumConcurrentRequests {
+        await withCheckedContinuation { inputCapacity = $0 }
       }
-      return false
+      guard !inputEnded, !Task.isCancelled else { return false }
+      if let consumer = inputConsumer {
+        inputConsumer = nil
+        consumer.resume(returning: message)
+      } else {
+        inputFrames.append(message)
+      }
+      return true
+    }
+
+    private static func readReadiness(for descriptor: Int32) throws -> AsyncStream<Void> {
+      let watchedDescriptor = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+      guard watchedDescriptor >= 0 else {
+        throw FleckMCPBoundedStdioError.systemCall(errno)
+      }
+      return AsyncStream { continuation in
+        let source = DispatchSource.makeReadSource(fileDescriptor: watchedDescriptor)
+        source.setEventHandler { continuation.finish() }
+        source.setCancelHandler { _ = Darwin.close(watchedDescriptor) }
+        continuation.onTermination = { _ in source.cancel() }
+        source.activate()
+      }
     }
 
     private func acquireOutput() async throws {

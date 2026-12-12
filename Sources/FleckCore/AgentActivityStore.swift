@@ -198,8 +198,9 @@ public final class AgentActivityStore: @unchecked Sendable {
     lock.withLock {
       try? ensureDirectories()
       let currentDate = now()
-      try? purgeExpired(at: currentDate)
-      return validRecords()
+      let records = validRecords()
+      try? purgeExpired(at: currentDate, records: records)
+      return records
         .filter { record in
           guard
             record.expiresAt > currentDate,
@@ -386,8 +387,10 @@ public final class AgentActivityStore: @unchecked Sendable {
     return formatter.string(from: date)
   }
 
-  private func purgeExpired(at currentDate: Date) throws {
-    for record in validRecords() where record.expiresAt <= currentDate {
+  private func purgeExpired(
+    at currentDate: Date, records: [AgentActivityRecord]? = nil
+  ) throws {
+    for record in records ?? validRecords() where record.expiresAt <= currentDate {
       try remove(id: record.changeID, kind: .records)
     }
     for tombstone in validTombstones()

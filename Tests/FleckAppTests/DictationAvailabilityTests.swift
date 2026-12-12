@@ -1484,8 +1484,8 @@ private actor BlockingAppleSpeechSessionProbe: AppleSpeechSession {
   }
 
   func start(
-    provisional _: @escaping @MainActor @Sendable (String) -> Void,
-    level _: @escaping @MainActor @Sendable (Float) -> Void
+    provisional _: (@MainActor @Sendable (String) -> Void)?,
+    level _: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
     observation.blockStart()
   }
@@ -1513,8 +1513,8 @@ private final class BlockingReleaseAppleSpeechSessionProbe: AppleSpeechSession {
   }
 
   func start(
-    provisional _: @escaping @MainActor (String) -> Void,
-    level _: @escaping @MainActor (Float) -> Void
+    provisional _: (@MainActor @Sendable (String) -> Void)?,
+    level _: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
     startCount += 1
   }
@@ -1548,12 +1548,12 @@ private final class AppleSpeechSessionProbe: AppleSpeechSession {
   var releaseCount = 0
   var waitsForCancellation = false
   private var finishContinuation: CheckedContinuation<String?, Error>?
-  private var provisional: (@MainActor (String) -> Void)?
-  private var level: (@MainActor (Float) -> Void)?
+  private var provisional: (@MainActor @Sendable (String) -> Void)?
+  private var level: (@MainActor @Sendable (Float) -> Void)?
 
   func start(
-    provisional: @escaping @MainActor (String) -> Void,
-    level: @escaping @MainActor (Float) -> Void
+    provisional: (@MainActor @Sendable (String) -> Void)?,
+    level: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
     startCount += 1
     self.provisional = provisional

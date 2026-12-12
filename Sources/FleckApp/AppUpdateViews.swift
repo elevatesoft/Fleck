@@ -601,7 +601,7 @@ struct AppWhatsNewTrigger: ViewModifier {
 
   func body(content: Content) -> some View {
     content.background {
-      if canPresent, controller?.installedNotes != nil {
+      if canPresent, controller?.hasPendingWhatsNew == true {
         UpdateKeyWindowProbe {
           if let pending = controller?.claimWhatsNew() { present(pending) }
         }
