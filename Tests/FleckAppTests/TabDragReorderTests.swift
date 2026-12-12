@@ -314,8 +314,9 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
 }
 
 @Test func tabStripCompressesWithinAFixedHeightStripAndReservesTheOverflowTrigger() throws {
-  #expect(NoteTabCompression.minimumInactiveWidth == 56)
+  #expect(NoteTabCompression.minimumWidth == 56)
   #expect(NoteTabCompression.minimumActiveWidth == 84)
+  #expect(NoteTabCompression.preferredWidth == 130)
   #expect(NoteTabCompression.overflowWidth == 48)
   #expect(NoteTabCompression.spacing == 4)
   #expect(NoteTabCompression.horizontalInset == 10)
@@ -328,7 +329,7 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
       .components(separatedBy: "private var motion").first
   )
 
-  #expect(tabStrip.contains("min(196, max(108,"))
+  #expect(tabStrip.contains(".frame(width: slot.id == selectedID ? layout.activeTabWidth : layout.tabWidth,"))
   #expect(tabStrip.contains("NoteTabCompression.layout("))
   #expect(tabStrip.contains("NoteTabCompression.horizontalInset"))
   #expect(tabStrip.contains("NoteTabOverflowButton("))
@@ -446,10 +447,8 @@ func noteTabLongTitleIsCappedWhileShortTitleAndActivationRemainNatural() async t
   let shortFrame = try #require(fixture.accessibilityFrame(for: shortIdentifier))
   let longFrame = try #require(fixture.accessibilityFrame(for: longIdentifier))
 
-  #expect(shortFrame.width < 196)
-  #expect(shortFrame.width >= NoteTabCompression.minimumActiveWidth)
-  #expect(longFrame.width > shortFrame.width)
-  #expect(longFrame.width <= 196)
+  #expect(abs(shortFrame.width - NoteTabCompression.preferredWidth) <= 0.5)
+  #expect(abs(longFrame.width - shortFrame.width) <= 0.5)
   #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
   #expect(fixture.accessibilityLabel(for: longIdentifier)?.contains(longNote.displayTitle) == true)
 
@@ -498,19 +497,19 @@ func noteTabLongTitleRemainsCappedAndAccessibleAtRTLAccessibilitySize() async th
 
   let identifier = "note-tab-\(notes[0].id.uuidString)"
   let narrowFrame = try #require(fixture.accessibilityFrame(for: identifier))
-  #expect(narrowFrame.width <= 196)
-  #expect(narrowFrame.width >= NoteTabCompression.minimumActiveWidth)
+  #expect(narrowFrame.width < NoteTabCompression.preferredWidth)
+  #expect(narrowFrame.width >= NoteTabCompression.minimumWidth)
   #expect(abs(narrowFrame.height - NoteTabCompression.tabHeight) <= 0.5)
   #expect(fixture.accessibilityLabel(for: identifier)?.contains(notes[0].displayTitle) == true)
 
   await fixture.resize(to: 520)
   let wideFrame = try #require(fixture.accessibilityFrame(for: identifier))
-  #expect(wideFrame.width <= 196)
+  #expect(wideFrame.width > narrowFrame.width)
+  #expect(wideFrame.width <= NoteTabCompression.preferredWidth + 0.5)
 
   await fixture.setEnvironment(layoutDirection: .rightToLeft, dynamicTypeSize: .accessibility2)
   let rtlAccessibilityFrame = try #require(fixture.accessibilityFrame(for: identifier))
-  #expect(rtlAccessibilityFrame.width <= 196)
-  #expect(rtlAccessibilityFrame.width >= NoteTabCompression.minimumActiveWidth)
+  #expect(abs(rtlAccessibilityFrame.width - wideFrame.width) <= 0.5)
   #expect(fixture.accessibilityLabel(for: identifier)?.contains(notes[0].displayTitle) == true)
 }
 
@@ -531,9 +530,8 @@ func noteTabLongTitleStaysCappedInBothLayoutDirections() async throws {
     let longIdentifier = "note-tab-\(longNote.id.uuidString)"
     let shortFrame = try #require(fixture.accessibilityFrame(for: shortIdentifier))
     let longFrame = try #require(fixture.accessibilityFrame(for: longIdentifier))
-    #expect(shortFrame.width < 196)
-    #expect(longFrame.width > shortFrame.width)
-    #expect(longFrame.width <= 196)
+    #expect(abs(shortFrame.width - NoteTabCompression.preferredWidth) <= 0.5)
+    #expect(abs(longFrame.width - shortFrame.width) <= 0.5)
     #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
     #expect(
       fixture.accessibilityLabel(for: longIdentifier)?.contains(longNote.displayTitle) == true
@@ -627,7 +625,7 @@ func noteTabOverflowTracksDynamicTypeAndKeepsRTLTriggerMenuAccessible() async th
   #expect(!fixture.hasOverflowControls)
   let firstTabIdentifier = "note-tab-\(notes[0].id.uuidString)"
   let largeSystemFrame = try #require(fixture.accessibilityFrame(for: firstTabIdentifier))
-  #expect(largeSystemFrame.width <= 196)
+  #expect(largeSystemFrame.width <= NoteTabCompression.preferredWidth + 0.5)
   await fixture.setEnvironment(layoutDirection: .rightToLeft, dynamicTypeSize: .accessibility2)
   #expect(!fixture.hasOverflowControls)
   let accessibilitySystemFrame = try #require(
@@ -648,8 +646,7 @@ func noteTabOverflowTracksDynamicTypeAndKeepsRTLTriggerMenuAccessible() async th
   #expect(fixture.state.workspace.notes.map(\.title) == noteTitlesBeforeFontChange)
   #expect(fixture.host.bounds.width == contentWidthBeforeFontChange)
   let menloFrame = try #require(fixture.accessibilityFrame(for: firstTabIdentifier))
-  #expect(menloFrame.width > accessibilitySystemFrame.width)
-  #expect(menloFrame.width <= 196)
+  #expect(abs(menloFrame.width - accessibilitySystemFrame.width) <= 0.5)
   #expect(!fixture.hasOverflowControls)
 
   await fixture.resize(to: 300)

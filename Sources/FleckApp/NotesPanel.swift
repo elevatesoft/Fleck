@@ -962,7 +962,6 @@
     @StateObject private var fluidTabDrag = FluidTabDragController()
     @StateObject private var menuWindowDrop = MenuWindowNoteDropCoordinator()
     @StateObject private var menuPanelResize = MenuPanelResizeController()
-    @State private var tabTitleWidths = NoteTabTitleWidths()
     @State private var tabColorPickerNoteID: UUID?
     @State private var activeFolderID: UUID?
     @State private var bannerDismissalState = NotesPanelBannerDismissalState()
@@ -1945,7 +1944,6 @@
 
     private struct TabSlot: Identifiable {
       let note: Note
-      let width: CGFloat
       let shared: Bool
       var id: UUID { note.id }
     }
@@ -1955,18 +1953,11 @@
       let selectedID = appState.workspace.selectedNoteID
       let selectedIndex = notes.firstIndex { $0.id == selectedID }
       let chrome = solidChrome
-      let palette = NoteTabPalette(theme: theme, opaqueStrip: chrome.isActive && backgroundPhoto == nil)
+      let palette = NoteTabPalette(theme: theme)
       let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
-      let widths = notes.indices.map { index in
-        let note = notes[index]
-        let badgeWidth: CGFloat = (note.isPinned ? 14 : 0) + (shared[index] ? 16 : 0)
-        return min(196, max(108, tabTitleWidths.width(for: note.displayTitle, font: tabFont) + 36 + badgeWidth))
-      }
       let selectedColor = selectedIndex.map { index in
-        let note = notes[index]
-        return note.tabColorHex == nil ? palette.selection : Color(nsColor: selectedTabCapsuleFill(for: note))
+        Color(nsColor: selectedTabCapsuleFill(for: notes[index]))
       }
-      let outline = RoundedRectangle(cornerRadius: 8)
       return FluidTabStripHost(
         controller: fluidTabDrag, selectedID: selectedID, selectedColor: selectedColor,
         hoverColor: Color.primary.opacity(palette.theme.increasedContrast ? 0.18 : 0.08),
@@ -1974,7 +1965,7 @@
       ) {
         GeometryReader { proxy in
           let layout = NoteTabCompression.layout(
-            preferredWidths: widths, selectedIndex: selectedIndex, availableWidth: proxy.size.width
+            count: notes.count, selectedIndex: selectedIndex, availableWidth: proxy.size.width
           )
           let overflowing = layout.hiddenCount > 0
           let inset = min(NoteTabCompression.horizontalInset,
@@ -1982,15 +1973,15 @@
           let triggerReserve = overflowing ? NoteTabCompression.overflowWidth + NoteTabCompression.spacing : 0
           let rowWidth = max(0, proxy.size.width - inset * 2 - triggerReserve)
           let slots = layout.visibleRange.map { index in
-            TabSlot(note: notes[index], width: layout.widths[index - layout.visibleRange.lowerBound],
-              shared: shared[index])
+            TabSlot(note: notes[index], shared: shared[index])
           }
           HStack(spacing: NoteTabCompression.spacing) {
             HStack(spacing: NoteTabCompression.spacing) {
               ForEach(slots) { slot in
                 noteTab(slot.note, shared: slot.shared, selected: slot.id == selectedID,
                   visibleRange: layout.visibleRange, palette: palette)
-                  .frame(width: slot.width, height: NoteTabCompression.tabHeight)
+                  .frame(width: slot.id == selectedID ? layout.activeTabWidth : layout.tabWidth,
+                    height: NoteTabCompression.tabHeight)
               }
             }
             .frame(width: rowWidth, height: NoteTabCompression.stripHeight, alignment: .leading)
@@ -2008,8 +1999,6 @@
         }
       }
       .frame(height: NoteTabCompression.stripHeight)
-      .background(palette.strip, in: outline)
-      .overlay { outline.strokeBorder(palette.outline).allowsHitTesting(false).accessibilityHidden(true) }
     }
 
     private func noteTab(
@@ -2018,9 +2007,6 @@
     ) -> some View {
       let capsule = Capsule()
       let title = note.displayTitle
-      let fill: Color = selected
-        ? .clear
-        : (note.tabColorHex == nil ? palette.inactive : tabColor(for: note, opacity: 0.10))
       return Button {
         _ = activateNoteAndScope(note.id)
       } label: {
@@ -2039,16 +2025,18 @@
               .accessibilityLabel(AgentSharingPresentation.sharedBadgeAccessibilityLabel)
           }
         }
-        .foregroundStyle(selected
-          ? (note.tabColorHex == nil ? palette.selectedInk : selectedTabLabelInk(for: note))
-          : palette.inactiveInk)
+        .foregroundStyle(selected ? selectedTabLabelInk(for: note) : palette.theme.color(.textPrimary))
         .font(tabFont.font(size: 13, weight: selected ? .medium : .regular))
         .padding(.horizontal, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: NoteTabCompression.tabHeight)
         .clipped()
         .contentShape(capsule)
-        .background(fill, in: capsule)
+        .background {
+          if !selected, note.tabColorHex != nil {
+            capsule.fill(tabColor(for: note, opacity: 0.10))
+          }
+        }
       }
       .buttonStyle(.plain)
       .accessibilityLabel(title)

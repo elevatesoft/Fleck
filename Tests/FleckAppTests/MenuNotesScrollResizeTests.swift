@@ -17,7 +17,7 @@ import Testing
 // AppKit. No global input, no system accessibility API, no other process
 // windows.
 //
-// Content: wide tab titles (preferred width capped at 196pt) and 5 short folder
+// Content: long tab titles at the shared preferred width and 5 short folder
 // chips by default. The container test measures both overflow crossings from
 // the app itself and derives its widths from them. The stored panel narrows
 // until both strips overflow and widens within its display budget until both
@@ -481,8 +481,8 @@ private func menuScrollAssertStrips(
   #expect(!frames.isEmpty, "The tab strip must publish measured tab frames")
   for frame in frames.values {
     #expect(abs(frame.height - NoteTabCompression.tabHeight) <= 0.5)
-    #expect(frame.width >= NoteTabCompression.minimumInactiveWidth - 0.5)
-    #expect(frame.width <= 196 + 0.5)
+    #expect(frame.width >= NoteTabCompression.minimumWidth - 0.5)
+    #expect(frame.width <= NoteTabCompression.preferredWidth + 0.5)
     #expect(frame.minX >= -0.5)
     #expect(frame.maxX <= destination.bounds.width + 0.5)
   }
@@ -497,7 +497,16 @@ private func menuScrollAssertStrips(
     frames[selected],
     "The selected tab must stay visible while the strip compresses"
   )
-  #expect(selectedFrame.width >= NoteTabCompression.minimumActiveWidth - 0.5)
+  let inactiveFrames = frames.filter { $0.key != selected }.values
+  if let inactive = inactiveFrames.first {
+    #expect(inactiveFrames.allSatisfy { abs($0.width - inactive.width) <= 0.5 })
+    #expect(selectedFrame.width >= inactive.width - 0.5)
+    if inactive.width < NoteTabCompression.minimumActiveWidth - 0.5 {
+      #expect(abs(selectedFrame.width - NoteTabCompression.minimumActiveWidth) <= 0.5)
+    } else {
+      #expect(abs(selectedFrame.width - inactive.width) <= 0.5)
+    }
+  }
 
   let trigger = menuScrollElement(fixture.host, identifier: "note-tab-overflow")
   if tabOverflow {

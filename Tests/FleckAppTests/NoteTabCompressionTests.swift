@@ -4,127 +4,129 @@
 
   @testable import FleckApp
 
-  private let sixTabWidths: [CGFloat] = [124, 96, 148, 92, 112, 104]
-
   private func usedStripWidth(_ result: NoteTabCompression.Result) -> CGFloat {
-    let gaps = CGFloat(max(0, result.widths.count - 1)) * NoteTabCompression.spacing
+    let count = result.visibleRange.count
+    guard count > 0 else { return 0 }
+    let gaps = CGFloat(max(0, count - 1)) * NoteTabCompression.spacing
     let trigger =
       result.hiddenCount > 0
       ? NoteTabCompression.overflowWidth + NoteTabCompression.spacing
       : 0
-    return result.widths.reduce(0, +) + gaps + trigger
+    return result.tabWidth * CGFloat(count - 1) + result.activeTabWidth + gaps + trigger
       + NoteTabCompression.horizontalInset * 2
   }
 
   @Test func paperWidthsKeepAllSixTabsVisible() {
     let wide = NoteTabCompression.layout(
-      preferredWidths: sixTabWidths, selectedIndex: 2, availableWidth: 768)
+      count: 6, selectedIndex: 2, availableWidth: 768)
     #expect(wide.visibleRange == 0..<6)
-    #expect(wide.widths == sixTabWidths)
+    #expect(abs(wide.tabWidth - (768 - 20 - 20) / 6.0) < 0.001)
+    #expect(wide.activeTabWidth == wide.tabWidth)
     #expect(wide.hiddenCount == 0)
 
     for width: CGFloat in [568, 416] {
       let layout = NoteTabCompression.layout(
-        preferredWidths: sixTabWidths, selectedIndex: 2, availableWidth: width)
+        count: 6, selectedIndex: 2, availableWidth: width)
       #expect(layout.visibleRange == 0..<6)
       #expect(layout.hiddenCount == 0)
-      #expect(layout.widths.count == 6)
       #expect(abs(usedStripWidth(layout) - width) < 0.001)
-      for (index, tabWidth) in layout.widths.enumerated() {
-        let floor =
-          index == 2
-          ? NoteTabCompression.minimumActiveWidth
-          : NoteTabCompression.minimumInactiveWidth
-        #expect(tabWidth >= floor)
-        #expect(tabWidth <= sixTabWidths[index])
+      #expect(layout.tabWidth >= NoteTabCompression.minimumWidth)
+      #expect(layout.tabWidth < NoteTabCompression.preferredWidth)
+      if width == 568 {
+        #expect(layout.activeTabWidth == layout.tabWidth)
+      } else {
+        #expect(layout.activeTabWidth == 84)
+        #expect(abs(layout.tabWidth - 58.4) < 0.001)
       }
     }
   }
 
   @Test func narrowPaperWidthCentersThreeTabsOnSelection() {
     let layout = NoteTabCompression.layout(
-      preferredWidths: sixTabWidths, selectedIndex: 2, availableWidth: 320)
-    #expect(layout.visibleRange == 1..<4)
-    #expect(layout.hiddenCount == 3)
-    let expected: [CGFloat] = [68.571428571, 104.114285714, 67.314285714]
-    for (width, target) in zip(layout.widths, expected) {
-      #expect(abs(width - target) < 0.001)
-    }
-    #expect(abs(usedStripWidth(layout) - 320) < 0.001)
+      count: 8, selectedIndex: 4, availableWidth: 305)
+    #expect(layout.visibleRange == 3..<6)
+    #expect(layout.hiddenCount == 5)
+    #expect(layout.tabWidth == 70.5)
+    #expect(layout.activeTabWidth == 84)
+    #expect(abs(usedStripWidth(layout) - 305) < 0.001)
   }
 
-  @Test func preferredWidthsClampUpToRoleFloors() {
+  @Test func exactFitHonorsBothMinimumsBeforeOverflowing() {
     let layout = NoteTabCompression.layout(
-      preferredWidths: [40, 40, 40], selectedIndex: 1, availableWidth: 300)
+      count: 3, selectedIndex: 1, availableWidth: 224)
     #expect(layout.visibleRange == 0..<3)
-    #expect(layout.widths == [56, 84, 56])
+    #expect(layout.tabWidth == 56)
+    #expect(layout.activeTabWidth == 84)
     #expect(layout.hiddenCount == 0)
   }
 
   @Test func naturalWidthsStayWhenRoomAllows() {
     let layout = NoteTabCompression.layout(
-      preferredWidths: [140, 90], selectedIndex: 0, availableWidth: 400)
-    #expect(layout.visibleRange == 0..<2)
-    #expect(layout.widths == [140, 90])
+      count: 4, selectedIndex: 0, availableWidth: 900)
+    #expect(layout.visibleRange == 0..<4)
+    #expect(layout.tabWidth == 130)
+    #expect(layout.activeTabWidth == layout.tabWidth)
+    #expect(usedStripWidth(layout) == 552)
     #expect(layout.hiddenCount == 0)
+    let compressed = NoteTabCompression.layout(count: 4, selectedIndex: 0, availableWidth: 551)
+    #expect(compressed.tabWidth == 129.75)
+    #expect(compressed.activeTabWidth == compressed.tabWidth)
+    #expect(compressed.hiddenCount == 0)
   }
 
   @Test func emptyInputProducesEmptyLayout() {
     let layout = NoteTabCompression.layout(
-      preferredWidths: [], selectedIndex: nil, availableWidth: 320)
+      count: 0, selectedIndex: nil, availableWidth: 320)
     #expect(layout.visibleRange == 0..<0)
-    #expect(layout.widths.isEmpty)
+    #expect(layout.tabWidth == 0)
     #expect(layout.hiddenCount == 0)
   }
 
   @Test func noSelectionUsesLeadingWindow() {
     let layout = NoteTabCompression.layout(
-      preferredWidths: sixTabWidths, selectedIndex: nil, availableWidth: 320)
+      count: 6, selectedIndex: nil, availableWidth: 320)
     #expect(layout.visibleRange == 0..<4)
     #expect(layout.hiddenCount == 2)
-    #expect(layout.widths.count == 4)
-    for (index, width) in layout.widths.enumerated() {
-      #expect(width >= NoteTabCompression.minimumInactiveWidth)
-      #expect(width <= sixTabWidths[index])
-    }
+    #expect(layout.tabWidth == 59)
     #expect(abs(usedStripWidth(layout) - 320) < 0.001)
   }
 
   @Test func outOfBoundsSelectionFallsBackToLeadingWindow() {
     let layout = NoteTabCompression.layout(
-      preferredWidths: sixTabWidths, selectedIndex: 99, availableWidth: 320)
+      count: 6, selectedIndex: 99, availableWidth: 320)
     #expect(layout.visibleRange == 0..<4)
     #expect(layout.hiddenCount == 2)
-    #expect(layout.widths.count == 4)
-    #expect(layout.widths.allSatisfy { $0 >= NoteTabCompression.minimumInactiveWidth })
+    #expect(layout.tabWidth == 59)
   }
 
   @Test func exactFitBoundaryAvoidsOverflowAtOnePoint() {
     let fitted = NoteTabCompression.layout(
-      preferredWidths: [84, 56], selectedIndex: 0, availableWidth: 164)
+      count: 2, selectedIndex: 0, availableWidth: 164)
     #expect(fitted.visibleRange == 0..<2)
-    #expect(fitted.widths == [84, 56])
+    #expect(fitted.tabWidth == 56)
+    #expect(fitted.activeTabWidth == 84)
     #expect(fitted.hiddenCount == 0)
 
     let overflowing = NoteTabCompression.layout(
-      preferredWidths: [84, 56], selectedIndex: 0, availableWidth: 163)
+      count: 2, selectedIndex: 0, availableWidth: 163)
     #expect(overflowing.visibleRange == 0..<1)
-    #expect(overflowing.widths == [84])
+    #expect(overflowing.activeTabWidth == 91)
     #expect(overflowing.hiddenCount == 1)
+    #expect(usedStripWidth(overflowing) == 163)
   }
 
   @Test func triggerReservesOverflowAndGap() {
     let triggerFits = NoteTabCompression.layout(
-      preferredWidths: [84, 56], selectedIndex: 0, availableWidth: 156)
+      count: 2, selectedIndex: 0, availableWidth: 156)
     #expect(triggerFits.visibleRange == 0..<1)
-    #expect(triggerFits.widths == [84])
+    #expect(triggerFits.activeTabWidth == 84)
     #expect(triggerFits.hiddenCount == 1)
     #expect(abs(usedStripWidth(triggerFits) - 156) < 0.001)
 
     let noFloorFits = NoteTabCompression.layout(
-      preferredWidths: [84, 56], selectedIndex: 0, availableWidth: 155)
+      count: 2, selectedIndex: 0, availableWidth: 155)
     #expect(noFloorFits.visibleRange == 0..<1)
-    #expect(noFloorFits.widths == [83])
+    #expect(noFloorFits.activeTabWidth == 83)
     #expect(noFloorFits.hiddenCount == 1)
     #expect(abs(usedStripWidth(noFloorFits) - 155) < 0.001)
   }
@@ -132,53 +134,46 @@
   @Test func soleTabShrinksWithoutTrigger() {
     for selected: Int? in [0, nil] {
       let layout = NoteTabCompression.layout(
-        preferredWidths: [120], selectedIndex: selected, availableWidth: 100)
+        count: 1, selectedIndex: selected, availableWidth: 100)
       #expect(layout.visibleRange == 0..<1)
-      #expect(layout.widths == [80])
+      #expect(layout.tabWidth == 80)
       #expect(layout.hiddenCount == 0)
     }
   }
 
   @Test func narrowEdgeReturnsZeroWidthTabWithinAvailableWidth() {
     let supported = NoteTabCompression.layout(
-      preferredWidths: sixTabWidths, selectedIndex: 3, availableWidth: 72)
+      count: 6, selectedIndex: 3, availableWidth: 72)
     #expect(supported.visibleRange == 3..<4)
-    #expect(supported.widths == [0])
+    #expect(supported.tabWidth == 0)
     #expect(supported.hiddenCount == 5)
     #expect(abs(usedStripWidth(supported) - 72) < 0.001)
 
     let impossible = NoteTabCompression.layout(
-      preferredWidths: sixTabWidths, selectedIndex: 3, availableWidth: 60)
+      count: 6, selectedIndex: 3, availableWidth: 60)
     #expect(impossible.visibleRange == 3..<4)
-    #expect(impossible.widths == [0])
+    #expect(impossible.tabWidth == 0)
     #expect(impossible.hiddenCount == 5)
-    #expect(impossible.widths.allSatisfy { $0 >= 0 })
   }
 
   @Test func largeInputKeepsActiveTabAndConsistentCounts() {
-    let widths = (0..<200).map { 40 + CGFloat(($0 % 7) * 10) }
     let layout = NoteTabCompression.layout(
-      preferredWidths: widths, selectedIndex: 137, availableWidth: 900)
+      count: 200, selectedIndex: 137, availableWidth: 900)
     #expect(layout.visibleRange == 131..<144)
-    #expect(layout.widths.count == 13)
     #expect(layout.hiddenCount == 187)
-    #expect(layout.widths[6] == NoteTabCompression.minimumActiveWidth)
-    for (offset, tabIndex) in layout.visibleRange.enumerated() where tabIndex != 137 {
-      let natural = max(widths[tabIndex], NoteTabCompression.minimumInactiveWidth)
-      #expect(layout.widths[offset] >= NoteTabCompression.minimumInactiveWidth)
-      #expect(layout.widths[offset] <= natural)
-    }
+    #expect(layout.tabWidth == 58)
+    #expect(layout.activeTabWidth == 84)
     #expect(abs(usedStripWidth(layout) - 900) < 0.001)
   }
 
   @Test func layoutNeverExceedsAvailableWidthAboveTriggerThreshold() {
     for width in stride(from: CGFloat(72), through: 800, by: 7) {
       let layout = NoteTabCompression.layout(
-        preferredWidths: sixTabWidths, selectedIndex: 2, availableWidth: width)
-      #expect(layout.widths.count == layout.visibleRange.count)
-      #expect(layout.hiddenCount == sixTabWidths.count - layout.visibleRange.count)
+        count: 6, selectedIndex: 2, availableWidth: width)
+      #expect(layout.hiddenCount == 6 - layout.visibleRange.count)
       #expect(layout.visibleRange.contains(2))
-      #expect(layout.widths.allSatisfy { $0 >= 0 })
+      #expect(layout.tabWidth >= 0)
+      #expect(layout.activeTabWidth >= layout.tabWidth)
       #expect(usedStripWidth(layout) <= width + 0.001)
     }
   }

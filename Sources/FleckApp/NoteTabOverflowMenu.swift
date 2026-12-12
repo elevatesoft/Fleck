@@ -3,36 +3,14 @@
   import FleckCore
   import SwiftUI
 
-  @MainActor
-  final class NoteTabTitleWidths {
-    private var font: FleckUIFont?
-    private var widths: [String: CGFloat] = [:]
-
-    func width(for title: String, font: FleckUIFont) -> CGFloat {
-      if self.font != font {
-        self.font = font
-        widths.removeAll(keepingCapacity: true)
-      }
-      if let width = widths[title] { return width }
-      if widths.count >= 4_096 { widths.removeAll(keepingCapacity: true) }
-      let width = font.textMetrics(title, size: 13).width
-      widths[title] = width
-      return width
-    }
-  }
-
   struct NoteTabPalette {
     let theme: FleckThemeSnapshot
-    var opaqueStrip = true
 
     private var matchesPaper: Bool {
       theme.appearance == .dark && theme.colorTheme == .oled
         && theme.notesSolidTheme == nil && !theme.increasedContrast
     }
 
-    var strip: Color { opaqueStrip ? color("#09090B", .window) : .clear }
-    var inactive: Color { color("#1C1C20", .capsuleSurface) }
-    var inactiveInk: Color { color("#D2D3D9", .textPrimary) }
     var outline: Color {
       color("#303038", .border).opacity(matchesPaper || theme.increasedContrast ? 1 : 0.45)
     }
