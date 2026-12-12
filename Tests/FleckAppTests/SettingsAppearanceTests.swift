@@ -105,9 +105,17 @@ func settingsPrimaryButtonLabelsStayLegible(
   #expect(changelogRoot.contains(".fleckTheme(appState)"))
   #expect(!appSource.contains("Window(\"Models\""))
   #expect(!appSource.contains("ModelLibraryLayout.windowIdentifier"))
-  #expect(appSource.contains("DictationCapsuleController(theme: appState.themeSnapshot)"))
-  #expect(appSource.contains("themeSnapshotSubscription = appState.$themeSnapshot.sink"))
-  #expect(appSource.contains("capsuleController?.updateTheme(snapshot)"))
+  let capsuleFactory = try #require(
+    appSource.components(separatedBy: "var capsuleController: DictationCapsuleController {").dropFirst().first?
+      .components(separatedBy: "let historyController:").first
+  )
+  #expect(capsuleFactory.contains("DictationCapsuleController(theme: appState?.themeSnapshot ?? .initial)"))
+  let capsuleThemeSubscription = try #require(
+    appSource.components(separatedBy: "themeSnapshotSubscription = appState.$themeSnapshot.sink").dropFirst().first?
+      .components(separatedBy: "coordinator.setEventObserver").first
+  )
+  #expect(capsuleThemeSubscription.contains("self?.presentedCapsule?.updateTheme(snapshot)"))
+  #expect(!capsuleThemeSubscription.contains("capsuleController"))
   #expect(observerSource.contains("appState?.refreshThemeSnapshot()"))
   #expect(!observerSource.contains("window?.effectiveAppearance"))
   #expect(!observerSource.contains("reportAppearance()"))
