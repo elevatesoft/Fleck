@@ -4795,6 +4795,7 @@
     @State private var webLinkTarget: EditorWebLinkTarget?
     @State private var noteDataPresentation: NoteDataPresentation?
     @State private var presentedPopover: PresentedPopover?
+    @State private var recentColorRevision = 0
     @State private var popoverOwner: PopoverOwner = .toolbar
     @State private var selectedVisibleCount: Int?
     @State private var nativeOverflow = NotesOverflowMenu()
@@ -5259,51 +5260,56 @@
     }
 
     private var foregroundColorButton: some View {
-      Button {
-        guard isEditorVisible else { return }
-        showPopover(.foregroundColor, from: .control(.fontColor))
-      } label: {
-        ToolbarIconLabel(systemImage: "paintpalette", paperGlyph: solidChrome.isActive ? .palette : nil)
-      }
-      .accessibilityLabel("Font Color")
+      colorSplitButton(.text)
+    }
+
+    private var backgroundColorButton: some View {
+      colorSplitButton(.highlight)
+    }
+
+    private func colorSplitButton(_ kind: FleckTextColorKind) -> some View {
+      let popover: PresentedPopover = kind == .text ? .foregroundColor : .backgroundColor
+      let owner: PopoverOwner = .control(kind == .text ? .fontColor : .highlight)
+      let barHex = repeatColorHex(kind)
+      let color = kind == .text ? commands.currentForegroundColor : commands.currentBackgroundColor
+      let isMixed = kind == .text ? commands.isForegroundColorMixed : commands.isBackgroundColorMixed
+      return FleckColorSplitButton(
+        kind: kind,
+        barColor: barHex.map(FleckColorGrid.color),
+        isMixed: false,
+        isMenuOpen: presentedPopover == popover,
+        onApply: {
+          guard isEditorVisible else { return }
+          applyTextColor(kind, hex: barHex)
+        },
+        onOpenMenu: {
+          guard isEditorVisible else { return }
+          showPopover(popover, from: owner)
+        }
+      )
+      .accessibilityElement(children: .contain)
       .accessibilityValue(
         colorAccessibilityValue(
-          color: commands.currentForegroundColor,
-          isMixed: commands.isForegroundColorMixed,
-          emptyName: "Automatic"
+          color: color, isMixed: isMixed, emptyName: kind == .text ? "Automatic" : "No Highlight"
         )
       )
       .disabled(bodyCommandDisabled)
     }
 
-    private var backgroundColorButton: some View {
-      Button {
-        guard isEditorVisible else { return }
-        showPopover(.backgroundColor, from: .control(.highlight))
-      } label: {
-        if solidChrome.isActive {
-          NotesPaperIcon(
-            glyph: .highlighter,
-            highlightInk: commands.isBackgroundColorMixed ? nil : commands.currentBackgroundColor.map(Color.init(nsColor:))
-          )
-          .frame(width: 28, height: 26)
-          .contentShape(RoundedRectangle(cornerRadius: 5))
-        } else {
-          HighlighterMarkerIcon(
-            backgroundColor: commands.currentBackgroundColor,
-            isMixed: commands.isBackgroundColorMixed
-          )
-        }
+    private func repeatColorHex(_ kind: FleckTextColorKind) -> String? {
+      _ = recentColorRevision
+      return FleckRecentColors(kind: kind).lastUsed ?? kind.fallbackHex
+    }
+
+    private func applyTextColor(_ kind: FleckTextColorKind, hex: String?) {
+      let color = hex.flatMap { FleckColorHex.nsColor(from: $0) }
+      if kind == .text {
+        commands.applyForegroundColor(color)
+      } else {
+        commands.applyBackgroundColor(color)
       }
-      .accessibilityLabel("Highlight")
-      .accessibilityValue(
-        colorAccessibilityValue(
-          color: commands.currentBackgroundColor,
-          isMixed: commands.isBackgroundColorMixed,
-          emptyName: "No Highlight"
-        )
-      )
-      .disabled(bodyCommandDisabled)
+      if let hex { FleckRecentColors(kind: kind).record(hex) }
+      recentColorRevision += 1
     }
 
     private var bulletsButton: some View {
@@ -5782,49 +5788,27 @@
     }
 
     private var foregroundColorPickerContent: some View {
-      FleckColorPicker(
-        currentHex: commands.isForegroundColorMixed
-          ? nil
-          : FleckColorHex.hex(from: commands.currentForegroundColor),
-        currentLabel: colorAccessibilityValue(
-          color: commands.currentForegroundColor,
-          isMixed: commands.isForegroundColorMixed,
-          emptyName: "Automatic"
-        ),
-        resetTitle: "Automatic",
-        onCommit: { hex in
-          guard isEditorVisible else {
-            presentedPopover = nil
-            return
-          }
-          commands.applyForegroundColor(hex.flatMap { NSColor(hex: $0) })
-          presentedPopover = nil
-        },
-        onCancel: { presentedPopover = nil }
-      )
+      textColorMenu(.text)
     }
 
     private var backgroundColorPickerContent: some View {
-      FleckColorPicker(
-        currentHex: commands.isBackgroundColorMixed
-          ? nil
-          : FleckColorHex.hex(from: commands.currentBackgroundColor),
-        currentLabel: colorAccessibilityValue(
-          color: commands.currentBackgroundColor,
-          isMixed: commands.isBackgroundColorMixed,
-          emptyName: "No Highlight"
-        ),
-        resetTitle: "No Highlight",
-        fallbackHex: "#FFD600",
-        onCommit: { hex in
+      textColorMenu(.highlight)
+    }
+
+    private func textColorMenu(_ kind: FleckTextColorKind) -> some View {
+      let color = kind == .text ? commands.currentForegroundColor : commands.currentBackgroundColor
+      let isMixed = kind == .text ? commands.isForegroundColorMixed : commands.isBackgroundColorMixed
+      return FleckTextColorMenu(
+        kind: kind,
+        currentHex: isMixed ? nil : FleckColorHex.hex(from: color),
+        onApply: { hex in
           guard isEditorVisible else {
             presentedPopover = nil
             return
           }
-          commands.applyBackgroundColor(hex.flatMap { NSColor(hex: $0) })
-          presentedPopover = nil
+          applyTextColor(kind, hex: hex)
         },
-        onCancel: { presentedPopover = nil }
+        onClose: { presentedPopover = nil }
       )
     }
 

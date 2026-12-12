@@ -1932,7 +1932,7 @@
         == CGRect(x: -648, y: 297, width: 236, height: 199))
       let lowLeft = CGRect(x: -788, y: 40, width: 28, height: 29)
       #expect(NotesMenuPlacement.belowTrailing.frame(anchor: lowLeft, menuSize: size, screen: screen)
-        == CGRect(x: -800, y: 73, width: 236, height: 199))
+        == CGRect(x: -788, y: 73, width: 236, height: 199))
       #expect(NotesMenuPlacement.alongside.frame(anchor: lowLeft, menuSize: size, screen: screen)
         == CGRect(x: -756, y: 24, width: 236, height: 199))
       let highRight = CGRect(x: -236, y: 713, width: 224, height: 29)

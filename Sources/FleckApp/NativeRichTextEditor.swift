@@ -66,6 +66,39 @@
       super.showCGGlyphs(glyphs, positions: positions, count: count, font: font,
         textMatrix: textMatrix, attributes: attributes, in: graphicsContext)
     }
+
+    override func fillBackgroundRectArray(
+      _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+      forCharacterRange charRange: NSRange, color: NSColor
+    ) {
+      guard rectCount > 0, let context = NSGraphicsContext.current?.cgContext else {
+        super.fillBackgroundRectArray(
+          rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+        return
+      }
+      let transform = context.userSpaceToDeviceSpaceTransform
+      let aligned = (0..<rectCount).map {
+        HighlightRunGeometry.deviceAlignedOutward(rectArray[$0], userToDevice: transform)
+      }
+      aligned.withUnsafeBufferPointer { buffer in
+        super.fillBackgroundRectArray(
+          buffer.baseAddress!, count: rectCount, forCharacterRange: charRange, color: color)
+      }
+    }
+  }
+
+  enum HighlightRunGeometry {
+    static func deviceAlignedOutward(
+      _ rect: CGRect, userToDevice transform: CGAffineTransform
+    ) -> CGRect {
+      guard !rect.isEmpty, !rect.isInfinite else { return rect }
+      let device = rect.applying(transform)
+      let snapped = CGRect(
+        x: device.minX.rounded(.down), y: device.minY.rounded(.down),
+        width: device.maxX.rounded(.up) - device.minX.rounded(.down),
+        height: device.maxY.rounded(.up) - device.minY.rounded(.down))
+      return snapped.applying(transform.inverted())
+    }
   }
 
   private func editorTextExactlyMatches(_ lhs: String, _ rhs: String) -> Bool {

@@ -2453,8 +2453,8 @@ private final class EditorChangeRecorder: NSObject, NSTextViewDelegate {
 
   let source = try notesPanelSource()
 
-  #expect(source.contains("backgroundColor: commands.currentBackgroundColor"))
-  #expect(source.contains("isMixed: commands.isBackgroundColorMixed"))
+  #expect(source.contains("colorSplitButton(.highlight)"))
+  #expect(source.contains("commands.isBackgroundColorMixed"))
   #expect(!source.contains("HighlighterMarkerIcon()"))
 }
 
@@ -2622,8 +2622,9 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   let source = try notesPanelSource()
 
   #expect(source.contains("FleckColorPicker"))
-  #expect(source.contains("resetTitle: \"Automatic\""))
-  #expect(source.contains("resetTitle: \"No Highlight\""))
+  #expect(source.contains("FleckTextColorMenu("))
+  #expect(FleckTextColorKind.text.resetTitle == "Automatic")
+  #expect(FleckTextColorKind.highlight.resetTitle == "No Color")
   #expect(source.contains("\"Automatic\""))
   #expect(source.contains("\"No Highlight\""))
   #expect(source.contains("colorAccessibilityValue"))
