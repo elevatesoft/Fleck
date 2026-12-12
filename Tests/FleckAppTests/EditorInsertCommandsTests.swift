@@ -96,6 +96,24 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
   #expect((textView.typingAttributes[.font] as? NSFont)?.isFixedPitch == true)
 }
 
+@Test @MainActor func tagPrefixesTheSelection() {
+  let (_, textView, commands) = insertEditor("plan work today")
+  textView.setSelectedRange(NSRange(location: 5, length: 4))
+  #expect(commands.insertTag())
+  #expect(textView.string == "plan #work today")
+}
+
+@Test @MainActor func codeBlockOnAnEmptyLineRestylesThatLine() throws {
+  let (_, textView, commands) = insertEditor("alpha\n\nbeta")
+  textView.setSelectedRange(NSRange(location: 6, length: 0))
+  #expect(commands.insertCodeBlock())
+  #expect(textView.string == "alpha\n\nbeta")
+  #expect(textView.selectedRange().location == 6)
+  let font = try #require(textView.textStorage?.attribute(.font, at: 6, effectiveRange: nil) as? NSFont)
+  #expect(font.isFixedPitch)
+  #expect((textView.typingAttributes[.font] as? NSFont)?.isFixedPitch == true)
+}
+
 @Test @MainActor func tagAddsASpaceAfterAnEmoji() {
   let (_, textView, commands) = insertEditor("ok 😀")
   textView.setSelectedRange(NSRange(location: ("ok 😀" as NSString).length, length: 0))

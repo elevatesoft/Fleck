@@ -353,7 +353,8 @@
       let needsSpace = location > 0 && location <= ns.length
         && ns.substring(with: ns.rangeOfComposedCharacterSequence(at: location - 1))
           .unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
-      let text = (needsSpace ? " " : "") + "#"
+      let selected = selectedPlainText.map { $0.replacingOccurrences(of: " ", with: "-") } ?? ""
+      let text = (needsSpace ? " " : "") + "#" + selected
       return insertInline(text, caretOffset: text.utf16.count)
     }
 
@@ -522,6 +523,15 @@
         let previous = storage.attributes(at: range.location - 1, effectiveRange: nil)
           .filter { $0.key != .attachment && $0.key != .link }
         replacement.append(NSAttributedString(string: "\n", attributes: previous))
+      }
+      if block.length == 0, !leadingBreak, end < ns.length, !followedByText {
+        let breakRange = NSRange(location: end, length: 1)
+        _ = mutateAttributedRange(breakRange, in: textView) { paragraph in
+          paragraph.addAttributes(blockAttributes, range: NSRange(location: 0, length: paragraph.length))
+        }
+        textView.setSelectedRange(NSRange(location: end, length: 0))
+        textView.typingAttributes = blockAttributes
+        return true
       }
       let blockStart = replacement.length
       replacement.append(block)

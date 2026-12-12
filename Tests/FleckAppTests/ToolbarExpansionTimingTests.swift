@@ -55,12 +55,25 @@ struct ToolbarExpansionTimingTests {
   }
 
   private func measure(_ name: String, runs: Int = 25, _ body: () -> Void) -> Double {
+    measure(name, runs: runs, flushing: nil, body)
+  }
+
+  /// Times the command through to a drawn frame: layout of the visible rect and a display pass.
+  private func measure(
+    _ name: String, runs: Int = 25, flushing textView: NSTextView?, _ body: () -> Void
+  ) -> Double {
     var samples: [Double] = []
     for _ in 0..<runs {
       let start = DispatchTime.now().uptimeNanoseconds
       body()
+      if let textView, let container = textView.textContainer {
+        textView.layoutManager?.ensureLayout(forBoundingRect: textView.visibleRect, in: container)
+        textView.window?.displayIfNeeded()
+      }
       samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
     }
+    let p95 = samples.sorted()[min(samples.count - 1, Int(Double(samples.count) * 0.95))]
+    print("TOOLBAR_P95 \(name) p95=\(String(format: "%.3f", p95))ms")
     let first = samples.first ?? 0
     let rest = Array(samples.dropFirst()).sorted()
     samples.sort()
@@ -133,5 +146,71 @@ struct ToolbarExpansionTimingTests {
       textView.undoManager?.undo()
     }
     _ = measure("menuState.characterSpacing", runs: 200) { _ = commands.currentCharacterSpacing }
+  }
+
+  /// Visible-response timings on a realistic long note: mixed headings, lists and prose,
+  /// with each sample including visible-rect layout and a display pass.
+  @Test func visibleTimings() throws {
+    let (window, textView, commands) = makeEditor()
+    defer { closeEditorTestWindow(window) }
+    let storage = try #require(textView.textStorage)
+    let ns = { textView.string as NSString }
+    textView.setSelectedRange(NSRange(location: 0, length: 0))
+    textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+    window.displayIfNeeded()
+    _ = measure("visible.warmEdit", runs: 3, flushing: textView) {
+      textView.insertText("\n", replacementRange: textView.selectedRange())
+      textView.undoManager?.undo()
+    }
+    var caret = 300
+    _ = measure("visible.keystroke+state", runs: 200, flushing: textView) {
+      textView.setSelectedRange(NSRange(location: caret, length: 0))
+      textView.insertText("a", replacementRange: textView.selectedRange())
+      commands.refreshFormattingState()
+      caret += 1
+    }
+    _ = measure("visible.arrowMove+state", runs: 200, flushing: textView) {
+      caret = max(1, (caret + 37) % 3_000)
+      textView.setSelectedRange(NSRange(location: caret, length: 0))
+      commands.refreshFormattingState()
+    }
+    _ = measure("visible.wordCount", runs: 50, flushing: textView) { _ = commands.wordCount() }
+    _ = measure("visible.outline", runs: 50, flushing: textView) { _ = commands.documentOutline() }
+    _ = measure("visible.outlineReveal", runs: 30, flushing: textView) {
+      let entries = commands.documentOutline()
+      commands.revealOutlineEntry(entries[entries.count / 2])
+      commands.revealOutlineEntry(entries[0])
+    }
+    let commandsToRepeat: [(String, () -> Bool)] = [
+      ("divider", { commands.insertDivider() }),
+      ("codeBlock", { commands.insertCodeBlock() }),
+      ("callout", { commands.insertCallout(.note) }),
+      ("mathInline", { commands.insertMath(.inline) }),
+      ("dateTime", { commands.insertDateTime(.dateAndTime) }),
+      ("tag", { commands.insertTag() }),
+      ("footnote", { commands.insertFootnote() }),
+    ]
+    for (name, run) in commandsToRepeat {
+      textView.setSelectedRange(NSRange(location: 400, length: 0))
+      textView.scrollRangeToVisible(textView.selectedRange())
+      _ = measure("visible.repeat.\(name)", runs: 30, flushing: textView) {
+        _ = run()
+        if name == "footnote" {
+          textView.setSelectedRange(NSRange(location: 400, length: 0))
+          textView.scrollRangeToVisible(textView.selectedRange())
+        }
+      }
+      for _ in 0..<30 { textView.undoManager?.undo() }
+    }
+    _ = measure("visible.inlineCode", runs: 30, flushing: textView) {
+      textView.setSelectedRange(NSRange(location: 600, length: 24))
+      _ = commands.toggleInlineCode()
+    }
+    _ = measure("visible.sortLines", runs: 20, flushing: textView) {
+      textView.setSelectedRange(NSRange(location: 2_000, length: 1_800))
+      _ = commands.sortSelectedLines(descending: true)
+      textView.undoManager?.undo()
+    }
+    #expect(storage.length == ns().length)
   }
 }
