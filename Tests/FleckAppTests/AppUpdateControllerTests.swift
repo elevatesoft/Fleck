@@ -533,6 +533,53 @@ final class MockUpdateChecker: AppUpdateChecking {
   #expect(BundledReleaseNotes.fullNotesURL(for: "1.2.3-beta.1") == nil)
 }
 
+@Test @MainActor func AppWhatsNewDefersInstalledSummaryUntilNeeded() throws {
+  let suite = "FleckTests.DeferredWhatsNew.\(UUID())"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  var loads: [String] = []
+  func launch(_ version: String, recordedVersion: String? = nil, missing: Bool = false)
+    -> AppUpdateController
+  {
+    AppUpdateController(
+      infoDictionary: ["CFBundleShortVersionString": version, "FleckVersion": recordedVersion ?? version],
+      bundleIdentifier: "com.harryjin.fleck", checkerFactory: nil,
+      releaseNotes: {
+        loads.append($0)
+        return missing ? nil : BundledReleaseNotes(version: $0, title: "Write", bullets: ["Changes"])
+      }, defaults: defaults
+    )
+  }
+
+  let first = launch("1.1.0")
+  let same = launch("1.1.0")
+  let downgrade = launch("1.0.0")
+  #expect(first.claimWhatsNew() == nil)
+  #expect(same.claimWhatsNew() == nil)
+  #expect(downgrade.claimWhatsNew() == nil)
+  #expect(launch("1.2.0-beta.1").installedNotes == nil)
+  #expect(launch("1.2.0", recordedVersion: "1.3.0").installedNotes == nil)
+  #expect(loads.isEmpty)
+  #expect(same.installedNotes?.version == "1.1.0")
+  #expect(same.installedNotes?.version == "1.1.0")
+  #expect(loads == ["1.1.0"])
+
+  let upgrade = launch("1.2.0")
+  #expect(loads == ["1.1.0", "1.2.0"])
+  #expect(upgrade.hasPendingWhatsNew)
+  #expect(upgrade.claimWhatsNew()?.version == "1.2.0")
+  #expect(!upgrade.hasPendingWhatsNew)
+  #expect(upgrade.claimWhatsNew() == nil)
+  #expect(upgrade.installedNotes?.version == "1.2.0")
+  #expect(loads == ["1.1.0", "1.2.0"])
+
+  let missing = launch("1.3.0", missing: true)
+  #expect(!missing.hasPendingWhatsNew)
+  #expect(missing.installedNotes == nil)
+  #expect(launch("1.3.0").claimWhatsNew() == nil)
+  #expect(loads == ["1.1.0", "1.2.0", "1.3.0"])
+}
+
 @Test @MainActor func AppUpdateControllerRejectsInvalidConfigurationOrIdentityWithoutCreatingChecker() {
   var factoryCalls = 0
   var invalidInfo = stableUpdateFixtureInfo()

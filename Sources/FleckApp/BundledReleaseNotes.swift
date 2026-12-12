@@ -47,7 +47,7 @@ struct InstalledReleaseNotesHistory {
   static let key = "FleckLastObservedStableRelease"
   let defaults: UserDefaults
 
-  func isPending(version: String, hasSummary: Bool) -> Bool {
+  func isPending(version: String, hasSummary: @autoclosure () -> Bool) -> Bool {
     guard let current = AppUpdateSemanticVersion(version), !current.isPrerelease else { return false }
     guard let previousVersion = defaults.string(forKey: Self.key),
       let previous = AppUpdateSemanticVersion(previousVersion)
@@ -56,7 +56,7 @@ struct InstalledReleaseNotesHistory {
       return false
     }
     guard previous < current else { return false }
-    if !hasSummary {
+    if !hasSummary() {
       defaults.set(version, forKey: Self.key)
       return false
     }
