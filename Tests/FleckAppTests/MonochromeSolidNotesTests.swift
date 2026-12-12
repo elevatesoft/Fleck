@@ -260,7 +260,7 @@
 
     @Test(arguments: [AppTheme.dark, AppTheme.light])
     func notesDataToolsUseTheSameNativePathAtWideAndCompactWidths(_ appearance: AppTheme) async throws {
-      let width: CGFloat = appearance == .dark ? 1_000 : 460
+      let width: CGFloat = appearance == .dark ? 1_600 : 460
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: root) }
       let table = NoteMarkdownTable(
@@ -2854,7 +2854,7 @@
       let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
         NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
       })
-      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_000, height: 436),
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_600, height: 436),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
       let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
       let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
