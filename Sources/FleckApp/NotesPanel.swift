@@ -66,9 +66,13 @@
       try? JSONDecoder().decode(FolderValue.self, from: data)
     }
 
-    static func folderID(from data: Data) -> UUID? {
-      folderValue(from: data)?.folderID
+    static func folderPasteboardItem(folderID: UUID, sessionID: UUID) -> NSPasteboardItem {
+      let item = NSPasteboardItem()
+      item.setData(try! JSONEncoder().encode(FolderValue(folderID: folderID, sessionID: sessionID)),
+        forType: .init(folderType.identifier))
+      return item
     }
+
   }
 
   // Keep the accepted transaction alive independently of drag presentation.
@@ -172,7 +176,7 @@
       guard let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
         currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs,
         move: move) else { return nil }
-      return acceptDrop(from: providers, onStaged: onNoteTransferStaged, commit: commit)
+      return acceptDrop(from: providers, onStaged: onNoteTransferStaged) { _ = commit() }
     }
 
     func acceptNoteTransfer(data: Data, source: NoteDropSource,
@@ -182,13 +186,48 @@
       guard let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
         currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs,
         move: move) else { return false }
-      return acceptDrop(data: data, onStaged: onNoteTransferStaged, commit: commit)
+      return acceptDrop(data: data, onStaged: onNoteTransferStaged) { _ = commit() }
+    }
+
+    func commitNoteTransferFromDestination(data: Data, source: NoteDropSource,
+      targetFolderID: UUID?, currentSourceNotes: @escaping () -> [Note],
+      validTargetFolderIDs: @escaping () -> Set<UUID>,
+      move: @escaping (NoteDropSource, UUID?) -> Bool) -> Bool {
+      guard canAcceptDrop,
+        let commit = noteTransferCommit(source: source, targetFolderID: targetFolderID,
+          currentSourceNotes: currentSourceNotes, validTargetFolderIDs: validTargetFolderIDs, move: move)
+      else { return false }
+      guard commitFromDestination(data: data, commit: commit) else { return false }
+      onNoteTransferStaged?()
+      return true
+    }
+
+    func commitFolderReorderFromDestination(data: Data, interaction: ReorderInteraction,
+      currentIDs: [UUID], move: (UUID, Int) -> Bool) -> Bool {
+      var proposal = interaction
+      guard type == FolderDragPayload.folderType, proposal.sessionID == id,
+        proposal.sourceID == sourceID, proposal.pinnedIDs.isEmpty,
+        let destination = proposal.consume(currentIDs: currentIDs)
+      else { return false }
+      return commitFromDestination(data: data) { move(proposal.sourceID, destination) }
+    }
+
+    private func commitFromDestination(data: Data, commit: () -> Bool) -> Bool {
+      guard canAcceptDrop else { return false }
+      accepted = true
+      guard matches(data) else { cancel(); return false }
+      phase = .committed
+      guard commit() else {
+        phase = .cancelled
+        return false
+      }
+      return true
     }
 
     private func noteTransferCommit(source: NoteDropSource, targetFolderID: UUID?,
       currentSourceNotes: @escaping () -> [Note],
       validTargetFolderIDs: @escaping () -> Set<UUID>,
-      move: @escaping (NoteDropSource, UUID?) -> Bool) -> (() -> Void)? {
+      move: @escaping (NoteDropSource, UUID?) -> Bool) -> (() -> Bool)? {
       let originalNotes = currentSourceNotes()
       guard noteSource == source,
         NoteDropPresentation.isValidTarget(draggedSource: source, targetFolderID: targetFolderID,
@@ -199,8 +238,8 @@
       return {
         let notes = currentSourceNotes()
         guard notes.map(\.id) == originalIDs, Set(notes.filter(\.isPinned).map(\.id)) == originalPins
-        else { return }
-        _ = NoteDropPresentation.performLocalDrop(draggedSource: source, providerSource: source,
+        else { return false }
+        return NoteDropPresentation.performLocalDrop(draggedSource: source, providerSource: source,
           targetFolderID: targetFolderID, notes: notes, validTargetFolderIDs: validTargetFolderIDs(),
           move: move)
       }
@@ -652,23 +691,25 @@
 
   private struct MenuWindowFolderDropAnchor: NSViewRepresentable {
     let coordinator: MenuWindowNoteDropCoordinator?
-    let canAccept: (Data) -> Bool
-    let perform: (Data) -> Bool
+    var type = FolderDragPayload.noteType
+    let canAccept: (Data, Bool) -> Bool
+    let perform: (Data, Bool) -> Bool
     let setHovered: (Bool) -> Void
 
     func makeNSView(context: Context) -> HostView {
       let view = HostView()
       view.owner = coordinator
+      view.type = type
       view.update(canAccept: canAccept, perform: perform, setHovered: setHovered)
       if let coordinator {
         view.registrationID = coordinator.registerFolderTarget(
           view: view,
-          canAccept: { [weak view] in view?.canAccept($0) ?? false },
-          perform: { [weak view] in view?.perform($0) ?? false },
+          canAccept: { [weak view] in view?.canAccept($0, false) ?? false },
+          perform: { [weak view] in view?.perform($0, false) ?? false },
           setHovered: { [weak view] in view?.setHovered($0) }
         )
       } else {
-        view.registerForDraggedTypes([.init(FolderDragPayload.noteType.identifier)])
+        view.registerForDraggedTypes([.init(type.identifier)])
       }
       return view
     }
@@ -685,8 +726,9 @@
     final class HostView: NSView {
       weak var owner: MenuWindowNoteDropCoordinator?
       var registrationID: UUID?
-      var canAccept: (Data) -> Bool = { _ in false }
-      var perform: (Data) -> Bool = { _ in false }
+      var type = FolderDragPayload.noteType
+      var canAccept: (Data, Bool) -> Bool = { _, _ in false }
+      var perform: (Data, Bool) -> Bool = { _, _ in false }
       var setHovered: (Bool) -> Void = { _ in }
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -696,7 +738,7 @@
       }
 
       override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let accepted = validNoteData(sender) != nil
+        let accepted = validPayload(sender) != nil
         setHovered(accepted)
         return accepted ? .move : []
       }
@@ -706,30 +748,30 @@
       }
 
       override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard validNoteData(sender) != nil else { return false }
+        guard validPayload(sender) != nil else { return false }
         sender.animatesToDestination = false
         return true
       }
 
       override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         defer { setHovered(false) }
-        guard let data = validNoteData(sender) else { return false }
-        return perform(data)
+        guard let (data, after) = validPayload(sender) else { return false }
+        return perform(data, after)
       }
 
-      private func validNoteData(_ sender: any NSDraggingInfo) -> Data? {
+      private func validPayload(_ sender: any NSDraggingInfo) -> (Data, Bool)? {
         guard let window, sender.draggingDestinationWindow === window,
           sender.draggingSource is ReorderNativeSource,
           sender.draggingSourceOperationMask.contains(.move),
           MenuWindowDropGeometry.targetRect(for: self, in: window)?.contains(sender.draggingLocation) == true,
-          let data = sender.draggingPasteboard.data(forType: .init(FolderDragPayload.noteType.identifier)),
-          canAccept(data)
+          let data = sender.draggingPasteboard.data(forType: .init(type.identifier))
         else { return nil }
-        return data
+        let after = convert(sender.draggingLocation, from: nil).x >= bounds.midX
+        return canAccept(data, after) ? (data, after) : nil
       }
 
-      func update(canAccept: @escaping (Data) -> Bool,
-        perform: @escaping (Data) -> Bool, setHovered: @escaping (Bool) -> Void) {
+      func update(canAccept: @escaping (Data, Bool) -> Bool,
+        perform: @escaping (Data, Bool) -> Bool, setHovered: @escaping (Bool) -> Void) {
         self.canAccept = canAccept
         self.perform = perform
         self.setHovered = setHovered
@@ -940,8 +982,9 @@
     let isPinned: Bool
     private let isEmbedded: Bool
     let sizing: NotesPanelSizing
-    @StateObject private var editorCommands = EditorCommands()
-    @StateObject private var searchController: WorkspaceSearchController
+    @State private var editorCommands: EditorCommands
+    @State private var searchController: WorkspaceSearchController
+    @State private var isWorkspaceSearchPresented: Bool
     @StateObject private var noteLinkPickerController: NoteLinkPickerController
     @StateObject private var backlinkController: BacklinkController
     @State private var isImporting = false
@@ -964,6 +1007,7 @@
     @StateObject private var menuPanelResize = MenuPanelResizeController()
     @State private var tabColorPickerNoteID: UUID?
     @State private var activeFolderID: UUID?
+    @State private var scopeProjection = NotesScopeProjection()
     @State private var bannerDismissalState = NotesPanelBannerDismissalState()
     @State private var restoreEditorFocusAfterHide = false
     @State private var searchPointerActivationPending = false
@@ -988,8 +1032,9 @@
       self.isPinned = isPinned
       self.isEmbedded = isEmbedded
       self.sizing = sizing
-      _editorCommands = StateObject(wrappedValue: editorCommands ?? EditorCommands())
-      _searchController = StateObject(wrappedValue: searchController)
+      _editorCommands = State(initialValue: editorCommands ?? EditorCommands())
+      _searchController = State(initialValue: searchController)
+      _isWorkspaceSearchPresented = State(initialValue: searchController.isPresented)
       _noteLinkPickerController = StateObject(wrappedValue: noteLinkPickerController)
       _backlinkController = StateObject(wrappedValue: backlinkController ?? BacklinkController())
       self.filePicker = filePicker
@@ -1483,7 +1528,10 @@
       .onChange(of: appState.workspace.notes) { _, notes in
         backlinkController.refresh(liveNotes: notes)
       }
-      .onChange(of: searchController.isPresented) { _, isPresented in
+      .onReceive(searchController.$isPresented.removeDuplicates()) { isPresented in
+        isWorkspaceSearchPresented = isPresented
+      }
+      .onChange(of: isWorkspaceSearchPresented) { _, isPresented in
         if !isPresented {
           searchPointerActivationPending = false
         }
@@ -1884,23 +1932,30 @@
 
     private var folderNavigator: some View {
       FolderNavigator(
+        appState: appState,
+        folders: appState.workspace.folders,
+        noteCounts: scopeProjection.counts(for: appState.workspace.notes),
+        trashCount: appState.trashedNotes.count,
+        isUnfiledCompact: appState.preferences.isUnfiledCompact,
+        chromeAppearance: appState.preferences.chromeAppearance,
         draggedSource: $noteDropSource,
         dragSession: $reorderDragSession,
         menuWindowDrop: isPinned ? nil : menuWindowDrop,
-        usesDirectNoteDrop: isPinned && !isEmbedded,
+        usesDirectNoteDrop: isPinned || isEmbedded || sizing == .storedPreferences,
         activeFolderID: activeFolderID,
+        dragRenderRevision: reorderDragSession?.isDragging == true || noteDropSource != nil ? UUID() : nil,
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
         onOpenTrash: { isShowingTrash = true }
       )
-      .environmentObject(appState)
+      .equatable()
     }
 
     private func selectFolder(_ folderID: UUID?) {
       guard folderID == nil || appState.workspace.folders.contains(where: { $0.id == folderID })
       else { return }
       activeFolderID = folderID
-      let visible = appState.visibleNotes(in: folderID)
+      let visible = scopeProjection.notes(in: folderID, from: appState.workspace.notes)
       guard !visible.contains(where: { $0.id == appState.workspace.selectedNoteID }),
         let first = visible.first
       else { return }
@@ -1956,6 +2011,7 @@
       let selectedID = appState.workspace.selectedNoteID
       let selectedIndex = notes.firstIndex { $0.id == selectedID }
       let tabTheme = theme
+      let sharedNoteIDs = appState.sharedNoteIDsWithActiveProfiles
       let selectedColor = selectedIndex.map { index in
         Color(nsColor: selectedTabCapsuleFill(for: notes[index]))
       }
@@ -1967,7 +2023,7 @@
         GeometryReader { proxy in
           let medium = tabFont.textMeasurer(size: 13, weight: .medium)
           let regular = tabFont.textMeasurer(size: 13, weight: .regular)
-          let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
+          let shared = notes.map { sharedNoteIDs.contains($0.id) }
           var titles: [Int: String] = [:]
           let layout = NoteTabCompression.layout(
             count: notes.count, selectedIndex: selectedIndex, availableWidth: proxy.size.width
@@ -2741,7 +2797,7 @@
     }
 
     private var visibleNotes: [Note] {
-      appState.visibleNotes(in: activeFolderID)
+      scopeProjection.notes(in: activeFolderID, from: appState.workspace.notes)
     }
 
     private var visibleSelectedNote: Note? {
@@ -2754,8 +2810,7 @@
     }
 
     private var isEditorVisible: Bool {
-      guard let selectedID = appState.workspace.selectedNoteID else { return false }
-      return visibleNotes.contains(where: { $0.id == selectedID })
+      visibleSelectedNote != nil
     }
 
     @ViewBuilder
@@ -3144,7 +3199,31 @@
 
   }
 
-  private struct FolderNavigator: View {
+  @MainActor
+  final class NotesScopeProjection {
+    private var source: [Note]?
+    private var byFolder: [UUID?: [Note]] = [:]
+    private var countsByFolder: [UUID?: Int] = [:]
+
+    func notes(in folder: UUID?, from notes: [Note]) -> [Note] {
+      update(from: notes)
+      return byFolder[folder] ?? []
+    }
+
+    func counts(for notes: [Note]) -> [UUID?: Int] {
+      update(from: notes)
+      return countsByFolder
+    }
+
+    private func update(from notes: [Note]) {
+      guard source != notes else { return }
+      source = notes
+      byFolder = Dictionary(grouping: notes, by: \.folderID)
+      countsByFolder = byFolder.mapValues(\.count)
+    }
+  }
+
+  private struct FolderNavigator: View, Equatable {
     private enum FocusedRow: Hashable {
       case unfiled
       case folder(UUID)
@@ -3164,7 +3243,12 @@
       }
     }
 
-    @EnvironmentObject private var appState: AppState
+    private let appState: AppState
+    private let folders: [Folder]
+    private let noteCounts: [UUID?: Int]
+    private let trashCount: Int
+    private let isUnfiledCompact: Bool
+    private let chromeAppearance: FleckChromeAppearance
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
@@ -3192,7 +3276,7 @@
     @State private var focusedRowBeforeComposition: FocusedRow?
     @State private var wasUnfiledDisclosureFocusedBeforeComposition = false
     private var solidChrome: NotesSolidChrome {
-      NotesSolidChrome(theme: theme, appearance: appState.preferences.chromeAppearance)
+      NotesSolidChrome(theme: theme, appearance: chromeAppearance)
     }
 
     private var folderNavigatorMaxHeight: CGFloat { solidChrome.isActive ? 28 : 32 }
@@ -3229,28 +3313,56 @@
     let menuWindowDrop: MenuWindowNoteDropCoordinator?
     let usesDirectNoteDrop: Bool
     let activeFolderID: UUID?
+    let dragRenderRevision: UUID?
     let onSelect: (UUID?) -> Void
     let onDelete: (Folder) -> Void
     let onOpenTrash: () -> Void
 
     init(
+      appState: AppState,
+      folders: [Folder],
+      noteCounts: [UUID?: Int],
+      trashCount: Int,
+      isUnfiledCompact: Bool,
+      chromeAppearance: FleckChromeAppearance,
       draggedSource: Binding<NoteDropSource?>,
       dragSession: Binding<ReorderDropSession?>,
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
       usesDirectNoteDrop: Bool,
       activeFolderID: UUID?,
+      dragRenderRevision: UUID?,
       onSelect: @escaping (UUID?) -> Void,
       onDelete: @escaping (Folder) -> Void,
       onOpenTrash: @escaping () -> Void
     ) {
+      self.appState = appState
+      self.folders = folders
+      self.noteCounts = noteCounts
+      self.trashCount = trashCount
+      self.isUnfiledCompact = isUnfiledCompact
+      self.chromeAppearance = chromeAppearance
       self._draggedSource = draggedSource
       self._dragSession = dragSession
       self.menuWindowDrop = menuWindowDrop
       self.usesDirectNoteDrop = usesDirectNoteDrop
       self.activeFolderID = activeFolderID
+      self.dragRenderRevision = dragRenderRevision
       self.onSelect = onSelect
       self.onDelete = onDelete
       self.onOpenTrash = onOpenTrash
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.appState === rhs.appState
+        && lhs.menuWindowDrop === rhs.menuWindowDrop
+        && lhs.folders == rhs.folders
+        && lhs.noteCounts == rhs.noteCounts
+        && lhs.trashCount == rhs.trashCount
+        && lhs.isUnfiledCompact == rhs.isUnfiledCompact
+        && lhs.chromeAppearance == rhs.chromeAppearance
+        && lhs.usesDirectNoteDrop == rhs.usesDirectNoteDrop
+        && lhs.activeFolderID == rhs.activeFolderID
+        && lhs.dragRenderRevision == rhs.dragRenderRevision
     }
 
     var body: some View {
@@ -3339,7 +3451,7 @@
         else { return }
         onDelete(folder)
       }
-      .onChange(of: appState.workspace.folders.map(\.id)) { _, ids in
+      .onChange(of: folders.map(\.id)) { _, ids in
         if let folderReorder, folderReorder.originalIDs != ids { self.folderReorder = nil }
         if let editingFolderID, !ids.contains(editingFolderID) {
           cancelFolderEditing()
@@ -3378,7 +3490,7 @@
                   .frame(width: 0, height: 0)
                   .id(FolderScrollTarget.leading)
                 HStack(spacing: 3) {
-                  ForEach(appState.workspace.folders, id: \.id) { folder in
+                  ForEach(folders, id: \.id) { folder in
                     folderRow(folder)
                       .background(rowFrameReader(for: .folder(folder.id)))
                   }
@@ -3394,7 +3506,7 @@
                 }
                 .background(ReorderDragLifecycle(active: folderReorder != nil,
                   hasTarget: folderReorder?.targetID != nil
-                    && folderReorder?.originalIDs == appState.workspace.folders.map(\.id),
+                    && folderReorder?.originalIDs == folders.map(\.id),
                   cancel: { folderReorder = nil }))
                 Color.clear
                   .frame(width: 0, height: 0)
@@ -3751,9 +3863,9 @@
           name: "Trash",
           systemImage: "trash",
           paperGlyph: .folderTrash,
-          count: appState.trashedNotes.count,
+          count: trashCount,
           isSelected: false,
-          isEmpty: appState.trashedNotes.isEmpty,
+          isEmpty: trashCount == 0,
           isFocused: solidChrome.isActive && focusedRow == .trash
         )
         .frame(minHeight: 28)
@@ -3767,16 +3879,17 @@
       .accessibilityLabel("Trash")
       .accessibilityIdentifier("folder-trash")
       .accessibilityValue(
-        appState.trashedNotes.isEmpty
+        trashCount == 0
           ? "Empty"
-          : "\(appState.trashedNotes.count) notes"
+          : "\(trashCount) notes"
       )
     }
 
+    @ViewBuilder
     private var rootRow: some View {
-      let unfiledNotes = appState.visibleNotes(in: nil)
+      let unfiledCount = noteCounts[nil] ?? 0
       let isDisclosurePainted = frozenUnfiledDisclosure ?? showsUnfiledDisclosure
-      return HStack(spacing: 0) {
+      let row = HStack(spacing: 0) {
         Button {
           selectFolder(nil, source: currentInteractionSource)
         } label: {
@@ -3784,9 +3897,9 @@
             name: "Unfiled",
             systemImage: "tray",
             paperGlyph: .inbox,
-            count: unfiledNotes.count,
+            count: unfiledCount,
             isSelected: activeFolderID == nil,
-            isEmpty: unfiledNotes.isEmpty,
+            isEmpty: unfiledCount == 0,
             isDropTarget: isNoteDropTarget(.unfiled),
             isFocused: focusedRow == .unfiled && pointerFocusedRow != .unfiled,
             showsName: !isUnfiledCompact,
@@ -3841,24 +3954,43 @@
       .onHover { isUnfiledHovered = $0 }
       .contentShape(Rectangle())
       .background(nativeNoteDropAnchor(.unfiled))
-      .onDrop(
-        of: [FolderDragPayload.noteType],
-        delegate: noteDropDelegate(.unfiled)
-      )
-      .overlay { nativeNoteDropAnchor(.unfiled, direct: true) }
+      unfiledDropSurface(row)
       .disabled(isCovered(.unfiled))
       .allowsHitTesting(!isCovered(.unfiled))
       .accessibilityHidden(isCovered(.unfiled))
     }
 
     @ViewBuilder
+    private func unfiledDropSurface<Content: View>(_ content: Content) -> some View {
+      if usesDirectNoteDrop {
+        content.overlay { nativeNoteDropAnchor(.unfiled, direct: true) }
+      } else {
+        content.onDrop(
+          of: [FolderDragPayload.noteType],
+          delegate: noteDropDelegate(.unfiled)
+        )
+      }
+    }
+
+    @ViewBuilder
     private func folderRow(_ folder: Folder) -> some View {
+      let count = noteCounts[folder.id] ?? 0
       if editingFolderID == folder.id {
         folderEditor(
           label: "Folder name",
           accessibilityIdentifier: "folder-rename-\(folder.id.uuidString)"
         )
       } else {
+        let isSelected = activeFolderID == folder.id
+        let isEmpty = count == 0
+        let isDropTarget = isNoteDropTarget(.folder(folder.id))
+        let accessibilityParts: [String?] = [
+          "\(count) notes",
+          isSelected ? "Selected" : nil,
+          isEmpty ? "Empty" : nil,
+          isDropTarget ? "Drop target" : nil,
+        ]
+        let accessibilityValue = accessibilityParts.compactMap { $0 }.joined(separator: ", ")
         Button {
           selectFolder(folder.id, source: currentInteractionSource)
         } label: {
@@ -3866,10 +3998,10 @@
             name: folder.name,
             systemImage: "folder",
             paperGlyph: .folder,
-            count: appState.visibleNotes(in: folder.id).count,
+            count: count,
             isSelected: activeFolderID == folder.id,
-            isEmpty: appState.visibleNotes(in: folder.id).isEmpty,
-            isDropTarget: isNoteDropTarget(.folder(folder.id)),
+            isEmpty: isEmpty,
+            isDropTarget: isDropTarget,
             isFocused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id)
           )
         }
@@ -3884,8 +4016,16 @@
           currentPinnedIDs: { [] },
           accepts: { !isCovered(.folder(folder.id)) },
           finish: {},
-          move: { id, destination in try? appState.reorderFolder(id: id, to: destination) },
-          noteDrop: noteDropDelegate(.folder(folder.id))
+          move: { id, destination in
+            do {
+              try appState.reorderFolder(id: id, to: destination)
+              return true
+            } catch {
+              return false
+            }
+          },
+          usesNativeReorder: usesDirectNoteDrop,
+          noteDrop: usesDirectNoteDrop ? nil : noteDropDelegate(.folder(folder.id))
         ))
         .modifier(ReorderDragSource(begin: {
           let interaction = ReorderInteraction(sourceID: folder.id,
@@ -3895,12 +4035,25 @@
           dragSession?.cancel()
           dragSession = session
           folderReorder = interaction
-          return (FolderDragPayload.folderProvider(folderID: folder.id, sessionID: interaction.sessionID), nil, { operation in
+          return (FolderDragPayload.folderProvider(folderID: folder.id, sessionID: interaction.sessionID),
+            FolderDragPayload.folderPasteboardItem(folderID: folder.id, sessionID: interaction.sessionID), { operation in
             session.end(operation: operation)
             guard folderReorder?.sessionID == interaction.sessionID else { return }
             folderReorder = nil
           })
-        }))
+        }, activate: {
+          guard !isCovered(.folder(folder.id)) else { return }
+          selectFolder(folder.id, source: .pointer)
+        }, folderLabel: FolderChipHostState(
+          stateOwner: ObjectIdentifier(appState), dropCoordinator: menuWindowDrop.map(ObjectIdentifier.init),
+          id: folder.id, name: folder.name,
+          count: count, selected: isSelected,
+          focused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id),
+          dropTarget: isDropTarget, covered: isCovered(.folder(folder.id)),
+          directDrop: usesDirectNoteDrop, theme: theme, font: uiFont, chrome: chromeAppearance,
+          activeInteraction: folderReorder != nil || draggedSource != nil
+            || isCreatingFolder || editingFolderID != nil
+        )))
         .overlay { nativeNoteDropAnchor(.folder(folder.id), direct: true) }
         .focusable()
         .focused($focusedRow, equals: .folder(folder.id))
@@ -3917,13 +4070,8 @@
         }
         .accessibilityLabel(folder.name)
         .accessibilityIdentifier("folder-\(folder.id.uuidString)")
-        .accessibilityValue(
-          "\(appState.visibleNotes(in: folder.id).count) notes"
-            + (activeFolderID == folder.id ? ", Selected" : "")
-            + (appState.visibleNotes(in: folder.id).isEmpty ? ", Empty" : "")
-            + (isNoteDropTarget(.folder(folder.id)) ? ", Drop target" : "")
-        )
-        .accessibilityAddTraits(activeFolderID == folder.id ? .isSelected : [])
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .disabled(isCovered(.folder(folder.id)))
         .allowsHitTesting(!isCovered(.folder(folder.id)))
         .accessibilityHidden(isCovered(.folder(folder.id)))
@@ -4043,14 +4191,14 @@
       if direct ? usesDirectNoteDrop : menuWindowDrop != nil {
         MenuWindowFolderDropAnchor(
           coordinator: direct ? nil : menuWindowDrop,
-          canAccept: { data in
+          canAccept: { data, _ in
             guard let source = FolderDragPayload.noteValue(from: data) else { return false }
             return canHighlightNoteDrop(
               expectedSource: source,
               targetFolderID: target.folderID
             )
           },
-          perform: { data in
+          perform: { data, _ in
             guard let source = FolderDragPayload.noteValue(from: data) else { return false }
             return handleNoteDrop(
               data,
@@ -4094,15 +4242,11 @@
       )
     }
 
-    private var isUnfiledCompact: Bool {
-      appState.preferences.isUnfiledCompact
-    }
-
     private var unfiledAccessibilityValue: String {
-      let notes = appState.visibleNotes(in: nil)
-      var parts = ["\(notes.count) notes"]
+      let count = noteCounts[nil] ?? 0
+      var parts = ["\(count) notes"]
       if activeFolderID == nil { parts.append("Selected") }
-      if notes.isEmpty { parts.append("Empty") }
+      if count == 0 { parts.append("Empty") }
       if isUnfiledCompact { parts.append("Compact") }
       if isNoteDropTarget(.unfiled) { parts.append("Drop target") }
       return parts.joined(separator: ", ")
@@ -4393,7 +4537,7 @@
         dragSession.id == expectedSource.dragSessionID
       else { return false }
       let capturedScope = activeFolderID
-      return dragSession.acceptNoteTransfer(data: data, source: expectedSource,
+      return dragSession.commitNoteTransferFromDestination(data: data, source: expectedSource,
         targetFolderID: targetFolderID,
         currentSourceNotes: { appState.visibleNotes(in: expectedSource.sourceFolderID) },
         validTargetFolderIDs: { Set(appState.workspace.folders.map(\.id)) }
@@ -7187,7 +7331,8 @@
     let currentPinnedIDs: () -> Set<UUID>
     let accepts: () -> Bool
     let finish: () -> Void
-    let move: (UUID, Int) -> Void
+    let move: (UUID, Int) -> Bool
+    let usesNativeReorder: Bool
     var noteDrop: (any DropDelegate)? = nil
     @State private var width: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -7210,12 +7355,48 @@
               .accessibilityHidden(true)
           }
         }
-        .onDrop(of: noteDrop == nil ? [type] : [type, FolderDragPayload.noteType], delegate: TabDropDelegate(
+        .onDrop(of: (usesNativeReorder ? [] : [type]) + (noteDrop == nil ? [] : [FolderDragPayload.noteType]),
+          delegate: TabDropDelegate(
           destinationID: destinationID, width: width, type: type,
           interaction: $interaction, session: $session, currentIDs: currentIDs,
           currentPinnedIDs: currentPinnedIDs,
-          accepts: accepts, finish: finish, move: move, noteDrop: noteDrop
+          accepts: accepts, finish: finish, move: { _ = move($0, $1) }, noteDrop: noteDrop
         ))
+        .overlay {
+          if usesNativeReorder {
+            MenuWindowFolderDropAnchor(coordinator: nil, type: type,
+              canAccept: updateNativeReorder,
+              perform: { data, _ in
+                guard let proposal = interaction, let session,
+                  session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+                    currentIDs: currentIDs(), move: move)
+                else { return false }
+                interaction = nil
+                finish()
+                return true
+              },
+              setHovered: { hovered in
+                if !hovered, interaction?.targetID == destinationID {
+                  interaction?.clearTarget()
+                }
+              })
+          }
+        }
+    }
+
+    private func updateNativeReorder(_ data: Data, after: Bool) -> Bool {
+      guard accepts(), var proposal = interaction, let session,
+        session.canAcceptDrop, session.id == proposal.sessionID, session.type == type,
+        FolderDragPayload.folderValue(from: data) == .init(folderID: proposal.sourceID, sessionID: proposal.sessionID)
+      else { return false }
+      let ids = currentIDs()
+      guard proposal.originalIDs == ids, proposal.sourceID != destinationID else { return false }
+      if proposal.targetID != destinationID || proposal.after != after {
+        proposal.propose(over: destinationID, after: after, currentIDs: ids)
+        guard proposal.targetID == destinationID else { return false }
+        interaction = proposal
+      }
+      return true
     }
   }
 
@@ -7283,8 +7464,31 @@
     }
   }
 
-  // Folders keep SwiftUI's drag source. Note tabs own their left-pointer gesture
-  // so AppKit receives the real threshold event and a snapshot captured before hiding.
+  struct FolderChipHostState: Equatable {
+    let stateOwner: ObjectIdentifier
+    let dropCoordinator: ObjectIdentifier?
+    let id: UUID
+    let name: String
+    let count: Int
+    let selected: Bool
+    let focused: Bool
+    let dropTarget: Bool
+    let covered: Bool
+    let directDrop: Bool
+    let theme: FleckThemeSnapshot
+    let font: FleckUIFont
+    let chrome: FleckChromeAppearance
+    let activeInteraction: Bool
+  }
+
+  struct FolderChipHostEnvironment: Equatable {
+    let layoutDirection: LayoutDirection
+    let locale: Locale
+    let dynamicTypeSize: DynamicTypeSize
+    let reduceMotion: Bool
+    let enabled: Bool
+  }
+
   struct NoteTabLabelState: Equatable {
     let title: String
     let fittedTitle: String
@@ -7304,12 +7508,14 @@
     var activate: (() -> Void)? = nil
     var noteID: UUID? = nil
     var tabLabel: NoteTabLabelState? = nil
+    var folderLabel: FolderChipHostState? = nil
     var displacement: CGFloat? = nil
     var animatesDisplacement = false
 
     func body(content: Content) -> some View {
       let host = ReorderDragHost(content: content, begin: begin, began: began, moved: moved,
-        activate: activate, noteID: noteID, tabLabel: tabLabel, displacement: displacement,
+        activate: activate, noteID: noteID, tabLabel: tabLabel, folderLabel: folderLabel,
+        displacement: displacement,
         animatesDisplacement: animatesDisplacement)
       if noteID != nil {
         host.accessibilityRepresentation { content }
@@ -7327,6 +7533,7 @@
     let activate: (() -> Void)?
     let noteID: UUID?
     let tabLabel: NoteTabLabelState?
+    let folderLabel: FolderChipHostState?
     let displacement: CGFloat?
     let animatesDisplacement: Bool
 
@@ -7344,23 +7551,24 @@
     }
 
     func updateNSView(_ view: ReorderSourceHostingView, context: Context) {
+      let changedNote = view.noteID != noteID
       view.noteID = noteID
       view.onBegan = began
       view.onMoved = moved
-      view.onNativeBegin = noteID == nil ? nil : begin
-      view.onPrimaryClick = noteID == nil ? nil : activate
+      view.onNativeBegin = begin
+      view.onPrimaryClick = activate
       if noteID == nil {
-        let dragContent = content.environment(\.self, context.environment)
-        view.rootView = AnyView(
-          dragContent.onDrag({ [weak view] in
-            let (provider, _, end) = begin()
-            view?.onEnd = end
-            return provider
-          }, preview: {
-            dragContent
-          })
-        )
-      } else if view.tabLabel != tabLabel || view.tabLayoutDirection != context.environment.layoutDirection
+        let env = context.environment
+        let folderEnvironment = FolderChipHostEnvironment(layoutDirection: env.layoutDirection,
+          locale: env.locale, dynamicTypeSize: env.dynamicTypeSize, reduceMotion: env.accessibilityReduceMotion,
+          enabled: env.isEnabled)
+        if view.folderLabel != folderLabel || folderLabel?.activeInteraction != false
+          || view.folderEnvironment != folderEnvironment {
+          view.folderLabel = folderLabel
+          view.folderEnvironment = folderEnvironment
+          view.rootView = AnyView(content.environment(\.self, env))
+        }
+      } else if changedNote || view.tabLabel != tabLabel || view.tabLayoutDirection != context.environment.layoutDirection
         || view.tabEnabled != context.environment.isEnabled {
         view.tabLabel = tabLabel
         view.tabLayoutDirection = context.environment.layoutDirection
@@ -7376,6 +7584,8 @@
     var tabLabel: NoteTabLabelState?
     var tabLayoutDirection: LayoutDirection?
     var tabEnabled: Bool?
+    var folderLabel: FolderChipHostState?
+    var folderEnvironment: FolderChipHostEnvironment?
 
     var labelCapsuleRect: CGRect {
       if tabLabel != nil { return bounds }
@@ -7446,7 +7656,7 @@
     private var sourceProxy: ReorderNativeSource?
 
     override func mouseDown(with event: NSEvent) {
-      guard noteID != nil, !event.modifierFlags.contains(.control) else {
+      guard onNativeBegin != nil, !event.modifierFlags.contains(.control) else {
         pointerDown = nil
         super.mouseDown(with: event)
         return
@@ -7455,29 +7665,34 @@
     }
 
     override func mouseDragged(with event: NSEvent) {
-      guard noteID != nil else {
+      guard let onNativeBegin else {
         super.mouseDragged(with: event)
         return
       }
       guard let press = pointerDown, sourceProxy == nil else { return }
       let point = convert(event.locationInWindow, from: nil)
       let distance = NSPoint(x: point.x - press.point.x, y: point.y - press.point.y)
-      guard distance.x * distance.x + distance.y * distance.y >= 16,
-        let onNativeBegin
-      else { return }
+      guard distance.x * distance.x + distance.y * distance.y >= 16 else { return }
       pointerDown = nil
       let image = draggingImage()
-      guard let preview = ReorderNativePreview(
-        image: image, sourceView: self, grabPoint: press.point
-      ) else { return }
+      let isFolder = noteID == nil
+      let preview: ReorderNativePreview?
+      if isFolder {
+        preview = nil
+      } else {
+        guard let tabPreview = ReorderNativePreview(
+          image: image, sourceView: self, grabPoint: press.point
+        ) else { return }
+        preview = tabPreview
+      }
       let (_, pasteboardWriter, end) = onNativeBegin()
       guard let pasteboardWriter else {
-        preview.close()
+        preview?.close()
         end([])
         return
       }
       let item = NSDraggingItem(pasteboardWriter: pasteboardWriter)
-      item.setDraggingFrame(bounds, contents: nil)
+      item.setDraggingFrame(bounds, contents: isFolder ? image : nil)
       let id = UUID()
       let proxy = ReorderNativeSource(
         id: id, source: nil, began: onBegan, preview: preview
@@ -7493,12 +7708,13 @@
           return
         }
       #endif
-      let session = super.beginDraggingSession(with: [item], event: press.event, source: proxy)
+      let session = super.beginDraggingSession(with: [item],
+        event: isFolder ? event : press.event, source: proxy)
       session.animatesToStartingPositionsOnCancelOrFail = false
     }
 
     override func mouseUp(with event: NSEvent) {
-      guard noteID != nil else {
+      guard onNativeBegin != nil else {
         super.mouseUp(with: event)
         return
       }

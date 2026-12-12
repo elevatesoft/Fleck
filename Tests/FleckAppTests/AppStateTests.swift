@@ -671,6 +671,7 @@ func appStateDefaultsAgentStoresToInjectedStoreRoot() async throws {
       atPath: agentDirectory.appendingPathComponent("capabilities.json").path
     )
   )
+  await state.waitForAgentActivityRefresh()
   #expect(
     FileManager.default.fileExists(
       atPath: root.appendingPathComponent("AgentActivity/Records", isDirectory: true).path
@@ -1263,7 +1264,7 @@ private func settleHostedFolderView(_ view: NSView) async {
   #expect(state.workspace == before)
   #expect(FolderDragPayload.noteValue(from: Data("not-json".utf8)) == nil)
   #expect(FolderDragPayload.noteValue(from: Data("{\"unknown\":true}".utf8)) == nil)
-  #expect(FolderDragPayload.folderID(from: Data("{\"unknown\":true}".utf8)) == nil)
+  #expect(FolderDragPayload.folderValue(from: Data("{\"unknown\":true}".utf8)) == nil)
   #expect(state.workspace == before)
 
   try await Task.sleep(for: .milliseconds(500))

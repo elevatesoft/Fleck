@@ -43,6 +43,7 @@
         [Note]
       ) async throws -> Void
     typealias LoadTrashOperation = @Sendable () async throws -> [TrashedNote]
+    typealias LoadAgentActivityOperation = @Sendable (Workspace) async -> [AgentActivityRecord]
     typealias BeforeSaveOperation = @Sendable () async -> Void
     typealias AgentProfileProvisionOperation =
       @Sendable (UUID, Data) async throws -> Void
@@ -76,6 +77,14 @@
 
     @Published var workspace = Workspace() {
       didSet {
+        if cachedSharedNoteIDs != nil || agentActivityRefreshTask != nil,
+          !workspace.notes.elementsEqual(oldValue.notes, by: {
+            $0.id == $1.id && $0.folderID == $1.folderID
+          }) || !workspace.folders.elementsEqual(oldValue.folders, by: { $0.id == $1.id })
+        {
+          cachedSharedNoteIDs = nil
+          agentActivityWorkspaceGeneration &+= 1
+        }
         if workspace != oldValue {
           persistenceGeneration += 1
         }
@@ -122,7 +131,15 @@
     @Published private(set) var initialSnapshotSource: LocalStoreSnapshotSource?
     @Published private(set) var trashedNotes: [TrashedNote] = []
     @Published private(set) var latestAgentFeedback: AgentChangeFeedback?
-    @Published private(set) var agentProfiles: [AgentIntegrationProfile] = []
+    @Published private(set) var agentProfiles: [AgentIntegrationProfile] = [] {
+      didSet {
+        if cachedSharedNoteIDs != nil,
+          !agentProfiles.elementsEqual(oldValue, by: { $0.id == $1.id && $0.isRevoked == $1.isRevoked })
+        {
+          cachedSharedNoteIDs = nil
+        }
+      }
+    }
     @Published private(set) var cursorSetupStatus = CursorSetupStatus.idle
     @Published private(set) var visualStudioCodeSetupStatus = AgentInstallSetupStatus.idle
     @Published private(set) var cursorApplicationUnavailable = false
@@ -140,7 +157,15 @@
     @Published private(set) var agentCapabilityState = AgentCapabilityState(
       profiles: [:],
       unassignedLegacyNoteIDs: []
-    )
+    ) {
+      didSet {
+        cachedSharedNoteIDs = nil
+        if oldValue.privacyPolicy != agentCapabilityState.privacyPolicy {
+          agentActivityPrivacyGeneration &+= 1
+        }
+      }
+    }
+    private var cachedSharedNoteIDs: Set<UUID>?
     @Published var agentCleanupError: String?
     private(set) var persistenceGeneration: UInt64 = 0
     private(set) var hasFinishedInitialLoad = false
@@ -163,6 +188,11 @@
     private let loadTrashOperation: LoadTrashOperation
     let agentProfileStore: AgentProfileStore
     let agentActivityStore: AgentActivityStore
+    private let loadAgentActivityOperation: LoadAgentActivityOperation
+    private var agentActivityRefreshTask: Task<Void, Never>?
+    private var agentActivityWorkspaceGeneration: UInt64 = 0
+    private var agentActivityPrivacyGeneration: UInt64 = 0
+    private var agentActivityRequestGeneration: UInt64 = 0
     let agentCapabilityStore: AgentCapabilityStore
     let agentCapabilityAuthority: any AgentCapabilityAuthorizing
     private let agentEventMonitoringRuntime: AgentEventMonitoringRuntime?
@@ -261,6 +291,7 @@
       restoreOperation: RestoreOperation? = nil,
       agentProfileStore: AgentProfileStore? = nil,
       agentActivityStore: AgentActivityStore? = nil,
+      loadAgentActivityOperation: LoadAgentActivityOperation? = nil,
       agentCapabilityStore: AgentCapabilityStore? = nil,
       agentCapabilityAuthority: (any AgentCapabilityAuthorizing)? = nil,
       agentEventMonitoringRuntime: AgentEventMonitoringRuntime? = nil,
@@ -335,9 +366,13 @@
             .appendingPathComponent("AgentIntegrations", isDirectory: true)
             .appendingPathComponent("profiles.json")
         )
-      self.agentActivityStore =
-        agentActivityStore
-        ?? AgentActivityStore(rootURL: agentRoot)
+      let activityStore = agentActivityStore ?? AgentActivityStore(rootURL: agentRoot)
+      self.agentActivityStore = activityStore
+      self.loadAgentActivityOperation = loadAgentActivityOperation ?? { workspace in
+        await Task.detached(priority: .utility) {
+          activityStore.list(profileID: nil, visibleNoteIDs: Set(workspace.notes.map(\.id)))
+        }.value
+      }
       let capabilityStore =
         agentCapabilityStore
         ?? AgentCapabilityStore(
@@ -1244,8 +1279,23 @@
       }
     }
 
+    var sharedNoteIDsWithActiveProfiles: Set<UUID> {
+      if let cachedSharedNoteIDs { return cachedSharedNoteIDs }
+      let profiles = activeAgentCapabilityProfiles
+      guard !profiles.isEmpty else { return [] }
+      var shared: Set<UUID> = []
+      for profile in profiles {
+        shared.formUnion(AgentCapabilityPolicy.authorizationSnapshot(
+          for: profile,
+          workspace: workspace
+        ).readableNoteIDs)
+      }
+      cachedSharedNoteIDs = shared
+      return shared
+    }
+
     func isSharedWithAnyActiveProfile(_ noteID: UUID) -> Bool {
-      !profilesWithReadAccess(to: noteID).isEmpty
+      sharedNoteIDsWithActiveProfiles.contains(noteID)
     }
 
     @discardableResult
@@ -1851,9 +1901,12 @@
 
     private func updateNoteSelection(_ id: UUID, countsAsOpen: Bool) {
       let analytics = countsAsOpen ? (usageAnalytics ?? UsageAnalytics.shared) : nil
-      let opened = analytics?.isEnabled == true && id != workspace.selectedNoteID
+      let selectionChanged = id != workspace.selectedNoteID
+      let opened = analytics?.isEnabled == true && selectionChanged
         && workspace.notes.contains { $0.id == id }
-      workspace.selectedNoteID = id
+      if selectionChanged {
+        workspace.selectedNoteID = id
+      }
       scheduleSave()
       if opened { analytics?.record(.noteOpened) }
     }
@@ -2465,7 +2518,7 @@
       await statusTask?.value
       saveStatusResetTask = nil
       await waitForScheduledPersistenceTasks()
-      saveStatus = .idle
+      publishSaveStatus(.idle)
       presentationPendingGeneration = nil
       saveFeedback.reset()
       saveFeedback.settle(persistenceFeedbackOutcome)
@@ -3195,16 +3248,34 @@
     }
 
     func refreshAgentActivity() {
-      agentActivity = agentActivityStore.list(
-        profileID: nil,
-        visibleNoteIDs: Set(workspace.notes.map(\.id))
-      )
+      agentActivityRequestGeneration &+= 1
+      guard agentActivityRefreshTask == nil else { return }
+      let load = loadAgentActivityOperation
+      agentActivityRefreshTask = Task { [weak self] in
+        while let workspace = self?.workspace, let generation = self?.agentActivityRefreshGeneration {
+          let records = await load(workspace)
+          guard let self else { return }
+          guard generation == self.agentActivityRefreshGeneration else { continue }
+          self.agentActivityRefreshTask = nil
+          self.agentActivity = records
+          return
+        }
+      }
+    }
+
+    private var agentActivityRefreshGeneration: (UInt64, UInt64, UInt64) {
+      (agentActivityWorkspaceGeneration, agentActivityPrivacyGeneration, agentActivityRequestGeneration)
+    }
+
+    func waitForAgentActivityRefresh() async {
+      await agentActivityRefreshTask?.value
     }
 
     func clearAgentActivity() {
       do {
         try agentActivityStore.clearVisibleActivity()
         refreshAgentActivity()
+        agentActivity = []
       } catch {
         agentCleanupError = "Could not clear Agent Activity: \(error.localizedDescription)"
       }
@@ -3379,13 +3450,13 @@
 
     private func markSaveStarted() {
       saveStatusResetTask?.cancel()
-      saveStatus = .saving
+      publishSaveStatus(.saving)
       presentationPendingGeneration = persistenceGeneration
       saveFeedback.changesScheduled()
     }
 
     private func markSaveSucceeded() {
-      saveStatus = .saved
+      publishSaveStatus(.saved)
       saveFeedback.settle(persistenceFeedbackOutcome)
       saveStatusResetTask?.cancel()
       scheduledPersistenceTaskCount += 1
@@ -3393,7 +3464,7 @@
         defer { finishScheduledPersistenceTask() }
         try? await Task.sleep(for: .seconds(1.2))
         guard !Task.isCancelled else { return }
-        saveStatus = .idle
+        publishSaveStatus(.idle)
       }
     }
 
@@ -3404,7 +3475,12 @@
 
     private func resetSaveStatus() {
       saveStatusResetTask?.cancel()
-      saveStatus = .idle
+      publishSaveStatus(.idle)
+    }
+
+    private func publishSaveStatus(_ status: SaveStatus) {
+      guard saveStatus != status else { return }
+      saveStatus = status
     }
 
     private func validFolderIDOrUnfiled(_ folderID: UUID?) -> UUID? {
