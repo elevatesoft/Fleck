@@ -1971,6 +1971,7 @@
       textView.onRequestNoteLink = nil
       textView.onOpenNoteLink = nil
       textView.onUnavailableNoteLink = nil
+      textView.cancelDeferredHistoryPresentation()
       textView.delegate = nil
       if textView.layoutManager?.delegate === textView {
         textView.layoutManager?.delegate = nil
@@ -1999,6 +2000,9 @@
         textView.drawsBackground = drawsTextBackground
       }
       let coordinator = context.coordinator
+      if coordinator.parent.noteID != noteID || coordinator.parent.commands !== commands {
+        textView.cancelDeferredHistoryPresentation()
+      }
       coordinator.parent = self
       coordinator.scrollView = scrollView
       let currentInputs = presentationInputs(for: scrollView.contentView.bounds.size)
@@ -2624,7 +2628,9 @@
       }
 
       func textDidChange(_ notification: Notification) {
-        guard !isApplyingExternalContent else { return }
+        guard !isApplyingExternalContent, let textView = notification.object as? NSTextView else {
+          return
+        }
         let signpostState = FleckPerformanceSignposts.signposter.beginInterval(
           FleckPerformanceSignposts.editorChange
         )
@@ -2635,15 +2641,29 @@
           )
         }
 
-        guard let textView = notification.object as? NSTextView else { return }
         if let undoManager = textView.undoManager {
           self.undoManager = undoManager
         }
-        let linkTextView = textView as? ListAwareTextView
-        let deferringPresentation = linkTextView?.isDeferringHistoryPresentation == true
-        if !deferringPresentation {
-          refreshEditedBaseInk(in: textView, allowDirtyInk: true)
+        if let linkTextView = textView as? ListAwareTextView,
+          linkTextView.deferHistoryPublication(for: self)
+        {
+          if parent.noteDataContext != nil,
+            let document = scrollView?.documentView as? NativeEditorDocumentView,
+            let storage = textView.textStorage
+          {
+            parent.updateInlineNoteData(
+              in: document, source: InlineNoteImageProjection.expanded(storage).string,
+              remap: true, usesLocalEditCoordinates: true
+            )
+          }
+          return
         }
+        publishEdit(in: textView, completingHistory: false)
+      }
+
+      fileprivate func publishEdit(in textView: NSTextView, completingHistory: Bool) {
+        guard !isApplyingExternalContent else { return }
+        refreshEditedBaseInk(in: textView, allowDirtyInk: !completingHistory)
         guard let displaySnapshot = parent.commands.attributedBindingSnapshot(for: textView) else {
           return
         }
@@ -2663,7 +2683,7 @@
         }
         text = snapshot.string
         richTextRTF = updatedRTF
-        if let linkTextView, !deferringPresentation {
+        if let linkTextView = textView as? ListAwareTextView {
           refreshEditedNoteLinks(in: linkTextView)
         }
         parent.onChange(snapshot.string, updatedRTF)
@@ -2681,7 +2701,8 @@
         }
         if let document = scrollView?.documentView as? NativeEditorDocumentView {
           parent.updateInlineNoteData(
-            in: document, source: snapshot.string, remap: true, usesLocalEditCoordinates: true
+            in: document, source: snapshot.string,
+            remap: !completingHistory, usesLocalEditCoordinates: true
           )
         }
         scrollView?.relayoutDocument()
@@ -2748,7 +2769,10 @@
 
     func setApplyingExternalContent(_ applying: Bool) {
       isApplyingExternalContent = applying
-      guard !applying else { return }
+      if applying {
+        cancelDeferredHistoryPresentation()
+        return
+      }
       let work = afterExternalContentWork
       afterExternalContentWork = []
       for action in work { action() }
@@ -2987,13 +3011,28 @@
     private weak var trackedDefaultInkStorage: NSTextStorage?
     private var defaultInkEdit: NSRange?
     private var hasMultipleDefaultInkEdits = false
+    @MainActor
+    private struct DeferredHistoryEdit {
+      weak var coordinator: NativeRichTextEditor.Coordinator?
+      let noteID: UUID?
+      let commands: EditorCommands
+      let storage: NSTextStorage
+      var needsPublication = false
+
+      func stillOwns(_ view: ListAwareTextView, coordinator: NativeRichTextEditor.Coordinator) -> Bool {
+        self.coordinator === coordinator && view.delegate === coordinator
+          && noteID == coordinator.parent.noteID && commands === coordinator.parent.commands
+          && storage === view.textStorage
+      }
+    }
+    private var deferredHistoryEdit: DeferredHistoryEdit?
     private var historyPresentationObserver: NSObjectProtocol?
     private var deferredHistoryScrollRange: NSRange?
     fileprivate var isDeferringHistoryPresentation: Bool {
       historyPresentationObserver != nil && canDeferHistoryPresentation
     }
     private var canDeferHistoryPresentation: Bool {
-      !hasMarkedText() && compositionInkRange == nil
+      !isApplyingExternalContent && !hasMarkedText() && compositionInkRange == nil
         && (delegate as? NativeRichTextEditor.Coordinator)?.parent.commands.isFocusedDictationActive
           == false
     }
@@ -6763,7 +6802,8 @@
 
     private func beginDeferringHistoryPresentationIfNeeded() {
       guard historyPresentationObserver == nil, canDeferHistoryPresentation,
-        let manager = undoManager
+        let manager = undoManager, let storage = textStorage,
+        let coordinator = delegate as? NativeRichTextEditor.Coordinator
       else { return }
       let completion: Notification.Name
       if manager.isUndoing {
@@ -6773,6 +6813,10 @@
       } else {
         return
       }
+      deferredHistoryEdit = DeferredHistoryEdit(
+        coordinator: coordinator, noteID: coordinator.parent.noteID,
+        commands: coordinator.parent.commands, storage: storage
+      )
       historyPresentationObserver = NotificationCenter.default.addObserver(
         forName: completion, object: manager, queue: nil
       ) { [weak self] _ in
@@ -6781,16 +6825,39 @@
       clearNoteLinkPresentation()
     }
 
-    private func finishHistoryPresentation() {
-      guard let historyPresentationObserver else { return }
-      NotificationCenter.default.removeObserver(historyPresentationObserver)
-      self.historyPresentationObserver = nil
-      let deferredScroll = deferredHistoryScrollRange
+    fileprivate func deferHistoryPublication(for coordinator: NativeRichTextEditor.Coordinator) -> Bool {
+      guard isDeferringHistoryPresentation, let edit = deferredHistoryEdit,
+        edit.stillOwns(self, coordinator: coordinator)
+      else {
+        deferredHistoryEdit?.needsPublication = false
+        return false
+      }
+      deferredHistoryEdit?.needsPublication = true
+      return true
+    }
+
+    fileprivate func cancelDeferredHistoryPresentation() {
+      if let historyPresentationObserver {
+        NotificationCenter.default.removeObserver(historyPresentationObserver)
+      }
+      historyPresentationObserver = nil
+      deferredHistoryEdit = nil
       deferredHistoryScrollRange = nil
-      if let coordinator = delegate as? NativeRichTextEditor.Coordinator {
+    }
+
+    private func finishHistoryPresentation() {
+      guard historyPresentationObserver != nil, let edit = deferredHistoryEdit else { return }
+      let deferredScroll = deferredHistoryScrollRange
+      cancelDeferredHistoryPresentation()
+      guard let coordinator = edit.coordinator, edit.stillOwns(self, coordinator: coordinator)
+      else { return }
+      if edit.needsPublication {
+        coordinator.publishEdit(in: self, completingHistory: true)
+      } else {
         coordinator.refreshEditedBaseInk(in: self, allowDirtyInk: false)
         coordinator.refreshEditedNoteLinks(in: self)
       }
+      guard edit.stillOwns(self, coordinator: coordinator) else { return }
       if let deferredScroll, deferredScroll.location != NSNotFound,
         NSMaxRange(deferredScroll) <= (string as NSString).length
       {

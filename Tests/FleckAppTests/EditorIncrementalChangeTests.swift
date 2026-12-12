@@ -1,5 +1,6 @@
 import AppKit
 import FleckCore
+import SwiftUI
 import Testing
 
 @testable import FleckApp
@@ -25,8 +26,19 @@ private func incrementalEditor(
   )
 }
 
-@Test(arguments: [true, false]) @MainActor
-func groupedNativeTypingHistoryPublishesEveryChangeAndRestoresInk(directUndo: Bool) throws {
+@MainActor
+private final class NativeTextChangeCounter: NSObject {
+  private(set) var count = 0
+
+  @objc func didChangeText(_ notification: Notification) {
+    count += 1
+  }
+}
+
+@Test(arguments: [true, false], [true, false]) @MainActor
+func groupedNativeTypingHistoryPublishesOnceAndRestoresInk(
+  directUndo: Bool, nestedGroup: Bool
+) throws {
   let id = UUID()
   let link = NoteLinkFormatter.markdown(label: "Línk", targetNoteID: id)
   let body = "Before\n\n\(link)\n\nAfter"
@@ -54,12 +66,21 @@ func groupedNativeTypingHistoryPublishesEveryChangeAndRestoresInk(directUndo: Bo
   undo.removeAllActions()
   let initialSelection = NSRange(location: 0, length: 0)
   view.setSelectedRange(initialSelection)
+  let initialRTF = try NoteRichTextCodec.encode(storage)
+  let nativeChanges = NativeTextChangeCounter()
+  NotificationCenter.default.addObserver(
+    nativeChanges, selector: #selector(NativeTextChangeCounter.didChangeText(_:)),
+    name: NSText.didChangeNotification, object: view
+  )
+  defer { NotificationCenter.default.removeObserver(nativeChanges) }
 
   undo.beginUndoGrouping()
   view.insertText("A", replacementRange: view.selectedRange())
   view.breakUndoCoalescing()
+  if nestedGroup { undo.beginUndoGrouping() }
   view.setSelectedRange(NSRange(location: storage.length, length: 0))
   view.insertText("Z", replacementRange: view.selectedRange())
+  if nestedGroup { undo.endUndoGrouping() }
   undo.endUndoGrouping()
   view.breakUndoCoalescing()
   let finalSelection = view.selectedRange()
@@ -68,10 +89,17 @@ func groupedNativeTypingHistoryPublishesEveryChangeAndRestoresInk(directUndo: Bo
   let finalRTF = try #require(changes.last?.1)
 
   changes.removeAll()
-  if directUndo { undo.undo() } else { commands.undo() }
+  let beforeUndo = nativeChanges.count
+  if directUndo {
+    if nestedGroup { undo.undoNestedGroup() } else { undo.undo() }
+  } else {
+    commands.undo()
+  }
   #expect(view.string == body)
   #expect(view.selectedRange() == initialSelection)
-  #expect(changes.map { $0.0 } == ["A" + body, body])
+  #expect(nativeChanges.count - beforeUndo > 1)
+  #expect(changes.map { $0.0 } == [body])
+  #expect(changes.last?.1 == initialRTF)
   #expect(!undo.canUndo && undo.canRedo)
   let layout = try #require(view.layoutManager)
   let originalLink = try #require(NoteLinkParser.links(in: body).first)
@@ -80,16 +108,108 @@ func groupedNativeTypingHistoryPublishesEveryChangeAndRestoresInk(directUndo: Bo
   ) as? Int == NSUnderlineStyle.single.rawValue)
 
   changes.removeAll()
+  let beforeRedo = nativeChanges.count
   if directUndo { commands.redo() } else { undo.redo() }
   #expect(view.string == finalBody)
   #expect(view.selectedRange() == finalSelection)
-  #expect(changes.map { $0.0 } == ["A" + body, finalBody])
+  #expect(nativeChanges.count - beforeRedo > 1)
+  #expect(changes.map { $0.0 } == [finalBody])
   #expect(changes.last?.1 == finalRTF)
   #expect(undo.canUndo && !undo.canRedo)
   let finalLink = try #require(NoteLinkParser.links(in: finalBody).first)
   #expect(layout.temporaryAttribute(
     .underlineStyle, atCharacterIndex: finalLink.labelRange.location, effectiveRange: nil
   ) as? Int == NSUnderlineStyle.single.rawValue)
+}
+
+@Test @MainActor
+func groupedHistoryPreservesProjectedImageAndReconcilesChartedTable() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+    UUID().uuidString, isDirectory: true
+  )
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = InlineNoteImageStore(rootURL: root)
+  let bitmap = try #require(NSBitmapImageRep(
+    bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8,
+    samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+    bytesPerRow: 0, bitsPerPixel: 0
+  ))
+  try #require(bitmap.bitmapData)
+    .initialize(repeating: 0x70, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+  let png = try #require(bitmap.representation(using: .png, properties: [:]))
+  let reference = try store.importImage(data: png).reference
+  let table = "| Week | Total |\n| --- | ---: |\n| North | 40 |"
+  let chart = NoteTableChartSpec(
+    kind: .bar, title: "Total", categoryHeader: "Week", valueHeader: "Total")
+  let marker = try #require(chart.markdownMarker())
+  let body = "Opening\n\n\(reference)\n\n\(table)\n\n\(marker)\n\nEnd"
+  var note = Note(title: "Grouped fixture", body: body)
+  var changes: [(String, Data?)] = []
+  let commands = EditorCommands()
+  let host = NSHostingView(rootView: NativeRichTextEditor(
+    text: body, richTextRTF: nil, noteID: note.id, title: note.title,
+    onChange: { body, data in
+      note.body = body
+      changes.append((body, data))
+    }, fontFamily: "Helvetica", fontSize: 14, reduceMotion: true,
+    automaticLists: false, commands: commands, inlineImageStore: store, noteDataContext: { note }
+  ))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 550, height: 400),
+    styleMask: [.titled], backing: .buffered, defer: false
+  )
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  defer { closeEditorTestWindow(window) }
+  window.orderFront(nil)
+  for _ in 0..<40 {
+    host.layoutSubtreeIfNeeded()
+    if let view = commands.textView as? ListAwareTextView, !view.inlineChartHeights.isEmpty { break }
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  let view = try #require(commands.textView as? ListAwareTextView)
+  try #require(window.makeFirstResponder(view))
+  let storage = try #require(view.textStorage)
+  let imageIndex = (view.string as NSString).range(of: "\u{fffc}").location
+  try #require(imageIndex != NSNotFound)
+  let originalMarker = (view.string as NSString).range(of: marker).location
+  try #require(Set(view.inlineChartHeights.keys) == [originalMarker])
+  let initialRTF = try NoteRichTextCodec.encode(InlineNoteImageProjection.expanded(storage))
+  let undo = try #require(view.undoManager)
+  undo.groupsByEvent = false
+  undo.removeAllActions()
+  view.setSelectedRange(NSRange(location: 0, length: 0))
+  undo.beginUndoGrouping()
+  view.insertText("A", replacementRange: view.selectedRange())
+  view.breakUndoCoalescing()
+  let block = try #require(NoteMarkdownTable.blocks(in: note.body).first)
+  let target = try #require(EditorNoteDataTarget(
+    action: .edit, note: note, commands: commands, sourceBlock: block
+  ))
+  var revised = block.table
+  revised.rows[0][1] = "425"
+  try #require(target.applyTable(revised, note: note, commands: commands))
+  undo.endUndoGrouping()
+  let finalRTF = try #require(changes.last?.1)
+  let finalBody = note.body
+  let finalMarker = (view.string as NSString).range(of: marker).location
+  #expect(NoteMarkdownTable.blocks(in: finalBody).first?.table == revised)
+  #expect(Set(view.inlineChartHeights.keys) == [finalMarker])
+
+  changes.removeAll()
+  undo.undoNestedGroup()
+  #expect(changes.map(\.0) == [body])
+  #expect(changes.last?.1 == initialRTF)
+  #expect(storage.attribute(.attachment, at: imageIndex, effectiveRange: nil) is InlineNoteImageAttachment)
+  #expect(Set(view.inlineChartHeights.keys) == [originalMarker])
+  #expect(view.selectedRange() == NSRange(location: 0, length: 0))
+
+  changes.removeAll()
+  commands.redo()
+  #expect(changes.map(\.0) == [finalBody])
+  #expect(changes.last?.1 == finalRTF)
+  #expect(storage.attribute(.attachment, at: imageIndex + 1, effectiveRange: nil) is InlineNoteImageAttachment)
+  #expect(Set(view.inlineChartHeights.keys) == [finalMarker])
 }
 
 @Test @MainActor
