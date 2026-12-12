@@ -4835,17 +4835,10 @@
           directItem(item, measuring: measuring)
         }
       } overflow: { range, measuring in
-        let hidden = Array(Self.overflowableItems[range])
-        if measuring {
-          ZStack {
-            moreOverflow(hidden, measuring: true)
-            wrenchOverflow(measuring: true)
-          }
-        } else if hidden.allSatisfy(\.isWrenchCommand) {
-          wrenchOverflow(measuring: false)
-        } else {
-          moreOverflow(hidden, measuring: false)
-        }
+        formattingPopover(
+          .more, attachedTo: overflowMenu(items: Array(Self.overflowableItems[range]), measuring: measuring),
+          measuring: measuring
+        )
       } trailing: { measuring in
         HStack(spacing: solidChrome.isActive ? 2 : 8) {
           if solidChrome.isActive { compactSeparator.padding(.horizontal, 5) }
@@ -4939,22 +4932,6 @@
         guard !isSolid, let edit = solidFontSizeEdit else { return }
         discardSolidFontSize(edit.field)
         syncFontSizeText()
-      }
-    }
-
-    private func moreOverflow(_ items: [FormattingToolbarItem], measuring: Bool) -> some View {
-      formattingPopover(.more, attachedTo: overflowMenu(items: items, measuring: measuring), measuring: measuring)
-    }
-
-    /// When only wrench buttons are hidden, the wrench itself is the overflow control.
-    private func wrenchOverflow(measuring: Bool) -> some View {
-      HStack(spacing: solidChrome.isActive ? 2 : 8) {
-        if solidChrome.isActive {
-          compactSeparator.padding(.horizontal, 6)
-        } else {
-          Divider().frame(height: 15)
-        }
-        directItem(.tools, measuring: measuring)
       }
     }
 
@@ -5127,11 +5104,6 @@
         .disabled(bodyCommandDisabled)
       case .textStyles, .text, .paragraph:
         directFormattingMenu(item)
-      case .tools:
-        formattingPopover(
-          .control(.tools), attachedTo: toolsInsertMenu(measuring: measuring),
-          measuring: measuring
-        )
       case .webLink:
         formattingPopover(
           .control(.webLink),
@@ -5439,10 +5411,10 @@
     }
 
     private func overflowItems(_ items: [FormattingToolbarItem]) -> [NotesCascadeItem?] {
-      let firstWrenchCommand = items.first(where: \.isWrenchCommand)
-      return items.filter { !$0.isWrenchCommand || $0 == firstWrenchCommand }.flatMap { item in
+      items.flatMap { item in
         let row = overflowItem(item)
-        let separates = item.isWrenchCommand || (!solidChrome.isActive && item.hasSeparatorBefore)
+        let separates = item.hasSeparatorBefore
+          && (!solidChrome.isActive || item == .webLink)
         return separates && item != items.first ? [nil, row] : [row]
       }
     }
@@ -5547,10 +5519,9 @@
         }
       case .textStyles, .text, .paragraph:
         return formattingBranch(item, fromOverflow: true)
-      case .tools, .webLink, .noteLink, .insertTable, .editTable, .tableChart,
+      case .webLink, .noteLink, .insertTable, .editTable, .tableChart,
         .find, .replace, .findNext, .findPrevious:
-        return NotesCascadeItem("Tools / Insert", icon: "link", help: "Links, tables, charts, and find tools",
-          isEnabled: enabled, items: toolsInsertActions(fromOverflow: true, includesShortcuts: solidChrome.isActive))
+        return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
         return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
           isEnabled: enabled, role: .destructive) {
@@ -5678,35 +5649,33 @@
       }
     }
 
-    private func toolsInsertActions(fromOverflow: Bool, includesShortcuts: Bool = false) -> [NotesCascadeItem?] {
-      let perform = { (command: () -> Void) in
-        if solidChrome.isActive { performOverflowAction(command) }
-        else { command() }
+    private func toolOverflowItem(_ item: FormattingToolbarItem, isEnabled: Bool) -> NotesCascadeItem {
+      let shortcuts = solidChrome.isActive
+      func find(_ title: String, _ action: EditorFindAction, _ shortcut: KeyboardShortcut) -> NotesCascadeItem {
+        NotesCascadeItem(title, shortcut: shortcuts ? shortcut : nil, isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.performFind(action) }
+        }
       }
-      return [
-        NotesCascadeItem("Web Link…") {
-          if fromOverflow { presentWebLinkEditor(afterOverflow: true) }
-          else { perform { presentWebLinkEditor() } }
-        },
-        NotesCascadeItem("Link to Note…") { requestNoteLink(fromOverflow: fromOverflow) },
-        nil,
-        NotesCascadeItem("Insert Table…") { presentNoteData(.insert, afterOverflow: fromOverflow) },
-        NotesCascadeItem("Edit Table…") { presentNoteData(.edit, afterOverflow: fromOverflow) },
-        NotesCascadeItem("Table Chart…") { presentNoteData(.chart, afterOverflow: fromOverflow) },
-        nil,
-        NotesCascadeItem("Find in Note",
-          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option]) : nil
-        ) { perform { _ = commands.performFind(.showFind) } },
-        NotesCascadeItem("Replace in Note",
-          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option, .shift]) : nil
-        ) { perform { _ = commands.performFind(.showReplace) } },
-        NotesCascadeItem("Find Next",
-          shortcut: includesShortcuts ? KeyboardShortcut("g") : nil
-        ) { perform { _ = commands.performFind(.nextMatch) } },
-        NotesCascadeItem("Find Previous",
-          shortcut: includesShortcuts ? KeyboardShortcut("g", modifiers: [.command, .shift]) : nil
-        ) { perform { _ = commands.performFind(.previousMatch) } },
-      ]
+      switch item {
+      case .webLink:
+        return NotesCascadeItem("Web Link…", isEnabled: isEnabled) { presentWebLinkEditor(afterOverflow: true) }
+      case .noteLink:
+        return NotesCascadeItem("Link to Note…", isEnabled: isEnabled) { requestNoteLink(fromOverflow: true) }
+      case .insertTable:
+        return NotesCascadeItem("Insert Table…", isEnabled: isEnabled) { presentNoteData(.insert, afterOverflow: true) }
+      case .editTable:
+        return NotesCascadeItem("Edit Table…", isEnabled: isEnabled) { presentNoteData(.edit, afterOverflow: true) }
+      case .tableChart:
+        return NotesCascadeItem("Table Chart…", isEnabled: isEnabled) { presentNoteData(.chart, afterOverflow: true) }
+      case .find:
+        return find("Find in Note", .showFind, KeyboardShortcut("f", modifiers: [.command, .option]))
+      case .replace:
+        return find("Replace in Note", .showReplace, KeyboardShortcut("f", modifiers: [.command, .option, .shift]))
+      case .findNext:
+        return find("Find Next", .nextMatch, KeyboardShortcut("g"))
+      default:
+        return find("Find Previous", .previousMatch, KeyboardShortcut("g", modifiers: [.command, .shift]))
+      }
     }
 
     private func requestNoteLink(fromOverflow: Bool) {
@@ -5725,20 +5694,6 @@
       } else {
         request()
       }
-    }
-
-    private func toolsInsertMenu(measuring: Bool) -> some View {
-      Menu {
-        NotesNativeMenuItems(items: toolsInsertActions(
-          fromOverflow: false, includesShortcuts: solidChrome.isActive && !measuring
-        ))
-      } label: {
-        FormattingMenuIconLabel(systemImage: "wrench.adjustable", paperGlyph: .wrench)
-      }
-      .menuIndicator(.hidden)
-      .disabled(bodyCommandDisabled)
-      .accessibilityLabel("Tools")
-      .help("Links, tables, charts, and find tools")
     }
 
     private var bodyCommandDisabled: Bool {
@@ -5964,7 +5919,7 @@
       if fontPickerTarget != nil { showPopover(.font, from: owner) }
     }
 
-    private func presentWebLinkEditor(afterOverflow: Bool = false, from owner: PopoverOwner = .control(.tools)) {
+    private func presentWebLinkEditor(afterOverflow: Bool = false, from owner: PopoverOwner = .control(.webLink)) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorWebLinkTarget(note: note, commands: commands)
       else { return }
@@ -5998,7 +5953,7 @@
     }
 
     private func presentNoteData(
-      _ action: EditorNoteDataTarget.Action, afterOverflow: Bool, from owner: PopoverOwner = .control(.tools)
+      _ action: EditorNoteDataTarget.Action, afterOverflow: Bool, from owner: PopoverOwner = .more
     ) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorNoteDataTarget(action: action, note: note, commands: commands)
@@ -7953,16 +7908,11 @@
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
     let systemImage: String
-    var paperGlyph: NotesPaperIcon.Glyph? = nil
 
     var body: some View {
       let solid = NotesSolidChrome(theme: theme, appearance: appearance).isActive
       HStack(spacing: 3) {
-        if solid, let paperGlyph {
-          NotesPaperIcon(glyph: paperGlyph)
-            .accessibilityRepresentation { Image(systemName: systemImage) }
-            .frame(width: 18, height: 28)
-        } else if solid {
+        if solid {
           Image(systemName: systemImage).frame(width: 18, height: 28)
         } else {
           ToolbarIconLabel(systemImage: systemImage)

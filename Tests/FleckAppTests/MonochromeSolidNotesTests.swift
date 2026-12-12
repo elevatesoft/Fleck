@@ -176,10 +176,9 @@
 
       func open(_ title: String, contains label: String) async throws -> NSWindow {
         let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
-        if appearance == .dark {
-          _ = try await Self.trackNativeNotesMenu(
-            "Tools", matchingItem: title, in: host, owner: window, choosing: title
-          )
+        let button = String(title.dropLast())
+        if appearance == .dark, !Self.accessibilityElements(in: host, label: button).isEmpty {
+          try Self.press(button, in: host)
         } else {
           try await Self.chooseNoteDataCommand(title, in: host, owner: window)
         }
@@ -2618,16 +2617,14 @@
           for title in ["Line Spacing", "Space Before", "Space After"] {
             #expect(paragraphActions.first { $0.title.hasPrefix(title) }?.submenu != nil)
           }
-          let tools = try #require(menu.items.first { $0.title == "Tools / Insert" }?.submenu)
-          tools.update()
-          let items = tools.items.filter { !$0.isHidden && !$0.isSeparatorItem }
-          #expect(items.map(\.title) == [
+          let items = menu.items.filter { !$0.isHidden && !$0.isSeparatorItem }
+          #expect(Array(items.map(\.title).suffix(9)) == [
             "Web Link…", "Link to Note…", "Insert Table…", "Edit Table…", "Table Chart…",
             "Find in Note", "Replace in Note", "Find Next", "Find Previous",
           ])
           #expect(Array(items.suffix(4)).map(\.keyEquivalent) == ["f", "f", "g", "g"])
         }
-        #expect(more.items.contains { $0.title == "Tools / Insert" })
+        #expect(!more.items.contains { $0.title == "Tools / Insert" })
         #expect(NSApp.keyWindow === window)
         #expect(editor.selectedRange() == originalSelection && editor.string == originalBody)
         try await Self.verifyNotesOptions(in: host, owner: window)
@@ -2729,15 +2726,22 @@
         let editor = try #require(commands.textView)
         let scroll = try #require(editor.enclosingScrollView)
         try #require(window.makeFirstResponder(editor))
-        let actions = [
-          "Web Link…", "Link to Note…", "-", "Insert Table…", "Edit Table…", "Table Chart…", "-",
+        let toolButtons = [
+          "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
           "Find in Note", "Replace in Note", "Find Next", "Find Previous",
         ]
         let captures = try Self.evidenceDirectory() != nil
         let pointerBefore = captures ? CGEvent(source: nil)?.location : nil
         defer { if let pointerBefore { _ = CGWarpMouseCursorPosition(pointerBefore) } }
         try #require(Self.accessibilityElements(in: host, label: "More formatting").isEmpty)
-        for (label, matchingItem) in [("Text", "Clear Text Formatting"), ("Paragraph", "Increase Indent"), ("Tools", "Find in Note")] {
+        for label in toolButtons {
+          let frame = try #require(
+            Self.accessibilityElements(in: host, label: label).first?.value(forKey: "accessibilityFrame") as? NSValue
+          ).rectValue
+          #expect(abs(frame.height - 28) <= 0.5, "\(label) button height")
+        }
+        #expect(Self.accessibilityElements(in: host, label: "Tools").isEmpty)
+        for (label, matchingItem) in [("Text", "Clear Text Formatting"), ("Paragraph", "Increase Indent")] {
           let trigger = try #require(Self.accessibilityElements(in: host, label: label).first)
           let frame = try #require(trigger.value(forKey: "accessibilityFrame") as? NSValue).rectValue
           #expect(abs(frame.height - 28) <= 0.5)
@@ -2767,32 +2771,14 @@
             try await Task.sleep(for: .milliseconds(20))
           }
           #expect((trigger.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue == frame)
-          if label == "Tools" {
-            let items = menu.items.filter { !$0.isHidden }
-            #expect(items.map { $0.isSeparatorItem ? "-" : $0.title } == actions)
-            let allActionsEnabled = items.filter { !$0.isSeparatorItem }.allSatisfy { $0.isEnabled }
-            #expect(allActionsEnabled)
-            let shortcuts: [(String, String, NSEvent.ModifierFlags)] = [
-              ("Find in Note", "f", [.command, .option]),
-              ("Replace in Note", "f", [.command, .option, .shift]),
-              ("Find Next", "g", .command),
-              ("Find Previous", "g", [.command, .shift]),
-            ]
-            for (title, key, modifiers) in shortcuts {
-              let item = try #require(items.first { $0.title == title })
-              #expect(item.keyEquivalent.lowercased() == key)
-              #expect(item.keyEquivalentModifierMask == modifiers, "Shortcut for \(title)")
-            }
-          }
+          _ = menu
         }
         try #require(!scroll.isFindBarVisible)
-        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window) { menu in
-          let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
-            modifierFlags: [.command, .option], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, characters: "f",
-            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
-          try #require(menu.performKeyEquivalent(with: key))
-        }
+        let findKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+          modifierFlags: [.command, .option], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber, context: nil, characters: "f",
+          charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+        try #require(window.performKeyEquivalent(with: findKey))
         for _ in 0..<80 where !scroll.isFindBarVisible {
           try await Task.sleep(for: .milliseconds(25))
         }
@@ -2806,8 +2792,7 @@
         #expect(fieldEditor.string.hasSuffix("q"))
         scroll.isFindBarVisible = false
         try #require(window.makeFirstResponder(editor))
-        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window,
-          choosing: "Find in Note")
+        try Self.press("Find in Note", in: host)
         for _ in 0..<80 where !scroll.isFindBarVisible {
           try await Task.sleep(for: .milliseconds(25))
         }
@@ -3770,13 +3755,11 @@
 
     private static func chooseNoteDataCommand(_ title: String, in root: NSObject, owner: NSWindow) async throws {
       _ = try await trackNativeNotesMenu(
-        "More formatting", matchingItem: "Tools / Insert", in: root, owner: owner,
+        "More formatting", matchingItem: title, in: root, owner: owner,
         openWithAccessibility: true
       ) { menu in
-        let tools = try #require(menu.items.first { $0.title == "Tools / Insert" }?.submenu)
-        tools.update()
-        let index = try #require(tools.items.firstIndex { $0.title == title && $0.isEnabled })
-        tools.performActionForItem(at: index)
+        let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled })
+        menu.performActionForItem(at: index)
       }
     }
 

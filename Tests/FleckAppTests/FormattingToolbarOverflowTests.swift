@@ -72,12 +72,11 @@ import Testing
   }
 }
 
-@Test func wrenchButtonsFillInBeforeTheWrenchWhichStaysLast() throws {
+@Test func insertAndFindButtonsFollowParagraphWithNoWrench() throws {
   let items = FormattingToolbarItem.barItems
   let paragraph = try #require(items.firstIndex(of: .paragraph))
-  #expect(Array(items[(paragraph + 1)...]) == FormattingToolbarItem.toolButtons + [.tools])
+  #expect(Array(items[(paragraph + 1)...]) == FormattingToolbarItem.toolButtons)
   #expect(!items.contains(.delete))
-  #expect(FormattingToolbarItem.allCases.filter(\.isWrenchCommand) == [.tools] + FormattingToolbarItem.toolButtons)
   #expect(FormattingToolbarItem.toolButtons.filter(\.hasSeparatorBefore) == [.webLink, .insertTable, .find])
 }
 

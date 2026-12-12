@@ -10,7 +10,7 @@
       case bold, italic, underline, strikethrough
       case folder, inbox, folderTrash, editorTrash, undo, redo, palette, fontDisclosure
       case microphone, toolsDocument, toolsReplace
-      case wrench, webLink, noteLink, embedNote, insertTable, editTable, tableChart
+      case webLink, noteLink, embedNote, insertTable, editTable, tableChart
       case image, attachment, divider, codeBlock, callout, math, footnote, dateTime, tag, emoji
       case find, replace, findNext, findPrevious, wordCount, outline
 
@@ -22,7 +22,7 @@
         case .fontDisclosure: 10
         case .toolsDocument, .toolsReplace: 15
         case .highlighter, .bullets, .numbers, .checklist, .overflow, .bold, .italic, .underline, .strikethrough: 17
-        case .wrench, .webLink, .noteLink, .embedNote, .insertTable, .editTable, .tableChart: 17
+        case .webLink, .noteLink, .embedNote, .insertTable, .editTable, .tableChart: 17
         case .image, .attachment, .divider, .codeBlock, .callout, .math, .footnote, .dateTime, .tag, .emoji: 17
         case .find, .replace, .findNext, .findPrevious, .wordCount, .outline: 17
         }
@@ -337,17 +337,6 @@
           circle(12, 12, radius: 10)
           for x: CGFloat in [7, 12, 17] { line(x, 12, x + 0.01, 12) }
         // Paper "Wrench tool icons" (Pa4): 16 pt drawings at 1.4 pt, scaled to this 24 pt grid.
-        case .wrench:
-          move(15.75, 3.75)
-          arc(4.5, 11.4, 9.45, clockwise: false)
-          line(4.5, 16.35)
-          arc(1.95, 7.2, 19.05, clockwise: false)
-          line(14.1, 12.15)
-          arc(4.5, 19.8, 7.8, clockwise: false)
-          line(17.4, 10.2)
-          line(15.15, 9.6)
-          line(14.55, 7.35)
-          path.closeSubpath()
         case .webLink:
           line(9.9, 14.1, 14.1, 9.9)
           move(11.1, 7.2)
