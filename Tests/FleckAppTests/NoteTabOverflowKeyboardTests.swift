@@ -1,5 +1,6 @@
 import CoreGraphics
 import FleckCore
+import Foundation
 import Testing
 
 @testable import FleckApp
@@ -11,7 +12,7 @@ import Testing
 
   #expect(items.map(\.title) == ["Note 0", "Note 2", "Note 5"])
   #expect(items.map(\.isSelected) == [false, true, false])
-  #expect(items.allSatisfy(\.isEnabled))
+  #expect(items.allSatisfy { $0.isEnabled })
 }
 
 @Test @MainActor func overflowMenuCommandKeepsItsNoteIdentityAfterReorder() throws {
