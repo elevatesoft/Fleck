@@ -56,7 +56,7 @@
             {
               "type": "text",
               "lead": "Open-note tabs.",
-              "text": "Tabs get narrower without shrinking the text, and the active note gets more room. When they no longer fit, **+N** opens a list of all open notes in tab order. Choose a hidden note to bring it into view without moving it in the list."
+              "text": "Tabs start at the same width and shrink together only when space runs out, with the active tab keeping a slightly wider minimum. When tabs no longer fit, **+N** lists all open notes in tab order; pick a hidden note to bring it into view without moving it."
             },
             {
               "type": "text",
