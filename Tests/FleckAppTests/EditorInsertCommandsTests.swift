@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import FleckCore
 import Testing
 
@@ -141,6 +142,25 @@ private func insertEditor(_ string: String) -> (NSWindow, ListAwareTextView, Edi
     let font = try #require(textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
     #expect(!font.isFixedPitch)
   }
+}
+
+@Test @MainActor func unchangedFormattingStateDoesNotNotifyObservers() {
+  let (_, textView, commands) = insertEditor("alpha beta gamma\nsecond line")
+  textView.setSelectedRange(NSRange(location: 2, length: 0))
+  commands.refreshFormattingState()
+  var notifications = 0
+  let subscription = commands.objectWillChange.sink { notifications += 1 }
+  defer { subscription.cancel() }
+  for location in [3, 8, 14, 20] {
+    textView.setSelectedRange(NSRange(location: location, length: 0))
+    commands.refreshFormattingState()
+  }
+  #expect(notifications == 0)
+  textView.setSelectedRange(NSRange(location: 0, length: 5))
+  commands.toggleBold()
+  commands.refreshFormattingState()
+  #expect(commands.isBold)
+  #expect(notifications > 0)
 }
 
 @Test @MainActor func tagAddsASpaceAfterAnEmoji() {

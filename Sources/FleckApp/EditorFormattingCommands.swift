@@ -405,25 +405,25 @@
 
     func refreshExpandedFormattingState() {
       guard let textView else {
-        currentTextStyle = nil
-        isTextStyleMixed = false
-        currentAlignment = nil
-        isAlignmentMixed = false
-        currentLineSpacing = nil
-        currentParagraphSpacingBefore = nil
-        currentParagraphSpacingAfter = nil
-        currentBaseline = nil
+        assignIfChanged(\.currentTextStyle, nil)
+        assignIfChanged(\.isTextStyleMixed, false)
+        assignIfChanged(\.currentAlignment, nil)
+        assignIfChanged(\.isAlignmentMixed, false)
+        assignIfChanged(\.currentLineSpacing, nil)
+        assignIfChanged(\.currentParagraphSpacingBefore, nil)
+        assignIfChanged(\.currentParagraphSpacingAfter, nil)
+        assignIfChanged(\.currentBaseline, nil)
         return
       }
       guard let target = paragraphTarget(in: textView) else {
-        currentTextStyle = nil
-        currentAlignment = nil
-        isTextStyleMixed = false
-        isAlignmentMixed = false
-        currentLineSpacing = nil
-        currentParagraphSpacingBefore = nil
-        currentParagraphSpacingAfter = nil
-        currentBaseline = nil
+        assignIfChanged(\.currentTextStyle, nil)
+        assignIfChanged(\.currentAlignment, nil)
+        assignIfChanged(\.isTextStyleMixed, false)
+        assignIfChanged(\.isAlignmentMixed, false)
+        assignIfChanged(\.currentLineSpacing, nil)
+        assignIfChanged(\.currentParagraphSpacingBefore, nil)
+        assignIfChanged(\.currentParagraphSpacingAfter, nil)
+        assignIfChanged(\.currentBaseline, nil)
         return
       }
       let styles: [NSParagraphStyle]
@@ -432,9 +432,9 @@
         styles = [(textView.typingAttributes[.paragraphStyle] as? NSParagraphStyle) ?? .default]
       case .range(let range):
         guard let storage = textView.textStorage, storage.length > 0 else {
-          currentTextStyle = nil
-          currentAlignment = .left
-          isAlignmentMixed = false
+          assignIfChanged(\.currentTextStyle, nil)
+          assignIfChanged(\.currentAlignment, .left)
+          assignIfChanged(\.isAlignmentMixed, false)
           return
         }
         var values: [NSParagraphStyle] = []
@@ -449,22 +449,24 @@
         styles = values
       }
       let alignments = Set(styles.map(\.alignment))
-      currentAlignment = alignments.count == 1 ? alignments.first : nil
-      isAlignmentMixed = alignments.count > 1
+      assignIfChanged(\.currentAlignment, alignments.count == 1 ? alignments.first : nil)
+      assignIfChanged(\.isAlignmentMixed, alignments.count > 1)
       let resolvedLineSpacings = styles.map { style -> EditorLineSpacing? in
         let multiple = style.lineHeightMultiple == 0 ? 1 : style.lineHeightMultiple
         return EditorLineSpacing.allCases.first { abs($0.multiple - multiple) < 0.01 }
       }
       let lineSpacings = Set(resolvedLineSpacings.compactMap { $0 })
-      currentLineSpacing = resolvedLineSpacings.allSatisfy { $0 != nil }
-        && lineSpacings.count == 1 ? lineSpacings.first : nil
+      assignIfChanged(
+        \.currentLineSpacing,
+        resolvedLineSpacings.allSatisfy { $0 != nil } && lineSpacings.count == 1 ? lineSpacings.first : nil
+      )
       let beforeValues = Set(styles.map(\.paragraphSpacingBefore))
-      currentParagraphSpacingBefore = beforeValues.count == 1 ? beforeValues.first : nil
+      assignIfChanged(\.currentParagraphSpacingBefore, beforeValues.count == 1 ? beforeValues.first : nil)
       let afterValues = Set(styles.map(\.paragraphSpacing))
-      currentParagraphSpacingAfter = afterValues.count == 1 ? afterValues.first : nil
-      currentBaseline = selectedBaseline(in: textView)
-      currentTextStyle = matchingTextStyle(in: textView)
-      isTextStyleMixed = currentTextStyle == nil
+      assignIfChanged(\.currentParagraphSpacingAfter, afterValues.count == 1 ? afterValues.first : nil)
+      assignIfChanged(\.currentBaseline, selectedBaseline(in: textView))
+      assignIfChanged(\.currentTextStyle, matchingTextStyle(in: textView))
+      assignIfChanged(\.isTextStyleMixed, currentTextStyle == nil)
     }
 
     private func selectedBaseline(in textView: NSTextView) -> EditorBaseline? {
