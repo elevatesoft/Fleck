@@ -427,11 +427,14 @@
     ) -> some View {
       let button = Button(title, role: role, action: perform)
       if notesChrome.isActive {
+        let primary = SettingsPaperStyle.primaryButtonColors(theme, highlighted: false, pressed: false)
         button
           .buttonStyle(NotesSolidActionStyle(
             width: target == .remove ? 0 : 67, height: 26,
-            ink: theme.color(target == .apply ? .accentText : target == .remove ? .error : .textPrimary),
-            surface: target == .apply ? theme.color(.accent) : target == .cancel ? notesChrome.webLinkButton : .clear,
+            ink: target == .apply
+              ? Color(nsColor: primary.ink) : theme.color(target == .remove ? .error : .textPrimary),
+            surface: target == .apply
+              ? Color(nsColor: primary.fill) : target == .cancel ? notesChrome.webLinkButton : .clear,
             outline: target == .cancel ? notesChrome.webLinkFieldOutline : .clear
           ))
           .focused($focus, equals: target)
