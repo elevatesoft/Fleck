@@ -695,7 +695,7 @@ struct FleckChangelogPalette: Equatable {
       selected: quiet(.hoverFill),
       buttonFill: quiet(.textPrimary),
       buttonText: quiet(.window),
-      link: link.asColor()
+      link: theme.colorTheme == .capy ? theme.color(.link) : link.asColor()
     )
   }
 }

@@ -40,6 +40,25 @@ import Testing
   checkUpdateContrast(paint.applyToSettings(theme))
 }
 
+@Test(arguments: FleckThemeAppearance.allCases, [false, true])
+@MainActor func capyUpdateAndChangelogKeepTheBrandBlueReadable(
+  appearance: FleckThemeAppearance, increasedContrast: Bool
+) throws {
+  let base = FleckThemeSnapshot.resolve(
+    colorTheme: .capy, mode: .system, systemAppearance: appearance,
+    reduceTransparency: false, increasedContrast: increasedContrast
+  )
+  let paint = try #require(NotesSolidPaint.resolve(family: "capy", appearance: appearance))
+  for theme in [base, paint.apply(to: base), paint.applyToSettings(base)] {
+    let update = UpdateSurfacePalette(theme: theme, role: .sheet)
+    #expect(update.accent == base.nsColor(.accent))
+    #expect(update.accentText == base.nsColor(.accentText))
+    let changelog = FleckChangelogPalette.resolve(theme)
+    #expect(changelog.link == base.color(.link))
+    #expect(FleckColorContrast.contrastRatio(NSColor(changelog.link), against: NSColor(changelog.window)) >= 4.5)
+  }
+}
+
 @MainActor private func checkUpdateContrast(_ theme: FleckThemeSnapshot) {
   let palette = UpdateSurfacePalette(theme: theme)
   for text in [palette.title, palette.detail, palette.error] {

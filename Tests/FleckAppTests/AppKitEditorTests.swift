@@ -6307,7 +6307,7 @@ private func captureHostedGlassAndSolidMenuPanels() async throws {
         #expect(editor.isOpaque)
         let canvasCGColor = try #require(editor.layer?.backgroundColor)
         let canvasColor = try #require(NSColor(cgColor: canvasCGColor))
-        let expectedColor = try #require(NSColor(hex: "#09090A"))
+        let expectedColor = try #require(NSColor(hex: "#090909"))
         #expect(hostedThemeColorsMatch(canvasColor, expectedColor))
       }
 

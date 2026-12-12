@@ -55,8 +55,10 @@
     }
 
     func apply(to theme: FleckThemeSnapshot) -> FleckThemeSnapshot {
+      let usesPaletteAccent = accent == theme.palette[.accent]
       let accentText = FleckColorContrast.accessibleForeground(
-        NSColor(hex: primary)!, against: NSColor(hex: accent)!
+        usesPaletteAccent ? theme.nsColor(.accentText) : NSColor(hex: primary)!,
+        against: NSColor(hex: accent)!
       )
       return FleckThemeSnapshot(
         revision: theme.revision,
@@ -77,7 +79,7 @@
           .accent: accent,
           .accentText: FleckColorHex.hex(from: accentText)!,
           .hoverFill: fontSelectionHex,
-          .focusRing: accent == theme.palette[.accent] ? theme.palette[.focusRing] : accent,
+          .focusRing: usesPaletteAccent ? theme.palette[.focusRing] : accent,
         ]),
         reduceTransparency: theme.reduceTransparency,
         increasedContrast: theme.increasedContrast,
