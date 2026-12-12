@@ -258,6 +258,102 @@
       await runtime.shutdown()
     }
 
+    @Test func screenSampleAppliesOnlyToTheNoteItStartedOn() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let first = Note(title: "Synthetic first", body: "Synthetic alpha bravo")
+      let second = Note(title: "Synthetic second", body: "Synthetic charlie delta")
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [first, second], selectedNoteID: first.id, folders: []),
+        preferences: Self.graphitePreferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let recentKeys = ["FleckRecentTextColors", "FleckRecentHighlightColors"]
+      let savedRecents = recentKeys.map { UserDefaults.standard.object(forKey: $0) }
+      var pending: [(NSColor?) -> Void] = []
+      let showSampler = FleckTextColorMenu.showScreenSampler
+      FleckTextColorMenu.showScreenSampler = { pending.append($0) }
+      defer {
+        FleckTextColorMenu.showScreenSampler = showSampler
+        for (key, value) in zip(recentKeys, savedRecents) { UserDefaults.standard.set(value, forKey: key) }
+      }
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1_400, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      try await Self.awaitKeyWindow(window)
+      try await Self.settle(host)
+
+      func startSample(on word: String) async throws -> (NSTextView, NSRange) {
+        let editor = try #require(commands.textView)
+        try #require(window.makeFirstResponder(editor))
+        let range = (editor.string as NSString).range(of: word)
+        try #require(range.location != NSNotFound)
+        editor.setSelectedRange(range)
+        let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        try Self.press("Font Color options", in: host)
+        var menu: NSWindow?
+        for _ in 0..<80 where menu == nil {
+          try await Task.sleep(for: .milliseconds(25))
+          menu = NSApp.windows.first { candidate in
+            candidate !== window && candidate.isVisible && !visible.contains(ObjectIdentifier(candidate))
+              && candidate.contentView.map { !Self.accessibilityElements(in: $0, label: "Pick from screen").isEmpty } == true
+          }
+        }
+        try Self.press("Pick from screen", in: try #require(menu?.contentView, "The text colour menu opened"))
+        try #require(pending.count == 1, "Pick from screen started one sampler")
+        return (editor, range)
+      }
+      func foreground(_ editor: NSTextView, at location: Int) -> String? {
+        FleckColorHex.hex(from: editor.textStorage?.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor)
+      }
+      let sampled = try #require(FleckColorHex.nsColor(from: "#30D158"))
+
+      let (firstEditor, alpha) = try await startSample(on: "alpha")
+      pending.removeFirst()(sampled)
+      try await Self.settle(host)
+      #expect(foreground(firstEditor, at: alpha.location) == "#30D158", "A sample on the same note applies")
+
+      let (_, bravo) = try await startSample(on: "bravo")
+      let bravoBefore = foreground(firstEditor, at: bravo.location)
+      state.select(second.id)
+      try await Self.settle(host)
+      #expect(state.selectedNote?.id == second.id)
+      let secondEditor = try #require(commands.textView)
+      let secondText = secondEditor.string as NSString
+      try #require(secondText.range(of: "charlie").location != NSNotFound, "The editor shows the second note")
+      secondEditor.setSelectedRange(NSRange(location: 0, length: secondText.length))
+      pending.removeFirst()(sampled)
+      try await Self.settle(host)
+      for location in 0..<secondText.length {
+        #expect(foreground(secondEditor, at: location) != "#30D158", "A late sample leaves the other note alone")
+      }
+      #expect(foreground(firstEditor, at: bravo.location) == bravoBefore)
+      #expect(state.selectedNote?.body == second.body)
+      await runtime.shutdown()
+    }
+
     @Test(arguments: [AppTheme.dark, AppTheme.light])
     func notesDataToolsUseTheSameNativePathAtWideAndCompactWidths(_ appearance: AppTheme) async throws {
       let width: CGFloat = appearance == .dark ? 1_600 : 460

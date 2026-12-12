@@ -5815,6 +5815,11 @@
         onClose: {
           recentColorRevision += 1
           presentedPopover = nil
+        },
+        beginScreenSample: {
+          guard isEditorVisible, let target = EditorColorTarget(note: appState.selectedNote, commands: commands)
+          else { return nil }
+          return { target.isCurrent(note: appState.selectedNote, commands: commands) }
         }
       )
     }

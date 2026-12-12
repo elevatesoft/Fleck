@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import FleckCore
   import SwiftUI
 
   enum FleckTextColorKind: String {
@@ -233,12 +234,46 @@
     }
   }
 
+  /// The note, editor session and selection a screen sample was started for.
+  /// The sampled colour applies only while all of them are still current.
+  @MainActor
+  struct EditorColorTarget {
+    let noteID: UUID
+    let revision: UInt64
+    let generation: UInt64
+    weak var editor: NSTextView?
+    weak var storage: NSTextStorage?
+    let selection: NSRange
+
+    init?(note: Note?, commands: EditorCommands) {
+      guard commands.canPerformBodyCommand, let note, let editor = commands.textView,
+        let storage = editor.textStorage, !editor.hasMarkedText()
+      else { return nil }
+      noteID = note.id
+      revision = note.revision
+      generation = commands.editorSessionGeneration
+      self.editor = editor
+      self.storage = storage
+      selection = editor.selectedRange()
+    }
+
+    func isCurrent(note: Note?, commands: EditorCommands) -> Bool {
+      guard note?.id == noteID, note?.revision == revision,
+        commands.canPerformBodyCommand, commands.editorSessionGeneration == generation,
+        let editor, commands.textView === editor, let storage, editor.textStorage === storage,
+        !editor.hasMarkedText(), editor.selectedRange() == selection
+      else { return false }
+      return true
+    }
+  }
+
   struct FleckTextColorMenu: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     let kind: FleckTextColorKind
     let currentHex: String?
     let onApply: (String?) -> Void
     let onClose: () -> Void
+    let beginScreenSample: () -> (() -> Bool)?
     var recents: FleckRecentColors
     @State private var isCustomExpanded = false
     @State private var pendingCustomHex: String?
@@ -248,12 +283,14 @@
 
     init(
       kind: FleckTextColorKind, currentHex: String?, recents: FleckRecentColors? = nil,
-      onApply: @escaping (String?) -> Void, onClose: @escaping () -> Void
+      onApply: @escaping (String?) -> Void, onClose: @escaping () -> Void,
+      beginScreenSample: @escaping () -> (() -> Bool)? = { { true } }
     ) {
       self.kind = kind
       self.currentHex = currentHex.flatMap(FleckColorHex.normalized)
       self.onApply = onApply
       self.onClose = onClose
+      self.beginScreenSample = beginScreenSample
       let store = recents ?? FleckRecentColors(kind: kind)
       self.recents = store
       _draft = State(initialValue: FleckColorDraft(hex: currentHex, fallbackHex: kind.fallbackHex))
@@ -520,11 +557,15 @@
       record(hex)
     }
 
+    @MainActor static var showScreenSampler: (@escaping (NSColor?) -> Void) -> Void = { completion in
+      NSColorSampler().show { color in MainActor.assumeIsolated { completion(color) } }
+    }
+
     private func pickFromScreen() {
-      let sampler = NSColorSampler()
-      sampler.show { color in
-        guard let hex = FleckColorHex.hex(from: color?.withAlphaComponent(1)) else { return }
-        MainActor.assumeIsolated { pick(hex) }
+      guard let isTargetCurrent = beginScreenSample() else { return }
+      Self.showScreenSampler { color in
+        guard isTargetCurrent(), let hex = FleckColorHex.hex(from: color?.withAlphaComponent(1)) else { return }
+        pick(hex)
       }
     }
   }
