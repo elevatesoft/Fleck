@@ -17,6 +17,7 @@ struct ToolbarExpansionTimingTests {
       contentRect: NSRect(x: 0, y: 0, width: 720, height: 900),
       styleMask: [.titled], backing: .buffered, defer: false
     )
+    window.isReleasedWhenClosed = false
     let scroll = NSScrollView(frame: window.contentView?.bounds ?? .zero)
     let textView = ListAwareTextView(frame: scroll.bounds)
     textView.isEditable = true
@@ -107,6 +108,14 @@ struct ToolbarExpansionTimingTests {
       textView.setSelectedRange(NSRange(location: 500, length: 0))
       _ = commands.insertDateTime(.date)
       textView.undoManager?.undo()
+    }
+    _ = measure("baseline.editThenJumpToEnd", runs: 15) {
+      textView.setSelectedRange(NSRange(location: 500, length: 0))
+      textView.insertText("x", replacementRange: textView.selectedRange())
+      textView.undoManager?.undo()
+      let end = NSRange(location: (textView.string as NSString).length, length: 0)
+      textView.setSelectedRange(end)
+      textView.scrollRangeToVisible(end)
     }
     _ = measure("insertFootnote+undo", runs: 15) {
       textView.setSelectedRange(NSRange(location: 500, length: 0))
