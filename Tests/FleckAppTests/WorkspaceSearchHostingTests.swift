@@ -172,25 +172,71 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
         host.displayIfNeeded()
         editableFields = hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
           .filter(\.isEditable)
-        guard editableFields.count == 1, let field = editableFields.first else { return false }
-        return field.convert(field.bounds, to: host).height >= 16
-          && window.isKeyWindow && controller.resultsAreCurrent
+        return editableFields.count == 1 && window.isKeyWindow && controller.resultsAreCurrent
       }
       #expect(controller.resultsAreCurrent)
       try #require(window.isKeyWindow)
       try #require(editableFields.count == 1, "Expected one editable search field for \(palette) in \(mode)")
       let queryField = try #require(editableFields.first)
+      let captureRoot = ProcessInfo.processInfo.environment["FLECK_SEARCH_TEST_CAPTURE_DIR"].map {
+        URL(fileURLWithPath: $0, isDirectory: true)
+      }
+      let snapshotPrefix = "workspace-search-\(palette)-\(mode)"
+      func geometry(_ phase: String) -> String {
+        let frame = queryField.convert(queryField.bounds, to: host)
+        let textRect = queryField.cell?.titleRect(forBounds: queryField.bounds) ?? .zero
+        let editor = queryField.currentEditor() as? NSTextView
+        let font = queryField.font ?? .systemFont(ofSize: NSFont.systemFontSize)
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        let accessibility = NSWorkspace.shared
+        return """
+          \(snapshotPrefix) \(phase): frame \(frame), text rect \(textRect), \
+          native cell \(queryField.cell?.cellSize ?? .zero), \
+          font \(font.fontName) \(font.pointSize), line height \(lineHeight), \
+          window scale \(window.backingScaleFactor), screen \(window.screen?.frame ?? .zero), \
+          appearance \(queryField.effectiveAppearance.name.rawValue), \
+          increase contrast \(accessibility.accessibilityDisplayShouldIncreaseContrast), \
+          reduce transparency \(accessibility.accessibilityDisplayShouldReduceTransparency), \
+          reduce motion \(accessibility.accessibilityDisplayShouldReduceMotion), \
+          differentiate without color \(accessibility.accessibilityDisplayShouldDifferentiateWithoutColor), \
+          responder \(String(describing: window.firstResponder.map { type(of: $0) })), \
+          field editor \(editor != nil), field editor focused \(editor != nil && window.firstResponder === editor)
+          """
+      }
+      func captureGeometry(_ phase: String) throws {
+        guard let captureRoot else { return }
+        print(geometry(phase))
+        try FileManager.default.createDirectory(at: captureRoot, withIntermediateDirectories: true)
+        let image = try workspaceSearchHostedCapture(in: host)
+        try #require(image.representation(using: .png, properties: [:]))
+          .write(to: captureRoot.appendingPathComponent("\(snapshotPrefix)-\(phase).png"))
+      }
+      let beforeFocus = geometry("before-focus")
+      let heightBeforeFocus = queryField.convert(queryField.bounds, to: host).height
+      try captureGeometry("before-focus")
+      try #require(window.makeFirstResponder(queryField))
+      let queryFieldEditor = try #require(queryField.currentEditor() as? NSTextView)
+      _ = try await waitForWorkspaceSearchActivationRestore {
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        host.displayIfNeeded()
+        return window.firstResponder === queryFieldEditor
+          && queryField.convert(queryField.bounds, to: host).height >= 16
+      }
+      #expect(window.firstResponder === queryFieldEditor)
+      #expect(queryField.currentEditor() === queryFieldEditor)
       let queryFrame = queryField.convert(queryField.bounds, to: host)
+      if heightBeforeFocus < 16 {
+        print("\(beforeFocus)\n\(geometry("after-focus"))")
+      }
       #expect(queryField.stringValue == "Selected")
       #expect(queryFrame.width > 100)
       #expect(
         queryFrame.height >= 16,
-        "Search field for \(palette) in \(mode): font \(queryField.font?.pointSize ?? 0), cell height \(queryField.cell?.cellSize.height ?? 0)"
+        "\(beforeFocus)\n\(geometry("after-focus"))"
       )
       #expect(queryFrame.maxX <= host.bounds.maxX - 10)
-      #expect(window.makeFirstResponder(queryField))
-      let queryFieldEditor = try #require(window.firstResponder as? NSTextView)
-      #expect(queryField.currentEditor() === queryFieldEditor)
+      try captureGeometry("after-focus")
       let image = try workspaceSearchHostedCapture(in: host)
       if let captureDirectory = ProcessInfo.processInfo.environment["FLECK_SEARCH_TEST_CAPTURE_DIR"],
         palette == .capy
