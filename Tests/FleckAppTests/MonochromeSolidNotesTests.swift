@@ -177,7 +177,11 @@
       func open(_ title: String, contains label: String) async throws -> NSWindow {
         let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
         let button = String(title.dropLast())
-        if appearance == .dark, !Self.accessibilityElements(in: host, label: button).isEmpty {
+        if appearance == .dark {
+          try #require(
+            !Self.accessibilityElements(in: host, label: button).isEmpty,
+            "\(button) is its own toolbar button at the wide width"
+          )
           try Self.press(button, in: host)
         } else {
           try await Self.chooseNoteDataCommand(title, in: host, owner: window)
@@ -2755,7 +2759,7 @@
           if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-rest" + captureSuffix) }
           try await hover(at: frame)
           if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-hover" + captureSuffix) }
-          let menu = try await Self.trackNativeNotesMenu(
+          _ = try await Self.trackNativeNotesMenu(
             label, matchingItem: matchingItem, in: host, owner: window, choosing: nil
           ) { _ in
             try Self.captureIfRequested(host, name: "wide-\(label)-open" + captureSuffix)
@@ -2771,7 +2775,6 @@
             try await Task.sleep(for: .milliseconds(20))
           }
           #expect((trigger.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue == frame)
-          _ = menu
         }
         try #require(!scroll.isFindBarVisible)
         let findKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,

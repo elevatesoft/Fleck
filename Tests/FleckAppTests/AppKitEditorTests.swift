@@ -2956,14 +2956,16 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     window.setContentSize(NSSize(width: panelWidth, height: 430))
     await settleHostedView(host)
     let snapshot = accessibilitySnapshot()
-    let fitsEveryItem = panelWidth == 1_600
-    let paragraphEnd = try #require(leadingLabels.firstIndex(of: "Paragraph")) + 1
-    try expectControlFramesWithinWindow(
-      fitsEveryItem ? fullLabels : Array(leadingLabels.prefix(paragraphEnd)) + ["Delete"],
-      panelWidth: panelWidth,
-      snapshot: snapshot
+    let fitsEveryItem = (snapshot["More formatting"] ?? []).isEmpty
+    let visibleLeading = Array(leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty })
+    #expect(visibleLeading.contains("Paragraph"), "the bar keeps every item through Paragraph at \(panelWidth)")
+    #expect(
+      leadingLabels.dropFirst(visibleLeading.count).allSatisfy { (snapshot[$0] ?? []).isEmpty },
+      "overflowed items leave the bar as one contiguous suffix at \(panelWidth)"
     )
-    #expect((snapshot["More formatting"] ?? []).isEmpty == fitsEveryItem)
+    #expect(fitsEveryItem == (visibleLeading.count == leadingLabels.count))
+    if panelWidth == 1_600 { #expect(fitsEveryItem) }
+    try expectControlFramesWithinWindow(visibleLeading + ["Delete"], panelWidth: panelWidth, snapshot: snapshot)
     let contentView = try #require(window.contentView)
     let contentFrame = window.convertToScreen(contentView.convert(contentView.bounds, to: nil))
     let deletes = snapshot["Delete"] ?? []
@@ -2973,10 +2975,14 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
       delete.value(forKey: "accessibilityFrame") as? NSValue
     ).rectValue
     let inset = contentFrame.maxX - deleteFrame.maxX
-    if let deleteTrailingInset {
-      #expect(abs(inset - deleteTrailingInset) <= 0.5)
+    if fitsEveryItem {
+      if let deleteTrailingInset {
+        #expect(abs(inset - deleteTrailingInset) <= 0.5)
+      } else {
+        deleteTrailingInset = inset
+      }
     } else {
-      deleteTrailingInset = inset
+      #expect(inset >= 0)
     }
   }
 

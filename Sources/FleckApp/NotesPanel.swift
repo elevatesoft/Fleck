@@ -4887,7 +4887,7 @@
         if oldNote?.id != newNote?.id || oldNote?.revision != newNote?.revision {
           nativeOverflow.cancel()
         }
-        if solidChrome.isActive && oldNote?.id != newNote?.id {
+        if oldNote?.id != newNote?.id {
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
@@ -4897,7 +4897,7 @@
       }
       .onChange(of: isEditorVisible) { _, isVisible in
         if !isVisible { nativeOverflow.cancel() }
-        if solidChrome.isActive && !isVisible {
+        if !isVisible {
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
