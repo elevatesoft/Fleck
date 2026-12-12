@@ -513,33 +513,10 @@ struct ChangelogMediaView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Group {
-        if let image {
-          Image(decorative: image, scale: 1, orientation: .up)
-            .resizable()
-            .aspectRatio(item.aspectRatio ?? 16 / 9, contentMode: .fit)
-        } else {
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(palette.group)
-            .aspectRatio(item.aspectRatio ?? 16 / 9, contentMode: .fit)
-            .overlay {
-              if isMissing {
-                Image(systemName: "photo")
-                  .font(.system(size: SettingsPaperStyle.scaled(22, for: typeSize)))
-                  .foregroundStyle(palette.secondary.opacity(0.6))
-              }
-            }
-        }
-      }
-      .frame(maxWidth: .infinity)
-      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(palette.seam, lineWidth: 1)
-      }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(item.alt ?? "Release image")
-      .accessibilityIdentifier(isMissing ? "changelog-media-placeholder" : "changelog-media-image")
+      ChangelogMediaArtwork(item: item, image: image, isMissing: isMissing, palette: palette)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.alt ?? "Release image")
+        .accessibilityIdentifier(isMissing ? "changelog-media-placeholder" : "changelog-media-image")
 
       if let credit = item.credit {
         Text(FleckChangelogMarkdown.attributedCredit(credit))
@@ -565,13 +542,63 @@ struct ChangelogMediaView: View {
     }
     let url = mediaRoot.appendingPathComponent(file)
     let loaded = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-      guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-      let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-      return CGImageSourceCreateImageAtIndex(source, 0, options)
+      ChangelogMediaArtwork.decode(at: url)
     }.value
     guard !Task.isCancelled else { return }
     image = loaded
     isMissing = loaded == nil
+  }
+}
+
+struct ChangelogMediaArtwork: View {
+  let item: FleckChangelogItem
+  let image: CGImage?
+  let isMissing: Bool
+  let palette: FleckChangelogPalette
+  var fittedAspectRatio: CGFloat? = nil
+
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    let aspectRatio = fittedAspectRatio ?? item.aspectRatio ?? 16 / 9
+    Group {
+      if let image {
+        Image(decorative: image, scale: 1, orientation: .up)
+          .resizable()
+          .aspectRatio(aspectRatio, contentMode: .fit)
+      } else {
+        shape.fill(palette.group)
+          .aspectRatio(aspectRatio, contentMode: .fit)
+          .overlay {
+            if isMissing {
+              Image(systemName: "photo")
+                .font(.system(size: SettingsPaperStyle.scaled(22, for: typeSize)))
+                .foregroundStyle(palette.secondary.opacity(0.6))
+            }
+          }
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .clipShape(shape)
+    .overlay { shape.strokeBorder(palette.seam, lineWidth: 1) }
+  }
+
+  nonisolated static func decode(at url: URL, maximumPixelEdge: Int? = nil) -> CGImage? {
+    if let maximumPixelEdge {
+      let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+      guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
+      return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: maximumPixelEdge,
+      ] as CFDictionary)
+    }
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(
+      source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+    )
   }
 }
 

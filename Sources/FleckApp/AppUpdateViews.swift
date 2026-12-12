@@ -304,16 +304,48 @@ struct AppWhatsNewSheet: View {
   let notes: BundledReleaseNotes
   var width: CGFloat? = 500
   var onShowChangelog: (() -> Void)? = nil
+  var changelogURL = Bundle.main.url(forResource: "FleckChangelog", withExtension: "json")
+  var mediaRoot = FleckChangelogWindowView.defaultMediaRoot()
   let onDone: () -> Void
+  @State private var media: [FleckChangelogItem] = []
 
   var body: some View {
+    Group {
+      if width == nil {
+        ViewThatFits(in: .vertical) {
+          sheet.fixedSize(horizontal: false, vertical: true)
+          sheet
+        }
+      } else {
+        sheet
+      }
+    }
+    .task(id: notes.version) {
+      guard let changelogURL, mediaRoot != nil, onShowChangelog != nil else { return }
+      let items = await Self.releaseMedia(at: changelogURL, version: notes.version)
+      guard !Task.isCancelled else { return }
+      media = items
+    }
+  }
+
+  private var sheet: some View {
     UpdateSummarySheet(eyebrow: "Installed · \(notes.version)", title: "What’s new in Fleck",
-      version: notes.version, notes: notes, width: width, onShowChangelog: onShowChangelog) {
+      version: notes.version, notes: notes, width: width, onShowChangelog: onShowChangelog,
+      media: media, mediaRoot: mediaRoot) {
       EmptyView()
     } actions: {
       Button("Done", action: onDone).keyboardShortcut(.defaultAction)
         .buttonStyle(UpdateSurfaceButtonStyle(prominent: true))
     }
+  }
+
+  @concurrent nonisolated private static func releaseMedia(
+    at url: URL, version: String
+  ) async -> [FleckChangelogItem] {
+    guard !Task.isCancelled,
+      let release = FleckChangelog.load(contentsOf: url)?.release(version: version)
+    else { return [] }
+    return release.sections.flatMap(\.items).filter { $0.type == .image }
   }
 }
 
@@ -328,15 +360,7 @@ struct AppWhatsNewPanelOverlay: View {
       Color.black.opacity(0.28)
         .ignoresSafeArea()
         .accessibilityHidden(true)
-      ViewThatFits(in: .vertical) {
-        AppWhatsNewSheet(
-          notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone
-        )
-        .fixedSize(horizontal: false, vertical: true)
-        AppWhatsNewSheet(
-          notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone
-        )
-      }
+      AppWhatsNewSheet(notes: notes, width: nil, onShowChangelog: showChangelog, onDone: onDone)
       .frame(maxWidth: 500)
       .clipShape(RoundedRectangle(cornerRadius: 14))
       .shadow(radius: 20, y: 8)
@@ -364,6 +388,8 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
   let notes: BundledReleaseNotes?
   let width: CGFloat?
   var onShowChangelog: (() -> Void)? = nil
+  var media: [FleckChangelogItem] = []
+  var mediaRoot: URL? = nil
   @ViewBuilder let detail: () -> Detail
   @ViewBuilder let actions: () -> Actions
   @Environment(\.fleckThemeSnapshot) private var theme
@@ -384,7 +410,7 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
         summary.fixedSize(horizontal: false, vertical: true)
         ScrollView { summary }.frame(minHeight: width == nil ? 0 : 110)
       }
-      .frame(maxHeight: 270)
+      .frame(maxHeight: media.isEmpty ? 270 : 290)
       Divider().accessibilityHidden(true)
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) {
@@ -406,6 +432,9 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
 
   private var summary: some View {
     VStack(alignment: .leading, spacing: 5) {
+      if let hero = media.first, let mediaRoot, let onShowChangelog {
+        WhatsNewMediaPreview(items: [hero], root: mediaRoot, onOpen: onShowChangelog, isBanner: true)
+      }
       if let notes {
         Text(notes.title).font(font.font(size: bodySize, weight: .semibold))
         ForEach(Array(notes.bullets.enumerated()), id: \.offset) { _, bullet in
@@ -413,6 +442,9 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
         }
       }
       detail().padding(.top, notes == nil ? 0 : 6)
+      if media.count > 1, let mediaRoot, let onShowChangelog {
+        WhatsNewMediaPreview(items: Array(media.dropFirst()), root: mediaRoot, onOpen: onShowChangelog)
+      }
     }
     .font(font.font(size: bodySize))
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -432,6 +464,122 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
       .buttonStyle(UpdateSurfaceButtonStyle())
       .accessibilityHint("Opens the release notes in your browser")
     }
+  }
+}
+
+private struct WhatsNewMediaPreview: View {
+  let items: [FleckChangelogItem]
+  let root: URL
+  let onOpen: () -> Void
+  var isBanner = false
+  private var rowHeight: CGFloat { isBanner ? 140 : 96 }
+
+  var body: some View {
+    GeometryReader { geometry in
+      if items.count == 1, let item = items.first {
+        tile(item, availableWidth: geometry.size.width)
+      } else {
+        ScrollView(.horizontal) {
+          LazyHStack(alignment: .top, spacing: 8) {
+            ForEach(items.indices, id: \.self) { index in
+              tile(items[index], availableWidth: geometry.size.width)
+            }
+          }
+        }
+      }
+    }
+    .frame(height: rowHeight)
+  }
+
+  @ViewBuilder
+  private func tile(_ item: FleckChangelogItem, availableWidth: CGFloat) -> some View {
+    if let file = item.file, let ratio = item.aspectRatio, availableWidth > 0 {
+      let width = isBanner ? availableWidth : min(availableWidth, rowHeight * ratio)
+      WhatsNewMediaTile(
+        item: item, url: root.appendingPathComponent(file),
+        size: CGSize(width: width, height: isBanner ? rowHeight : width / ratio),
+        onOpen: onOpen, isBanner: isBanner
+      )
+    }
+  }
+}
+
+private struct WhatsNewMediaTile: View {
+  let item: FleckChangelogItem
+  let url: URL
+  let size: CGSize
+  let onOpen: () -> Void
+  let isBanner: Bool
+  @Environment(\.displayScale) private var displayScale
+  @Environment(\.fleckThemeSnapshot) private var theme
+  @State private var image: CGImage?
+  @State private var isMissing = false
+
+  var body: some View {
+    let pixelSize = CGSize(
+      width: max(1, ceil(size.width * displayScale)), height: max(1, ceil(size.height * displayScale))
+    )
+    Button(action: onOpen) {
+      ChangelogMediaArtwork(
+        item: item, image: image, isMissing: isMissing, palette: .resolve(theme),
+        fittedAspectRatio: isBanner ? size.width / size.height : nil
+      )
+      .frame(width: size.width, height: size.height)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(item.alt ?? "Release image")
+    .accessibilityHint("Opens the changelog in Fleck")
+    .accessibilityIdentifier(image == nil ? "app-whats-new-media-placeholder" : "app-whats-new-media")
+    .task(id: Request(url: url, pixelSize: pixelSize)) {
+      let loaded = await Self.thumbnail(at: url, pixelSize: pixelSize,
+        bannerAspectRatio: isBanner ? item.aspectRatio : nil)
+      guard !Task.isCancelled else { return }
+      image = loaded
+      isMissing = loaded == nil
+    }
+  }
+
+  private struct Request: Equatable {
+    let url: URL
+    let pixelSize: CGSize
+  }
+
+  @concurrent nonisolated private static func thumbnail(
+    at url: URL, pixelSize: CGSize, bannerAspectRatio: CGFloat?
+  ) async -> CGImage? {
+    guard !Task.isCancelled else { return nil }
+    if let bannerAspectRatio {
+      return WhatsNewBannerImage.decode(at: url, pixelSize: pixelSize, sourceAspectRatio: bannerAspectRatio)
+    }
+    return ChangelogMediaArtwork.decode(at: url, maximumPixelEdge: Int(max(pixelSize.width, pixelSize.height)))
+  }
+}
+
+enum WhatsNewBannerImage {
+  static func decode(at url: URL, pixelSize: CGSize, sourceAspectRatio: CGFloat) -> CGImage? {
+    let width = max(pixelSize.width, pixelSize.height * sourceAspectRatio)
+    let edge = min(2048, Int(ceil(max(width, width / sourceAspectRatio))))
+    guard let thumbnail = ChangelogMediaArtwork.decode(at: url, maximumPixelEdge: edge) else { return nil }
+    let scale = max(pixelSize.width / CGFloat(thumbnail.width), pixelSize.height / CGFloat(thumbnail.height))
+    let cropWidth = floor(pixelSize.width / scale)
+    let cropHeight = floor(pixelSize.height / scale)
+    let verticalFocus: CGFloat = url.lastPathComponent == "1500f57b791e2b02.jpg" ? 0.735 : 0.5
+    let crop = CGRect(
+      x: floor((CGFloat(thumbnail.width) - cropWidth) / 2),
+      y: floor(min(CGFloat(thumbnail.height) - cropHeight,
+        max(0, CGFloat(thumbnail.height) * verticalFocus - cropHeight / 2))),
+      width: cropWidth, height: cropHeight
+    )
+    guard let cropped = thumbnail.cropping(to: crop),
+      let context = CGContext(
+        data: nil, width: Int(pixelSize.width), height: Int(pixelSize.height), bitsPerComponent: 8,
+        bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+      )
+    else { return nil }
+    context.draw(cropped, in: CGRect(origin: .zero, size: pixelSize))
+    return context.makeImage()
   }
 }
 
