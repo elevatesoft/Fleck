@@ -6151,6 +6151,16 @@ func hostedSelectedNoteTabUsesOpaqueTintFillAndPairedInkUnderGlass() async throw
         let theme = state.themeSnapshot
         #expect(theme.appearance == appearance)
         #expect(state.workspace.notes.map(\.tabColorHex) == [selectedTint, tintHexes.first { $0 != selectedTint }])
+        let material = FleckChromeMaterialPolicy.current(
+          appearance: .glass, reduceTransparency: theme.reduceTransparency, increasedContrast: theme.increasedContrast
+        )
+        let canvasColor: NSColor
+        if material == .opaque {
+          canvasColor = theme.nsColor(.window)
+        } else {
+          let paint = try #require(NotesSolidPaint.resolve(family: "capy", appearance: appearance))
+          canvasColor = paint.apply(to: theme).nsColor(.window)
+        }
 
         let commands = EditorCommands()
         let (window, host) = hostedPanel(root: root, state: state, commands: commands)
@@ -6170,7 +6180,7 @@ func hostedSelectedNoteTabUsesOpaqueTintFillAndPairedInkUnderGlass() async throw
         )
         let expectedFill = NoteTabInk.selectedCapsuleFill(
           tabColor: try #require(NSColor(hex: selectedTint)),
-          surfaceColor: theme.nsColor(.window)
+          surfaceColor: canvasColor
         )
         let actualFill = try #require(tabHost.selectionHighlightLayer.backgroundColor)
         let actualFillColor = try #require(NSColor(cgColor: actualFill))
@@ -6179,7 +6189,7 @@ func hostedSelectedNoteTabUsesOpaqueTintFillAndPairedInkUnderGlass() async throw
 
         let expectedInk = NoteTabInk.selectedLabelColor(
           tabColor: try #require(NSColor(hex: selectedTint)),
-          surfaceColor: theme.nsColor(.window)
+          surfaceColor: canvasColor
         )
         #expect(FleckColorContrast.contrastRatio(expectedInk, against: expectedFill) >= 4.5)
         let image = try hostedThemeCapture(in: host)
@@ -6307,7 +6317,7 @@ private func captureHostedGlassAndSolidMenuPanels() async throws {
         #expect(editor.isOpaque)
         let canvasCGColor = try #require(editor.layer?.backgroundColor)
         let canvasColor = try #require(NSColor(cgColor: canvasCGColor))
-        let expectedColor = try #require(NSColor(hex: "#09090A"))
+        let expectedColor = try #require(NSColor(hex: "#090909"))
         #expect(hostedThemeColorsMatch(canvasColor, expectedColor))
       }
 

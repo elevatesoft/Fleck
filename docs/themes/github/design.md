@@ -8,28 +8,28 @@ Opaque sRGB defaults; appearance and override behavior follow the shared [token 
 
 | Token | Light | Dark |
 | --- | --- | --- |
-| `window` | `#FFFFFF` | `#0D1117` |
-| `sidebar` | `#F2F4F6` | `#161B22` |
-| `editorOpaque` | `#FFFFFF` | `#0D1117` |
-| `card` | `#FFFFFF` | `#161B22` |
-| `raised` | `#FFFFFF` | `#21262D` |
-| `border` | `#767C82` | `#8B949E` |
-| `textPrimary` | `#17191C` | `#F0F6FC` |
-| `textSecondary` | `#515960` | `#B1BAC4` |
-| `selectionFill` | `#CFE5FF` | `#153D69` |
-| `selectionText` | `#112C4A` | `#E9F4FF` |
+| `window` | `#FFFFFF` | `#0F1113` |
+| `sidebar` | `#F2F4F6` | `#191B1D` |
+| `editorOpaque` | `#FFFFFF` | `#0F1113` |
+| `card` | `#FFFFFF` | `#191B1D` |
+| `raised` | `#FFFFFF` | `#242628` |
+| `border` | `#767C82` | `#909396` |
+| `textPrimary` | `#17191C` | `#F3F6F9` |
+| `textSecondary` | `#515960` | `#B6B9BC` |
+| `selectionFill` | `#DBDEE1` | `#393C3F` |
+| `selectionText` | `#17191C` | `#F3F6F9` |
 | `accent` | `#135FA7` | `#79C0FF` |
 | `accentText` | `#FFFFFF` | `#10243A` |
-| `hoverFill` | `#E7EAED` | `#202732` |
+| `hoverFill` | `#E7EAED` | `#25272B` |
 | `focusRing` | `#135FA7` | `#79C0FF` |
 | `link` | `#135FA7` | `#79C0FF` |
-| `caption` | `#535B62` | `#A6AFB9` |
+| `caption` | `#535B62` | `#ABAEB1` |
 | `success` | `#216E3A` | `#77D99B` |
 | `warning` | `#825300` | `#FFD166` |
 | `error` | `#B42318` | `#FF8580` |
-| `capsuleSurface` | `#FFFFFF` | `#161B22` |
-| `capsuleText` | `#17191C` | `#F0F6FC` |
-| `capsuleBorder` | `#767C82` | `#8B949E` |
+| `capsuleSurface` | `#FFFFFF` | `#191B1D` |
+| `capsuleText` | `#17191C` | `#F3F6F9` |
+| `capsuleBorder` | `#767C82` | `#909396` |
 
 ## Native application treatment
 
