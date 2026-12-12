@@ -505,10 +505,11 @@
       ZStack {
         if let highlightInk {
           Path { path in
-            path.move(to: CGPoint(x: 4, y: 18))
-            path.addLine(to: CGPoint(x: 5.5, y: 16.5))
-            path.addLine(to: CGPoint(x: 9, y: 20))
-            path.addLine(to: CGPoint(x: 4, y: 20))
+            path.move(to: CGPoint(x: 9, y: 11))
+            path.addLine(to: CGPoint(x: 3, y: 17))
+            path.addLine(to: CGPoint(x: 3, y: 20))
+            path.addLine(to: CGPoint(x: 12, y: 20))
+            path.addLine(to: CGPoint(x: 15, y: 17))
             path.closeSubpath()
           }
           .applying(transform)
