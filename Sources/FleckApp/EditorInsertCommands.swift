@@ -543,7 +543,7 @@
     }
   }
 
-  private final class EmptyImagePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
+  private final class EmptyImagePasteboardProvider: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
     static let shared = EmptyImagePasteboardProvider()
 
     func pasteboard(
