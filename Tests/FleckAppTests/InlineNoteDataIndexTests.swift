@@ -44,6 +44,115 @@
       == beforeMarker.location)
   }
 
+  @MainActor @Test func inlineDataIndexRebasesProseAndHeadingEditsLikeAFreshParse() throws {
+    let index = InlineNoteDataIndex()
+    let chart = NoteTableChartSpec(
+      kind: .bar, title: "Total", categoryHeader: "Week", valueHeader: "Total")
+    let marker = try #require(chart.markdownMarker())
+    let table = "| Week | Total |\r\n| --- | ---: |\r\n| North | 40 |"
+    let chartBlock = table + "\r\n\r\n" + marker
+    var current = "# Weekly operations\r\n\r\n" + chartBlock
+      + "\r\n\r\nRésumé 🧪\r\n\r\nOperations timeline\r\n\r\n" + chartBlock + "\r\n"
+    var blocks = index.blocks(in: current)
+    try #require(blocks.count == 2)
+    for (original, replacement) in [
+      ("Weekly", "Weekxly"), ("timeline", "timing"), ("Weekxly", "Monthly"),
+      ("timing", "progress"),
+    ] {
+      let next = current.replacingOccurrences(of: original, with: replacement)
+      let edit = index.change(from: current, to: next)
+      let shifted = try #require(edit.rebaseBlocks(blocks, from: current, to: next))
+      #expect(shifted == NoteMarkdownTable.blocks(in: next))
+      #expect(index.blocks(in: next) == shifted)
+      #expect(shifted.allSatisfy { $0.chart == chart && $0.lineEnding == "\r\n" })
+      current = next
+      blocks = shifted
+    }
+  }
+
+  @MainActor @Test func inlineDataIndexReparsesWhenAnEditCanChangeMarkdownStructure() {
+    let table = "| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+    let changes = [
+      ("Plain text\n", "Plain | text\n"),
+      ("# Interrupt\n", "No interrupt\n"),
+      ("Plain text\n", "\n"),
+      ("Plain text\n", "Plain text\n~~~\n"),
+      ("<!-- Plain -->\n", "<!-- Plain\n"),
+      ("# Plain\n", "# Plain\u{2028}again\n"),
+    ]
+    for (previous, next) in changes {
+      let index = InlineNoteDataIndex()
+      let old = previous + "\n" + table
+      let new = next + "\n" + table
+      let blocks = index.blocks(in: old)
+      let edit = index.change(from: old, to: new)
+      #expect(edit.rebaseBlocks(blocks, from: old, to: new) == nil)
+      #expect(index.blocks(in: new) == NoteMarkdownTable.blocks(in: new))
+    }
+  }
+
+  @MainActor @Test func inlineDataIndexReusesBlocksOnlyAcrossAnInertSeparatedTail() throws {
+    let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    let chart = NoteTableChartSpec(
+      kind: .bar, title: "Totals", categoryHeader: "A", valueHeader: "B")
+    let marker = try #require(chart.markdownMarker())
+    let withChart = table + "\n\n" + marker
+    for prefix in [table + "\n\n", withChart + "\n\n"] {
+      let index = InlineNoteDataIndex()
+      let initial = index.blocks(in: prefix)
+      try #require(initial.count == 1)
+      var current = prefix
+      for tail in ["x", "xx", "# End", " ", ""] {
+        let next = prefix + tail
+        let change = index.change(from: current, to: next)
+        #expect(change.rebaseBlocks(initial, from: current, to: next) == initial)
+        #expect(index.blocks(in: next) == NoteMarkdownTable.blocks(in: next))
+        current = next
+      }
+    }
+    for (prefix, tail) in [(table + "\n", "x"), (table + "\n\n", marker),
+                           (table + "\n\n", "| New | Cells |"), (withChart + "\n\n", "x\n# y")] {
+      let index = InlineNoteDataIndex()
+      let initial = index.blocks(in: prefix)
+      let next = prefix + tail
+      #expect(index.change(from: prefix, to: next).rebaseBlocks(initial, from: prefix, to: next) == nil)
+      #expect(index.blocks(in: next) == NoteMarkdownTable.blocks(in: next))
+    }
+  }
+
+  @MainActor @Test func inlineDataIndexUsesValidatedEditOnlyForItsExactSource() {
+    let index = InlineNoteDataIndex()
+    let table = "| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+    let source = "Café\n\n" + table
+    let projected = "Cafe\u{0301}\n\n" + table
+    let candidate = InlineNoteDataIndex.ParsedSource(source)
+    #expect(source == projected)
+
+    let allowed = index.applyingValidatedEdit(candidate) {
+      #expect(index.blocks(in: projected) == NoteMarkdownTable.blocks(in: projected))
+      #expect(index.blocks(in: source) == candidate.blocks)
+      return false
+    }
+    #expect(!allowed)
+    #expect(index.blocks(in: projected) == NoteMarkdownTable.blocks(in: projected))
+  }
+
+  @MainActor @Test func inlineDataIndexReparsesAcrossTheDocumentLineLimit() throws {
+    let atLimit = "| A |\n| --- |\n" + String(repeating: "\n", count: 199_998)
+    let aboveLimit = atLimit + "x"
+    let index = InlineNoteDataIndex()
+    let blocks = index.blocks(in: atLimit)
+    try #require(blocks.count == 1)
+
+    let append = index.change(from: atLimit, to: aboveLimit)
+    #expect(append.rebaseBlocks(blocks, from: atLimit, to: aboveLimit) == nil)
+    #expect(index.blocks(in: aboveLimit).isEmpty)
+
+    let delete = index.change(from: aboveLimit, to: atLimit)
+    #expect(delete.rebaseBlocks([], from: aboveLimit, to: atLimit) == nil)
+    #expect(index.blocks(in: atLimit) == blocks)
+  }
+
   @MainActor @Test func inlineChartPrefetchReachesAboveAndBelowWithoutWidening() {
     let viewport = NSRect(x: 14, y: 1_000, width: 600, height: 400)
     let approaching = InlineNoteChartLayout.prefetchFrame(for: viewport)

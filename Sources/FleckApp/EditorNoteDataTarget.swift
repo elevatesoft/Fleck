@@ -35,7 +35,8 @@
       let sourceSelection = InlineNoteImageProjection.sourceRange(
         forDisplayRange: selection, in: storage
       )
-      let originalBlocks = NoteMarkdownTable.blocks(in: note.body)
+      let originalBlocks = Self.dataIndex(for: editor)?.blocks(in: note.body)
+        ?? NoteMarkdownTable.blocks(in: note.body)
       let block = originalBlocks.first {
         if let sourceBlock { return $0 == sourceBlock }
         let start = $0.sourceRange.location
@@ -102,10 +103,11 @@
           return false
         case .plain:
           let result = (source as NSString).replacingCharacters(in: block.sourceRange, with: updated)
-          guard NoteMarkdownTable.blocks(in: result).contains(where: {
+          let parsed = InlineNoteDataIndex.ParsedSource(result)
+          guard parsed.blocks.contains(where: {
             $0.sourceRange == expectedTable
           }) else { return false }
-          return replace(editableTable, with: updated, actionName: "Edit Table")
+          return replace(editableTable, with: updated, validated: parsed, actionName: "Edit Table")
         case .preserve(let chart):
           return applyWithPreservedMarker(
             block, updated: updated, expectedTable: expectedTable, editableTable: editableTable,
@@ -139,8 +141,9 @@
           : right.hasPrefix(lineEnding) ? lineEnding : separator
         let replacement = prefix + markdown + suffix
         let result = text.replacingCharacters(in: insertion, with: replacement)
+        let parsed = InlineNoteDataIndex.ParsedSource(result)
         let insertedTable = NSRange(location: offset + prefix.utf16.count, length: markdown.utf16.count)
-        let parsedResult = Dictionary(uniqueKeysWithValues: NoteMarkdownTable.blocks(in: result).map {
+        let parsedResult = Dictionary(uniqueKeysWithValues: parsed.blocks.map {
           ($0.sourceRange.location, $0)
         })
         guard parsedResult[insertedTable.location]?.sourceRange == insertedTable else { return false }
@@ -157,7 +160,7 @@
             && retained.chart == original.chart
         }) else { return false }
         let attrs = EditorTypography.defaultAttributes(family: commands.bodyFontFamily, size: commands.bodyFontSize)
-        guard replace(insertion, with: replacement, attributes: attrs, actionName: "Insert Table")
+        guard replace(insertion, with: replacement, attributes: attrs, validated: parsed, actionName: "Insert Table")
         else { return false }
         if let display = Self.displayRange(for: insertedTable, source: result, in: storage) {
           let caret = NSRange(location: min(display.location + 2, NSMaxRange(display)), length: 0)
@@ -180,8 +183,9 @@
       let prefix = block.chartRange == nil ? block.lineEnding + block.lineEnding : ""
       let text = prefix + marker
       let result = (source as NSString).replacingCharacters(in: range, with: text)
+      let parsed = InlineNoteDataIndex.ParsedSource(result)
       let markerRange = NSRange(location: range.location + prefix.utf16.count, length: marker.utf16.count)
-      guard NoteMarkdownTable.blocks(in: result).contains(where: {
+      guard parsed.blocks.contains(where: {
         $0.sourceRange == block.sourceRange && $0.chartRange == markerRange && $0.chart == chart
       }) else { return false }
       if block.chartRange != nil {
@@ -189,10 +193,10 @@
         else { return false }
         let actionName = Self.chartNeedsRepair(block.chart, in: block.table)
           ? "Repair Chart" : "Edit Chart"
-        return replace(editableMarker, with: text, actionName: actionName)
+        return replace(editableMarker, with: text, validated: parsed, actionName: actionName)
       }
       let attributes = EditorTypography.defaultAttributes(family: commands.bodyFontFamily, size: commands.bodyFontSize)
-      return replace(range, with: text, attributes: attributes, actionName: "Insert Chart")
+      return replace(range, with: text, attributes: attributes, validated: parsed, actionName: "Insert Chart")
     }
 
     func removeChart(note: Note?, commands: EditorCommands) -> Bool {
@@ -202,10 +206,11 @@
       let joinedRange = NSRange(location: NSMaxRange(block.sourceRange), length: 0)
       let removal = NSUnionRange(joinedRange, range)
       let result = body.replacingCharacters(in: removal, with: "")
-      guard NoteMarkdownTable.blocks(in: result).contains(where: {
+      let parsed = InlineNoteDataIndex.ParsedSource(result)
+      guard parsed.blocks.contains(where: {
         $0.sourceRange == block.sourceRange && $0.table == block.table && $0.chartRange == nil
       }) else { return false }
-      return replace(removal, with: NSAttributedString(string: ""), actionName: "Remove Chart")
+      return replace(removal, with: NSAttributedString(string: ""), validated: parsed, actionName: "Remove Chart")
     }
 
     func removeTable(note: Note?, commands: EditorCommands) -> Bool {
@@ -226,9 +231,10 @@
       }
       guard NSMaxRange(removal) <= body.length else { return false }
       let result = body.replacingCharacters(in: removal, with: "")
+      let parsed = InlineNoteDataIndex.ParsedSource(result)
       let expected = originalBlocks.filter { $0 != block }.map(\.table)
-      guard NoteMarkdownTable.blocks(in: result).map(\.table) == expected else { return false }
-      return replace(removal, with: NSAttributedString(string: ""), actionName: "Delete Table")
+      guard parsed.blocks.map(\.table) == expected else { return false }
+      return replace(removal, with: NSAttributedString(string: ""), validated: parsed, actionName: "Delete Table")
     }
 
     static func chartNeedsRepair(_ spec: NoteTableChartSpec?, in table: NoteMarkdownTable) -> Bool {
@@ -305,11 +311,12 @@
       let expectedMarker = NSRange(
         location: markerRange.location + delta, length: markerRange.length)
       let result = (source as NSString).replacingCharacters(in: block.sourceRange, with: updated)
-      guard NoteMarkdownTable.blocks(in: result).contains(where: {
+      let parsed = InlineNoteDataIndex.ParsedSource(result)
+      guard parsed.blocks.contains(where: {
         $0.sourceRange == expectedTable && $0.chart == chart && $0.chartRange == expectedMarker
           && (!requiresBinding || Self.isBound(chart, in: $0.table.headers))
       }) else { return false }
-      return replace(editableTable, with: updated, actionName: "Edit Table")
+      return replace(editableTable, with: updated, validated: parsed, actionName: "Edit Table")
     }
 
     private func applyWithRewrittenMarker(
@@ -337,44 +344,58 @@
       replacement.append(NSAttributedString(string: marker, attributes: editableMarker.attributes))
       guard replacement.string == updated + gap + marker else { return false }
       let result = (source as NSString).replacingCharacters(in: combined, with: replacement.string)
+      let parsed = InlineNoteDataIndex.ParsedSource(result)
       let expectedMarker = NSRange(
         location: NSMaxRange(expectedTable) + gapRange.length, length: marker.utf16.count)
-      guard NoteMarkdownTable.blocks(in: result).contains(where: {
+      guard parsed.blocks.contains(where: {
         $0.sourceRange == expectedTable && $0.chartRange == expectedMarker && $0.chart == chart
           && Self.isBound(chart, in: $0.table.headers)
       }) else { return false }
-      return replaceDisplayRange(display, with: replacement, actionName: "Edit Table")
+      return replaceDisplayRange(display, with: replacement, validated: parsed, actionName: "Edit Table")
     }
 
-    private func replace(_ range: EditableRange, with text: String, actionName: String) -> Bool {
+    private func replace(
+      _ range: EditableRange, with text: String, validated: InlineNoteDataIndex.ParsedSource,
+      actionName: String
+    ) -> Bool {
       replaceDisplayRange(
         range.display, with: NSAttributedString(string: text, attributes: range.attributes),
-        actionName: actionName)
+        validated: validated, actionName: actionName)
     }
 
     private func replace(
       _ sourceRange: NSRange, with text: String, attributes: [NSAttributedString.Key: Any],
-      actionName: String
+      validated: InlineNoteDataIndex.ParsedSource, actionName: String
     ) -> Bool {
       replace(
         sourceRange, with: NSAttributedString(string: text, attributes: attributes),
-        actionName: actionName)
+        validated: validated, actionName: actionName)
     }
 
     private func replace(
-      _ sourceRange: NSRange, with replacement: NSAttributedString, actionName: String
+      _ sourceRange: NSRange, with replacement: NSAttributedString,
+      validated: InlineNoteDataIndex.ParsedSource, actionName: String
     ) -> Bool {
       guard let storage,
         let range = Self.displayRange(for: sourceRange, source: source, in: storage)
       else { return false }
-      return replaceDisplayRange(range, with: replacement, actionName: actionName)
+      return replaceDisplayRange(range, with: replacement, validated: validated, actionName: actionName)
     }
 
     private func replaceDisplayRange(
-      _ range: NSRange, with replacement: NSAttributedString, actionName: String
+      _ range: NSRange, with replacement: NSAttributedString,
+      validated: InlineNoteDataIndex.ParsedSource, actionName: String
     ) -> Bool {
-      editor?.applyProgrammaticEdit(
-        range: range, replacement: replacement, actionName: actionName) ?? false
+      guard let editor else { return false }
+      func apply() -> Bool {
+        editor.applyProgrammaticEdit(range: range, replacement: replacement, actionName: actionName)
+      }
+      guard let index = Self.dataIndex(for: editor) else { return apply() }
+      return index.applyingValidatedEdit(validated, apply)
+    }
+
+    private static func dataIndex(for editor: ListAwareTextView) -> InlineNoteDataIndex? {
+      (editor.enclosingScrollView?.documentView as? NativeEditorDocumentView)?.inlineCharts.dataIndex
     }
 
     private static func matchesSource(_ storage: NSTextStorage, _ source: String) -> Bool {

@@ -4,15 +4,43 @@
 
   @MainActor
   final class InlineNoteDataIndex {
+    struct ParsedSource {
+      let source: String
+      let blocks: [NoteMarkdownTable.Block]
+
+      init(_ source: String) {
+        self.source = source
+        blocks = NoteMarkdownTable.blocks(in: source)
+      }
+    }
+
     private var source: String?
     private var parsed: [NoteMarkdownTable.Block] = []
     private var lastChange: (previous: String, current: String, result: SourceChange)?
+    private var validatedEdit: ParsedSource?
+
+    func applyingValidatedEdit(_ candidate: ParsedSource, _ apply: () -> Bool) -> Bool {
+      let previous = validatedEdit
+      validatedEdit = candidate
+      defer { validatedEdit = previous }
+      return apply()
+    }
 
     func blocks(in source: String) -> [NoteMarkdownTable.Block] {
       if let previous = self.source, previous.utf8.elementsEqual(source.utf8) {
         return parsed
       }
-      parsed = NoteMarkdownTable.blocks(in: source)
+      if let validatedEdit, validatedEdit.source.utf8.elementsEqual(source.utf8) {
+        parsed = validatedEdit.blocks
+      } else if let previous = self.source, let lastChange,
+        lastChange.previous.utf8.elementsEqual(previous.utf8),
+        lastChange.current.utf8.elementsEqual(source.utf8),
+        let shifted = lastChange.result.rebaseBlocks(parsed, from: previous, to: source)
+      {
+        parsed = shifted
+      } else {
+        parsed = NoteMarkdownTable.blocks(in: source)
+      }
       self.source = source
       return parsed
     }
@@ -44,6 +72,15 @@
           .prefix(min(oldCount, newCount) - prefix).prefix(while: { $0 == $1 }).count
         previousSuffix = oldCount - sharedSuffix
         currentSuffix = newCount - sharedSuffix
+      }
+
+      func rebaseBlocks(
+        _ blocks: [NoteMarkdownTable.Block], from previous: String, to current: String
+      ) -> [NoteMarkdownTable.Block]? {
+        NoteMarkdownTable.rebaseBlocks(
+          blocks, from: previous, to: current,
+          oldEdit: NSRange(location: prefix, length: previousSuffix - prefix),
+          newEdit: NSRange(location: prefix, length: currentSuffix - prefix))
       }
 
       func previousStart(of range: NSRange) -> Int? {
