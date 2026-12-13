@@ -4695,6 +4695,7 @@
     @FocusState private var isSearchTriggerFocused: Bool
     @FocusState private var isOptionsTriggerFocused: Bool
     @State private var transferMenuAnchor = SettingsDropdownAnchor()
+    @State private var vocabularySortMenuAnchor = SettingsDropdownAnchor()
     @State private var isViewPresent = false
     @State private var isSearchExpanded = false
     @State private var searchPresentationSource: AppInteractionSource = .keyboard
@@ -4948,25 +4949,10 @@
     }
 
     private var dictionaryToolbar: some View {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) {
-          suggestionsHeaderAction
-          Spacer(minLength: 8)
-          searchActions
-          addControl
-        }
-
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(spacing: 8) {
-            suggestionsHeaderAction
-            Spacer(minLength: 0)
-            addControl
-          }
-          HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            searchActions
-          }
-        }
+      DictionaryToolbarLayout {
+        HStack { suggestionsHeaderAction }
+        searchActions
+        addControl
       }
       .frame(maxWidth: .infinity, minHeight: darkSolid ? 27 : 40, alignment: .leading)
     }
@@ -5261,7 +5247,8 @@
           ),
           options: sortOrdersForCurrentFilter.map { ($0, darkSolid ? $0.paperTitle : $0.rawValue) },
           menuEdge: .trailing,
-          minimumHeight: 40
+          minimumHeight: 40,
+          sharedAnchor: vocabularySortMenuAnchor
         )
       }
       .menuOrder(.fixed)
@@ -5703,7 +5690,7 @@
       }
       .clipped()
       .background(SettingsSearchProbe(identifier: "settings-vocabulary-local-search-field"))
-      .background(DictionarySearchOutsideClick().accessibilityHidden(true))
+      .background(DictionarySearchOutsideClick(sortMenu: vocabularySortMenuAnchor).accessibilityHidden(true))
     }
 
     private var hasModalPresentation: Bool {
@@ -6174,6 +6161,52 @@
     }
   }
 
+  private struct DictionaryToolbarLayout: Layout {
+    private let spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      let row = arrangement(width: proposal.width, subviews: subviews)
+      return CGSize(width: row.width, height: row.height)
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      let row = arrangement(width: bounds.width, subviews: subviews)
+      let addX = bounds.maxX - row.add.width
+      let searchX = row.wraps ? bounds.maxX - row.search.width : addX - spacing - row.search.width
+      place(subviews[0], size: row.suggestions, x: bounds.minX, y: bounds.minY, height: row.topHeight)
+      place(subviews[2], size: row.add, x: addX, y: bounds.minY, height: row.topHeight)
+      place(subviews[1], size: row.search, x: searchX,
+        y: bounds.minY + (row.wraps ? row.topHeight + spacing : 0),
+        height: row.wraps ? row.search.height : row.topHeight)
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> (
+      width: CGFloat, height: CGFloat, topHeight: CGFloat, wraps: Bool,
+      suggestions: CGSize, search: CGSize, add: CGSize
+    ) {
+      let suggestions = subviews[0].sizeThatFits(.unspecified)
+      let naturalSearch = subviews[1].sizeThatFits(.unspecified)
+      let add = subviews[2].sizeThatFits(.unspecified)
+      let idealWidth = suggestions.width + naturalSearch.width + add.width + 3 * spacing
+      let width = width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth
+      let wraps = idealWidth > width
+      let search = wraps
+        ? subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        : naturalSearch
+      let topHeight = wraps ? max(suggestions.height, add.height)
+        : max(suggestions.height, naturalSearch.height, add.height)
+      return (width, topHeight + (wraps ? spacing + search.height : 0),
+        topHeight, wraps, suggestions, search, add)
+    }
+
+    private func place(_ view: LayoutSubview, size: CGSize, x: CGFloat, y: CGFloat, height: CGFloat) {
+      view.place(at: CGPoint(x: x, y: y + (height - size.height) / 2), anchor: .topLeading,
+        proposal: ProposedViewSize(size))
+    }
+  }
+
   private struct DictionaryPaperSearchSize: ViewModifier {
     let darkSolid: Bool
 
@@ -6189,13 +6222,21 @@
 
   private struct DictionarySearchOutsideClick: NSViewRepresentable {
     static let sortFrameIdentifier = "settings-vocabulary-sort-frame"
+    let sortMenu: SettingsDropdownAnchor
 
-    func makeNSView(context: Context) -> SearchBoundsView { SearchBoundsView() }
+    func makeNSView(context: Context) -> SearchBoundsView {
+      let view = SearchBoundsView()
+      view.sortMenu = sortMenu
+      return view
+    }
 
-    func updateNSView(_ view: SearchBoundsView, context: Context) {}
+    func updateNSView(_ view: SearchBoundsView, context: Context) {
+      view.sortMenu = sortMenu
+    }
 
     final class SearchBoundsView: NSView {
       private var monitor: Any?
+      weak var sortMenu: SettingsDropdownAnchor?
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -6220,7 +6261,9 @@
       }
 
       private func handleEvent(_ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int) {
-        guard let window, window.windowNumber == windowNumber,
+        guard let window, window.windowNumber == windowNumber else { return }
+        sortMenu?.rememberFieldForPress(nil)
+        guard
           !bounds.contains(convert(location, from: nil)),
           let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
           let field = editor.delegate as? NSTextField, field.currentEditor() === editor,
@@ -6231,6 +6274,7 @@
         if type == .leftMouseDown, let contentView = window.contentView,
           containsSortTarget(at: location, in: contentView)
         {
+          sortMenu?.rememberFieldForPress(field, selection: editor.selectedRange())
           return
         }
         window.makeFirstResponder(nil)

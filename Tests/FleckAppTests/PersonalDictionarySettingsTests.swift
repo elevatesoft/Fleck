@@ -1788,6 +1788,8 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     try #require(window.isKeyWindow)
     let searchFieldBeforeSort = try #require(personalDictionaryLocalSearchTextField(in: host))
     let searchEditorBeforeSort = try #require(searchFieldBeforeSort.currentEditor() as? NSTextView)
+    #expect(searchFieldBeforeSort === reopenedSearchField)
+    #expect(searchEditorBeforeSort === reopenedEditor)
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))

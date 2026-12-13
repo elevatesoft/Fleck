@@ -24,11 +24,18 @@
     private var panel: SettingsDropdownPanel?
     private weak var previousResponder: NSResponder?
     private var previousFieldSelection: NSRange?
+    private weak var pressedField: NSTextField?
+    private var pressedSelection: NSRange?
     private var eventMonitor: Any?
     private var observations: [NSObjectProtocol] = []
     var onDismiss: (() -> Void)?
 
     var isPresented: Bool { panel != nil }
+
+    func rememberFieldForPress(_ field: NSTextField?, selection: NSRange? = nil) {
+      pressedField = field
+      pressedSelection = selection
+    }
 
     func present(
       _ items: [SettingsDropdownItem], edge: SettingsDropdownEdge, matchesAnchorWidth: Bool = false
@@ -72,7 +79,10 @@
       let below = anchorRect.minY - gap - size.height
       let y = below >= visible.minY ? below : anchorRect.maxY + gap
       panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
-      if let editor = owner.firstResponder as? NSTextView, editor.isFieldEditor,
+      if let field = pressedField, field.window === owner, !field.isHiddenOrHasHiddenAncestor {
+        previousResponder = field
+        previousFieldSelection = pressedSelection
+      } else if let editor = owner.firstResponder as? NSTextView, editor.isFieldEditor,
         let field = editor.delegate as? NSTextField
       {
         previousResponder = field
@@ -80,6 +90,7 @@
       } else {
         previousResponder = owner.firstResponder
       }
+      rememberFieldForPress(nil)
       owner.addChildWindow(panel, ordered: .above)
       panel.makeKeyAndOrderFront(nil)
       self.panel = panel
@@ -310,7 +321,7 @@
     @FocusState private var isFocused: Bool
     @State private var isHovered = false
     @State private var isOpen = false
-    @State private var anchor = SettingsDropdownAnchor()
+    @State private var localAnchor = SettingsDropdownAnchor()
 
     let title: String
     @Binding var selection: Value
@@ -321,6 +332,9 @@
     var placeholder: String = ""
     var minWidth: CGFloat = 0
     var minimumHeight: CGFloat = 0
+    var sharedAnchor: SettingsDropdownAnchor? = nil
+
+    private var anchor: SettingsDropdownAnchor { sharedAnchor ?? localAnchor }
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
