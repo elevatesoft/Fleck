@@ -3308,24 +3308,22 @@
       SettingsPaperRowSeparator(preservesLayout: true)
       appearanceNotesGlassBackground
       SettingsPaperRowSeparator(preservesLayout: true)
-      Group {
-        notesBackgroundSlider("Image opacity",
-          detail: "A light veil keeps text readable, even at 100%.",
-          value: \.opacity)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
-          value: \.blur)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image dimming",
-          detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
-          value: \.dim)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
-          value: \.fade)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundGrainRow
-      }
-      .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
+      notesBackgroundSlider("Image opacity",
+        detail: "A light veil keeps text readable, even at 100%.",
+        value: \.opacity)
+        .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
+        value: \.blur)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundSlider("Image dimming",
+        detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
+        value: \.dim)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
+        value: \.fade)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundGrainRow
     }
 
     private var notesBackgroundAdjustmentsDisabled: Bool {

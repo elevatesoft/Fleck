@@ -48,14 +48,25 @@
     /// a photo that sits on the baseline. The editor paints a selected photo's own
     /// tint inside its outline, so the line-sized fill would bleed past the photo.
     override func fillBackgroundRectArray(
-      _ rectArray: UnsafePointer<NSRect>,
-      count rectCount: Int,
-      forCharacterRange charRange: NSRange,
-      color: NSColor
+      _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+      forCharacterRange charRange: NSRange, color: NSColor
     ) {
       if let storage = textStorage, Self.isOnlyInlineImages(in: charRange, of: storage) { return }
-      super.fillBackgroundRectArray(
-        rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+      guard rectCount > 0, color.alphaComponent >= 1, NSPrintOperation.current == nil,
+        let graphics = NSGraphicsContext.current
+      else {
+        super.fillBackgroundRectArray(
+          rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+        return
+      }
+      let transform = graphics.cgContext.userSpaceToDeviceSpaceTransform
+      let aligned = (0..<rectCount).map {
+        HighlightRunGeometry.deviceAlignedOutward(rectArray[$0], userToDevice: transform)
+      }
+      aligned.withUnsafeBufferPointer { buffer in
+        super.fillBackgroundRectArray(
+          buffer.baseAddress!, count: rectCount, forCharacterRange: charRange, color: color)
+      }
     }
 
     private static func isOnlyInlineImages(in range: NSRange, of storage: NSTextStorage) -> Bool {
@@ -95,27 +106,6 @@
       defer { if strokeColor != nil { graphicsContext.restoreGState() } }
       super.showCGGlyphs(glyphs, positions: positions, count: count, font: font,
         textMatrix: textMatrix, attributes: attributes, in: graphicsContext)
-    }
-
-    override func fillBackgroundRectArray(
-      _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
-      forCharacterRange charRange: NSRange, color: NSColor
-    ) {
-      guard rectCount > 0, color.alphaComponent >= 1, NSPrintOperation.current == nil,
-        let graphics = NSGraphicsContext.current
-      else {
-        super.fillBackgroundRectArray(
-          rectArray, count: rectCount, forCharacterRange: charRange, color: color)
-        return
-      }
-      let transform = graphics.cgContext.userSpaceToDeviceSpaceTransform
-      let aligned = (0..<rectCount).map {
-        HighlightRunGeometry.deviceAlignedOutward(rectArray[$0], userToDevice: transform)
-      }
-      aligned.withUnsafeBufferPointer { buffer in
-        super.fillBackgroundRectArray(
-          buffer.baseAddress!, count: rectCount, forCharacterRange: charRange, color: color)
-      }
     }
   }
 

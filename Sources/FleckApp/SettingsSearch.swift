@@ -1287,6 +1287,7 @@
 
     private var isKeyboardFocusCueVisible: Bool {
       isKeyboardFocused && inputModality.showsKeyboardFocusCue
+        && !(NSApp.keyWindow?.firstResponder is NSText)
     }
 
     private var isRevealed: Bool {
@@ -1323,7 +1324,7 @@
               )
               .allowsHitTesting(false)
               .accessibilityHidden(true)
-          } else if isKeyboardFocused && isKeyboardFocusCueVisible {
+          } else if isKeyboardFocusCueVisible {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
               .strokeBorder(Color.primary.opacity(0.72), lineWidth: 1.5)
               .allowsHitTesting(false)
