@@ -355,7 +355,7 @@
         "Image opacity",
         to: .appearance,
         aliases: ["background opacity", "wallpaper opacity", "photo strength",
-          "background dimming", "background fade", "background grain", "dither", "reset background"]
+          "background dimming", "background fade", "background grain", "dither"]
       )
       add(
         .appearanceScrollEdgeBlur,
