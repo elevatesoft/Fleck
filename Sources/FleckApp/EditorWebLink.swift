@@ -432,6 +432,7 @@
             width: target == .remove ? 0 : 67, height: 26,
             ink: theme.color(target == .apply ? .accentText : target == .remove ? .error : .textPrimary),
             surface: target == .apply ? theme.color(.accent) : target == .cancel ? notesChrome.webLinkButton : .clear,
+            prominent: target == .apply,
             outline: target == .cancel ? notesChrome.webLinkFieldOutline : .clear
           ))
           .focused($focus, equals: target)

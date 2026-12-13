@@ -1,4 +1,5 @@
 #if os(macOS) && !FLECK_APPLE_DICTATION_ONLY
+  import AppKit
   import SwiftUI
   import FleckCore
 
@@ -361,7 +362,7 @@
             Button(presentation.primaryTitle) {
               Task { await coordinator.requestCurrentPermission() }
             }
-            .buttonStyle(.borderedProminent)
+            .modifier(OnboardingPrimaryButtonStyle())
           }
           .padding(.horizontal, layout.contentPadding)
           .frame(height: layout.footerHeight)
@@ -433,7 +434,7 @@
           ForEach(presentation.actions) { action in
             if action.action == .startTrial {
               accessButton(action)
-                .buttonStyle(.borderedProminent)
+                .modifier(OnboardingPrimaryButtonStyle())
             } else {
               accessButton(action)
                 .buttonStyle(.bordered)
@@ -578,12 +579,19 @@
           Button("Continue") {
             Task { await coordinator.continueFromCurrentStep() }
           }
-          .buttonStyle(.borderedProminent)
+          .modifier(OnboardingPrimaryButtonStyle())
           .disabled(!coordinator.canContinue || coordinator.isSaving)
         }
       }
       .padding(.horizontal, layout.tier == .regular ? 24 : 20)
       .frame(height: layout.footerHeight)
+    }
+  }
+  struct OnboardingPrimaryButtonStyle: ViewModifier {
+    func body(content: Content) -> some View {
+      content
+        .buttonStyle(.borderedProminent)
+        .tint(Color(nsColor: NSColor(hex: "#0070D9")!))
     }
   }
 #endif
