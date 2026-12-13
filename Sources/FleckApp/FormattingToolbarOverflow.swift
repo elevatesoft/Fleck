@@ -55,6 +55,18 @@
 
     var isToolButton: Bool { Self.toolButtons.contains(self) }
 
+    var hasFixedIconWidth: Bool {
+      switch self {
+      case .undo, .redo, .bold, .italic, .underline, .strikethrough, .checklist,
+        .webLink, .noteLink, .insertTable, .editTable, .tableChart, .image, .attachment,
+        .divider, .codeBlock, .footnote, .tag, .emoji, .find, .replace, .findNext,
+        .findPrevious, .wordCount, .outline:
+        true
+      default:
+        false
+      }
+    }
+
     var hasSeparatorBefore: Bool {
       self == .undo || self == .bold || self == .textStyles || self == .text
         || self == .paragraph || self == .webLink || self == .insertTable
