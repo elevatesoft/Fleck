@@ -3261,8 +3261,7 @@
             ))
           }
           SettingsNumericValue(label: "Interface font size", value: preferenceBinding(\.uiFontSize),
-            range: AppPreferences.uiFontSizeRange,
-            toolbarChrome: NotesSolidChrome(theme: theme, appearance: shellAppearance))
+            range: AppPreferences.uiFontSizeRange)
         }
       }
     }
