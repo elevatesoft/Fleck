@@ -1140,6 +1140,7 @@
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      window?.animationBehavior = .none
       if window != nil, railInputMonitor == nil {
         railInputMonitor = NSEvent.addLocalMonitorForEvents(
           matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
