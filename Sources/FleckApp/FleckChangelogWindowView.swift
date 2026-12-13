@@ -9,6 +9,19 @@ enum FleckChangelogWindow {
 }
 
 @MainActor
+struct FleckChangelogWindowHost: View {
+  let chromeAppearance: FleckChromeAppearance
+  let glassStyle: FleckMonochromeGlassStyle
+  let panelOpacity: Double
+
+  var body: some View {
+    FleckChangelogWindowView(
+      chromeAppearance: chromeAppearance, glassStyle: glassStyle, panelOpacity: panelOpacity
+    )
+  }
+}
+
+@MainActor
 struct FleckChangelogWindowView: View {
   private static let railWidth: CGFloat = 176
   private static let visibleStableCount = 6
@@ -35,7 +48,7 @@ struct FleckChangelogWindowView: View {
   @FocusState private var railFocused: Bool
 
   init(
-    catalog: FleckChangelog? = FleckChangelog.bundled,
+    catalog: FleckChangelog? = FleckChangelog.load(),
     installedVersion: String? = BuildIdentity.current().productVersion,
     mediaRoot: URL? = FleckChangelogWindowView.defaultMediaRoot(),
     chromeAppearance: FleckChromeAppearance = .solid,

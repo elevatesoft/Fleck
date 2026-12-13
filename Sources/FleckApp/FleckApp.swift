@@ -291,7 +291,7 @@
       }
 
       Window("Changelog", id: FleckChangelogWindow.identifier) {
-        FleckChangelogWindowView(
+        FleckChangelogWindowHost(
           chromeAppearance: appState.preferences.chromeAppearance,
           glassStyle: appState.preferences.monochromeGlassStyle,
           panelOpacity: appState.preferences.panelOpacity

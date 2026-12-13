@@ -23,8 +23,6 @@ struct FleckChangelog: Codable, Equatable, Sendable {
     return stableReleases.first ?? releases.first
   }
 
-  static let bundled: FleckChangelog? = load()
-
   static func load(bundle: Bundle = .main) -> FleckChangelog? {
     guard let url = bundle.url(forResource: "FleckChangelog", withExtension: "json") else {
       return nil
