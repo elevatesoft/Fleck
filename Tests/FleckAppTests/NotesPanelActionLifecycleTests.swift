@@ -196,7 +196,7 @@ struct NotesPanelActionLifecycleTests {
     #expect(window.isVisible)
     #expect(state.trashedNotes.isEmpty)
     #expect(state.workspace.notes.filter { $0.id == trashed.id }.count == 1)
-    #expect(state.workspace.selectedNoteID == trashed.id)
+    #expect(state.workspace.selectedNoteID == (appearance == .glass ? trashed.id : existing.id))
     let restoreCount = await restoreCounter.value
     #expect(restoreCount == 1)
     sendKey(.return, to: window)
