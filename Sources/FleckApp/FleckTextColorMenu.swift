@@ -267,6 +267,126 @@
     }
   }
 
+  struct FleckSwatchCell: Hashable {
+    let row: Int
+    let column: Int
+  }
+
+  struct FleckSwatchGrid: View {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    let rows: [[String?]]
+    let emphasizedRow: Int?
+    let selectedHex: String?
+    let onPick: (String) -> Void
+    @State private var hovered: FleckSwatchCell?
+    @GestureState private var dragCell: FleckSwatchCell?
+    private let injectedPressed: FleckSwatchCell?
+
+    private static let inset: CGFloat = 4
+
+    init(
+      rows: [[String?]], emphasizedRow: Int?, selectedHex: String?, onPick: @escaping (String) -> Void,
+      hovered: FleckSwatchCell? = nil, pressed: FleckSwatchCell? = nil
+    ) {
+      self.rows = rows
+      self.emphasizedRow = emphasizedRow
+      self.selectedHex = selectedHex
+      self.onPick = onPick
+      _hovered = State(initialValue: hovered)
+      injectedPressed = pressed
+    }
+
+    var body: some View {
+      let layout = FleckSwatchLayout(rowCount: rows.count, emphasizedRow: emphasizedRow)
+      let ink = theme.color(.textPrimary)
+      let emptyStroke = theme.color(.textSecondary).opacity(0.25)
+      let hoverRing = ink.opacity(theme.increasedContrast ? 0.6 : 0.5)
+      let hovered = hovered
+      let pressed = dragCell ?? injectedPressed
+      return Canvas { context, _ in
+        context.translateBy(x: Self.inset, y: Self.inset)
+        for (rowIndex, row) in rows.enumerated() {
+          for (column, hex) in row.enumerated() {
+            let rect = layout.rect(row: rowIndex, column: column)
+            guard let hex else {
+              context.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5), with: .color(emptyStroke))
+              continue
+            }
+            let cell = FleckSwatchCell(row: rowIndex, column: column)
+            let shape = Path(roundedRect: rect, cornerRadius: 6)
+            context.fill(shape, with: .color(FleckColorGrid.color(hex)))
+            if cell == pressed {
+              context.fill(shape, with: .color(Self.pressShade(for: hex)))
+            }
+            context.stroke(
+              Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5),
+              with: .color(.white.opacity(0.08)))
+            if hex == selectedHex {
+              context.stroke(
+                Path(roundedRect: rect.insetBy(dx: -3, dy: -3), cornerRadius: 9), with: .color(ink), lineWidth: 2)
+            } else if cell == hovered || cell == pressed {
+              context.stroke(
+                Path(roundedRect: rect.insetBy(dx: -2.5, dy: -2.5), cornerRadius: 8.5), with: .color(hoverRing),
+                lineWidth: 1.5)
+            }
+          }
+        }
+      }
+      .frame(width: layout.size.width + Self.inset * 2, height: layout.size.height + Self.inset * 2)
+      .padding(-Self.inset)
+      .contentShape(Rectangle())
+      .onContinuousHover { phase in
+        switch phase {
+        case .active(let location): setHovered(cell(at: location, in: layout))
+        case .ended: setHovered(nil)
+        }
+      }
+      .gesture(
+        DragGesture(minimumDistance: 0)
+          .updating($dragCell) { value, state, _ in
+            let start = cell(at: value.startLocation, in: layout)
+            state = start == cell(at: value.location, in: layout) ? start : nil
+          }
+          .onEnded { value in
+            let start = cell(at: value.startLocation, in: layout)
+            guard let start, start == cell(at: value.location, in: layout),
+              let hex = rows[start.row][start.column]
+            else { return }
+            onPick(hex)
+          }
+      )
+      .accessibilityElement(children: .contain)
+      .accessibilityChildren {
+        HStack {
+          ForEach(Array(rows.joined().compactMap { $0 }.enumerated()), id: \.offset) { _, hex in
+            Button(FleckColorGrid.name(for: hex)) { onPick(hex) }
+              .accessibilityValue(hex == selectedHex ? "Selected" : "")
+          }
+        }
+      }
+    }
+
+    private func setHovered(_ cell: FleckSwatchCell?) {
+      if cell != hovered { hovered = cell }
+    }
+
+    private func cell(at location: CGPoint, in layout: FleckSwatchLayout) -> FleckSwatchCell? {
+      Self.cell(at: location, in: layout, rows: rows)
+    }
+
+    static func cell(at location: CGPoint, in layout: FleckSwatchLayout, rows: [[String?]]) -> FleckSwatchCell? {
+      guard let (row, column) = layout.cell(at: location), column < rows[row].count, rows[row][column] != nil
+      else { return nil }
+      return FleckSwatchCell(row: row, column: column)
+    }
+
+    static func pressShade(for hex: String) -> Color {
+      let color = FleckColorHex.nsColor(from: hex)?.usingColorSpace(.sRGB)
+      let luminance = color.map { 0.2126 * $0.redComponent + 0.7152 * $0.greenComponent + 0.0722 * $0.blueComponent } ?? 0.5
+      return luminance > 0.5 ? .black.opacity(0.18) : .white.opacity(0.22)
+    }
+  }
+
   struct FleckTextColorMenu: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     let kind: FleckTextColorKind
@@ -284,8 +404,10 @@
     init(
       kind: FleckTextColorKind, currentHex: String?, recents: FleckRecentColors? = nil,
       onApply: @escaping (String?) -> Void, onClose: @escaping () -> Void,
-      beginScreenSample: @escaping () -> (@MainActor @Sendable () -> Bool)? = { { true } }
+      beginScreenSample: @escaping () -> (@MainActor @Sendable () -> Bool)? = { { true } },
+      showsCustomSection: Bool = false
     ) {
+      _isCustomExpanded = State(initialValue: showsCustomSection)
       self.kind = kind
       self.currentHex = currentHex.flatMap(FleckColorHex.normalized)
       self.onApply = onApply
@@ -326,18 +448,19 @@
           .frame(height: 28)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FleckQuietButtonStyle(cornerRadius: 6))
         .keyboardShortcut("0", modifiers: [.option, .command])
         .accessibilityLabel(kind.resetTitle)
         VStack(alignment: .leading, spacing: 6) {
           sectionLabel("FLECK PALETTE", trailing: currentHex.map(FleckColorGrid.name(for:)))
-          swatchGrid(FleckColorGrid.rows, emphasizedRow: FleckColorGrid.baseRow)
+          FleckSwatchGrid(
+            rows: FleckColorGrid.rows, emphasizedRow: FleckColorGrid.baseRow, selectedHex: currentHex, onPick: pick)
         }
         VStack(alignment: .leading, spacing: 6) {
           sectionLabel("RECENT", trailing: nil)
-          swatchGrid(
-            [(0..<FleckRecentColors.limit).map { $0 < recentColors.count ? recentColors[$0] : nil }],
-            emphasizedRow: nil
+          FleckSwatchGrid(
+            rows: [(0..<FleckRecentColors.limit).map { $0 < recentColors.count ? recentColors[$0] : nil }],
+            emphasizedRow: nil, selectedHex: currentHex, onPick: pick
           )
         }
         VStack(spacing: 4) {
@@ -369,9 +492,12 @@
             Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
             Text("Custom color").font(.system(size: 13, weight: .semibold))
           }
+          .padding(.horizontal, 6)
+          .frame(height: 24)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FleckQuietButtonStyle(cornerRadius: 6))
+        .padding(.leading, -6)
         HStack(spacing: 10) {
           RoundedRectangle(cornerRadius: 8).fill(draft.color).frame(width: 40, height: 40)
           VStack(alignment: .leading, spacing: 2) {
@@ -391,7 +517,17 @@
         .fleckEditableTextPointer()
         .focusEffectDisabled()
         .focused($isHexFocused)
-        .fleckNeutralControlOutline(isFocused: isHexFocused, cornerRadius: 6, idleOpacity: 0.22)
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(hexFieldShape.fill(Color.primary.opacity(theme.increasedContrast ? 0.12 : 0.06)))
+        .overlay {
+          if isHexFocused || theme.increasedContrast {
+            hexFieldShape
+              .strokeBorder(Color.primary.opacity(theme.increasedContrast ? (isHexFocused ? 0.9 : 0.4) : 0.45), lineWidth: 1)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
         .accessibilityLabel("Hex color")
         .accessibilityValue(draft.isHexInvalid ? "Invalid" : draft.hexText)
         if draft.isHexInvalid {
@@ -400,6 +536,8 @@
       }
       .onExitCommand(perform: onClose)
     }
+
+    private var hexFieldShape: RoundedRectangle { RoundedRectangle(cornerRadius: 6, style: .continuous) }
 
     static var eyedropper: Path {
       var path = Path()
@@ -440,52 +578,6 @@
       .foregroundStyle(theme.color(.textSecondary))
     }
 
-    private func swatchGrid(_ rows: [[String?]], emphasizedRow: Int?) -> some View {
-      let layout = FleckSwatchLayout(rowCount: rows.count, emphasizedRow: emphasizedRow)
-      let selectedHex = currentHex
-      let ring = theme.color(.textPrimary)
-      let emptyStroke = theme.color(.textSecondary).opacity(0.25)
-      return Canvas { context, _ in
-        context.translateBy(x: 4, y: 4)
-        for (rowIndex, row) in rows.enumerated() {
-          for (column, hex) in row.enumerated() {
-            let rect = layout.rect(row: rowIndex, column: column)
-            let shape = Path(roundedRect: rect, cornerRadius: 6)
-            guard let hex else {
-              context.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5), with: .color(emptyStroke))
-              continue
-            }
-            context.fill(shape, with: .color(FleckColorGrid.color(hex)))
-            context.stroke(
-              Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5),
-              with: .color(.white.opacity(0.08)))
-            if hex == selectedHex {
-              context.stroke(
-                Path(roundedRect: rect.insetBy(dx: -3, dy: -3), cornerRadius: 9), with: .color(ring), lineWidth: 2)
-            }
-          }
-        }
-      }
-      .frame(width: layout.size.width + 8, height: layout.size.height + 8)
-      .padding(-4)
-      .contentShape(Rectangle())
-      .onTapGesture { location in
-        guard let (row, column) = layout.cell(at: location), column < rows[row].count,
-          let hex = rows[row][column]
-        else { return }
-        pick(hex)
-      }
-      .accessibilityElement(children: .contain)
-      .accessibilityChildren {
-        HStack {
-          ForEach(Array(rows.joined().compactMap { $0 }.enumerated()), id: \.offset) { _, hex in
-            Button(FleckColorGrid.name(for: hex)) { pick(hex) }
-              .accessibilityValue(hex == selectedHex ? "Selected" : "")
-          }
-        }
-      }
-    }
-
     private func menuRow<Icon: View>(
       title: String, trailing: String?, @ViewBuilder icon: () -> Icon, action: @escaping () -> Void
     ) -> some View {
@@ -502,7 +594,7 @@
         .frame(height: 28)
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(FleckQuietButtonStyle(cornerRadius: 6))
       .accessibilityLabel(title)
       .accessibilityValue(trailing ?? "")
     }

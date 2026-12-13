@@ -1,4 +1,5 @@
 import AppKit
+import FleckCore
 import SwiftUI
 import Testing
 
@@ -232,4 +233,90 @@ private func medianMilliseconds(warmup: Int = 3, samples: Int = 15, _ body: () t
   let left = legs.lowerBound - bar.lowerBound
   let right = bar.upperBound - legs.upperBound
   #expect(abs(left - right) <= 2, "bar overhang left \(left)px, right \(right)px")
+}
+
+@MainActor
+@Test(arguments: [AppTheme.dark, .light])
+func colorMenuGivesSwatchesHoverAndPressFeedbackAndKeepsTheHexFieldQuiet(_ mode: AppTheme) throws {
+  let dark = mode == .dark
+  let theme = FleckThemeSnapshot.resolve(
+    colorTheme: .monochrome, mode: mode, systemAppearance: dark ? .dark : .light,
+    reduceTransparency: false, increasedContrast: false
+  )
+  let surface = NotesSolidChrome(theme: theme, appearance: .solid).popoverSurface
+  let captureDirectory = ProcessInfo.processInfo.environment["FLECK_COLOR_MENU_CAPTURE_DIR"]
+    .map { URL(fileURLWithPath: $0, isDirectory: true) }
+  if let captureDirectory { try FileManager.default.createDirectory(at: captureDirectory, withIntermediateDirectories: true) }
+
+  func render<V: View>(_ view: V, size: CGSize, name: String? = nil) throws -> NSBitmapImageRep {
+    let host = NSHostingView(
+      rootView: view
+        .background(surface)
+        .environment(\.fleckThemeSnapshot, theme)
+        .environment(\.fleckChromeAppearance, .solid)
+        .environment(\.colorScheme, theme.colorScheme)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .scaleEffect(2, anchor: .topLeading)
+        .frame(width: size.width * 2, height: size.height * 2, alignment: .topLeading)
+    )
+    host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    host.frame = CGRect(origin: .zero, size: CGSize(width: size.width * 2, height: size.height * 2))
+    host.layoutSubtreeIfNeeded()
+    let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: image)
+    if let captureDirectory, let name {
+      let data = try #require(image.representation(using: .png, properties: [:]))
+      try data.write(to: captureDirectory.appendingPathComponent("\(name)-\(mode.rawValue).png"), options: .atomic)
+    }
+    return image
+  }
+  func pixel(_ image: NSBitmapImageRep, _ point: CGPoint) throws -> NSColor {
+    try #require(image.colorAt(x: Int(point.x * 2), y: Int(point.y * 2))?.usingColorSpace(.sRGB), "Sampled pixel is readable")
+  }
+  func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+    abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
+  }
+
+  let layout = FleckSwatchLayout(rowCount: FleckColorGrid.rows.count, emphasizedRow: FleckColorGrid.baseRow)
+  let cell = FleckSwatchCell(row: 1, column: 4)
+  let rect = layout.rect(row: cell.row, column: cell.column).offsetBy(dx: 20, dy: 20)
+  let center = CGPoint(x: rect.midX, y: rect.midY)
+  let ringProbe = CGPoint(x: rect.midX, y: rect.minY - 2.5)
+  let size = CGSize(width: layout.size.width + 40, height: layout.size.height + 40)
+  func grid(hovered: FleckSwatchCell? = nil, pressed: FleckSwatchCell? = nil) -> some View {
+    FleckSwatchGrid(
+      rows: FleckColorGrid.rows, emphasizedRow: FleckColorGrid.baseRow, selectedHex: nil, onPick: { _ in },
+      hovered: hovered, pressed: pressed
+    )
+    .padding(20)
+  }
+  let idle = try render(grid(), size: size, name: "color-swatches-idle")
+  let hover = try render(grid(hovered: cell), size: size, name: "color-swatches-hover")
+  let press = try render(grid(hovered: cell, pressed: cell), size: size, name: "color-swatches-pressed")
+  #expect(distance(try pixel(idle, ringProbe), try pixel(hover, ringProbe)) > 0.1, "Hovering a swatch rings it")
+  #expect(distance(try pixel(hover, center), try pixel(press, center)) > 0.05, "Pressing a swatch shades it")
+  #expect(distance(try pixel(idle, center), try pixel(hover, center)) < 0.05, "Hover rings without recolouring the swatch")
+
+  let rows = FleckColorGrid.rows
+  for row in 0..<rows.count {
+    for column in 0..<rows[row].count {
+      let r = layout.rect(row: row, column: column)
+      for point in [CGPoint(x: r.midX, y: r.midY), CGPoint(x: r.minX + 0.5, y: r.minY + 0.5), CGPoint(x: r.maxX - 0.5, y: r.maxY - 0.5)] {
+        #expect(
+          FleckSwatchGrid.cell(at: point, in: layout, rows: rows) == FleckSwatchCell(row: row, column: column),
+          "Row \(row) column \(column) resolves to its own swatch at its centre and corners"
+        )
+      }
+    }
+  }
+  let recents: [[String?]] = [["#FF4245", nil]]
+  let recentLayout = FleckSwatchLayout(rowCount: 1, emphasizedRow: nil)
+  let empty = recentLayout.rect(row: 0, column: 1)
+  #expect(FleckSwatchGrid.cell(at: CGPoint(x: empty.midX, y: empty.midY), in: recentLayout, rows: recents) == nil, "Empty recent slots take no hover")
+
+  let menuSize = CGSize(width: 264, height: 400)
+  _ = try render(
+    FleckTextColorMenu(kind: .text, currentHex: "#ACEDBC", onApply: { _ in }, onClose: {}, showsCustomSection: true),
+    size: menuSize, name: "color-menu-hex-field"
+  )
 }
