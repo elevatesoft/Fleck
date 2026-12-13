@@ -2667,6 +2667,8 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   }
   #expect(directItems.contains("case .textStyles, .text, .paragraph:\n        directFormattingMenu(item)"))
   #expect(directItems.contains("toolButton(\"Find in Note\", systemImage: \"magnifyingglass\", glyph: .find)"))
+  #expect(!directItems.contains("commands.wordCount()") && !directItems.contains("commands.documentOutline()"))
+  #expect(directItems.contains("menu: wordCountMenu, measuring: measuring) { wordCountItems() }"))
   #expect(directMenus.contains("formattingBranch(item, fromOverflow: false)"))
   #expect(overflowItems.contains("case .textStyles, .text, .paragraph:\n        return formattingBranch(item, fromOverflow: true)"))
   #expect(!source.contains("Tools / Insert"))
@@ -2899,7 +2901,9 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     "Font size", "Font Color", "Highlight", "Bullets", "Numbers", "Checklist", "Text Style",
     "Text", "Paragraph",
     "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
-    "Find in Note", "Replace in Note", "Find Next", "Find Previous",
+    "Image", "Attachment", "Divider", "Code Block", "Callout", "Math", "Footnote",
+    "Date and Time", "Tag", "Emoji and Symbols",
+    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
   ]
   let fullLabels = leadingLabels + ["Delete"]
   func accessibilitySnapshot() -> [String: [NSObject]] {
@@ -2951,21 +2955,26 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   }
 
   var deleteTrailingInset: CGFloat?
-  for panelWidth in [CGFloat(1_600), 1_200, 1_000] {
+  for panelWidth in [CGFloat(2_400), 1_600, 1_200, 1_000] {
     state.updatePreferences { $0.panelWidth = panelWidth }
     window.setContentSize(NSSize(width: panelWidth, height: 430))
     await settleHostedView(host)
     let snapshot = accessibilitySnapshot()
-    let fitsEveryItem = (snapshot["More formatting"] ?? []).isEmpty
-    let visibleLeading = Array(leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty })
-    #expect(visibleLeading.contains("Paragraph"), "the bar keeps every item through Paragraph at \(panelWidth)")
-    #expect(
-      leadingLabels.dropFirst(visibleLeading.count).allSatisfy { (snapshot[$0] ?? []).isEmpty },
-      "overflowed items leave the bar as one contiguous suffix at \(panelWidth)"
+    let visibleCount = leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty }.count
+    let fitsEveryItem = visibleCount == leadingLabels.count
+    #expect(leadingLabels.dropFirst(visibleCount).allSatisfy { (snapshot[$0] ?? []).isEmpty })
+    if panelWidth == 2_400 {
+      try #require(host.bounds.width >= 2_400, "the full-bar check needs a 2,400 pt host")
+      #expect(fitsEveryItem, "host=\(host.bounds.size) visible=\(visibleCount)")
+    }
+    let paragraphEnd = try #require(leadingLabels.firstIndex(of: "Paragraph")) + 1
+    #expect(visibleCount >= paragraphEnd)
+    try expectControlFramesWithinWindow(
+      fitsEveryItem ? fullLabels : Array(leadingLabels.prefix(visibleCount)) + ["More formatting", "Delete"],
+      panelWidth: panelWidth,
+      snapshot: snapshot
     )
-    #expect(fitsEveryItem == (visibleLeading.count == leadingLabels.count))
-    if panelWidth == 1_600 { #expect(fitsEveryItem) }
-    try expectControlFramesWithinWindow(visibleLeading + ["Delete"], panelWidth: panelWidth, snapshot: snapshot)
+    #expect((snapshot["More formatting"] ?? []).isEmpty == fitsEveryItem)
     let contentView = try #require(window.contentView)
     let contentFrame = window.convertToScreen(contentView.convert(contentView.bounds, to: nil))
     let deletes = snapshot["Delete"] ?? []
@@ -3292,7 +3301,10 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     "Font", "Font size", "Font Color", "Highlight", "Bullets", "Numbers", "Checklist",
     "Text Style", "Text", "Paragraph",
     "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
-    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Delete",
+    "Image", "Attachment", "Divider", "Code Block", "Callout", "Math", "Footnote",
+    "Date and Time", "Tag", "Emoji and Symbols",
+    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
+    "Delete",
   ]
   func setWidth(_ width: CGFloat) async {
     state.updatePreferences { $0.panelWidth = width }
@@ -3356,7 +3368,10 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     "Font", "Font size", "Font Color", "Highlight", "Bullets", "Numbers", "Checklist",
     "Text Style", "Text", "Paragraph",
     "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
-    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Delete",
+    "Image", "Attachment", "Divider", "Code Block", "Callout", "Math", "Footnote",
+    "Date and Time", "Tag", "Emoji and Symbols",
+    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
+    "Delete",
   ]
   func setWidth(_ width: CGFloat) async {
     state.updatePreferences { $0.panelWidth = width }
@@ -7660,7 +7675,7 @@ private func trackedToolbarOverflow(
 ) async throws -> NSMenu {
   let owner = try #require(host.window)
   owner.makeKeyAndOrderFront(nil)
-  return try await MonochromeSolidNotesTests.trackNativeNotesMenu("More formatting", matchingItem: "Find Previous",
+  return try await MonochromeSolidNotesTests.trackNativeNotesMenu("More formatting", matchingItem: "Document Outline",
     in: host, owner: owner, choosing: action, expecting: expectation, openWithAccessibility: true,
     duringTracking: duringTracking)
 }
