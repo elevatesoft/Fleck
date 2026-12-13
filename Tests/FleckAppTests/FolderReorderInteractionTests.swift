@@ -208,6 +208,31 @@ func menuWindowDropGeometryIgnoresZeroHostButClipsToEveryNativeClipView() throws
 }
 
 @Test @MainActor
+func menuWindowPointHitMatchesClippedFolderGeometryDuringScroll() throws {
+  let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 180, height: 90),
+    styleMask: [.borderless], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  defer { window.close() }
+  let root = try #require(window.contentView)
+  let outer = NSClipView(frame: NSRect(x: 20, y: 10, width: 100, height: 70))
+  let inner = NSClipView(frame: NSRect(x: 15, y: 5, width: 120, height: 50))
+  let target = NSView(frame: NSRect(x: 5, y: 5, width: 110, height: 30))
+  root.addSubview(outer)
+  outer.addSubview(inner)
+  inner.addSubview(target)
+
+  for offset in [0, 20, 180] {
+    inner.bounds.origin.x = CGFloat(offset)
+    let clipped = MenuWindowDropGeometry.targetRect(for: target, in: window)
+    for x in [0, 19, 20, 34, 35, 39, 40, 80, 119, 120, 130, 179] {
+      let point = NSPoint(x: CGFloat(x), y: 25)
+      let hit = MenuWindowDropGeometry.targetRect(for: target, in: window, containing: point)
+      #expect(hit == (clipped?.contains(point) == true ? clipped : nil))
+    }
+  }
+}
+
+@Test @MainActor
 func menuWindowDropRoutesBetweenTabFolderAndOutsideWithOnePerform() throws {
   let ids = [UUID(), UUID()]
   let source = NoteDropSource(noteID: ids[0], sourceFolderID: nil)

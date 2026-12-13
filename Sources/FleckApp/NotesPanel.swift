@@ -351,19 +351,22 @@
   }
 
   @MainActor enum MenuWindowDropGeometry {
-    static func targetRect(for view: NSView, in window: NSWindow) -> NSRect? {
+    static func targetRect(for view: NSView, in window: NSWindow, containing point: NSPoint? = nil) -> NSRect? {
       guard view.window === window, !view.bounds.isEmpty, let contentView = window.contentView else {
         return nil
       }
       var rect = view.convert(view.bounds, to: nil)
+      if let point, !rect.contains(point) { return nil }
       var ancestor = view.superview
       while let current = ancestor {
         if let clip = current as? NSClipView {
           rect = rect.intersection(clip.convert(clip.bounds, to: nil))
+          if let point, !rect.contains(point) { return nil }
         }
         ancestor = current.superview
       }
       rect = rect.intersection(contentView.convert(contentView.bounds, to: nil))
+      if let point, !rect.contains(point) { return nil }
       return rect.isNull || rect.isEmpty ? nil : rect
     }
   }
@@ -461,11 +464,12 @@
         return []
       }
       folderTargets.removeAll { $0.view == nil }
+      let location = sender.draggingLocation
       if let folder = folderTargets.last(where: { registration in
         guard let view = registration.view,
-          let rect = MenuWindowDropGeometry.targetRect(for: view, in: window)
+          MenuWindowDropGeometry.targetRect(for: view, in: window, containing: location) != nil
         else { return false }
-        return rect.contains(sender.draggingLocation) && registration.canAccept(data)
+        return registration.canAccept(data)
       }) {
         transition(to: .folder(folder.id))
         return .move
@@ -7775,14 +7779,10 @@
     @Environment(\.fleckThemeSnapshot) private var theme
 
     func body(content: Content) -> some View {
-      content
+      let row = content
         .padding(.leading, interaction?.targetID == destinationID && interaction?.after == false ? 3 : 0)
         .padding(.trailing, interaction?.targetID == destinationID && interaction?.after == true ? 3 : 0)
         .animation(AppMotion(reduceMotion: reduceMotion).spatial, value: interaction)
-        .background(GeometryReader { geometry in
-          Color.clear.onAppear { width = geometry.size.width }
-            .onChange(of: geometry.size.width) { _, value in width = value }
-        })
         .overlay(alignment: interaction?.after == true ? .trailing : .leading) {
           if interaction?.targetID == destinationID {
             Capsule().fill(theme.color(.accent)).frame(width: 2, height: 22)
@@ -7791,33 +7791,39 @@
               .accessibilityHidden(true)
           }
         }
-        .onDrop(of: (usesNativeReorder ? [] : [type]) + (noteDrop == nil ? [] : [FolderDragPayload.noteType]),
-          delegate: TabDropDelegate(
-          destinationID: destinationID, width: width, type: type,
-          interaction: $interaction, session: $session, currentIDs: currentIDs,
-          currentPinnedIDs: currentPinnedIDs,
-          accepts: accepts, finish: finish, move: { _ = move($0, $1) }, noteDrop: noteDrop
-        ))
-        .overlay {
-          if usesNativeReorder {
-            MenuWindowFolderDropAnchor(coordinator: nil, type: type,
-              canAccept: updateNativeReorder,
-              perform: { data, _ in
-                guard let proposal = interaction, let session,
-                  session.commitFolderReorderFromDestination(data: data, interaction: proposal,
-                    currentIDs: currentIDs(), move: move)
-                else { return false }
-                interaction = nil
-                finish()
-                return true
-              },
-              setHovered: { hovered in
-                if !hovered, interaction?.targetID == destinationID {
-                  interaction?.clearTarget()
-                }
-              })
-          }
+      if usesNativeReorder {
+        row.overlay {
+          MenuWindowFolderDropAnchor(coordinator: nil, type: type,
+            canAccept: updateNativeReorder,
+            perform: { data, _ in
+              guard let proposal = interaction, let session,
+                session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+                  currentIDs: currentIDs(), move: move)
+              else { return false }
+              interaction = nil
+              finish()
+              return true
+            },
+            setHovered: { hovered in
+              if !hovered, interaction?.targetID == destinationID {
+                interaction?.clearTarget()
+              }
+            })
         }
+      } else {
+        row
+          .background(GeometryReader { geometry in
+            Color.clear.onAppear { width = geometry.size.width }
+              .onChange(of: geometry.size.width) { _, value in width = value }
+          })
+          .onDrop(of: [type] + (noteDrop == nil ? [] : [FolderDragPayload.noteType]),
+            delegate: TabDropDelegate(
+              destinationID: destinationID, width: width, type: type,
+              interaction: $interaction, session: $session, currentIDs: currentIDs,
+              currentPinnedIDs: currentPinnedIDs,
+              accepts: accepts, finish: finish, move: { _ = move($0, $1) }, noteDrop: noteDrop
+            ))
+      }
     }
 
     private func updateNativeReorder(_ data: Data, after: Bool) -> Bool {
