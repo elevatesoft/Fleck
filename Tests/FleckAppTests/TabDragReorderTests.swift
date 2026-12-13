@@ -345,9 +345,7 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
 
 @Test @MainActor func tabStripReservesTheNativeCaptionSymbolWidths() {
   let pin = NSHostingView(rootView: Image(systemName: "pin.fill").font(.caption2))
-  let sharing = NSHostingView(rootView: Image(systemName: "point.3.connected.trianglepath.dotted").font(.caption2))
   #expect(abs(pin.fittingSize.width - NoteTabCompression.pinWidth) <= 0.5)
-  #expect(abs(sharing.fittingSize.width - NoteTabCompression.sharedBadgeWidth) <= 0.5)
 }
 
 @Test func tabStripUsesOneStableOverflowTriggerAndMenu() throws {
@@ -418,10 +416,9 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   )
   let pinBadge = try #require(tabStrip.range(of: "if note.isPinned"))
   let title = try #require(tabStrip.range(of: "Text(slot.fittedTitle)"))
-  let sharedBadge = try #require(tabStrip.range(of: "if shared {"))
 
   #expect(pinBadge.lowerBound < title.lowerBound)
-  #expect(title.lowerBound < sharedBadge.lowerBound)
+  #expect(!tabStrip.contains("point.3.connected.trianglepath.dotted"))
   #expect(tabStrip.contains(".lineLimit(1)"))
   #expect(tabStrip.contains(".fixedSize(horizontal: true, vertical: false)"))
   #expect(tabStrip.contains("measurer.tailTruncated(title, to: titleWidth)"))
@@ -431,7 +428,7 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   #expect(!tabStrip.contains("ViewThatFits"))
   #expect(!tabStrip.contains("NoteTabTitleFadeMask"))
   #expect(!source.contains("enum TabTitlePresentation"))
-  #expect(tabStrip.contains("AgentSharingPresentation.sharedBadgeAccessibilityLabel"))
+  #expect(tabStrip.contains(".accessibilityValue(shared ? AgentSharingPresentation.sharedBadgeAccessibilityLabel : \"\")"))
   #expect(tabStrip.contains(".contentShape(capsule)"))
   #expect(tabStrip.contains(".modifier(ReorderDragSource(begin:"))
   #expect(tabStrip.contains(".accessibilityIdentifier(\"note-tab-\\(note.id.uuidString)\")"))
@@ -453,9 +450,9 @@ func noteTabLongTitleIsCappedWhileShortTitleAndActivationRemainNatural() async t
   let shortFrame = try #require(fixture.accessibilityFrame(for: shortIdentifier))
   let longFrame = try #require(fixture.accessibilityFrame(for: longIdentifier))
 
-  #expect(abs(shortFrame.width - NoteTabCompression.minimumActiveWidth) <= 0.5)
+  #expect(abs(shortFrame.width - 108) <= 0.5)
   let longWidth = NoteTabCompression.intrinsicWidth(
-    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: true, shared: false)
+    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: true)
   #expect(abs(longFrame.width - longWidth) <= 0.5)
   #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
   #expect(fixture.accessibilityLabel(for: longIdentifier)?.contains(longNote.displayTitle) == true)
@@ -467,6 +464,50 @@ func noteTabLongTitleIsCappedWhileShortTitleAndActivationRemainNatural() async t
   )
   await settleTabStripHost(fixture.host)
   #expect(fixture.state.workspace.selectedNoteID == longNote.id)
+}
+
+@Test @MainActor
+func selectionCapsuleStartsAndEndsAtLaidOutTabsInBothDirections() async throws {
+  let short = Note(title: "QA")
+  let long = Note(title: "Preparing for the quarterly design review")
+  for reduceMotion in [false, true] {
+    for (initial, target) in [(short, long), (long, short)] {
+      let fixture = await NotesPanelTitleFixture(notes: [short, long], width: 250,
+        selectedID: initial.id, reduceMotion: reduceMotion)
+      defer { fixture.close() }
+      func findTabStrip(_ view: NSView) -> FluidTabDestinationView? {
+        (view as? FluidTabDestinationView) ?? view.subviews.lazy.compactMap(findTabStrip).first
+      }
+      let host = try #require(findTabStrip(fixture.host))
+      let layer = host.selectionHighlightLayer
+      layer.speed = 0
+      let previousFrame = layer.frame
+      fixture.state.select(target.id)
+      await settleTabStripHost(fixture.host)
+      let source = try #require(host.sourceView(for: target.id))
+      let backdrop = try #require(host.dropRegion)
+      let targetFrame = backdrop.convert(source.labelCapsuleRect, from: source)
+      #expect(previousFrame.midX != targetFrame.midX)
+      #expect(previousFrame.width != targetFrame.width)
+      #expect(layer.frame == targetFrame)
+      let key = "fleck.tab-selection"
+      if reduceMotion {
+        #expect(layer.animation(forKey: key) == nil)
+      } else {
+        let group = try #require(layer.animation(forKey: key) as? CAAnimationGroup)
+        let animations = try #require(group.animations as? [CABasicAnimation])
+        #expect(animations.count == 2)
+        let position = try #require(animations.first { $0.keyPath == "position" })
+        let bounds = try #require(animations.first { $0.keyPath == "bounds" })
+        #expect((position.fromValue as? NSValue)?.pointValue == CGPoint(x: previousFrame.midX, y: previousFrame.midY))
+        #expect((position.toValue as? NSValue)?.pointValue == CGPoint(x: targetFrame.midX, y: targetFrame.midY))
+        #expect((bounds.fromValue as? NSValue)?.rectValue.size == previousFrame.size)
+        #expect((bounds.toValue as? NSValue)?.rectValue.size == targetFrame.size)
+        #expect(position.duration == group.duration)
+        #expect(bounds.duration == group.duration)
+      }
+    }
+  }
 }
 
 @Test @MainActor
@@ -506,7 +547,7 @@ func noteTabLongTitleRemainsCappedAndAccessibleAtRTLAccessibilitySize() async th
   let identifier = "note-tab-\(notes[0].id.uuidString)"
   let narrowFrame = try #require(fixture.accessibilityFrame(for: identifier))
   let cappedWidth = NoteTabCompression.intrinsicWidth(
-    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false, shared: false)
+    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false)
   #expect(narrowFrame.width < cappedWidth)
   #expect(narrowFrame.width >= NoteTabCompression.minimumWidth)
   #expect(abs(narrowFrame.height - NoteTabCompression.tabHeight) <= 0.5)
@@ -540,9 +581,9 @@ func noteTabLongTitleStaysCappedInBothLayoutDirections() async throws {
     let longIdentifier = "note-tab-\(longNote.id.uuidString)"
     let shortFrame = try #require(fixture.accessibilityFrame(for: shortIdentifier))
     let longFrame = try #require(fixture.accessibilityFrame(for: longIdentifier))
-    #expect(abs(shortFrame.width - NoteTabCompression.minimumActiveWidth) <= 0.5)
+    #expect(abs(shortFrame.width - 108) <= 0.5)
     let longWidth = NoteTabCompression.intrinsicWidth(
-      titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false, shared: false)
+      titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false)
     #expect(abs(longFrame.width - longWidth) <= 0.5)
     #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
     #expect(
@@ -576,7 +617,7 @@ func hostedNotesPanelOverflowMenuRevealsHiddenNotes() async throws {
 
   let nextTab = try #require(fixture.accessibilityFrame(for: "note-tab-\(notes[1].id.uuidString)"))
   let naturalWidth = NoteTabCompression.intrinsicWidth(
-    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false, shared: false)
+    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false)
   #expect(nextTab.width < naturalWidth)
   clickHostedPointer(atScreen: NSPoint(x: nextTab.minX + 2, y: nextTab.midY), in: fixture.window)
   await settleTabStripHost(fixture.host)
@@ -1140,13 +1181,16 @@ private final class NotesPanelTitleFixture {
   private var layoutDirection: LayoutDirection
   private var dynamicTypeSize: DynamicTypeSize
   private var interfaceFontFamily: String?
+  private let reduceMotion: Bool
 
   init(
     notes: [Note],
     width: CGFloat,
+    selectedID: UUID? = nil,
     layoutDirection: LayoutDirection = .leftToRight,
     dynamicTypeSize: DynamicTypeSize = .large,
     interfaceFontFamily: String? = nil,
+    reduceMotion: Bool = false,
     origin: NSPoint = NSPoint(x: -10_000, y: -10_000)
   ) async {
     let application = NSApplication.shared
@@ -1160,15 +1204,17 @@ private final class NotesPanelTitleFixture {
       saveOperation: { _, _, _, _ in .committed }
     )
     await state.waitUntilInitialLoad()
-    state.workspace = Workspace(notes: notes, selectedNoteID: notes.first?.id)
+    state.workspace = Workspace(notes: notes, selectedNoteID: selectedID ?? notes.first?.id)
     runtime = DictationRuntime(appState: state, applicationSupportURL: root)
     self.layoutDirection = layoutDirection
     self.dynamicTypeSize = dynamicTypeSize
     self.interfaceFontFamily = interfaceFontFamily
+    self.reduceMotion = reduceMotion
     let rootView = NotesPanel(dictationRuntime: runtime, sizing: .container)
       .environmentObject(state)
       .environment(\.layoutDirection, layoutDirection)
       .environment(\.dynamicTypeSize, dynamicTypeSize)
+      .environment(\._accessibilityReduceMotion, reduceMotion)
       .fleckUIFontFamily(interfaceFontFamily)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     host = NSHostingView(rootView: AnyView(rootView))
@@ -1263,6 +1309,7 @@ private final class NotesPanelTitleFixture {
         .environmentObject(state)
         .environment(\.layoutDirection, layoutDirection)
         .environment(\.dynamicTypeSize, dynamicTypeSize)
+        .environment(\._accessibilityReduceMotion, reduceMotion)
         .fleckUIFontFamily(interfaceFontFamily)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     )
@@ -1548,8 +1595,8 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
   defer { try? FileManager.default.removeItem(at: root) }
   let firstFolder = try Folder(name: "First folder")
   let secondFolder = try Folder(name: "Second folder")
-  let firstNote = Note(title: "First note", folderID: firstFolder.id)
-  let selectedNote = Note(title: "Selected note", folderID: firstFolder.id)
+  let firstNote = Note(title: "First note with a deliberately long title", folderID: firstFolder.id)
+  let selectedNote = Note(title: "Selected note with a deliberately long title", folderID: firstFolder.id)
   let secondFolderNote = Note(title: "Second folder note", folderID: secondFolder.id)
   let state = AppState(
     store: LocalStore(rootURL: root),
@@ -1567,7 +1614,7 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
       .environmentObject(state)
   )
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 800, height: 430),
+    contentRect: NSRect(x: 0, y: 0, width: 330, height: 430),
     styleMask: [.titled], backing: .buffered, defer: false
   )
   window.isReleasedWhenClosed = false
@@ -1616,6 +1663,8 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
   try await clickNote(firstNote.id, x: { $0.maxX - 2 })
   #expect(state.workspace.selectedNoteID == firstNote.id)
 
+  window.setContentSize(NSSize(width: 800, height: 430))
+  await settleTabStripHost(host)
   let secondFolderID = "folder-\(secondFolder.id.uuidString)"
   let firstFolderID = "folder-\(firstFolder.id.uuidString)"
   try await click(identifier: secondFolderID, x: { $0.midX })
@@ -1755,6 +1804,49 @@ func nativeTabDragPreviewFollowsPointerAndClosesOnEveryFinishPath() throws {
   invalidatedSource.closePreview()
   #expect(!invalidatedPreview.panel.isVisible)
   #expect(operations == [.move, []])
+}
+
+@Test @MainActor
+func acceptedTabPreviewCanSettleAndClosesWithItsSourceWindow() throws {
+  let window = NSWindow(
+    contentRect: NSRect(x: 220, y: 240, width: 300, height: 120),
+    styleMask: [.titled], backing: .buffered, defer: false
+  )
+  window.isReleasedWhenClosed = false
+  let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+  let tab = NSView(frame: NSRect(x: 30, y: 40, width: 100, height: 37))
+  root.addSubview(tab)
+  window.contentView = root
+  window.makeKeyAndOrderFront(nil)
+  defer { window.close() }
+
+  let preview = try #require(ReorderNativePreview(
+    image: NSImage(size: tab.bounds.size), sourceView: tab, grabPoint: NSPoint(x: 23, y: 11)
+  ))
+  let start = window.convertPoint(toScreen: tab.convert(NSPoint(x: 23, y: 11), to: nil))
+  weak var sourceDuringEnd: ReorderNativeSource?
+  var taken: ReorderNativePreview?
+  let source = ReorderNativeSource(id: UUID(), source: nil, began: nil, preview: preview) { operation in
+    #expect(operation == .move)
+    taken = sourceDuringEnd?.takePreview()
+  }
+  sourceDuringEnd = source
+  source.draggingSession(NativePreviewDraggingSessionProbe(), willBeginAt: start)
+  source.end(.move)
+  #expect(taken === preview)
+  #expect(source.preview == nil)
+  #expect(preview.panel.isVisible)
+
+  var completions = 0
+  let target = preview.panel.frame.offsetBy(dx: 60, dy: 0)
+  #expect(preview.settle(to: target, in: window) { completions += 1 })
+  #expect(preview.panel.parent === window)
+  window.close()
+  #expect(preview.panel.parent == nil)
+  #expect(!preview.panel.isVisible)
+  #expect(completions == 1)
+  preview.close()
+  #expect(completions == 1)
 }
 
 @Test @MainActor

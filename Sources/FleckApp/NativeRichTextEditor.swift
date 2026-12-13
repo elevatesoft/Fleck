@@ -174,6 +174,7 @@
     @Published private(set) var isUnderlineMixed = false
     @Published private(set) var isStrikethrough = false
     @Published private(set) var isStrikethroughMixed = false
+    @Published private(set) var hasSelection = false
     @Published var canPasteFormatting = false
     @Published var currentTextStyle: EditorTextStyle?
     @Published var isTextStyleMixed = false
@@ -183,6 +184,7 @@
     @Published var currentParagraphSpacingBefore: CGFloat?
     @Published var currentParagraphSpacingAfter: CGFloat?
     @Published var currentBaseline: EditorBaseline?
+    @Published var currentCharacterSpacing: EditorCharacterSpacing?
 
     weak var textView: NSTextView? {
       didSet {
@@ -430,28 +432,37 @@
       return true
     }
 
+    func assignIfChanged<Value: Equatable>(
+      _ keyPath: ReferenceWritableKeyPath<EditorCommands, Value>, _ value: Value
+    ) {
+      if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+
     func refreshFormattingState() {
       defer { refreshExpandedFormattingState() }
       guard let textView else {
-        isBold = false
-        isItalic = false
-        isUnderlined = false
-        isStrikethrough = false
-        isBoldMixed = false
-        isItalicMixed = false
-        isUnderlineMixed = false
-        isStrikethroughMixed = false
-        currentFontFamily = nil
-        currentFontSize = nil
-        isFontFamilyMixed = false
-        isFontSizeMixed = false
-        currentForegroundColor = nil
-        currentBackgroundColor = nil
-        isForegroundColorMixed = false
-        isBackgroundColorMixed = false
+        assignIfChanged(\.hasSelection, false)
+        assignIfChanged(\.isBold, false)
+        assignIfChanged(\.isItalic, false)
+        assignIfChanged(\.isUnderlined, false)
+        assignIfChanged(\.isStrikethrough, false)
+        assignIfChanged(\.isBoldMixed, false)
+        assignIfChanged(\.isItalicMixed, false)
+        assignIfChanged(\.isUnderlineMixed, false)
+        assignIfChanged(\.isStrikethroughMixed, false)
+        assignIfChanged(\.currentFontFamily, nil)
+        assignIfChanged(\.currentFontSize, nil)
+        assignIfChanged(\.isFontFamilyMixed, false)
+        assignIfChanged(\.isFontSizeMixed, false)
+        assignIfChanged(\.currentForegroundColor, nil)
+        assignIfChanged(\.currentBackgroundColor, nil)
+        assignIfChanged(\.isForegroundColorMixed, false)
+        assignIfChanged(\.isBackgroundColorMixed, false)
+        assignIfChanged(\.currentCharacterSpacing, nil)
         return
       }
 
+      assignIfChanged(\.currentCharacterSpacing, selectedCharacterSpacing(in: textView))
       let range = textView.selectedRange()
       let attributes: [NSAttributedString.Key: Any]
       if range.length > 0, let storage = textView.textStorage, storage.length > 0 {
@@ -464,25 +475,26 @@
       }
 
       let font = attributes[.font] as? NSFont
-      let traits = font.map { NSFontManager.shared.traits(of: $0) } ?? []
-      isBold = traits.contains(.boldFontMask)
-      isItalic = traits.contains(.italicFontMask)
-      isUnderlined = (attributes[.underlineStyle] as? Int ?? 0) != 0
-      isStrikethrough = (attributes[.strikethroughStyle] as? Int ?? 0) != 0
-      isBoldMixed = false
-      isItalicMixed = false
-      isUnderlineMixed = false
-      isStrikethroughMixed = false
+      assignIfChanged(\.hasSelection, range.length > 0)
 
       guard range.length > 0, let storage = textView.textStorage, storage.length > 0 else {
-        currentFontFamily = font?.familyName
-        currentFontSize = font?.pointSize
-        isFontFamilyMixed = false
-        isFontSizeMixed = false
-        currentForegroundColor = attributes[.foregroundColor] as? NSColor
-        currentBackgroundColor = attributes[.backgroundColor] as? NSColor
-        isForegroundColorMixed = false
-        isBackgroundColorMixed = false
+        let traits = font.map { NSFontManager.shared.traits(of: $0) } ?? []
+        assignIfChanged(\.isBold, traits.contains(.boldFontMask))
+        assignIfChanged(\.isItalic, traits.contains(.italicFontMask))
+        assignIfChanged(\.isUnderlined, (attributes[.underlineStyle] as? Int ?? 0) != 0)
+        assignIfChanged(\.isStrikethrough, (attributes[.strikethroughStyle] as? Int ?? 0) != 0)
+        assignIfChanged(\.isBoldMixed, false)
+        assignIfChanged(\.isItalicMixed, false)
+        assignIfChanged(\.isUnderlineMixed, false)
+        assignIfChanged(\.isStrikethroughMixed, false)
+        assignIfChanged(\.currentFontFamily, font?.familyName)
+        assignIfChanged(\.currentFontSize, font?.pointSize)
+        assignIfChanged(\.isFontFamilyMixed, false)
+        assignIfChanged(\.isFontSizeMixed, false)
+        assignIfChanged(\.currentForegroundColor, attributes[.foregroundColor] as? NSColor)
+        assignIfChanged(\.currentBackgroundColor, attributes[.backgroundColor] as? NSColor)
+        assignIfChanged(\.isForegroundColorMixed, false)
+        assignIfChanged(\.isBackgroundColorMixed, false)
         return
       }
 
@@ -534,22 +546,22 @@
         underlineValues.insert((attributes[.underlineStyle] as? Int ?? 0) != 0)
         strikethroughValues.insert((attributes[.strikethroughStyle] as? Int ?? 0) != 0)
       }
-      currentFontFamily = familyMixed ? nil : family
-      currentFontSize = sizeMixed ? nil : size
-      isFontFamilyMixed = familyMixed
-      isFontSizeMixed = sizeMixed
-      currentForegroundColor = foregroundMixed ? nil : foreground
-      currentBackgroundColor = backgroundMixed ? nil : background
-      isForegroundColorMixed = foregroundMixed
-      isBackgroundColorMixed = backgroundMixed
-      isBoldMixed = boldValues.count > 1
-      isItalicMixed = italicValues.count > 1
-      isUnderlineMixed = underlineValues.count > 1
-      isStrikethroughMixed = strikethroughValues.count > 1
-      isBold = boldValues == [true]
-      isItalic = italicValues == [true]
-      isUnderlined = underlineValues == [true]
-      isStrikethrough = strikethroughValues == [true]
+      assignIfChanged(\.currentFontFamily, familyMixed ? nil : family)
+      assignIfChanged(\.currentFontSize, sizeMixed ? nil : size)
+      assignIfChanged(\.isFontFamilyMixed, familyMixed)
+      assignIfChanged(\.isFontSizeMixed, sizeMixed)
+      assignIfChanged(\.currentForegroundColor, foregroundMixed ? nil : foreground)
+      assignIfChanged(\.currentBackgroundColor, backgroundMixed ? nil : background)
+      assignIfChanged(\.isForegroundColorMixed, foregroundMixed)
+      assignIfChanged(\.isBackgroundColorMixed, backgroundMixed)
+      assignIfChanged(\.isBoldMixed, boldValues.count > 1)
+      assignIfChanged(\.isItalicMixed, italicValues.count > 1)
+      assignIfChanged(\.isUnderlineMixed, underlineValues.count > 1)
+      assignIfChanged(\.isStrikethroughMixed, strikethroughValues.count > 1)
+      assignIfChanged(\.isBold, boldValues == [true])
+      assignIfChanged(\.isItalic, italicValues == [true])
+      assignIfChanged(\.isUnderlined, underlineValues == [true])
+      assignIfChanged(\.isStrikethrough, strikethroughValues == [true])
     }
 
     private func colorsMatch(_ lhs: NSColor?, _ rhs: NSColor?) -> Bool {
