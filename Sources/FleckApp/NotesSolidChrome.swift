@@ -5,13 +5,11 @@
 
   struct NotesSolidChrome {
     let isActive = true
-    let usesFleckGlyphs: Bool
     let increasedContrast: Bool
     let paint: NotesSolidPaint?
     private let accessibleEdge: Color
 
     init(theme: FleckThemeSnapshot, appearance: FleckChromeAppearance) {
-      usesFleckGlyphs = appearance == .solid
       increasedContrast = theme.increasedContrast
       paint = NotesSolidPaint.resolve(
         family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue, appearance: theme.appearance

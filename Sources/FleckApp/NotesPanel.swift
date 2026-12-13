@@ -1877,13 +1877,7 @@
     }
 
     private func notesHeaderIcon(systemName: String, paperGlyph: NotesPaperIcon.Glyph) -> some View {
-      Group {
-        if solidChrome.usesFleckGlyphs {
-          NotesPaperIcon(glyph: paperGlyph)
-        } else {
-          Image(systemName: systemName)
-        }
-      }
+      NotesPaperIcon(glyph: paperGlyph)
     }
 
     private var folderNavigator: some View {
@@ -3472,13 +3466,7 @@
         Button {
           beginNewFolder(source: currentInteractionSource)
         } label: {
-          Group {
-            if solidChrome.usesFleckGlyphs {
-              NotesPaperIcon(glyph: .newFolder)
-            } else {
-              Image(systemName: "folder.badge.plus")
-            }
-          }
+          NotesPaperIcon(glyph: .newFolder)
           .frame(width: solidChrome.isActive ? 26 : 28, height: solidChrome.isActive ? 26 : 28)
           .contentShape(Rectangle())
         }
@@ -3974,12 +3962,7 @@
     ) -> some View {
       let isSolidTrash = solidChrome.isActive && paperGlyph == .folderTrash
       HStack(spacing: 7) {
-        if solidChrome.usesFleckGlyphs {
-          NotesPaperIcon(glyph: paperGlyph)
-        } else {
-          Image(systemName: systemImage)
-            .frame(width: 18)
-        }
+        NotesPaperIcon(glyph: paperGlyph)
         if revealsName {
           if showsName || !solidChrome.isActive {
             HStack(spacing: 0) {
@@ -5277,13 +5260,7 @@
         HStack(spacing: 5) {
           Text(fontFamilyDisplay).lineLimit(1).truncationMode(.tail)
           Spacer(minLength: 4)
-          if solidChrome.usesFleckGlyphs {
-            NotesPaperIcon(glyph: .fontDisclosure)
-          } else {
-            Image(systemName: "chevron.down").font(.system(size: 8))
-              .frame(width: 10, height: 10)
-              .accessibilityHidden(true)
-          }
+          NotesPaperIcon(glyph: .fontDisclosure)
         }
         .font(solidChrome.isActive ? .system(size: 12) : inheritedFont)
         .padding(.horizontal, solidChrome.isActive ? 8 : 0)
@@ -5330,10 +5307,8 @@
       ) {
         if kind == .text {
           FleckFontColorIcon(barColor: barHex.map(FleckColorGrid.color))
-        } else if solidChrome.usesFleckGlyphs {
-          NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
         } else {
-          HighlighterMarkerIcon(backgroundColor: barHex.flatMap { FleckColorHex.nsColor(from: $0) }, isMixed: false)
+          NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
         }
       }
       .accessibilityElement(children: .contain)
@@ -8331,7 +8306,7 @@
 
     var body: some View {
       Group {
-        if let paperGlyph, appearance == .solid {
+        if let paperGlyph {
           NotesPaperIcon(glyph: paperGlyph)
             .accessibilityRepresentation { Image(systemName: systemImage) }
         } else {
@@ -8371,19 +8346,9 @@
   }
 
   struct FormattingOverflowLabel: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.fleckChromeAppearance) private var appearance
-
     var body: some View {
-      Group {
-        if appearance == .solid {
-          NotesPaperIcon(glyph: .overflow)
-        } else {
-          Image(systemName: "ellipsis")
-            .font(.system(size: 17, weight: .bold))
-        }
-      }
-      .frame(width: 28, height: NotesSolidChrome(theme: theme, appearance: appearance).isActive ? 28 : 26)
+      NotesPaperIcon(glyph: .overflow)
+        .frame(width: 28, height: 28)
       .contentShape(RoundedRectangle(cornerRadius: 5))
     }
   }

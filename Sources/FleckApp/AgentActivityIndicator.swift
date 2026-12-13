@@ -139,7 +139,6 @@
   }
 
   struct AgentActivityIndicator: View {
-    @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
     @ObservedObject var presentation: AgentActivityIndicatorPresentation
     var usesBell = false
@@ -148,13 +147,7 @@
     var body: some View {
       let button = Button(action: action) {
         if usesBell {
-          Group {
-            if appearance == .solid {
-              NotesPaperIcon(glyph: .bell)
-            } else {
-              Image(systemName: "bell")
-            }
-          }
+          NotesPaperIcon(glyph: .bell)
             .frame(width: 28, height: 28)
             .overlay(alignment: .topTrailing) {
               if presentation.state == .working {
