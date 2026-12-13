@@ -133,6 +133,31 @@
     }
   }
 
+  @Test @MainActor func selectedTabKeepsItsFullTitleAtThePreferredWidthOfTheRegularWeight() {
+    let fonts: [FleckUIFont] = [.system, FleckUIFont(fontName: "AvenirNext-Regular"), FleckUIFont(fontName: "Menlo-Regular")]
+    for font in fonts {
+      let regular = font.textMeasurer(size: 13, weight: .regular)
+      let medium = font.textMeasurer(size: 13, weight: .medium)
+      for pinned in [false, true] {
+        for shared in [false, true] {
+          for length in 1...60 {
+            let title = String(repeating: "Mw ", count: length).trimmingCharacters(in: .whitespaces)
+            let regularWidth = regular.metrics(title).width
+            guard regularWidth <= NoteTabCompression.maximumTitleWidth,
+              medium.metrics(title).width <= NoteTabCompression.maximumTitleWidth
+            else { continue }
+            let preferred = NoteTabCompression.intrinsicWidth(
+              titleWidth: regularWidth, pinned: pinned, shared: shared)
+            guard preferred < NoteTabCompression.maximumTabWidth else { continue }
+            let budget = NoteTabCompression.titleWidth(tabWidth: preferred, pinned: pinned, shared: shared)
+            #expect(regular.tailTruncated(title, to: budget) == title)
+            #expect(medium.tailTruncated(title, to: budget) == title)
+          }
+        }
+      }
+    }
+  }
+
   @Test func fittingATitleKeepsWholeGraphemesAndLeavesFittingTitlesAlone() {
     let measurer = FleckUIFont.system.textMeasurer(size: 13, weight: .regular)
     let prefix = "e\u{301}"

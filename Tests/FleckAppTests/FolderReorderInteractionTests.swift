@@ -1328,7 +1328,19 @@ func reorderDestinationCommitsAndResetsSynchronouslyAtNativeEnd() throws {
   #expect(controller.preview == nil)
   #expect(!controller.inside)
   #expect(sourceViews[0].layer?.opacity == 1)
-  controller.clearCommittedDisplacements()
+  #expect(sourceViews[1].layer?.transform.m41 == -106)
+  let pendingClear = try #require(controller.committedClearTask)
+  controller.prepare(
+    interaction: ReorderInteraction(sourceID: ids[1], originalIDs: ids),
+    session: ReorderDropSession(
+      source: NoteDropSource(noteID: ids[1], sourceFolderID: nil, dragSessionID: UUID())),
+    currentIDs: { ids },
+    currentPins: { [] },
+    move: { _, _ in },
+    finish: {}
+  )
+  #expect(pendingClear.isCancelled)
+  #expect(controller.committedClearTask == nil)
   #expect(sourceViews[1].layer?.transform.m41 == 0)
 }
 

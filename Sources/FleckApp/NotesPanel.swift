@@ -6709,6 +6709,7 @@
     private var acceptedSlot: NSRect?
     private var settlingPreview: ReorderNativePreview?
     private var committedSources: [UUID: ReorderSourceHostingView] = [:]
+    private(set) var committedClearTask: Task<Void, Never>?
 
     private var pendingInteraction: ReorderInteraction?
 
@@ -6834,6 +6835,8 @@
     // A committed drop keeps the neighbours at their dragged offsets until the reordered
     // strip is laid out, so one commit shows the new order instead of the old one first.
     func clearCommittedDisplacements() {
+      committedClearTask?.cancel()
+      committedClearTask = nil
       guard !committedSources.isEmpty else { return }
       CATransaction.begin()
       CATransaction.setDisableActions(true)
@@ -6928,8 +6931,10 @@
         presentDisplacement(animated: true)
       } else {
         committedSources = sources.filter { $0.key != preview?.interaction.sourceID }
-        Task { @MainActor [weak self] in
+        committedClearTask?.cancel()
+        committedClearTask = Task { @MainActor [weak self] in
           try? await Task.sleep(for: .milliseconds(150))
+          guard !Task.isCancelled else { return }
           self?.clearCommittedDisplacements()
         }
       }
