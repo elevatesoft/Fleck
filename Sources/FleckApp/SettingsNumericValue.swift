@@ -33,31 +33,41 @@
       Group {
         if isEditing {
           HStack(spacing: 0) {
-            TextField(label, text: $draft)
-              .textFieldStyle(.plain)
-              .fleckEditableTextPointer()
-              .focused($isFocused)
-              .focusEffectDisabled()
-              .onAppear { isFocused = true }
-              .onSubmit { submit() }
-              .onExitCommand { cancel() }
-              .onChange(of: isFocused) { _, focused in if !focused { cancel() } }
-              .onChange(of: draft) { isInvalid = false }
-              .multilineTextAlignment(.trailing)
-              .foregroundStyle(isInvalid ? Color.red : Color.primary)
-              .accessibilityHint(isInvalid ? allowedRange : "Press Return to apply or Escape to cancel.")
-              .help(allowedRange)
-            Text(percent ? "%" : " pt")
-              .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            Text(draft.isEmpty ? "0" : draft)
+              .padding(.horizontal, 1)
+              .hidden()
+              .overlay(alignment: .trailing) {
+                TextField(label, text: $draft)
+                  .textFieldStyle(.plain)
+                  .fleckEditableTextPointer()
+                  .focused($isFocused)
+                  .focusEffectDisabled()
+                  .onAppear { isFocused = true }
+                  .onSubmit { submit() }
+                  .onExitCommand { cancel() }
+                  .onChange(of: isFocused) { _, focused in if !focused { cancel() } }
+                  .onChange(of: draft) { isInvalid = false }
+                  .multilineTextAlignment(.trailing)
+                  .foregroundStyle(isInvalid ? Color.red : Color.primary)
+                  .accessibilityHint(
+                    isInvalid ? allowedRange : "Press Return to apply or Escape to cancel.")
+                  .help(allowedRange)
+              }
+              .fixedSize()
+            suffixText
           }
         } else {
           Button {
             draft = number(value)
             isEditing = true
           } label: {
-            Text(number(value) + (percent ? "%" : " pt"))
-              .frame(maxWidth: .infinity, alignment: .trailing)
-              .contentShape(Rectangle())
+            HStack(spacing: 0) {
+              Spacer(minLength: 0)
+              Text(number(value))
+              suffixText
+            }
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .accessibilityLabel(label)
@@ -67,6 +77,12 @@
       }
       .frame(width: uiFont.pointSize(SettingsPaperStyle.scaled(percent ? 50 : 68, for: typeSize)))
       .frame(minHeight: 22)
+    }
+
+    private var suffixText: some View {
+      Text(percent ? "%" : " pt")
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
     }
 
     private func toolbarField(_ chrome: NotesSolidChrome) -> some View {
