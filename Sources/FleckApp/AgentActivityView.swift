@@ -820,7 +820,7 @@
           VStack(alignment: .leading, spacing: 8) {
             patch("Before", row.beforeText)
             patch("After", row.afterText)
-            Text("Too large to show line by line.")
+            Text("This change is too large to display as a line diff.")
               .fleckUIFont(.caption2)
               .foregroundStyle(theme.color(.caption))
           }

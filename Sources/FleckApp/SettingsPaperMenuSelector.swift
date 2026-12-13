@@ -22,6 +22,8 @@
     fileprivate var uiFont = FleckUIFont.system
     fileprivate var typeSize = DynamicTypeSize.large
     private var panel: SettingsDropdownPanel?
+    private weak var previousResponder: NSResponder?
+    private var previousFieldSelection: NSRange?
     private var eventMonitor: Any?
     private var observations: [NSObjectProtocol] = []
     var onDismiss: (() -> Void)?
@@ -70,6 +72,14 @@
       let below = anchorRect.minY - gap - size.height
       let y = below >= visible.minY ? below : anchorRect.maxY + gap
       panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+      if let editor = owner.firstResponder as? NSTextView, editor.isFieldEditor,
+        let field = editor.delegate as? NSTextField
+      {
+        previousResponder = field
+        previousFieldSelection = editor.selectedRange()
+      } else {
+        previousResponder = owner.firstResponder
+      }
       owner.addChildWindow(panel, ordered: .above)
       panel.makeKeyAndOrderFront(nil)
       self.panel = panel
@@ -85,11 +95,26 @@
       observations.removeAll()
       let owner = panel.parent
       let wasKey = panel.isKeyWindow
+      let responder = previousResponder
+      let fieldSelection = previousFieldSelection
+      previousResponder = nil
+      previousFieldSelection = nil
       owner?.removeChildWindow(panel)
       panel.orderOut(nil)
       panel.contentViewController = nil
       panel.close()
-      if wasKey, let owner, owner.isVisible { owner.makeKey() }
+      if wasKey, let owner, owner.isVisible {
+        owner.makeKey()
+        if let view = responder as? NSView, view.window === owner, !view.isHiddenOrHasHiddenAncestor {
+          if owner.makeFirstResponder(view),
+            let fieldSelection, let field = view as? NSTextField,
+            let editor = field.currentEditor() as? NSTextView,
+            NSMaxRange(fieldSelection) <= editor.string.utf16.count
+          {
+            editor.setSelectedRange(fieldSelection)
+          }
+        }
+      }
       onDismiss?()
     }
 
@@ -293,6 +318,7 @@
     var maximumLabelWidth: CGFloat? = nil
     var placeholder: String = ""
     var minWidth: CGFloat = 0
+    var minimumHeight: CGFloat = 28
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -303,7 +329,7 @@
         .max() ?? 0
       let labelWidth = min(ceil(widest) + 1, maximumLabelWidth ?? .greatestFiniteMagnitude)
       let height = max(
-        SettingsPaperStyle.scaled(28, for: typeSize),
+        SettingsPaperStyle.scaled(minimumHeight, for: typeSize),
         uiFont.textMetrics(current, size: pointSize).height + 10
       )
       return Button(action: toggle) {

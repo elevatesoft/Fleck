@@ -5261,9 +5261,9 @@
             }
           ),
           options: sortOrdersForCurrentFilter.map { ($0, darkSolid ? $0.paperTitle : $0.rawValue) },
-          menuEdge: .trailing
+          menuEdge: .trailing,
+          minimumHeight: 40
         )
-        .frame(height: 40)
       }
       .menuOrder(.fixed)
       .controlSize(.small)
@@ -5916,6 +5916,7 @@
       presentationGeneration += 1
       searchPresentationSource = source
       isOptionsTriggerFocused = false
+      isSearchTriggerFocused = false
       withAnimation(motion.presentationAnimation(for: source)) {
         isSearchExpanded = true
         isSearchFocused = true

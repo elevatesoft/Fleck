@@ -1789,34 +1789,21 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))
-    let sortMenuProbe = PersonalDictionaryNativeMenuDismissalProbe {
-      personalDictionaryEscapeEvent(for: nil).map { [$0] } ?? []
-    }
-    defer { sortMenuProbe.invalidate() }
     try clickPersonalDictionaryControlAtPaddedEdge(
       "settings-search-target-vocabulary-sort",
       in: host,
       window: window,
       dispatch: NSApp.sendEvent
     )
-    for _ in 0..<40 where sortMenuProbe.ended == 0 {
+    for _ in 0..<40 where window.childWindows?.isEmpty != false {
       try await Task.sleep(for: .milliseconds(50))
     }
-    try #require(sortMenuProbe.ended > 0)
+    let sortPanel = try #require(window.childWindows?.first as? NSPanel)
+    #expect(window.childWindows?.count == 1)
+    #expect(sortPanel.isKeyWindow)
+    #expect(sortPanel.frame.height >= 60)
+    sortPanel.sendEvent(try #require(personalDictionaryEscapeEvent(for: sortPanel)))
     await settlePersonalDictionaryHostAfterMenu(host)
-    print(
-      "Vocabulary \(layout.name) Sort menu: began=\(sortMenuProbe.began) ended=\(sortMenuProbe.ended) "
-        + "escapePosted=\(sortMenuProbe.dismissalPosted) forcedCancel=\(sortMenuProbe.forcedCancel) "
-        + "endEventWasEscape=\(sortMenuProbe.endEventWasEscape) "
-        + "items=\(sortMenuProbe.itemCount) "
-        + "responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")"
-    )
-    #expect(sortMenuProbe.began == 1)
-    #expect(sortMenuProbe.ended == 1)
-    #expect(sortMenuProbe.itemCount >= 2)
-    #expect(sortMenuProbe.dismissalPosted)
-    #expect(!sortMenuProbe.forcedCancel)
-    #expect(sortMenuProbe.endEventWasEscape)
     #expect((window.childWindows ?? []).isEmpty)
     #expect(localSearchFields().count == 1)
     #expect(viewModel.query == "Synthetic")
@@ -1901,7 +1888,6 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     #expect(viewModel.entries.contains { $0.id == settingsUUID(76) })
 
     if layout.name == "wide-light" {
-      sortMenuProbe.invalidate()
       try clickPersonalDictionaryControlAtPaddedEdge(
         "settings-vocabulary-search-trigger", in: host, window: window
       )
@@ -1915,24 +1901,19 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
         x: host.bounds.minX + 12,
         y: host.isFlipped ? host.bounds.maxY - 12 : host.bounds.minY + 12
       )
-      let clickAwayProbe = PersonalDictionaryNativeMenuDismissalProbe {
-        (try? personalDictionaryMouseClickEvents(at: clickAway, in: host, window: window)) ?? []
-      }
-      defer { clickAwayProbe.invalidate() }
       try clickPersonalDictionaryControlAtPaddedEdge(
         "settings-search-target-vocabulary-sort", in: host, window: window,
         dispatch: NSApp.sendEvent
       )
-      for _ in 0..<40 where clickAwayProbe.ended == 0 {
+      try #require(window.childWindows?.first is NSPanel)
+      let events = try personalDictionaryMouseClickEvents(at: clickAway, in: host, window: window)
+      try #require(!events.isEmpty)
+      events.forEach { NSApp.postEvent($0, atStart: false) }
+      for _ in 0..<40 where window.childWindows?.isEmpty == false {
         try await Task.sleep(for: .milliseconds(50))
       }
-      try #require(clickAwayProbe.ended > 0)
       await settlePersonalDictionaryHostAfterMenu(host)
-      #expect(clickAwayProbe.began == 1)
-      #expect(clickAwayProbe.ended == 1)
-      #expect(clickAwayProbe.dismissalPosted)
-      #expect(!clickAwayProbe.forcedCancel)
-      #expect(!clickAwayProbe.endEventWasEscape)
+      #expect((window.childWindows ?? []).isEmpty)
       #expect(field.currentEditor() == nil)
     }
   }
@@ -3345,71 +3326,6 @@ private func personalDictionaryEscapeEvent(for window: NSWindow?) -> NSEvent? {
     isARepeat: false,
     keyCode: 53
   )
-}
-
-@MainActor
-private final class PersonalDictionaryNativeMenuDismissalProbe {
-  private(set) var began = 0
-  private(set) var ended = 0
-  private(set) var itemCount = 0
-  private(set) var dismissalPosted = false
-  private(set) var endEventWasEscape = false
-  private(set) var forcedCancel = false
-  private var trackedMenu: NSMenu?
-  private var fallback: Timer?
-  private var observers: [NSObjectProtocol] = []
-  private let dismissalEvents: @MainActor () -> [NSEvent]
-
-  init(events: @escaping @MainActor () -> [NSEvent]) {
-    dismissalEvents = events
-    let center = NotificationCenter.default
-    observers.append(center.addObserver(
-      forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
-    ) { [weak self] notification in
-      nonisolated(unsafe) let menu = notification.object as? NSMenu
-      MainActor.assumeIsolated { self?.menuDidBeginTracking(menu) }
-    })
-    observers.append(center.addObserver(
-      forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil
-    ) { [weak self] _ in
-      MainActor.assumeIsolated { self?.menuDidEndTracking() }
-    })
-  }
-
-  func invalidate() {
-    observers.forEach { NotificationCenter.default.removeObserver($0) }
-    observers.removeAll()
-    fallback?.invalidate()
-    fallback = nil
-    trackedMenu = nil
-  }
-
-  private func menuDidBeginTracking(_ menu: NSMenu?) {
-    began += 1
-    guard began == 1 else { return }
-    trackedMenu = menu
-    itemCount = menu?.items.count ?? 0
-    let events = dismissalEvents()
-    events.forEach { NSApp.postEvent($0, atStart: false) }
-    dismissalPosted = !events.isEmpty
-    let timer = Timer(timeInterval: 3, repeats: false) { [weak self] _ in
-      MainActor.assumeIsolated { self?.cancelStuckMenu() }
-    }
-    RunLoop.main.add(timer, forMode: .common)
-    fallback = timer
-  }
-
-  private func menuDidEndTracking() {
-    ended += 1
-    endEventWasEscape = NSApp.currentEvent.map { $0.type == .keyDown && $0.keyCode == 53 } ?? false
-    fallback?.invalidate()
-    fallback = nil
-  }
-
-  private func cancelStuckMenu() {
-    forcedCancel = true
-    trackedMenu?.cancelTracking()
-  }
 }
 
 @MainActor
