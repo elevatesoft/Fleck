@@ -7,15 +7,23 @@
     case heading1 = "Heading 1"
     case heading2 = "Heading 2"
     case heading3 = "Heading 3"
+    case heading4 = "Heading 4"
+    case heading5 = "Heading 5"
+    case heading6 = "Heading 6"
     case quote = "Quote"
     case code = "Code"
+    case title = "Title"
+    case subtitle = "Subtitle"
 
     var headingLevel: Int {
       switch self {
       case .heading1: 1
       case .heading2: 2
       case .heading3: 3
-      case .normal, .quote, .code: 0
+      case .heading4: 4
+      case .heading5: 5
+      case .heading6: 6
+      case .normal, .quote, .code, .title, .subtitle: 0
       }
     }
   }
@@ -397,25 +405,25 @@
 
     func refreshExpandedFormattingState() {
       guard let textView else {
-        currentTextStyle = nil
-        isTextStyleMixed = false
-        currentAlignment = nil
-        isAlignmentMixed = false
-        currentLineSpacing = nil
-        currentParagraphSpacingBefore = nil
-        currentParagraphSpacingAfter = nil
-        currentBaseline = nil
+        assignIfChanged(\.currentTextStyle, nil)
+        assignIfChanged(\.isTextStyleMixed, false)
+        assignIfChanged(\.currentAlignment, nil)
+        assignIfChanged(\.isAlignmentMixed, false)
+        assignIfChanged(\.currentLineSpacing, nil)
+        assignIfChanged(\.currentParagraphSpacingBefore, nil)
+        assignIfChanged(\.currentParagraphSpacingAfter, nil)
+        assignIfChanged(\.currentBaseline, nil)
         return
       }
       guard let target = paragraphTarget(in: textView) else {
-        currentTextStyle = nil
-        currentAlignment = nil
-        isTextStyleMixed = false
-        isAlignmentMixed = false
-        currentLineSpacing = nil
-        currentParagraphSpacingBefore = nil
-        currentParagraphSpacingAfter = nil
-        currentBaseline = nil
+        assignIfChanged(\.currentTextStyle, nil)
+        assignIfChanged(\.currentAlignment, nil)
+        assignIfChanged(\.isTextStyleMixed, false)
+        assignIfChanged(\.isAlignmentMixed, false)
+        assignIfChanged(\.currentLineSpacing, nil)
+        assignIfChanged(\.currentParagraphSpacingBefore, nil)
+        assignIfChanged(\.currentParagraphSpacingAfter, nil)
+        assignIfChanged(\.currentBaseline, nil)
         return
       }
       let styles: [NSParagraphStyle]
@@ -424,9 +432,9 @@
         styles = [(textView.typingAttributes[.paragraphStyle] as? NSParagraphStyle) ?? .default]
       case .range(let range):
         guard let storage = textView.textStorage, storage.length > 0 else {
-          currentTextStyle = nil
-          currentAlignment = .left
-          isAlignmentMixed = false
+          assignIfChanged(\.currentTextStyle, nil)
+          assignIfChanged(\.currentAlignment, .left)
+          assignIfChanged(\.isAlignmentMixed, false)
           return
         }
         var values: [NSParagraphStyle] = []
@@ -441,22 +449,24 @@
         styles = values
       }
       let alignments = Set(styles.map(\.alignment))
-      currentAlignment = alignments.count == 1 ? alignments.first : nil
-      isAlignmentMixed = alignments.count > 1
+      assignIfChanged(\.currentAlignment, alignments.count == 1 ? alignments.first : nil)
+      assignIfChanged(\.isAlignmentMixed, alignments.count > 1)
       let resolvedLineSpacings = styles.map { style -> EditorLineSpacing? in
         let multiple = style.lineHeightMultiple == 0 ? 1 : style.lineHeightMultiple
         return EditorLineSpacing.allCases.first { abs($0.multiple - multiple) < 0.01 }
       }
       let lineSpacings = Set(resolvedLineSpacings.compactMap { $0 })
-      currentLineSpacing = resolvedLineSpacings.allSatisfy { $0 != nil }
-        && lineSpacings.count == 1 ? lineSpacings.first : nil
+      assignIfChanged(
+        \.currentLineSpacing,
+        resolvedLineSpacings.allSatisfy { $0 != nil } && lineSpacings.count == 1 ? lineSpacings.first : nil
+      )
       let beforeValues = Set(styles.map(\.paragraphSpacingBefore))
-      currentParagraphSpacingBefore = beforeValues.count == 1 ? beforeValues.first : nil
+      assignIfChanged(\.currentParagraphSpacingBefore, beforeValues.count == 1 ? beforeValues.first : nil)
       let afterValues = Set(styles.map(\.paragraphSpacing))
-      currentParagraphSpacingAfter = afterValues.count == 1 ? afterValues.first : nil
-      currentBaseline = selectedBaseline(in: textView)
-      currentTextStyle = matchingTextStyle(in: textView)
-      isTextStyleMixed = currentTextStyle == nil
+      assignIfChanged(\.currentParagraphSpacingAfter, afterValues.count == 1 ? afterValues.first : nil)
+      assignIfChanged(\.currentBaseline, selectedBaseline(in: textView))
+      assignIfChanged(\.currentTextStyle, matchingTextStyle(in: textView))
+      assignIfChanged(\.isTextStyleMixed, currentTextStyle == nil)
     }
 
     private func selectedBaseline(in textView: NSTextView) -> EditorBaseline? {
@@ -487,8 +497,13 @@
         }
       case .range(let range):
         guard let storage = textView.textStorage else { return nil }
+        guard range.length > 0, range.location < storage.length,
+          let leadingFont = storage.attribute(.font, at: range.location, effectiveRange: nil)
+            as? NSFont
+        else { return nil }
         return EditorTextStyle.allCases.first { style in
           let expectedFont = font(for: style)
+          guard EditorTypography.fontsVisuallyMatch(leadingFont, expectedFont) else { return false }
           var matches = true
           storage.enumerateAttribute(.font, in: range) { value, _, stop in
             guard let actual = value as? NSFont,
@@ -514,8 +529,21 @@
       }
     }
 
-    private func font(for style: EditorTextStyle) -> NSFont {
-      EditorTypography.presetFont(for: style, family: bodyFontFamily, size: bodyFontSize)
+    private static var presetFontCache: (family: String, size: CGFloat, fonts: [EditorTextStyle: NSFont])?
+
+    func font(for style: EditorTextStyle) -> NSFont {
+      if let cache = Self.presetFontCache, cache.family == bodyFontFamily, cache.size == bodyFontSize,
+        let font = cache.fonts[style]
+      {
+        return font
+      }
+      let font = EditorTypography.presetFont(for: style, family: bodyFontFamily, size: bodyFontSize)
+      var fonts = Self.presetFontCache.flatMap {
+        $0.family == bodyFontFamily && $0.size == bodyFontSize ? $0.fonts : nil
+      } ?? [:]
+      fonts[style] = font
+      Self.presetFontCache = (bodyFontFamily, bodyFontSize, fonts)
+      return font
     }
 
     private func styledParagraph(
@@ -601,7 +629,7 @@
       }
     }
 
-    private func mutateAttributedRange(
+    func mutateAttributedRange(
       _ range: NSRange,
       in textView: NSTextView,
       mutation: (NSMutableAttributedString) -> Void
@@ -621,7 +649,7 @@
       )
     }
 
-    private func replaceAttributedRange(
+    func replaceAttributedRange(
       _ range: NSRange,
       in textView: NSTextView,
       with replacement: NSAttributedString,
