@@ -73,7 +73,7 @@
       owner.addChildWindow(panel, ordered: .above)
       panel.makeKeyAndOrderFront(nil)
       self.panel = panel
-      track(owner)
+      track(owner, anchor: view)
     }
 
     func dismiss() {
@@ -93,7 +93,7 @@
       onDismiss?()
     }
 
-    private func track(_ owner: NSWindow) {
+    private func track(_ owner: NSWindow, anchor: NSView) {
       let center = NotificationCenter.default
       for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification] {
         observations.append(center.addObserver(forName: name, object: owner, queue: .main) { [weak self] _ in
@@ -105,10 +105,25 @@
       ) { [weak self] _ in
         MainActor.assumeIsolated { self?.dismiss() }
       })
+      var scrollView = anchor.enclosingScrollView
+      while let enclosing = scrollView {
+        let clip = enclosing.contentView
+        clip.postsBoundsChangedNotifications = true
+        observations.append(center.addObserver(
+          forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+        ) { [weak self] _ in
+          MainActor.assumeIsolated { self?.dismiss() }
+        })
+        scrollView = enclosing.enclosingScrollView
+      }
       eventMonitor = NSEvent.addLocalMonitorForEvents(
-        matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
       ) { [weak self] event in
         guard let self, let panel, event.window !== panel else { return event }
+        if event.type == .scrollWheel {
+          dismiss()
+          return event
+        }
         let hitAnchor = view.map { anchor in
           event.window === anchor.window && anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
         } ?? false
