@@ -86,12 +86,13 @@
   }
 
   @Test func intrinsicWidthKeepsShortTabsRoomyAndCapsTheWholePill() {
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 12, pinned: true, shared: true) == 108)
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 80, pinned: false, shared: false) == 116)
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 80, pinned: true, shared: true) == 146)
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 160, pinned: true, shared: false) == 196)
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 280, pinned: true, shared: true) == 196)
-    #expect(NoteTabCompression.titleWidth(tabWidth: 108, pinned: true, shared: true) == 61)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 12, pinned: true) == 108)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 80, pinned: false) == 116)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 80, pinned: true) == 130)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 160, pinned: true) == 196)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 280, pinned: true) == 196)
+    #expect(NoteTabCompression.titleWidth(tabWidth: 108, pinned: true) == 78)
+    #expect(NoteTabCompression.titleWidth(tabWidth: 108, pinned: false) == 94)
   }
 
   @Test func overflowOnlyMeasuresVisibleTabs() {
@@ -105,16 +106,16 @@
   }
 
   @Test @MainActor func compressedTitlesUseTheLongestFittingPrefixAtTheTabFloors() {
-    let cases: [(title: String, tabWidth: CGFloat, shared: Bool, active: Bool)] = [
-      ("Roadmap", 84, true, true),
-      ("Untitled", 56, true, false),
-      ("Synthetic tab 5", 56, false, false),
+    let cases: [(title: String, tabWidth: CGFloat, active: Bool)] = [
+      ("Project roadmap", 84, true),
+      ("Untitled draft", 56, false),
+      ("Synthetic tab 5", 56, false),
     ]
     let fonts: [FleckUIFont] = [.system, FleckUIFont(fontName: "AvenirNext-Regular"), FleckUIFont(fontName: "Menlo-Regular")]
     for font in fonts {
       for fixture in cases {
         let measurer = font.textMeasurer(size: 13, weight: fixture.active ? .medium : .regular)
-        let budget = NoteTabCompression.titleWidth(tabWidth: fixture.tabWidth, pinned: false, shared: fixture.shared)
+        let budget = NoteTabCompression.titleWidth(tabWidth: fixture.tabWidth, pinned: false)
         let title = measurer.tailTruncated(fixture.title, to: budget)
         #expect(title.hasSuffix("…"))
         #expect(measurer.metrics(title).width <= budget)
@@ -139,20 +140,17 @@
       let regular = font.textMeasurer(size: 13, weight: .regular)
       let medium = font.textMeasurer(size: 13, weight: .medium)
       for pinned in [false, true] {
-        for shared in [false, true] {
-          for length in 1...60 {
-            let title = String(repeating: "Mw ", count: length).trimmingCharacters(in: .whitespaces)
-            let regularWidth = regular.metrics(title).width
-            guard regularWidth <= NoteTabCompression.maximumTitleWidth,
-              medium.metrics(title).width <= NoteTabCompression.maximumTitleWidth
-            else { continue }
-            let preferred = NoteTabCompression.intrinsicWidth(
-              titleWidth: regularWidth, pinned: pinned, shared: shared)
-            guard preferred < NoteTabCompression.maximumTabWidth else { continue }
-            let budget = NoteTabCompression.titleWidth(tabWidth: preferred, pinned: pinned, shared: shared)
-            #expect(regular.tailTruncated(title, to: budget) == title)
-            #expect(medium.tailTruncated(title, to: budget) == title)
-          }
+        for length in 1...60 {
+          let title = String(repeating: "Mw ", count: length).trimmingCharacters(in: .whitespaces)
+          let regularWidth = regular.metrics(title).width
+          guard regularWidth <= NoteTabCompression.maximumTitleWidth,
+            medium.metrics(title).width <= NoteTabCompression.maximumTitleWidth
+          else { continue }
+          let preferred = NoteTabCompression.intrinsicWidth(titleWidth: regularWidth, pinned: pinned)
+          guard preferred < NoteTabCompression.maximumTabWidth else { continue }
+          let budget = NoteTabCompression.titleWidth(tabWidth: preferred, pinned: pinned)
+          #expect(regular.tailTruncated(title, to: budget) == title)
+          #expect(medium.tailTruncated(title, to: budget) == title)
         }
       }
     }

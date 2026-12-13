@@ -8,7 +8,6 @@
     static let labelInset: CGFloat = 7
     static let accessorySpacing: CGFloat = 4
     static let pinWidth: CGFloat = 12
-    static let sharedBadgeWidth: CGFloat = 13
     static let maximumTabWidth: CGFloat = 196
     private static let minimumPreferredWidth: CGFloat = 108
     static let minimumWidth: CGFloat = 56
@@ -23,19 +22,18 @@
       let hiddenCount: Int
     }
 
-    static func intrinsicWidth(titleWidth: CGFloat, pinned: Bool, shared: Bool) -> CGFloat {
-      let preferred = titleWidth + 36 + (pinned ? 14 : 0) + (shared ? 16 : 0)
+    static func intrinsicWidth(titleWidth: CGFloat, pinned: Bool) -> CGFloat {
+      let preferred = titleWidth + 36 + (pinned ? 14 : 0)
       return min(maximumTabWidth, max(minimumPreferredWidth, preferred))
     }
 
-    static func titleWidth(tabWidth: CGFloat, pinned: Bool, shared: Bool) -> CGFloat {
-      min(maximumTitleWidth, max(0, tabWidth - accessoryWidth(pinned: pinned, shared: shared)))
+    static func titleWidth(tabWidth: CGFloat, pinned: Bool) -> CGFloat {
+      min(maximumTitleWidth, max(0, tabWidth - accessoryWidth(pinned: pinned)))
     }
 
-    private static func accessoryWidth(pinned: Bool, shared: Bool) -> CGFloat {
+    private static func accessoryWidth(pinned: Bool) -> CGFloat {
       labelInset * 2
         + (pinned ? pinWidth + accessorySpacing : 0)
-        + (shared ? sharedBadgeWidth + accessorySpacing : 0)
     }
 
     static func layout(
