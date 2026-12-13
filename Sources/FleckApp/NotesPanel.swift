@@ -6708,6 +6708,7 @@
     private weak var sourceView: ReorderSourceHostingView?
     private var acceptedSlot: NSRect?
     private var settlingPreview: ReorderNativePreview?
+    private var committedSources: [UUID: ReorderSourceHostingView] = [:]
 
     private var pendingInteraction: ReorderInteraction?
 
@@ -6716,6 +6717,7 @@
       workspaceGeneration: (() -> UInt64)? = nil,
       canSettleInFrozenSlot: (() -> Bool)? = nil,
       move: @escaping (UUID, Int) -> Void, finish: @escaping () -> Void, spacing: CGFloat = 6) {
+      clearCommittedDisplacements()
       cancel()
       pendingInteraction = interaction
       self.session = session
@@ -6829,6 +6831,17 @@
       CATransaction.commit()
     }
 
+    // A committed drop keeps the neighbours at their dragged offsets until the reordered
+    // strip is laid out, so one commit shows the new order instead of the old one first.
+    func clearCommittedDisplacements() {
+      guard !committedSources.isEmpty else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      for tab in committedSources.values { tab.setReorderDisplacement(0, animated: false) }
+      CATransaction.commit()
+      committedSources.removeAll()
+    }
+
     func operation(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard let view, let window = view.window else { return [] }
       let location = sender.draggingLocation
@@ -6911,7 +6924,15 @@
       if !keepSourceHidden { sourceView?.setDraggingSourceHidden(false) }
       sourceView = nil
       inside = false
-      presentDisplacement(animated: animated)
+      if animated {
+        presentDisplacement(animated: true)
+      } else {
+        committedSources = sources.filter { $0.key != preview?.interaction.sourceID }
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(for: .milliseconds(150))
+          self?.clearCommittedDisplacements()
+        }
+      }
       geometryObservers.removeAll()
       sources.removeAll()
       let finish = finish
@@ -7036,6 +7057,7 @@
       controller.sourceGeometryDidChange()
       controller.reduceMotion = reduceMotion
       view.rootView = AnyView(content.environment(\.self, context.environment))
+      controller.clearCommittedDisplacements()
       view.updateSelection(
         noteID: selectedID,
         color: selectedColor.flatMap {
@@ -7200,7 +7222,7 @@
       }
       if changed {
         selectionLayoutPending = true
-        animatesPendingSelection = hadVisibleSelection && !reduceMotion
+        animatesPendingSelection = hadVisibleSelection && !reduceMotion && window?.isVisible != false
         needsLayout = true
       } else if !selectionLayoutPending {
         syncSelectionFrame(animated: false)

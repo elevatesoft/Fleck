@@ -1843,9 +1843,9 @@ func acceptedTabPreviewCanSettleAndClosesWithItsSourceWindow() throws {
   var completions = 0
   let target = preview.panel.frame.offsetBy(dx: 60, dy: 0)
   #expect(preview.settle(to: target, in: window) { completions += 1 })
-  #expect(preview.panel.parentWindow === window)
+  #expect(preview.panel.parent === window)
   window.close()
-  #expect(preview.panel.parentWindow == nil)
+  #expect(preview.panel.parent == nil)
   #expect(!preview.panel.isVisible)
   #expect(completions == 1)
   preview.close()

@@ -1328,6 +1328,8 @@ func reorderDestinationCommitsAndResetsSynchronouslyAtNativeEnd() throws {
   #expect(controller.preview == nil)
   #expect(!controller.inside)
   #expect(sourceViews[0].layer?.opacity == 1)
+  controller.clearCommittedDisplacements()
+  #expect(sourceViews[1].layer?.transform.m41 == 0)
 }
 
 @Test @MainActor func reorderInteractionNativeLayerReversalUsesPresentationAndMotionCanBeDisabled() throws {
