@@ -3287,7 +3287,6 @@
         detailLineLimit: 1
       ) {
         SettingsGlassStylePicker(selection: preferenceBinding(\.monochromeGlassStyle))
-          .frame(width: 103)
           .disabled(appState.preferences.chromeAppearance == .solid)
       }
       SettingsPaperRowSeparator(preservesLayout: true)

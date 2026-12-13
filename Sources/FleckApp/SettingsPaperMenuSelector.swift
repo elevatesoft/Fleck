@@ -28,12 +28,15 @@
 
     var isPresented: Bool { panel != nil }
 
-    func present(_ items: [SettingsDropdownItem], edge: SettingsDropdownEdge) {
+    func present(
+      _ items: [SettingsDropdownItem], edge: SettingsDropdownEdge, matchesAnchorWidth: Bool = false
+    ) {
       dismiss()
       guard let view, let owner = view.window, let screen = owner.screen, !items.isEmpty else { return }
       let anchorRect = owner.convertToScreen(view.convert(view.bounds, to: nil))
       let list = SettingsDropdownList(
-        items: items, minWidth: anchorRect.width
+        items: items, minWidth: anchorRect.width,
+        exactWidth: matchesAnchorWidth ? anchorRect.width : nil
       ) { [weak self] item in
         self?.dismiss()
         item.action()
@@ -151,6 +154,7 @@
     @Environment(\.dynamicTypeSize) private var typeSize
     let items: [SettingsDropdownItem]
     let minWidth: CGFloat
+    var exactWidth: CGFloat? = nil
     let onSelect: (SettingsDropdownItem) -> Void
     @State private var highlighted: Int?
     @FocusState private var isFocused: Bool
@@ -163,7 +167,8 @@
         }
       }
       .padding(5)
-      .frame(minWidth: max(minWidth, 150), alignment: .leading)
+      .frame(width: exactWidth, alignment: .leading)
+      .frame(minWidth: exactWidth == nil ? max(minWidth, 150) : nil, alignment: .leading)
       .fixedSize()
       .background(SettingsDropdownStyle.panel(theme), in: shape)
       .overlay { shape.strokeBorder(SettingsDropdownStyle.edge(theme)).allowsHitTesting(false) }
@@ -278,17 +283,22 @@
       let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
       let pointSize = SettingsPaperStyle.scaled(12.5, for: typeSize)
       let current = options.first { $0.value == selection }?.title ?? placeholder
+      let widest = (options.map(\.title) + [placeholder])
+        .map { uiFont.textMetrics($0, size: SettingsPaperStyle.scaled(13, for: typeSize)).width }
+        .max() ?? 0
+      let labelWidth = min(ceil(widest) + 1, maximumLabelWidth ?? .greatestFiniteMagnitude)
       let height = max(
         SettingsPaperStyle.scaled(28, for: typeSize),
         uiFont.textMetrics(current, size: pointSize).height + 10
       )
       return Button(action: toggle) {
-        HStack(spacing: 10) {
+        HStack(spacing: 30) {
           Text(current)
             .font(uiFont.font(size: pointSize))
             .foregroundStyle(SettingsDropdownStyle.ink(theme))
             .lineLimit(1)
-            .frame(maxWidth: maximumLabelWidth, alignment: .leading)
+            .truncationMode(.tail)
+            .frame(width: labelWidth, alignment: .leading)
           Spacer(minLength: 0)
           Image(systemName: "chevron.down")
             .font(.system(size: SettingsPaperStyle.scaled(9, for: typeSize), weight: .semibold))
@@ -338,7 +348,7 @@
       anchor.onDismiss = { isOpen = false }
       isOpen = true
       isHovered = false
-      anchor.present(items, edge: menuEdge)
+      anchor.present(items, edge: menuEdge, matchesAnchorWidth: true)
       if !anchor.isPresented { isOpen = false }
     }
   }
