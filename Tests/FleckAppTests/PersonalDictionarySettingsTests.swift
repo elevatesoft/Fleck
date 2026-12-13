@@ -1773,8 +1773,9 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     let reopenedEditor = try #require(reopenedSearchField.currentEditor() as? NSTextView)
     #expect(window.firstResponder === reopenedEditor)
 
-    viewModel.query = "Synthetic"
+    reopenedEditor.insertText("Synthetic", replacementRange: reopenedEditor.selectedRange())
     await settlePersonalDictionarySettingsHost(host)
+    #expect(viewModel.query == "Synthetic")
     let sortElement = try #require(
       personalDictionarySettingsAccessibilityElement(
         withAccessibilityIdentifier: "settings-search-target-vocabulary-sort", in: host
@@ -1785,7 +1786,8 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     )
     #expect(sortValueBeforeMenu != nil)
     try #require(window.isKeyWindow)
-    let searchEditorBeforeSort = try #require(reopenedSearchField.currentEditor() as? NSTextView)
+    let searchFieldBeforeSort = try #require(personalDictionaryLocalSearchTextField(in: host))
+    let searchEditorBeforeSort = try #require(searchFieldBeforeSort.currentEditor() as? NSTextView)
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))
@@ -1818,7 +1820,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     )
     let searchFieldAfterSortMenu = try #require(personalDictionaryLocalSearchTextField(in: host))
     let searchEditorAfterSort = searchFieldAfterSortMenu.currentEditor() as? NSTextView
-    #expect(searchFieldAfterSortMenu === reopenedSearchField)
+    #expect(searchFieldAfterSortMenu === searchFieldBeforeSort)
     #expect(searchEditorAfterSort != nil && window.firstResponder === searchEditorAfterSort)
     window.sendEvent(try #require(NSEvent.keyEvent(
       with: .keyDown,
