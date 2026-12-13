@@ -8,9 +8,8 @@
     static let labelInset: CGFloat = 7
     static let accessorySpacing: CGFloat = 4
     static let pinWidth: CGFloat = 12
-    static let sharedBadgeWidth: CGFloat = 13
-    static let maximumTabWidth = maximumTitleWidth + labelInset * 2
-      + pinWidth + sharedBadgeWidth + accessorySpacing * 2
+    static let maximumTabWidth: CGFloat = 196
+    private static let minimumPreferredWidth: CGFloat = 108
     static let minimumWidth: CGFloat = 56
     static let minimumActiveWidth: CGFloat = 84
     static let overflowWidth: CGFloat = 48
@@ -23,18 +22,18 @@
       let hiddenCount: Int
     }
 
-    static func intrinsicWidth(titleWidth: CGFloat, pinned: Bool, shared: Bool) -> CGFloat {
-      min(titleWidth, maximumTitleWidth) + accessoryWidth(pinned: pinned, shared: shared)
+    static func intrinsicWidth(titleWidth: CGFloat, pinned: Bool) -> CGFloat {
+      let preferred = titleWidth + 36 + (pinned ? 14 : 0)
+      return min(maximumTabWidth, max(minimumPreferredWidth, preferred))
     }
 
-    static func titleWidth(tabWidth: CGFloat, pinned: Bool, shared: Bool) -> CGFloat {
-      min(maximumTitleWidth, max(0, tabWidth - accessoryWidth(pinned: pinned, shared: shared)))
+    static func titleWidth(tabWidth: CGFloat, pinned: Bool) -> CGFloat {
+      min(maximumTitleWidth, max(0, tabWidth - accessoryWidth(pinned: pinned)))
     }
 
-    private static func accessoryWidth(pinned: Bool, shared: Bool) -> CGFloat {
+    private static func accessoryWidth(pinned: Bool) -> CGFloat {
       labelInset * 2
         + (pinned ? pinWidth + accessorySpacing : 0)
-        + (shared ? sharedBadgeWidth + accessorySpacing : 0)
     }
 
     static func layout(
@@ -58,41 +57,29 @@
       let tabBudget = contentWidth - triggerReserve
       let visibleCount = showAll ? count
         : min(count - 1, 1 + Int(max(0, tabBudget - firstMinimum) / tabWithGap))
-      let start = min(max((selected ?? 0) - visibleCount / 2, 0), count - visibleCount)
-      let range = start..<(start + visibleCount)
+      let range = centeredRange(count: count, selectedIndex: selected, visibleCount: visibleCount)
       let widthBudget = max(0, tabBudget - CGFloat(visibleCount - 1) * spacing)
       let floors = range.map { $0 == selected ? minimumActiveWidth : minimumWidth }
       let preferred = zip(range, floors).map { max(intrinsicWidth($0), $1) }
-      let widths: [CGFloat]
+      let hiddenCount = count - visibleCount
       if visibleCount == 1 {
-        widths = [min(widthBudget, preferred[0])]
-      } else if preferred.reduce(0, +) <= widthBudget {
-        widths = preferred
-      } else {
-        let cap = compressionCap(preferred: preferred, floors: floors, budget: widthBudget)
-        widths = zip(preferred, floors).map { max($1, min($0, cap)) }
+        return Result(visibleRange: range, widths: [min(widthBudget, preferred[0])], hiddenCount: hiddenCount)
       }
-      return Result(visibleRange: range, widths: widths, hiddenCount: count - visibleCount)
+      let preferredSum = preferred.reduce(0, +)
+      guard preferredSum > widthBudget else {
+        return Result(visibleRange: range, widths: preferred, hiddenCount: hiddenCount)
+      }
+      let floorSum = floors.reduce(0, +)
+      let scale = (widthBudget - floorSum) / (preferredSum - floorSum)
+      let widths = zip(preferred, floors).map { width, floor in
+        floor + (width - floor) * scale
+      }
+      return Result(visibleRange: range, widths: widths, hiddenCount: hiddenCount)
     }
 
-    private static func compressionCap(preferred: [CGFloat], floors: [CGFloat], budget: CGFloat) -> CGFloat {
-      var events: [(width: CGFloat, growth: Int)] = []
-      for (width, floor) in zip(preferred, floors) where width > floor {
-        events.append((floor, 1))
-        events.append((width, -1))
-      }
-      events.sort { $0.width < $1.width }
-      var cap = minimumWidth
-      var growing = 0
-      var remaining = max(0, budget - floors.reduce(0, +))
-      for event in events {
-        let cost = (event.width - cap) * CGFloat(growing)
-        if remaining < cost { return cap + remaining / CGFloat(growing) }
-        remaining -= cost
-        cap = event.width
-        growing += event.growth
-      }
-      return cap
+    static func centeredRange(count: Int, selectedIndex: Int?, visibleCount: Int) -> Range<Int> {
+      let start = min(max((selectedIndex ?? 0) - visibleCount / 2, 0), count - visibleCount)
+      return start..<(start + visibleCount)
     }
   }
 #endif
