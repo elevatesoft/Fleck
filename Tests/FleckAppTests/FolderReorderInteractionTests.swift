@@ -1100,6 +1100,9 @@ private final class ScrollReflectionProbe: NSScrollView {
 func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
   let ids = [UUID(), UUID(), UUID()]
   var liveIDs = ids
+  var generation: UInt64 = 0
+  var orderReads = 0
+  var pinReads = 0
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: 400, height: 40),
     styleMask: [.borderless], backing: .buffered, defer: false
@@ -1114,6 +1117,7 @@ func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
   window.contentView = scroll
   window.makeKeyAndOrderFront(nil)
   defer { window.contentView = nil; window.orderOut(nil); window.close() }
+  var sourceViews: [ReorderSourceHostingView] = []
   for (index, id) in ids.enumerated() {
     let source = ReorderSourceHostingView(
       rootView: AnyView(Color.clear.frame(width: 100, height: 30))
@@ -1121,6 +1125,7 @@ func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
     source.noteID = id
     source.frame = NSRect(x: index * 106, y: 0, width: 100, height: 30)
     destination.addSubview(source)
+    sourceViews.append(source)
   }
   let interaction = ReorderInteraction(sourceID: ids[0], originalIDs: ids)
   let session = ReorderDropSession(source: .init(
@@ -1128,29 +1133,45 @@ func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
   ))
   let controller = FluidTabDragController()
   controller.view = destination
+  controller.reduceMotion = true
   controller.prepare(
     interaction: interaction,
     session: session,
-    currentIDs: { liveIDs },
-    currentPins: { [] },
+    currentIDs: { orderReads += 1; return liveIDs },
+    currentPins: { pinReads += 1; return [] },
+    workspaceGeneration: { generation },
     move: { _, _ in Issue.record("Pointer movement must not commit a reorder") },
     finish: {}
   )
   let point = window.convertPoint(toScreen: destination.convert(NSPoint(x: 20, y: 15), to: nil))
   controller.began(at: point)
-  controller.moved(to: point) // Establish the first native proposal.
   var publicationCount = 0
   let observation = controller.objectWillChange.sink { publicationCount += 1 }
   for _ in 0..<40 { controller.moved(to: point) }
 
   #expect(publicationCount == 0)
+  #expect(orderReads == 1)
+  #expect(pinReads == 1)
   #expect(controller.preview?.destination == 0)
   #expect(controller.inside)
+
+  let otherSlot = window.convertPoint(
+    toScreen: destination.convert(NSPoint(x: 180, y: 15), to: nil)
+  )
+  controller.moved(to: otherSlot)
+  #expect(controller.preview?.destination == 2)
+  #expect(sourceViews[1].layer?.transform.m41 == -106)
+  #expect(sourceViews[1].layer?.animation(forKey: "fleck.tab-reorder") == nil)
+  #expect(publicationCount == 0)
+  #expect(orderReads == 1)
+  #expect(pinReads == 1)
   withExtendedLifetime(observation) {}
 
   liveIDs.removeLast()
+  generation += 1
   controller.moved(to: point)
   #expect(controller.preview == nil)
+  #expect(sourceViews[1].layer?.transform.m41 == 0)
   #expect(!session.canAcceptDrop)
 }
 

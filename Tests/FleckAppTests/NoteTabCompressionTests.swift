@@ -29,8 +29,7 @@
     let wide = testLayout(
       intrinsicWidths: Array(repeating: 130, count: 6), selectedIndex: 2, availableWidth: 768)
     #expect(wide.visibleRange == 0..<6)
-    #expect(abs(wide.widths[0] - (768 - 20 - 20) / 6.0) < 0.001)
-    #expect(wide.widths.allSatisfy { $0 == wide.widths[0] })
+    #expect(wide.widths == [120.75, 120.75, 124.25, 120.75, 120.75, 120.75])
     #expect(wide.hiddenCount == 0)
 
     for width: CGFloat in [568, 416] {
@@ -41,12 +40,9 @@
       #expect(abs(usedStripWidth(layout) - width) < 0.001)
       #expect(layout.widths.allSatisfy { $0 >= NoteTabCompression.minimumWidth })
       #expect(layout.widths.allSatisfy { $0 < 130 })
-      if width == 568 {
-        #expect(layout.widths.allSatisfy { $0 == layout.widths[0] })
-      } else {
-        #expect(layout.widths.contains(84))
-        #expect(abs(layout.widths[0] - 58.4) < 0.001)
-      }
+      let scale = (width - 40 - 364) / 416
+      #expect(abs(layout.widths[0] - (56 + 74 * scale)) < 0.001)
+      #expect(abs(layout.widths[2] - (84 + 46 * scale)) < 0.001)
     }
   }
 
@@ -55,8 +51,9 @@
       intrinsicWidths: Array(repeating: 130, count: 8), selectedIndex: 4, availableWidth: 305)
     #expect(layout.visibleRange == 3..<6)
     #expect(layout.hiddenCount == 5)
-    #expect(layout.widths == [70.5, 84, 70.5])
-    #expect(layout.widths.contains(84))
+    #expect(abs(layout.widths[0] - 67.06186) < 0.001)
+    #expect(abs(layout.widths[1] - 90.87629) < 0.001)
+    #expect(layout.widths[0] == layout.widths[2])
     #expect(abs(usedStripWidth(layout) - 305) < 0.001)
   }
 
@@ -78,23 +75,23 @@
     #expect(usedStripWidth(layout) == 506)
     #expect(layout.hiddenCount == 0)
 
-    let onlyWidest = testLayout(
-      intrinsicWidths: intrinsicWidths, selectedIndex: 0, availableWidth: 496)
-    #expect(onlyWidest.widths == [84, 150, 100, 130])
-    let tiedWidest = testLayout(
-      intrinsicWidths: intrinsicWidths, selectedIndex: 0, availableWidth: 456)
-    #expect(tiedWidest.widths == [84, 120, 100, 120])
-    let activeFloor = testLayout(
-      intrinsicWidths: intrinsicWidths, selectedIndex: 0, availableWidth: 296)
-    #expect(activeFloor.widths == [84, 60, 60, 60])
-    #expect(activeFloor.hiddenCount == 0)
+    for width: CGFloat in [496, 456, 296] {
+      let compressed = testLayout(
+        intrinsicWidths: intrinsicWidths, selectedIndex: 0, availableWidth: width)
+      let scale = (width - 32 - 252) / 222
+      #expect(compressed.widths == [84, 56 + 104 * scale, 56 + 44 * scale, 56 + 74 * scale])
+      #expect(abs(usedStripWidth(compressed) - width) < 0.001)
+      #expect(compressed.hiddenCount == 0)
+    }
   }
 
-  @Test func intrinsicWidthCapsOnlyTheTitleAndReservesAccessories() {
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 80, pinned: false, shared: false) == 94)
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 160, pinned: true, shared: false) == 190)
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 280, pinned: false, shared: true) == 191)
-    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 280, pinned: true, shared: true) == 207)
+  @Test func intrinsicWidthKeepsShortTabsRoomyAndCapsTheWholePill() {
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 12, pinned: true, shared: true) == 108)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 80, pinned: false, shared: false) == 116)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 80, pinned: true, shared: true) == 146)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 160, pinned: true, shared: false) == 196)
+    #expect(NoteTabCompression.intrinsicWidth(titleWidth: 280, pinned: true, shared: true) == 196)
+    #expect(NoteTabCompression.titleWidth(tabWidth: 108, pinned: true, shared: true) == 61)
   }
 
   @Test func overflowOnlyMeasuresVisibleTabs() {
@@ -231,8 +228,8 @@
       intrinsicWidths: Array(repeating: 130, count: 200), selectedIndex: 137, availableWidth: 900)
     #expect(layout.visibleRange == 131..<144)
     #expect(layout.hiddenCount == 187)
-    #expect(layout.widths[0] == 58)
-    #expect(layout.widths.contains(84))
+    #expect(abs(layout.widths[0] - (56 + 74 * (24.0 / 934))) < 0.001)
+    #expect(abs(layout.widths[6] - (84 + 46 * (24.0 / 934))) < 0.001)
     #expect(abs(usedStripWidth(layout) - 900) < 0.001)
   }
 

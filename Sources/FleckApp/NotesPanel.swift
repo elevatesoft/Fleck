@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Combine
   import SwiftUI
   import FleckCore
   import UniformTypeIdentifiers
@@ -1976,7 +1977,7 @@
             let title = note.displayTitle
             titles[index] = title
             return NoteTabCompression.intrinsicWidth(
-              titleWidth: medium.metrics(title).width, pinned: note.isPinned, shared: shared[index])
+              titleWidth: regular.metrics(title).width, pinned: note.isPinned, shared: shared[index])
           }
           let overflowing = layout.hiddenCount > 0
           let inset = min(NoteTabCompression.horizontalInset,
@@ -1995,7 +1996,7 @@
             HStack(spacing: NoteTabCompression.spacing) {
               ForEach(slots) { slot in
                 noteTab(slot, selected: slot.id == selectedID,
-                  visibleRange: layout.visibleRange, theme: tabTheme)
+                  visibleRange: layout.visibleRange, notesCount: notes.count, theme: tabTheme)
                   .frame(width: slot.width, height: NoteTabCompression.tabHeight)
               }
             }
@@ -2018,7 +2019,7 @@
 
     private func noteTab(
       _ slot: TabSlot, selected: Bool,
-      visibleRange: Range<Int>, theme: FleckThemeSnapshot
+      visibleRange: Range<Int>, notesCount: Int, theme: FleckThemeSnapshot
     ) -> some View {
       let capsule = Capsule()
       let note = slot.note
@@ -2080,6 +2081,15 @@
         fluidTabDrag.prepare(interaction: interaction, session: session,
           currentIDs: { displayedNotes().map(\.id) },
           currentPins: { Set(displayedNotes().lazy.filter(\.isPinned).map(\.id)) },
+          workspaceGeneration: { appState.persistenceGeneration },
+          canSettleInFrozenSlot: {
+            let current = scopedNotes()
+            guard current.count == notesCount else { return false }
+            let selected = current.firstIndex { $0.id == appState.workspace.selectedNoteID }
+            return NoteTabCompression.centeredRange(
+              count: current.count, selectedIndex: selected, visibleCount: visibleRange.count
+            ) == visibleRange
+          },
           move: { id, destination in
             guard let localDestination = TabDragReorder.partitionLocalDestination(
               draggedID: id, absoluteDestination: destination + visibleRange.lowerBound,
@@ -2104,9 +2114,7 @@
       }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
         activate: { _ = activateNoteAndScope(note.id) }, noteID: note.id,
         tabLabel: NoteTabLabelState(title: title, fittedTitle: slot.fittedTitle, color: note.tabColorHex, selected: selected,
-          pinned: note.isPinned, shared: shared, theme: theme, font: tabFont, reduceMotion: reduceMotion),
-        displacement: fluidTabDrag.inside ? fluidTabDrag.preview?.offset(for: note.id) ?? 0 : 0,
-        animatesDisplacement: !motion.reduceMotion && fluidTabDrag.animatesDisplacement))
+          pinned: note.isPinned, shared: shared, theme: theme, font: tabFont, reduceMotion: reduceMotion)))
       .contextMenu {
         Button(
           note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin"
@@ -6568,6 +6576,11 @@
     let grabOffset: CGFloat
     let spacing: CGFloat
     private let axis: CGFloat
+    private let remaining: [UUID]
+    private let remainingIndices: [UUID: Int]
+    private let slotPositions: [CGFloat]
+    private let allowed: ClosedRange<Int>
+    let originalIndex: Int
     private(set) var destination: Int
 
     init?(interaction: ReorderInteraction, frames: [UUID: CGRect], pointerX: CGFloat, spacing: CGFloat = 6) {
@@ -6580,31 +6593,48 @@
       self.interaction = interaction
       self.frames = frames
       self.spacing = spacing
-      axis = first.midX > last.midX ? -1 : 1
-      grabOffset = axis * pointerX - (axis > 0 ? source.minX : -source.maxX)
+      let direction: CGFloat = first.midX > last.midX ? -1 : 1
+      axis = direction
+      grabOffset = direction * pointerX - (direction > 0 ? source.minX : -source.maxX)
+      let remaining = interaction.originalIDs.filter { $0 != interaction.sourceID }
+      self.remaining = remaining
+      remainingIndices = Dictionary(uniqueKeysWithValues: remaining.enumerated().map {
+        ($0.element, $0.offset)
+      })
+      var positions = [direction > 0 ? first.minX : -first.maxX]
+      for id in remaining { positions.append(positions.last! + frames[id]!.width + spacing) }
+      slotPositions = positions
+      let pinnedCount = remaining.lazy.filter { interaction.pinnedIDs.contains($0) }.count
+      allowed = interaction.pinnedIDs.contains(interaction.sourceID)
+        ? 0...pinnedCount : pinnedCount...remaining.count
+      originalIndex = index
       destination = index
     }
 
-    private var remaining: [UUID] { interaction.originalIDs.filter { $0 != interaction.sourceID } }
     private var sourceFrame: CGRect { frames[interaction.sourceID]! }
     private func leadingEdge(of frame: CGRect) -> CGFloat {
       axis > 0 ? frame.minX : -frame.maxX
     }
-    private func slotX(_ index: Int) -> CGFloat {
-      leadingEdge(of: frames[interaction.originalIDs[0]]!)
-        + remaining.prefix(index).reduce(0) { $0 + frames[$1]!.width + spacing }
-    }
     var slotFrame: CGRect {
-      let leading = slotX(destination)
+      let leading = slotPositions[destination]
       let x = axis > 0 ? leading : -leading - sourceFrame.width
       return CGRect(x: x, y: sourceFrame.minY, width: sourceFrame.width, height: sourceFrame.height)
     }
-    mutating func update(pointerX: CGFloat) {
-      let pinned = interaction.pinnedIDs.contains(interaction.sourceID)
-      let pinnedCount = remaining.filter { interaction.pinnedIDs.contains($0) }.count
-      let allowed = pinned ? 0...pinnedCount : pinnedCount...remaining.count
+    @discardableResult mutating func update(pointerX: CGFloat) -> Bool {
       let leading = axis * pointerX - grabOffset
-      destination = allowed.min { abs(slotX($0) - leading) < abs(slotX($1) - leading) }!
+      var lower = allowed.lowerBound
+      var upper = allowed.upperBound
+      while lower < upper {
+        let midpoint = lower + (upper - lower) / 2
+        if leading <= (slotPositions[midpoint] + slotPositions[midpoint + 1]) / 2 {
+          upper = midpoint
+        } else {
+          lower = midpoint + 1
+        }
+      }
+      guard destination != lower else { return false }
+      destination = lower
+      let pinned = interaction.pinnedIDs.contains(interaction.sourceID)
       interaction.clearTarget()
       if destination < remaining.count,
         interaction.pinnedIDs.contains(remaining[destination]) == pinned {
@@ -6612,22 +6642,26 @@
       } else if destination > 0, interaction.pinnedIDs.contains(remaining[destination - 1]) == pinned {
         interaction.propose(over: remaining[destination - 1], after: true, currentIDs: interaction.originalIDs)
       }
+      return true
     }
     func offset(for id: UUID) -> CGFloat {
-      guard id != interaction.sourceID, let original = frames[id], let index = remaining.firstIndex(of: id)
+      guard let original = frames[id], let index = remainingIndices[id]
       else { return 0 }
-      let newX = slotX(index) + (index >= destination ? sourceFrame.width + spacing : 0)
+      let newX = slotPositions[index] + (index >= destination ? sourceFrame.width + spacing : 0)
       return axis * (newX - leadingEdge(of: original))
     }
     func isValid(ids: [UUID], pins: Set<UUID>, frames liveFrames: [UUID: CGRect],
       backingScaleFactor: CGFloat = 1) -> Bool {
       let backingPixel = 1 / max(1, backingScaleFactor)
       return ids == interaction.originalIDs && pins == interaction.pinnedIDs
-        && ids.allSatisfy { id in
-          guard let frozen = frames[id]?.size, let live = liveFrames[id]?.size else { return false }
-          return abs(frozen.width - live.width) <= backingPixel
-            && abs(frozen.height - live.height) <= backingPixel
-        }
+        && hasMatchingSizes(liveFrames, tolerance: backingPixel)
+    }
+    func hasMatchingSizes(_ liveFrames: [UUID: CGRect], tolerance: CGFloat) -> Bool {
+      interaction.originalIDs.allSatisfy { id in
+        guard let frozen = frames[id]?.size, let live = liveFrames[id]?.size else { return false }
+        return abs(frozen.width - live.width) <= tolerance
+          && abs(frozen.height - live.height) <= tolerance
+      }
     }
     static func scrollDelta(pointerX: CGFloat, viewport: ClosedRange<CGFloat>) -> CGFloat {
       guard viewport.contains(pointerX) else { return 0 }
@@ -6639,32 +6673,54 @@
   }
 
   @MainActor final class FluidTabDragController: ObservableObject {
-    @Published private(set) var preview: FluidTabReorder?
-    @Published private(set) var inside = false
-    private(set) var animatesDisplacement = true
+    private(set) var preview: FluidTabReorder?
+    private(set) var inside = false
+    var reduceMotion = false {
+      didSet {
+        if reduceMotion && !oldValue {
+          settlingPreview?.close()
+          presentDisplacement(animated: false)
+        }
+      }
+    }
     weak var view: FluidTabDestinationView?
     private var session: ReorderDropSession?
     private var currentIDs: (() -> [UUID])?
     private var currentPins: (() -> Set<UUID>)?
+    private var workspaceGeneration: (() -> UInt64)?
+    private var validatedGeneration: UInt64?
+    private var canSettleInFrozenSlot: (() -> Bool)?
     private var move: ((UUID, Int) -> Void)?
     private var finish: (() -> Void)?
     private var timer: Timer?
     private var nativePoint: NSPoint?
+    private weak var viewportView: NSView?
+    private weak var scrollView: NSScrollView?
     private var viewportSize: NSSize?
+    private var geometryDirty = false
+    private var validatedScale: CGFloat?
+    private var geometryObservers: [AnyCancellable] = []
+    private var sources: [UUID: ReorderSourceHostingView] = [:]
     private var spacing: CGFloat = 6
     private var accepted = false
     private weak var sourceView: ReorderSourceHostingView?
+    private var acceptedSlot: NSRect?
+    private var settlingPreview: ReorderNativePreview?
 
     private var pendingInteraction: ReorderInteraction?
 
     func prepare(interaction: ReorderInteraction, session: ReorderDropSession,
       currentIDs: @escaping () -> [UUID], currentPins: @escaping () -> Set<UUID>,
+      workspaceGeneration: (() -> UInt64)? = nil,
+      canSettleInFrozenSlot: (() -> Bool)? = nil,
       move: @escaping (UUID, Int) -> Void, finish: @escaping () -> Void, spacing: CGFloat = 6) {
       cancel()
       pendingInteraction = interaction
       self.session = session
       self.currentIDs = currentIDs
       self.currentPins = currentPins
+      self.workspaceGeneration = workspaceGeneration
+      self.canSettleInFrozenSlot = canSettleInFrozenSlot
       self.move = move
       self.finish = finish
       self.spacing = spacing
@@ -6674,24 +6730,61 @@
     func began(at pointer: NSPoint) {
       guard let interaction = pendingInteraction, let view, let window = view.window else { return }
       let localPointer = view.convert(window.convertPoint(fromScreen: pointer), from: nil)
-      let frames = view.sourceFrames()
+      let sources = view.reorderSourceViews()
+      let frames = sources.mapValues { view.convert($0.bounds, from: $0) }
       guard let initial = FluidTabReorder(
         interaction: interaction, frames: frames, pointerX: localPointer.x, spacing: spacing
       )
       else { cancel(); return }
-      guard let sourceView = view.sourceView(for: interaction.sourceID) else { cancel(); return }
-      viewportSize = viewport(for: view).bounds.size
+      guard let sourceView = sources[interaction.sourceID] else { cancel(); return }
+      let viewport = viewport(for: view)
+      viewportView = viewport
+      viewportSize = viewport.bounds.size
+      scrollView = view.enclosingScrollView
+      self.sources = sources
+      geometryDirty = false
+      validatedScale = window.backingScaleFactor
       preview = initial
       self.sourceView = sourceView
+      guard validate() else { cancel(); return }
+      observeSourceGeometry()
       setInside(true)
       nativePoint = pointer
     }
 
-    private var valid: Bool {
-      guard let preview, let currentIDs, let currentPins, let view else { return false }
-      return preview.isValid(ids: currentIDs(), pins: currentPins(), frames: view.sourceFrames(),
-        backingScaleFactor: view.window?.backingScaleFactor ?? 1)
-        && viewportSize == viewport(for: view).bounds.size
+    func sourceGeometryDidChange() { geometryDirty = true }
+
+    private func observeSourceGeometry() {
+      for source in sources.values {
+        source.postsFrameChangedNotifications = true
+        source.postsBoundsChangedNotifications = true
+        for name in [NSView.frameDidChangeNotification, NSView.boundsDidChangeNotification] {
+          geometryObservers.append(NotificationCenter.default.publisher(for: name, object: source)
+            .sink { [weak self] _ in self?.sourceGeometryDidChange() })
+        }
+      }
+    }
+
+    private func validate(force: Bool = false) -> Bool {
+      guard let preview, let currentIDs, let currentPins, let view, let window = view.window,
+        let viewportView, viewportSize == viewportView.bounds.size else { return false }
+      let generation = workspaceGeneration?()
+      if force || generation == nil || generation != validatedGeneration {
+        guard preview.interaction.originalIDs == currentIDs(),
+          preview.interaction.pinnedIDs == currentPins() else { return false }
+        validatedGeneration = generation
+      }
+      let scale = window.backingScaleFactor
+      if force || geometryDirty || scale != validatedScale {
+        let liveSources = view.reorderSourceViews()
+        guard viewportView === viewport(for: view),
+          preview.interaction.originalIDs.allSatisfy({ liveSources[$0] === sources[$0] }),
+          preview.hasMatchingSizes(liveSources.mapValues { view.convert($0.bounds, from: $0) },
+            tolerance: 1 / max(1, scale)) else { return false }
+        geometryDirty = false
+        validatedScale = scale
+      }
+      return true
     }
 
     private func viewport(for view: FluidTabDestinationView) -> NSView {
@@ -6699,48 +6792,63 @@
     }
 
     func moved(to point: NSPoint) {
-      nativePoint = point
+      guard let window = view?.window else { return }
+      update(at: window.convertPoint(fromScreen: point), screenPoint: point)
+    }
+
+    private func update(at windowPoint: NSPoint, screenPoint: NSPoint) {
       guard !accepted, preview != nil else { return }
-      guard valid else {
-        cancel()
-        return
-      }
-      guard let view, let window = view.window else { return }
-      let viewport = viewport(for: view)
-      let windowPoint = window.convertPoint(fromScreen: point)
-      let nextInside = viewport.bounds.contains(viewport.convert(windowPoint, from: nil))
-      setInside(nextInside)
-      if nextInside {
-        var next = preview
-        next?.update(pointerX: view.convert(windowPoint, from: nil).x)
-        if preview != next { preview = next }
-        if view.enclosingScrollView != nil { startTimer() }
+      guard validate(), let view, let viewportView else { cancel(); return }
+      let viewportPoint = viewportView.convert(windowPoint, from: nil)
+      nativePoint = screenPoint
+      guard viewportView.bounds.contains(viewportPoint) else { exited(); return }
+      updateProposal(pointerX: view.convert(windowPoint, from: nil).x)
+      setInside(true)
+      if let clip = scrollView?.contentView,
+        FluidTabReorder.scrollDelta(pointerX: clip.convert(windowPoint, from: nil).x,
+          viewport: clip.bounds.minX...clip.bounds.maxX) != 0 {
+        startTimer()
       } else {
         stopTimer()
       }
     }
 
+    private func updateProposal(pointerX: CGFloat) {
+      if preview?.update(pointerX: pointerX) == true, inside { presentDisplacement(animated: true) }
+    }
+
+    private func presentDisplacement(animated: Bool) {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      for (id, tab) in sources where id != preview?.interaction.sourceID {
+        tab.setReorderDisplacement(inside ? preview?.offset(for: id) ?? 0 : 0,
+          animated: animated && !reduceMotion)
+      }
+      CATransaction.commit()
+    }
+
     func operation(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard let view, let window = view.window else { return [] }
-      moved(to: window.convertPoint(toScreen: sender.draggingLocation))
-      let isValid = valid
+      let location = sender.draggingLocation
+      update(at: location, screenPoint: window.convertPoint(toScreen: location))
       let canAccept = session?.canAcceptDrop == true
       let sourcePresent = sender.draggingSource != nil
       let payloadPresent = sender.draggingPasteboard.availableType(
         from: [.init(FolderDragPayload.noteType.identifier)]
       ) != nil
-      return isValid && inside && canAccept && sourcePresent && payloadPresent ? .move : []
+      return preview != nil && inside && canAccept && sourcePresent && payloadPresent ? .move : []
     }
 
     func exited() {
-      setInside(false)
+      if !accepted { setInside(false) }
       stopTimer()
     }
 
     func finishFolderTransferPreview(sessionID: UUID) {
       guard session?.id == sessionID else { return }
+      setInside(false)
       accepted = true
-      exited()
+      stopTimer()
       sourceView?.closeNativePreview()
     }
 
@@ -6749,12 +6857,14 @@
       let data = sender.draggingPasteboard.data(
         forType: .init(FolderDragPayload.noteType.identifier)
       )
-      guard requestedOperation == .move, let preview, let session, let currentIDs,
+      guard requestedOperation == .move else { return false }
+      guard validate(force: true) else { cancel(); return false }
+      guard let preview, let session, let currentIDs,
         let currentPins, let move,
         let data
       else { return false }
       let didAccept: Bool
-      if preview.destination == preview.interaction.originalIDs.firstIndex(of: preview.interaction.sourceID) {
+      if preview.destination == preview.originalIndex {
         didAccept = session.acceptDrop(data: data, commit: {})
       } else {
         didAccept = session.acceptReorder(data: data, interaction: preview.interaction,
@@ -6762,36 +6872,64 @@
       }
       guard didAccept else { return false }
       accepted = true
+      if let view, let window = view.window {
+        acceptedSlot = window.convertToScreen(view.convert(preview.slotFrame, to: nil))
+      }
       stopTimer()
       return true
     }
 
     func ended(sessionID: UUID, operation: NSDragOperation) {
       guard session?.id == sessionID else { return }
-      stopTimer()
-      reset(animated: !(accepted && operation == .move))
+      let committed = accepted && operation == .move
+      let settling = committed && !reduceMotion && beginSettlement()
+      reset(animated: !committed, keepSourceHidden: settling)
+    }
+    private func beginSettlement() -> Bool {
+      guard canSettleInFrozenSlot?() == true,
+        let acceptedSlot, let preview, let sourceView, let window = sourceView.window,
+        currentIDs?().firstIndex(of: preview.interaction.sourceID) == preview.destination,
+        window.isVisible, let nativePreview = sourceView.takeNativePreview() else { return false }
+      settlingPreview = nativePreview
+      let started = nativePreview.settle(to: acceptedSlot, in: window) { [weak self, weak sourceView] in
+        sourceView?.setDraggingSourceHidden(false)
+        self?.settlingPreview = nil
+      }
+      if !started { settlingPreview = nil }
+      return started
     }
     func cancel() {
+      settlingPreview?.close()
       session?.cancel()
       reset()
     }
-    private func reset(animated: Bool = true) {
+    private func reset(animated: Bool = true, keepSourceHidden: Bool = false) {
       stopTimer()
       sourceView?.closeNativePreview()
-      sourceView?.setDraggingSourceHidden(false)
+      if !keepSourceHidden { sourceView?.setDraggingSourceHidden(false) }
       sourceView = nil
-      animatesDisplacement = animated
+      inside = false
+      presentDisplacement(animated: animated)
+      geometryObservers.removeAll()
+      sources.removeAll()
       let finish = finish
       self.finish = nil
       currentIDs = nil
       currentPins = nil
+      workspaceGeneration = nil
+      validatedGeneration = nil
+      canSettleInFrozenSlot = nil
       move = nil
+      viewportView = nil
+      scrollView = nil
       viewportSize = nil
+      validatedScale = nil
+      geometryDirty = false
       session = nil
       pendingInteraction = nil
       preview = nil
-      inside = false
       accepted = false
+      acceptedSlot = nil
       nativePoint = nil
       finish?()
     }
@@ -6799,6 +6937,7 @@
       guard inside != value else { return }
       inside = value
       sourceView?.setDraggingSourceHidden(value)
+      presentDisplacement(animated: true)
     }
     private func startTimer() {
       guard timer == nil else { return }
@@ -6811,17 +6950,12 @@
     }
     private func stopTimer() { timer?.invalidate(); timer = nil }
     func tick() {
-      guard inside, !accepted, valid, let nativePoint, let view, let window = view.window,
-        let scroll = view.enclosingScrollView, let document = scroll.documentView else {
-        if !valid {
-          cancel()
-        } else {
-          stopTimer()
-        }
-        return
-      }
+      guard inside, !accepted, let nativePoint, let view, let window = view.window,
+        let scroll = scrollView, let document = scroll.documentView else { stopTimer(); return }
+      guard validate() else { cancel(); return }
       let clip = scroll.contentView
-      let point = clip.convert(window.convertPoint(fromScreen: nativePoint), from: nil)
+      let windowPoint = window.convertPoint(fromScreen: nativePoint)
+      let point = clip.convert(windowPoint, from: nil)
       guard clip.bounds.contains(point) else { exited(); return }
       let delta = FluidTabReorder.scrollDelta(pointerX: point.x, viewport: clip.bounds.minX...clip.bounds.maxX)
       if delta != 0 {
@@ -6830,12 +6964,12 @@
         // Treat only that numerical noise as unchanged while preserving real subpixel scrolling.
         let coordinateMagnitude = max(1, abs(x), abs(clip.bounds.minX))
         let noiseTolerance = CGFloat.ulpOfOne.squareRoot() * coordinateMagnitude
-        guard abs(x - clip.bounds.minX) > noiseTolerance else { return }
+        guard abs(x - clip.bounds.minX) > noiseTolerance else { stopTimer(); return }
         clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
         scroll.reflectScrolledClipView(clip)
-        var next = preview
-        next?.update(pointerX: view.convert(window.convertPoint(fromScreen: nativePoint), from: nil).x)
-        if preview != next { preview = next }
+        updateProposal(pointerX: view.convert(windowPoint, from: nil).x)
+      } else {
+        stopTimer()
       }
     }
   }
@@ -6861,7 +6995,7 @@
   }
 
   private struct FluidTabStripHost<Content: View>: NSViewRepresentable {
-    @ObservedObject var controller: FluidTabDragController
+    let controller: FluidTabDragController
     let selectedID: UUID?
     let selectedColor: Color?
     let hoverColor: Color?
@@ -6897,6 +7031,8 @@
       defer {
         if let interval { signposter.endInterval(FleckPerformanceSignposts.noteTabUpdate, interval) }
       }
+      controller.sourceGeometryDidChange()
+      controller.reduceMotion = reduceMotion
       view.rootView = AnyView(content.environment(\.self, context.environment))
       view.updateSelection(
         noteID: selectedID,
@@ -6917,7 +7053,7 @@
         if oldValue !== dropRegion {
           installSelectionLayer()
           selectionTargetFrame = nil
-          syncSelectionFrame(animated: false)
+          if !selectionLayoutPending { syncSelectionFrame(animated: false) }
         }
       }
     }
@@ -6926,6 +7062,8 @@
     private var selectedColor: NSColor?
     private weak var selectedSource: ReorderSourceHostingView?
     private var selectionTargetFrame: CGRect?
+    private var selectionLayoutPending = false
+    private var animatesPendingSelection = false
     private var reduceMotion = false
     private var capsuleOutset: CGFloat = 0
     let hoverHighlightLayer = CALayer()
@@ -7058,7 +7196,13 @@
       if reduceMotion {
         selectionHighlightLayer.removeAnimation(forKey: "fleck.tab-selection")
       }
-      syncSelectionFrame(animated: changed && hadVisibleSelection && !reduceMotion)
+      if changed {
+        selectionLayoutPending = true
+        animatesPendingSelection = hadVisibleSelection && !reduceMotion
+        needsLayout = true
+      } else if !selectionLayoutPending {
+        syncSelectionFrame(animated: false)
+      }
       syncHoverFrame()
     }
 
@@ -7070,12 +7214,14 @@
         if let interval { signposter.endInterval(FleckPerformanceSignposts.noteTabLayout, interval) }
       }
       super.layout()
-      syncSelectionFrame(animated: false)
+      let animated = selectionLayoutPending && animatesPendingSelection && !reduceMotion
+      selectionLayoutPending = false
+      syncSelectionFrame(animated: animated)
       if hoveredSource != nil { syncHoverFrame() }
     }
 
     func selectionSourcePresentationDidChange(_ source: ReorderSourceHostingView, animated: Bool) {
-      guard source.noteID == selectedID else { return }
+      guard !selectionLayoutPending, source.noteID == selectedID else { return }
       syncSelectionFrame(animated: animated && !reduceMotion)
     }
 
@@ -7130,23 +7276,26 @@
         group.animations = [position, bounds]
         group.duration = AppMotion.selectionDuration
         group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        group.beginTime = CACurrentMediaTime()
         selectionHighlightLayer.add(group, forKey: "fleck.tab-selection")
       }
       CATransaction.commit()
     }
 
     func sourceFrames() -> [UUID: CGRect] {
-      var frames: [UUID: CGRect] = [:]
+      reorderSourceViews().mapValues { convert($0.bounds, from: $0) }
+    }
+
+    func reorderSourceViews() -> [UUID: ReorderSourceHostingView] {
+      var sources: [UUID: ReorderSourceHostingView] = [:]
       func collect(_ view: NSView) {
         if let source = view as? ReorderSourceHostingView, let noteID = source.noteID {
-          frames[noteID] = convert(source.bounds, from: source)
+          sources[noteID] = source
           return
         }
         for child in view.subviews { collect(child) }
       }
       collect(self)
-      return frames
+      return sources
     }
 
     func sourceView(for noteID: UUID) -> ReorderSourceHostingView? {
@@ -7304,13 +7453,10 @@
     var activate: (() -> Void)? = nil
     var noteID: UUID? = nil
     var tabLabel: NoteTabLabelState? = nil
-    var displacement: CGFloat? = nil
-    var animatesDisplacement = false
 
     func body(content: Content) -> some View {
       let host = ReorderDragHost(content: content, begin: begin, began: began, moved: moved,
-        activate: activate, noteID: noteID, tabLabel: tabLabel, displacement: displacement,
-        animatesDisplacement: animatesDisplacement)
+        activate: activate, noteID: noteID, tabLabel: tabLabel)
       if noteID != nil {
         host.accessibilityRepresentation { content }
       } else {
@@ -7327,12 +7473,11 @@
     let activate: (() -> Void)?
     let noteID: UUID?
     let tabLabel: NoteTabLabelState?
-    let displacement: CGFloat?
-    let animatesDisplacement: Bool
 
     func makeNSView(context: Context) -> ReorderSourceHostingView {
       let view = ReorderSourceHostingView(rootView: AnyView(EmptyView()))
       view.sizingOptions = tabLabel == nil ? [.intrinsicContentSize] : []
+      if tabLabel != nil { view.wantsLayer = true }
       return view
     }
 
@@ -7367,7 +7512,6 @@
         view.tabEnabled = context.environment.isEnabled
         view.rootView = AnyView(content.environment(\.self, context.environment))
       }
-      if let displacement { view.setReorderDisplacement(displacement, animated: animatesDisplacement) }
     }
   }
 
@@ -7444,6 +7588,7 @@
     #endif
     private var pointerDown: (event: NSEvent, point: NSPoint)?
     private var sourceProxy: ReorderNativeSource?
+    private weak var settlingNativePreview: ReorderNativePreview?
 
     override func mouseDown(with event: NSEvent) {
       guard noteID != nil, !event.modifierFlags.contains(.control) else {
@@ -7513,9 +7658,12 @@
       super.rightMouseDown(with: event)
     }
 
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      if window == nil { sourceProxy?.closePreview() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      if window !== newWindow {
+        sourceProxy?.closePreview()
+        settlingNativePreview?.close()
+      }
+      super.viewWillMove(toWindow: newWindow)
     }
 
     private func draggingImage() -> NSImage {
@@ -7563,6 +7711,12 @@
       sourceProxy?.closePreview()
     }
 
+    func takeNativePreview() -> ReorderNativePreview? {
+      let preview = sourceProxy?.takePreview()
+      settlingNativePreview = preview
+      return preview
+    }
+
     override func beginDraggingSession(with items: [NSDraggingItem], event: NSEvent,
       source: any NSDraggingSource) -> NSDraggingSession {
       let id = UUID()
@@ -7589,6 +7743,8 @@
     private let initialFrame: NSRect
     private let grabOffset: NSPoint
     private var isClosed = false
+    private var settlementObservers: [AnyCancellable] = []
+    private var settlementCompletion: (() -> Void)?
 
     init?(image: NSImage, sourceView: NSView, grabPoint: NSPoint) {
       guard let sourceWindow = sourceView.window else { return nil }
@@ -7631,17 +7787,51 @@
       panel.setFrameOrigin(NSPoint(x: point.x - grabOffset.x, y: point.y - grabOffset.y))
     }
 
+    func settle(to target: NSRect, in window: NSWindow, completion: @escaping () -> Void) -> Bool {
+      let destination = NSRect(origin: target.origin, size: panel.frame.size)
+      guard !isClosed, panel.isVisible, window.isVisible, panel.frame != destination else {
+        close()
+        return false
+      }
+      settlementCompletion = completion
+      for name in [NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification] {
+        settlementObservers.append(NotificationCenter.default.publisher(for: name, object: window)
+          .sink { [weak self] _ in self?.close() })
+      }
+      settlementObservers.append(
+        NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window)
+          .sink { [weak self, weak window] _ in
+            if window?.isVisible != true || window?.occlusionState.contains(.visible) != true {
+              self?.close()
+            }
+          })
+      window.addChildWindow(panel, ordered: .above)
+      guard !isClosed else { return false }
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = AppMotion.standardDuration
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        panel.animator().setFrame(destination, display: true)
+      } completionHandler: { [weak self] in
+        MainActor.assumeIsolated { self?.close() }
+      }
+      return true
+    }
+
     func close() {
       guard !isClosed else { return }
       isClosed = true
+      settlementObservers.removeAll()
+      panel.parentWindow?.removeChildWindow(panel)
       panel.orderOut(nil)
       panel.close()
+      let completion = settlementCompletion
+      settlementCompletion = nil
+      completion?()
     }
 
     deinit {
       MainActor.assumeIsolated {
-        panel.orderOut(nil)
-        panel.close()
+        close()
       }
     }
   }
@@ -7664,12 +7854,18 @@
     }
 
     func end(_ operation: NSDragOperation) {
-      closePreview()
+      if operation != .move { closePreview() }
       endHandler(operation)
+      closePreview()
     }
 
     func closePreview() {
       preview?.close()
+    }
+
+    func takePreview() -> ReorderNativePreview? {
+      defer { preview = nil }
+      return preview
     }
 
     func draggingSession(_ session: NSDraggingSession,
@@ -7693,7 +7889,7 @@
 
     func draggingSession(_ session: NSDraggingSession, movedTo point: NSPoint) {
       preview?.move(to: point)
-      moved?(session.draggingLocation)
+      moved?(point)
       source?.draggingSession?(session, movedTo: point)
     }
 
