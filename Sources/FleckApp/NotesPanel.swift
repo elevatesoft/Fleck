@@ -1042,7 +1042,8 @@
       let base = notesBaseTheme
       let glassFamily = !isEmbedded && chromeMaterialPolicy != .opaque && base.colorTheme != .monochrome
         ? base.colorTheme.rawValue : nil
-      let paint = solidChrome.paint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
+      let solidWindowPaint = appState.preferences.chromeAppearance == .solid ? solidChrome.paint : nil
+      let paint = solidWindowPaint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
         NotesSolidPaint.resolve(family: $0, appearance: base.appearance)
       }
       return paint?.apply(to: base) ?? base

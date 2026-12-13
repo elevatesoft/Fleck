@@ -3027,12 +3027,10 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     let deleteFrame = try #require(
       delete.value(forKey: "accessibilityFrame") as? NSValue
     ).rectValue
-    if chrome == .solid {
-      if let more = snapshot["More formatting"]?.first {
-        let moreFrame = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        #expect(abs(deleteFrame.minX - moreFrame.maxX - 15) <= 0.5)
-        #expect(moreFrame.width == 28)
-      }
+    if let more = snapshot["More formatting"]?.first {
+      let moreFrame = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+      #expect(abs(deleteFrame.minX - moreFrame.maxX - 15) <= 0.5)
+      #expect(moreFrame.width == 28)
     } else {
       #expect(abs(contentFrame.maxX - deleteFrame.maxX - (deleteTrailingInset ?? 0)) <= 0.5)
     }
