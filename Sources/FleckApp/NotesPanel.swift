@@ -1874,7 +1874,7 @@
 
     private func notesHeaderIcon(systemName: String, paperGlyph: NotesPaperIcon.Glyph) -> some View {
       Group {
-        if solidChrome.isActive {
+        if solidChrome.usesFleckGlyphs {
           NotesPaperIcon(glyph: paperGlyph)
         } else {
           Image(systemName: systemName)
@@ -3468,7 +3468,7 @@
           beginNewFolder(source: currentInteractionSource)
         } label: {
           Group {
-            if solidChrome.isActive {
+            if solidChrome.usesFleckGlyphs {
               NotesPaperIcon(glyph: .newFolder)
             } else {
               Image(systemName: "folder.badge.plus")
@@ -3969,7 +3969,7 @@
     ) -> some View {
       let isSolidTrash = solidChrome.isActive && paperGlyph == .folderTrash
       HStack(spacing: 7) {
-        if solidChrome.isActive {
+        if solidChrome.usesFleckGlyphs {
           NotesPaperIcon(glyph: paperGlyph)
         } else {
           Image(systemName: systemImage)
@@ -4928,12 +4928,9 @@
       .onChange(of: fontSizeIsDirect) { _, _ in
         if solidChrome.isActive { dismissInvalidFontSizePicker() }
       }
-      .onChange(of: solidChrome.isActive) { _, isSolid in
+      .onChange(of: appState.preferences.chromeAppearance) { _, _ in
         cancelNativeMenus()
         presentedPopover = nil
-        guard !isSolid, let edit = solidFontSizeEdit else { return }
-        discardSolidFontSize(edit.field)
-        syncFontSizeText()
       }
     }
 
@@ -4962,14 +4959,11 @@
       _ owner: PopoverOwner, attachedTo trigger: Trigger, measuring: Bool
     ) -> some View {
       if !measuring {
-        let solid = solidChrome.isActive
         trigger.background {
           NotesAnchoredPanel(
             item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
-            glassSurface: !solid && owner == .control(.font) ? glassSurface : nil,
-            followsThemeAppearance: true,
-            surfaceColor: solid ? nil : theme.color(.card),
-            outlineColor: solid ? nil : theme.color(.border)
+            glassSurface: owner == .control(.font) ? glassSurface : nil,
+            followsThemeAppearance: true
           ) { popover in
             popoverContent(popover)
           }
@@ -5277,11 +5271,12 @@
       Button { presentFontPicker(from: .control(.font)) } label: {
         HStack(spacing: 5) {
           Text(fontFamilyDisplay).lineLimit(1).truncationMode(.tail)
-          if solidChrome.isActive {
-            Spacer(minLength: 4)
+          Spacer(minLength: 4)
+          if solidChrome.usesFleckGlyphs {
             NotesPaperIcon(glyph: .fontDisclosure)
           } else {
             Image(systemName: "chevron.down").font(.system(size: 8))
+              .frame(width: 10, height: 10)
               .accessibilityHidden(true)
           }
         }
@@ -5330,7 +5325,7 @@
       ) {
         if kind == .text {
           FleckFontColorIcon(barColor: barHex.map(FleckColorGrid.color))
-        } else if solidChrome.isActive {
+        } else if solidChrome.usesFleckGlyphs {
           NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
         } else {
           HighlighterMarkerIcon(backgroundColor: barHex.flatMap { FleckColorHex.nsColor(from: $0) }, isMixed: false)
@@ -8114,7 +8109,7 @@
 
     var body: some View {
       Group {
-        if let paperGlyph {
+        if let paperGlyph, appearance == .solid {
           NotesPaperIcon(glyph: paperGlyph)
             .accessibilityRepresentation { Image(systemName: systemImage) }
         } else {
@@ -8159,7 +8154,7 @@
 
     var body: some View {
       Group {
-        if NotesSolidChrome(theme: theme, appearance: appearance).isActive {
+        if appearance == .solid {
           NotesPaperIcon(glyph: .overflow)
         } else {
           Image(systemName: "ellipsis")

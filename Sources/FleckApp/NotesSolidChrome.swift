@@ -4,19 +4,18 @@
   import FleckCore
 
   struct NotesSolidChrome {
-    let isActive: Bool
+    let isActive = true
+    let usesFleckGlyphs: Bool
     let increasedContrast: Bool
     let paint: NotesSolidPaint?
     private let accessibleEdge: Color
 
     init(theme: FleckThemeSnapshot, appearance: FleckChromeAppearance) {
-      isActive = appearance == .solid
+      usesFleckGlyphs = appearance == .solid
       increasedContrast = theme.increasedContrast
-      paint = appearance == .solid
-        ? NotesSolidPaint.resolve(
-          family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue, appearance: theme.appearance
-        )
-        : nil
+      paint = NotesSolidPaint.resolve(
+        family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue, appearance: theme.appearance
+      )
       accessibleEdge = theme.color(.border)
     }
 
