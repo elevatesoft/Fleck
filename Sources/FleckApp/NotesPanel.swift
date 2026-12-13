@@ -4799,6 +4799,8 @@
     @State private var popoverOwner: PopoverOwner = .toolbar
     @State private var selectedVisibleCount: Int?
     @State private var nativeOverflow = NotesOverflowMenu()
+    @State private var wordCountMenu = NotesOverflowMenu()
+    @State private var outlineMenu = NotesOverflowMenu()
     #if FLECK_APPLE_DICTATION_ONLY
     @State private var appleDictationError: String?
     #endif
@@ -4814,11 +4816,10 @@
         itemCount: Self.overflowableItems.count,
         spacing: solidChrome.isActive ? 2 : 8,
         minimumTrailingSpacing: solidChrome.isActive ? 4 : 8,
-        maximumOverflowGap: solidChrome.isActive ? 15 : nil,
         onVisibleCountChange: { count in
           guard selectedVisibleCount != count else { return }
           selectedVisibleCount = count
-          nativeOverflow.cancel()
+          cancelNativeMenus()
           if popoverOwner == .more { presentedPopover = nil }
         }
       ) { index, measuring in
@@ -4885,7 +4886,7 @@
       .onChange(of: commands.isFontSizeMixed) { _, _ in syncFontSizeText() }
       .onChange(of: appState.selectedNote) { oldNote, newNote in
         if oldNote?.id != newNote?.id || oldNote?.revision != newNote?.revision {
-          nativeOverflow.cancel()
+          cancelNativeMenus()
         }
         if oldNote?.id != newNote?.id {
           presentedPopover = nil
@@ -4896,7 +4897,7 @@
         dismissStaleNoteDataPanel()
       }
       .onChange(of: isEditorVisible) { _, isVisible in
-        if !isVisible { nativeOverflow.cancel() }
+        if !isVisible { cancelNativeMenus() }
         if !isVisible {
           presentedPopover = nil
         }
@@ -4928,7 +4929,7 @@
         if solidChrome.isActive { dismissInvalidFontSizePicker() }
       }
       .onChange(of: solidChrome.isActive) { _, isSolid in
-        nativeOverflow.cancel()
+        cancelNativeMenus()
         presentedPopover = nil
         guard !isSolid, let edit = solidFontSizeEdit else { return }
         discardSolidFontSize(edit.field)
@@ -5147,6 +5148,45 @@
         toolButton("Find Previous", systemImage: "chevron.up", glyph: .findPrevious) {
           _ = commands.performFind(.previousMatch)
         }
+      case .image:
+        toolButton("Image", systemImage: "photo", glyph: .image) {
+          presentImagePicker(fromOverflow: false)
+        }
+        .disabled(!commands.canInsertImages)
+      case .attachment:
+        toolButton("Attachment", systemImage: "paperclip", glyph: .attachment) {
+          presentAttachmentPicker(fromOverflow: false)
+        }
+      case .divider:
+        toolButton("Divider", systemImage: "minus", glyph: .divider) { _ = commands.insertDivider() }
+      case .codeBlock:
+        toolButton("Code Block", systemImage: "chevron.left.forwardslash.chevron.right", glyph: .codeBlock) {
+          _ = commands.insertCodeBlock()
+        }
+      case .callout:
+        toolMenu("Callout", systemImage: "exclamationmark.bubble", glyph: .callout,
+          items: insertChoices(item, fromOverflow: false))
+      case .math:
+        toolMenu("Math", systemImage: "sum", glyph: .math, items: insertChoices(item, fromOverflow: false))
+      case .footnote:
+        toolButton("Footnote", systemImage: "textformat.superscript", glyph: .footnote) {
+          _ = commands.insertFootnote()
+        }
+      case .dateTime:
+        toolMenu("Date and Time", systemImage: "calendar", glyph: .dateTime,
+          items: insertChoices(item, fromOverflow: false))
+      case .tag:
+        toolButton("Tag", systemImage: "number", glyph: .tag) { _ = commands.insertTag() }
+      case .emoji:
+        toolButton("Emoji and Symbols", systemImage: "face.smiling", glyph: .emoji) {
+          _ = commands.showEmojiAndSymbols()
+        }
+      case .wordCount:
+        onDemandMenuButton("Word Count", systemImage: "textformat.123", glyph: .wordCount,
+          menu: wordCountMenu, measuring: measuring) { wordCountItems() }
+      case .outline:
+        onDemandMenuButton("Document Outline", systemImage: "list.bullet.indent", glyph: .outline,
+          menu: outlineMenu, measuring: measuring) { outlineItems(fromOverflow: false) }
       case .delete:
         Button(role: .destructive) {
           guard isEditorVisible else { return }
@@ -5342,6 +5382,99 @@
       .disabled(bodyCommandDisabled)
     }
 
+    /// A native menu of fixed insert choices (callout kinds, math kinds, date formats).
+    private func toolMenu(
+      _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph, items: [NotesCascadeItem?]
+    ) -> some View {
+      Menu {
+        NotesNativeMenuItems(items: items)
+      } label: {
+        ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
+      }
+      .menuIndicator(.hidden)
+      .accessibilityLabel(title)
+      .help(title)
+      .disabled(bodyCommandDisabled)
+    }
+
+    /// A native menu whose items are computed only when it is clicked, never while typing.
+    private func onDemandMenuButton(
+      _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph, menu: NotesOverflowMenu,
+      measuring: Bool, items: @escaping () -> [NotesCascadeItem?]
+    ) -> some View {
+      Button {
+        guard !measuring, isEditorVisible, !bodyCommandDisabled, let note = appState.selectedNote else { return }
+        presentedPopover = nil
+        let editor = commands.textView
+        let selection = editor?.selectedRange()
+        menu.present(items(), title: title) {
+          appState.selectedNote?.id == note.id && appState.selectedNote?.revision == note.revision
+            && commands.textView === editor && commands.textView?.selectedRange() == selection
+        }
+      } label: {
+        ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
+      }
+      .background {
+        if !measuring {
+          NotesOverflowMenuAnchor(menu: menu)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
+      .accessibilityLabel(title)
+      .help(title)
+      .disabled(bodyCommandDisabled)
+    }
+
+    private func insertChoices(_ item: FormattingToolbarItem, fromOverflow: Bool) -> [NotesCascadeItem?] {
+      let perform = { (command: @escaping () -> Void) in
+        if fromOverflow { performOverflowAction(command) } else if isEditorVisible {
+          presentedPopover = nil
+          command()
+        }
+      }
+      switch item {
+      case .callout:
+        return EditorCalloutKind.allCases.map { kind in
+          NotesCascadeItem(kind.rawValue) { perform { _ = commands.insertCallout(kind) } }
+        }
+      case .math:
+        return EditorMathKind.allCases.map { kind in
+          NotesCascadeItem(kind.rawValue) { perform { _ = commands.insertMath(kind) } }
+        }
+      default:
+        return EditorDateTimeFormat.allCases.map { format in
+          NotesCascadeItem(format.rawValue) { perform { _ = commands.insertDateTime(format) } }
+        }
+      }
+    }
+
+    private func wordCountItems() -> [NotesCascadeItem?] {
+      let count = commands.wordCount()
+      let scope = count.isSelection ? " selected" : ""
+      func row(_ value: Int, _ one: String, _ many: String) -> NotesCascadeItem {
+        NotesCascadeItem("\(value.formatted()) \(value == 1 ? one : many)\(scope)", isEnabled: false) {}
+      }
+      return [
+        row(count.words, "word", "words"),
+        row(count.characters, "character", "characters"),
+        row(count.charactersExcludingSpaces, "character without spaces", "characters without spaces"),
+        row(count.paragraphs, "paragraph", "paragraphs"),
+        NotesCascadeItem("\(count.readingMinutes) min read", isEnabled: false) {},
+      ]
+    }
+
+    private func outlineItems(fromOverflow: Bool) -> [NotesCascadeItem?] {
+      let entries = commands.documentOutline()
+      guard !entries.isEmpty else { return [NotesCascadeItem("No Headings", isEnabled: false) {}] }
+      return entries.map { entry in
+        NotesCascadeItem(entry.title.isEmpty ? "Untitled" : entry.title, indentationLevel: max(0, entry.level - 1)) {
+          if fromOverflow { performOverflowAction { commands.revealOutlineEntry(entry) } }
+          else if isEditorVisible { commands.revealOutlineEntry(entry) }
+        }
+      }
+    }
+
     private func toolButton(
       _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph,
       action: @escaping () -> Void
@@ -5383,6 +5516,12 @@
         openOverflowMenu(items)
         return .handled
       }
+    }
+
+    private func cancelNativeMenus() {
+      nativeOverflow.cancel()
+      wordCountMenu.cancel()
+      outlineMenu.cancel()
     }
 
     private func openOverflowMenu(_ items: [FormattingToolbarItem]) {
@@ -5530,7 +5669,8 @@
       case .textStyles, .text, .paragraph:
         return formattingBranch(item, fromOverflow: true)
       case .webLink, .noteLink, .insertTable, .editTable, .tableChart,
-        .find, .replace, .findNext, .findPrevious:
+        .image, .attachment, .divider, .codeBlock, .callout, .math, .footnote, .dateTime, .tag, .emoji,
+        .find, .replace, .findNext, .findPrevious, .wordCount, .outline:
         return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
         return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
@@ -5587,10 +5727,11 @@
       case .textStyles:
         return NotesCascadeItem("Text Style", icon: "text.book.closed", help: "Apply durable visual paragraph styling",
           value: commands.currentTextStyle?.rawValue ?? "Mixed or custom", isEnabled: !bodyCommandDisabled,
-          items: EditorTextStyle.allCases.map { style in
-            NotesCascadeItem(style.rawValue, isSelected: commands.currentTextStyle == style) {
+          items: EditorTextStyle.allCases.flatMap { style -> [NotesCascadeItem?] in
+            let item = NotesCascadeItem(style.rawValue, isSelected: commands.currentTextStyle == style) {
               perform { _ = commands.applyTextStyle(style) }
             }
+            return style == .title ? [nil, item] : [item]
           })
       case .text:
         return NotesCascadeItem("Text", icon: "bold", help: "Text formatting", isEnabled: !bodyCommandDisabled,
@@ -5616,10 +5757,22 @@
               }),
             NotesCascadeItem("Change Case", help: "Uses locale-neutral Unicode case conversion.",
               items: EditorTextCase.allCases.map { textCase in
-                NotesCascadeItem(textCase.rawValue, isEnabled: commands.textView?.selectedRange().length != 0) {
+                NotesCascadeItem(textCase.rawValue, isEnabled: commands.hasSelection) {
                   perform { _ = commands.transformCase(textCase) }
                 }
               }),
+            nil,
+            NotesCascadeItem("Inline Code", help: "Sets the selection in the monospaced code face, or back.") {
+              perform { _ = commands.toggleInlineCode() }
+            },
+            NotesCascadeItem("Character Spacing", items: {
+              let current = commands.currentCharacterSpacing
+              return EditorCharacterSpacing.allCases.map { spacing in
+                NotesCascadeItem(spacing.rawValue, isSelected: current == spacing) {
+                  perform { _ = commands.applyCharacterSpacing(spacing) }
+                }
+              }
+            }()),
           ])
       default:
         let alignments: [(String, NSTextAlignment)] = [
@@ -5655,6 +5808,11 @@
             spacing[0], spacing[1], nil,
             NotesCascadeItem("Increase Indent") { perform { _ = commands.increaseIndent() } },
             NotesCascadeItem("Decrease Indent") { perform { _ = commands.decreaseIndent() } },
+            nil,
+            NotesCascadeItem("Sort Lines", items: [
+              NotesCascadeItem("A to Z") { perform { _ = commands.sortSelectedLines(descending: false) } },
+              NotesCascadeItem("Z to A") { perform { _ = commands.sortSelectedLines(descending: true) } },
+            ]),
           ])
       }
     }
@@ -5677,6 +5835,37 @@
         return NotesCascadeItem("Edit Table…", isEnabled: isEnabled) { presentNoteData(.edit, afterOverflow: true) }
       case .tableChart:
         return NotesCascadeItem("Table Chart…", isEnabled: isEnabled) { presentNoteData(.chart, afterOverflow: true) }
+      case .image:
+        return NotesCascadeItem("Image…", isEnabled: isEnabled && commands.canInsertImages) {
+          presentImagePicker(fromOverflow: true)
+        }
+      case .attachment:
+        return NotesCascadeItem("Attachment…", isEnabled: isEnabled) { presentAttachmentPicker(fromOverflow: true) }
+      case .divider:
+        return NotesCascadeItem("Divider", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.insertDivider() }
+        }
+      case .codeBlock:
+        return NotesCascadeItem("Code Block", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.insertCodeBlock() }
+        }
+      case .callout, .math, .dateTime:
+        let title = item == .callout ? "Callout" : item == .math ? "Math" : "Date and Time"
+        return NotesCascadeItem(title, isEnabled: isEnabled, items: insertChoices(item, fromOverflow: true))
+      case .footnote:
+        return NotesCascadeItem("Footnote", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.insertFootnote() }
+        }
+      case .tag:
+        return NotesCascadeItem("Tag", isEnabled: isEnabled) { performOverflowAction { _ = commands.insertTag() } }
+      case .emoji:
+        return NotesCascadeItem("Emoji and Symbols", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.showEmojiAndSymbols() }
+        }
+      case .wordCount:
+        return NotesCascadeItem(deferred: "Word Count", isEnabled: isEnabled, items: { wordCountItems() })
+      case .outline:
+        return NotesCascadeItem(deferred: "Document Outline", isEnabled: isEnabled, items: { outlineItems(fromOverflow: true) })
       case .find:
         return find("Find in Note", .showFind, KeyboardShortcut("f", modifiers: [.command, .option]))
       case .replace:
@@ -5703,6 +5892,47 @@
         presentOverflowPicker(request)
       } else {
         request()
+      }
+    }
+
+    private func presentAfterMenu(_ action: @escaping @MainActor @Sendable () -> Void) {
+      guard !bodyCommandDisabled else { return }
+      presentOverflowPicker(action)
+    }
+
+    private func presentImagePicker(fromOverflow: Bool) {
+      presentAfterMenu {
+        guard let window = commands.textView?.window,
+          let target = commands.insertionTarget(note: appState.selectedNote)
+        else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Insert"
+        panel.beginSheetModal(for: window) { response in
+          guard response == .OK, target.isCurrent(note: appState.selectedNote, commands: commands)
+          else { return }
+          _ = commands.insertImageFiles(panel.urls)
+        }
+      }
+    }
+
+    private func presentAttachmentPicker(fromOverflow: Bool) {
+      presentAfterMenu {
+        guard let window = commands.textView?.window,
+          let target = commands.insertionTarget(note: appState.selectedNote)
+        else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        panel.beginSheetModal(for: window) { response in
+          guard response == .OK, let url = panel.url,
+            target.isCurrent(note: appState.selectedNote, commands: commands)
+          else { return }
+          _ = commands.insertFileLink(url)
+        }
       }
     }
 
