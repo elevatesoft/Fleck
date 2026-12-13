@@ -435,6 +435,7 @@
               ? Color(nsColor: primary.ink) : theme.color(target == .remove ? .error : .textPrimary),
             surface: target == .apply
               ? Color(nsColor: primary.fill) : target == .cancel ? notesChrome.webLinkButton : .clear,
+            prominent: target == .apply,
             outline: target == .cancel ? notesChrome.webLinkFieldOutline : .clear
           ))
           .focused($focus, equals: target)

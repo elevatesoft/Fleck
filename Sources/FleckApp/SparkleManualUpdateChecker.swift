@@ -80,7 +80,7 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
       }
       updater.checkForUpdates()
     } catch {
-      finish(classify(error as NSError))
+      finish(Self.classify(error as NSError))
     }
   }
 
@@ -167,7 +167,7 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
     if result == .verificationFailure {
       finish(.verificationFailure)
     } else if let error, result != .current {
-      finish(classify(error as NSError))
+      finish(Self.classify(error as NSError))
     } else {
       finish(result ?? (userDriver.didInstall ? .completed : .cancelled))
     }
@@ -178,7 +178,7 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
       let rawReason = error.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber,
       let reasonValue = Int32(exactly: rawReason.intValue),
       let reason = SPUNoUpdateFoundReason(rawValue: reasonValue)
-    else { return classify(error) }
+    else { return Self.classify(error) }
 
     let reasonForPolicy: AppUpdateNoUpdateReason
     switch reason {
@@ -232,7 +232,7 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
     )
   }
 
-  private func classify(_ error: NSError) -> AppUpdateResult {
+  static func classify(_ error: NSError) -> AppUpdateResult {
     if AppUpdateErrorPolicy.containsSparkleSignatureFailure(in: error, domain: SUSparkleErrorDomain)
     {
       return .verificationFailure
@@ -241,6 +241,9 @@ final class SparkleManualUpdateChecker: NSObject, AppUpdateChecking, SPUUpdaterD
       || (error.domain == SUSparkleErrorDomain && error.code == 4007)
     {
       return .cancelled
+    }
+    if error.domain == SUSparkleErrorDomain && (error.code == 1003 || error.code == 1005) {
+      return .invalidInstallLocation
     }
     return .error
   }

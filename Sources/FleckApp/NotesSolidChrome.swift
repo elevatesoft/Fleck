@@ -70,25 +70,54 @@
   }
 
   struct NotesSolidActionStyle: ButtonStyle {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
     let width: CGFloat
     let height: CGFloat
     let ink: Color
     var surface: Color = .clear
+    var prominent = false
     var outline: Color = .clear
     var fontSize: CGFloat = 13
 
-    func makeBody(configuration: Configuration) -> some View {
+    static func prominentColors(
+      ink: NSColor, fill: NSColor, pressed: Bool, hovered: Bool, increasedContrast: Bool
+    ) -> (ink: NSColor, fill: NSColor) {
+      let foreground = FleckColorContrast.accessibleForeground(ink, against: fill)
+      let feedback = pressed ? 0.22 : hovered ? (increasedContrast ? 0.18 : 0.08) : 0
+      guard feedback > 0 else { return (foreground, fill) }
+      let shade: NSColor = FleckColorContrast.contrastRatio(foreground, against: .black)
+        > FleckColorContrast.contrastRatio(foreground, against: .white) ? .black : .white
+      return (foreground, FleckColorContrast.composite(shade.withAlphaComponent(feedback), over: fill))
+    }
+
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
       let shape = RoundedRectangle(cornerRadius: 6)
-      configuration.label
+      let colors = prominent ? Self.prominentColors(
+        ink: NSColor(ink), fill: NSColor(surface), pressed: isEnabled && configuration.isPressed,
+        hovered: isEnabled && isHovered, increasedContrast: theme.increasedContrast
+      ) : nil
+      let label = configuration.label
         .font(.system(size: fontSize, weight: .medium))
-        .foregroundStyle(ink)
+        .foregroundStyle(colors.map { Color(nsColor: $0.ink) } ?? ink)
         .padding(.horizontal, 8)
         .frame(minWidth: width, minHeight: height)
-        .fleckHoverFill(in: shape)
-        .background(surface, in: shape)
-        .overlay { shape.strokeBorder(outline, lineWidth: 1).allowsHitTesting(false) }
-        .opacity(configuration.isPressed ? 0.78 : 1)
-        .contentShape(Rectangle())
+      if let colors {
+        label
+          .background(Color(nsColor: colors.fill), in: shape)
+          .overlay { shape.strokeBorder(outline, lineWidth: 1).allowsHitTesting(false) }
+          .onHover { isHovered = $0 }
+          .contentShape(Rectangle())
+      } else {
+        label
+          .fleckHoverFill(in: shape)
+          .background(surface, in: shape)
+          .overlay { shape.strokeBorder(outline, lineWidth: 1).allowsHitTesting(false) }
+          .opacity(configuration.isPressed ? 0.78 : 1)
+          .contentShape(Rectangle())
+      }
     }
   }
 
