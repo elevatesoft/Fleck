@@ -171,7 +171,7 @@ import Testing
     "• x", "◦ x", "▪ x", "– x", "○ x", "● x", "1. x", "12. x", "1) x", "a. x", "ab. x", "iv. x", "i. x",
     "1.5 x", "v1 x", "1.) x", "...", "x. y", "word\tmore", "word\u{A0}more", "wörd more", "e\u{301}x more",
     "ab\u{301} more", "ab\u{301}", "    - nested", "      odd", "\t- tab", "word)", "word.", "10) x",
-    "-\u{301} x", "ab😀 x", "a\u{200D}b x", "Hello world. This is prose.", "2026-12-13 notes", "TODO: later",
+    "[ ] x", "[x] x", "-> x", "** x", ">> x", "1] x", "--- x", "+- x", "-\u{301} x", "ab😀 x", "a\u{200D}b x", "Hello world. This is prose.", "2026-12-13 notes", "TODO: later",
   ]
   for line in samples {
     let ns = line as NSString
