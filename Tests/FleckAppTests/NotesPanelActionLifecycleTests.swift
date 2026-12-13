@@ -104,8 +104,10 @@ struct NotesPanelActionLifecycleTests {
     deleteWindow.orderOut(nil)
   }
 
-  @Test(arguments: PanelHostCase.all)
-  func trashRestoreAndDoneStayInsideOwningPanel(hostCase: PanelHostCase) async throws {
+  @Test(arguments: PanelHostCase.all, FleckChromeAppearance.allCases)
+  func trashRestoreAndDoneStayInsideOwningPanel(
+    hostCase: PanelHostCase, appearance: FleckChromeAppearance
+  ) async throws {
     let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
     NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
@@ -148,7 +150,7 @@ struct NotesPanelActionLifecycleTests {
       AnyView(
         TrashPanelOverlay(onDone: { doneCount += 1 })
           .environmentObject(state)
-          .environment(\.fleckChromeAppearance, .glass)
+          .environment(\.fleckChromeAppearance, appearance)
       ),
       hostCase: hostCase
     )
@@ -160,35 +162,15 @@ struct NotesPanelActionLifecycleTests {
     try #require(refreshedTrash?.map(\.id) == [trashed.id])
     await settle(host)
 
-    var listEvidence = "no mounted outline"
     var restoreFrame: NSRect?
     _ = try await waitForHostedNotesState(host) {
-      var views: [NSView] = [host]
-      while let view = views.popLast() {
-        guard let list = view as? NSOutlineView else {
-          views.append(contentsOf: view.subviews)
-          continue
-        }
-        let visibleRows = list.rows(in: list.visibleRect)
-        listEvidence = "outline rows=\(list.numberOfRows) visible=\(visibleRows) viewport=\(list.visibleRect)"
-        for row in 0..<list.numberOfRows where NSLocationInRange(row, visibleRows) {
-          for column in 0..<list.numberOfColumns {
-            guard let cell = list.view(atColumn: column, row: row, makeIfNecessary: false) else { continue }
-            listEvidence += " mountedCell(row=\(row), column=\(column))"
-            guard hostedNotesAccessibilityFrame(labeled: trashed.displayTitle, role: .staticText, in: cell) != nil
-            else { continue }
-            listEvidence += " noteMatched"
-            if let frame = hostedNotesAccessibilityFrame(labeled: "Restore", role: .button, in: cell) {
-              restoreFrame = frame
-              return true
-            }
-          }
-        }
-      }
-      return false
+      restoreFrame = hostedNotesAccessibilityFrame(
+        labeled: "Restore \(trashed.displayTitle)", role: .button, in: host
+      )
+      return restoreFrame != nil
     }
     let card = try #require(hostedNotesAccessibilityFrame(labeled: "Trash", role: .group, in: host))
-    let restore = try #require(restoreFrame, "No Restore button in the visible Trash cell for the saved note: \(listEvidence)")
+    let restore = try #require(restoreFrame, "No Restore button for the saved note in \(appearance)")
     let done = try #require(hostedNotesAccessibilityFrame(labeled: "Done", role: .button, in: host))
     let hostFrame = window.convertToScreen(host.convert(host.bounds, to: nil))
     #expect(abs(hostFrame.width - hostCase.size.width) <= 0.5)

@@ -1303,7 +1303,9 @@
                   .fill(.ultraThinMaterial)
                   .opacity(appState.preferences.panelOpacity)
               case .opaque:
-                Rectangle().fill(theme.color(isPinned || solidChrome.isActive ? .editorOpaque : .window))
+                Rectangle().fill(theme.color(
+                  isPinned || appState.preferences.chromeAppearance == .solid ? .editorOpaque : .window
+                ))
               }
             }
           }
@@ -1369,7 +1371,7 @@
       .background(
         ShortcutMonitor(
           shortcuts: appState.preferences.shortcuts,
-          windowCloseHandling: solidChrome.isActive
+          windowCloseHandling: appState.preferences.chromeAppearance == .solid
             ? (isPinned ? .closeOwningWindow : .reserved) : .standard,
           action: performShortcut
         )
@@ -5189,7 +5191,7 @@
           ToolbarIconLabel(systemImage: "trash", paperGlyph: solidChrome.isActive ? .editorTrash : nil)
         }
         .accessibilityLabel("Delete")
-        .keyboardShortcut(measuring || solidChrome.isActive ? nil : KeyboardShortcut("w"))
+        .keyboardShortcut(measuring || appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"))
       }
     }
 
@@ -5668,7 +5670,7 @@
         .find, .replace, .findNext, .findPrevious, .wordCount, .outline:
         return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
-        return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
+        return NotesCascadeItem("Delete", shortcut: appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"),
           isEnabled: enabled, role: .destructive) {
           performOverflowAction(onDelete)
         }
@@ -6641,8 +6643,7 @@
           case .legacyMaterial:
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
           case .opaque:
-            let solidChrome = NotesSolidChrome(theme: theme, appearance: appearance)
-            theme.color(solidChrome.isActive ? .editorOpaque : .window).ignoresSafeArea()
+            theme.color(appearance == .solid ? .editorOpaque : .window).ignoresSafeArea()
           }
         }
       }
