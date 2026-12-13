@@ -32,23 +32,24 @@
     private var editableValue: some View {
       Group {
         if isEditing {
-          TextField(label, text: $draft)
-            .textFieldStyle(.plain)
-            .fleckEditableTextPointer()
-            .focused($isFocused)
-            .onAppear { isFocused = true }
-            .onSubmit { submit() }
-            .onExitCommand { cancel() }
-            .onChange(of: isFocused) { _, focused in if !focused { cancel() } }
-            .onChange(of: draft) { isInvalid = false }
-            .multilineTextAlignment(.trailing)
-            .padding(.horizontal, 4)
-            .background {
-              RoundedRectangle(cornerRadius: 4).strokeBorder(isInvalid ? .red : Color.primary.opacity(0.6))
-                .allowsHitTesting(false)
-            }
-            .accessibilityHint(isInvalid ? allowedRange : "Press Return to apply or Escape to cancel.")
-            .help(allowedRange)
+          HStack(spacing: 0) {
+            TextField(label, text: $draft)
+              .textFieldStyle(.plain)
+              .fleckEditableTextPointer()
+              .focused($isFocused)
+              .focusEffectDisabled()
+              .onAppear { isFocused = true }
+              .onSubmit { submit() }
+              .onExitCommand { cancel() }
+              .onChange(of: isFocused) { _, focused in if !focused { cancel() } }
+              .onChange(of: draft) { isInvalid = false }
+              .multilineTextAlignment(.trailing)
+              .foregroundStyle(isInvalid ? Color.red : Color.primary)
+              .accessibilityHint(isInvalid ? allowedRange : "Press Return to apply or Escape to cancel.")
+              .help(allowedRange)
+            Text(percent ? "%" : " pt")
+              .accessibilityHidden(true)
+          }
         } else {
           Button {
             draft = number(value)

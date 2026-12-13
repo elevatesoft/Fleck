@@ -44,6 +44,36 @@
   final class NoteEditorLayoutManager: NSLayoutManager {
     var photoInkHalo: NSColor?
 
+    /// AppKit fills selection with the whole line fragment, which is taller than
+    /// a photo that sits on the baseline. The editor paints a selected photo's own
+    /// tint inside its outline, so the line-sized fill would bleed past the photo.
+    override func fillBackgroundRectArray(
+      _ rectArray: UnsafePointer<NSRect>,
+      count rectCount: Int,
+      forCharacterRange charRange: NSRange,
+      color: NSColor
+    ) {
+      if let storage = textStorage, Self.isOnlyInlineImages(in: charRange, of: storage) { return }
+      super.fillBackgroundRectArray(
+        rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+    }
+
+    private static func isOnlyInlineImages(in range: NSRange, of storage: NSTextStorage) -> Bool {
+      guard range.length > 0, NSMaxRange(range) <= storage.length else { return false }
+      let text = storage.string as NSString
+      var imageCount = 0
+      for index in range.location..<NSMaxRange(range) {
+        if storage.attribute(.attachment, at: index, effectiveRange: nil)
+          is InlineNoteImageAttachment
+        {
+          imageCount += 1
+        } else if !CharacterSet.newlines.contains(UnicodeScalar(text.character(at: index)) ?? "a") {
+          return false
+        }
+      }
+      return imageCount > 0
+    }
+
     override func showCGGlyphs(
       _ glyphs: UnsafePointer<CGGlyph>, positions: UnsafePointer<CGPoint>, count: Int, font: NSFont,
       textMatrix: CGAffineTransform, attributes: [NSAttributedString.Key: Any],
