@@ -1598,8 +1598,8 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
   defer { try? FileManager.default.removeItem(at: root) }
   let firstFolder = try Folder(name: "First folder")
   let secondFolder = try Folder(name: "Second folder")
-  let firstNote = Note(title: "First note", folderID: firstFolder.id)
-  let selectedNote = Note(title: "Selected note", folderID: firstFolder.id)
+  let firstNote = Note(title: "First note with a deliberately long title", folderID: firstFolder.id)
+  let selectedNote = Note(title: "Selected note with a deliberately long title", folderID: firstFolder.id)
   let secondFolderNote = Note(title: "Second folder note", folderID: secondFolder.id)
   let state = AppState(
     store: LocalStore(rootURL: root),
@@ -1617,7 +1617,7 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
       .environmentObject(state)
   )
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 800, height: 430),
+    contentRect: NSRect(x: 0, y: 0, width: 330, height: 430),
     styleMask: [.titled], backing: .buffered, defer: false
   )
   window.isReleasedWhenClosed = false
@@ -1666,6 +1666,8 @@ func hostedNotesPanelPointerHitMapsIncludeNoteAndFolderPaddedInteriors() async t
   try await clickNote(firstNote.id, x: { $0.maxX - 2 })
   #expect(state.workspace.selectedNoteID == firstNote.id)
 
+  window.setContentSize(NSSize(width: 800, height: 430))
+  await settleTabStripHost(host)
   let secondFolderID = "folder-\(secondFolder.id.uuidString)"
   let firstFolderID = "folder-\(firstFolder.id.uuidString)"
   try await click(identifier: secondFolderID, x: { $0.midX })

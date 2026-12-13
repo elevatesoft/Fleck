@@ -1013,6 +1013,10 @@ private final class ScrollReflectionProbe: NSScrollView {
   var resized = frames
   resized[ids[1]]?.size.width = 100
   #expect(!drag.isValid(ids: ids, pins: [ids[0]], frames: resized))
+  let mirrored = frames.mapValues { frame in
+    CGRect(x: 192 - frame.maxX, y: frame.minY, width: frame.width, height: frame.height)
+  }
+  #expect(!drag.isValid(ids: ids, pins: [ids[0]], frames: mirrored))
 }
 
 @Test func reorderInteractionFluidOverflowRecomputesFromLiveScrollAndStopsOutside() throws {

@@ -6654,12 +6654,14 @@
       backingScaleFactor: CGFloat = 1) -> Bool {
       let backingPixel = 1 / max(1, backingScaleFactor)
       return ids == interaction.originalIDs && pins == interaction.pinnedIDs
-        && hasMatchingSizes(liveFrames, tolerance: backingPixel)
+        && hasMatchingFrames(liveFrames, tolerance: backingPixel)
     }
-    func hasMatchingSizes(_ liveFrames: [UUID: CGRect], tolerance: CGFloat) -> Bool {
+    func hasMatchingFrames(_ liveFrames: [UUID: CGRect], tolerance: CGFloat) -> Bool {
       interaction.originalIDs.allSatisfy { id in
-        guard let frozen = frames[id]?.size, let live = liveFrames[id]?.size else { return false }
-        return abs(frozen.width - live.width) <= tolerance
+        guard let frozen = frames[id], let live = liveFrames[id] else { return false }
+        return abs(frozen.minX - live.minX) <= tolerance
+          && abs(frozen.minY - live.minY) <= tolerance
+          && abs(frozen.width - live.width) <= tolerance
           && abs(frozen.height - live.height) <= tolerance
       }
     }
@@ -6779,7 +6781,7 @@
         let liveSources = view.reorderSourceViews()
         guard viewportView === viewport(for: view),
           preview.interaction.originalIDs.allSatisfy({ liveSources[$0] === sources[$0] }),
-          preview.hasMatchingSizes(liveSources.mapValues { view.convert($0.bounds, from: $0) },
+          preview.hasMatchingFrames(liveSources.mapValues { view.convert($0.bounds, from: $0) },
             tolerance: 1 / max(1, scale)) else { return false }
         geometryDirty = false
         validatedScale = scale
@@ -7276,6 +7278,7 @@
         group.animations = [position, bounds]
         group.duration = AppMotion.selectionDuration
         group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        group.beginTime = selectionHighlightLayer.convertTime(CACurrentMediaTime(), from: nil)
         selectionHighlightLayer.add(group, forKey: "fleck.tab-selection")
       }
       CATransaction.commit()
