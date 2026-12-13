@@ -345,9 +345,7 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
 
 @Test @MainActor func tabStripReservesTheNativeCaptionSymbolWidths() {
   let pin = NSHostingView(rootView: Image(systemName: "pin.fill").font(.caption2))
-  let sharing = NSHostingView(rootView: Image(systemName: "point.3.connected.trianglepath.dotted").font(.caption2))
   #expect(abs(pin.fittingSize.width - NoteTabCompression.pinWidth) <= 0.5)
-  #expect(abs(sharing.fittingSize.width - NoteTabCompression.sharedBadgeWidth) <= 0.5)
 }
 
 @Test func tabStripUsesOneStableOverflowTriggerAndMenu() throws {
@@ -418,10 +416,9 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   )
   let pinBadge = try #require(tabStrip.range(of: "if note.isPinned"))
   let title = try #require(tabStrip.range(of: "Text(slot.fittedTitle)"))
-  let sharedBadge = try #require(tabStrip.range(of: "if shared {"))
 
   #expect(pinBadge.lowerBound < title.lowerBound)
-  #expect(title.lowerBound < sharedBadge.lowerBound)
+  #expect(!tabStrip.contains("point.3.connected.trianglepath.dotted"))
   #expect(tabStrip.contains(".lineLimit(1)"))
   #expect(tabStrip.contains(".fixedSize(horizontal: true, vertical: false)"))
   #expect(tabStrip.contains("measurer.tailTruncated(title, to: titleWidth)"))
@@ -431,7 +428,7 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   #expect(!tabStrip.contains("ViewThatFits"))
   #expect(!tabStrip.contains("NoteTabTitleFadeMask"))
   #expect(!source.contains("enum TabTitlePresentation"))
-  #expect(tabStrip.contains("AgentSharingPresentation.sharedBadgeAccessibilityLabel"))
+  #expect(tabStrip.contains(".accessibilityValue(shared ? AgentSharingPresentation.sharedBadgeAccessibilityLabel : \"\")"))
   #expect(tabStrip.contains(".contentShape(capsule)"))
   #expect(tabStrip.contains(".modifier(ReorderDragSource(begin:"))
   #expect(tabStrip.contains(".accessibilityIdentifier(\"note-tab-\\(note.id.uuidString)\")"))
@@ -455,7 +452,7 @@ func noteTabLongTitleIsCappedWhileShortTitleAndActivationRemainNatural() async t
 
   #expect(abs(shortFrame.width - 108) <= 0.5)
   let longWidth = NoteTabCompression.intrinsicWidth(
-    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: true, shared: false)
+    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: true)
   #expect(abs(longFrame.width - longWidth) <= 0.5)
   #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
   #expect(fixture.accessibilityLabel(for: longIdentifier)?.contains(longNote.displayTitle) == true)
@@ -550,7 +547,7 @@ func noteTabLongTitleRemainsCappedAndAccessibleAtRTLAccessibilitySize() async th
   let identifier = "note-tab-\(notes[0].id.uuidString)"
   let narrowFrame = try #require(fixture.accessibilityFrame(for: identifier))
   let cappedWidth = NoteTabCompression.intrinsicWidth(
-    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false, shared: false)
+    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false)
   #expect(narrowFrame.width < cappedWidth)
   #expect(narrowFrame.width >= NoteTabCompression.minimumWidth)
   #expect(abs(narrowFrame.height - NoteTabCompression.tabHeight) <= 0.5)
@@ -586,7 +583,7 @@ func noteTabLongTitleStaysCappedInBothLayoutDirections() async throws {
     let longFrame = try #require(fixture.accessibilityFrame(for: longIdentifier))
     #expect(abs(shortFrame.width - 108) <= 0.5)
     let longWidth = NoteTabCompression.intrinsicWidth(
-      titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false, shared: false)
+      titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false)
     #expect(abs(longFrame.width - longWidth) <= 0.5)
     #expect(abs(longFrame.height - NoteTabCompression.tabHeight) <= 0.5)
     #expect(
@@ -620,7 +617,7 @@ func hostedNotesPanelOverflowMenuRevealsHiddenNotes() async throws {
 
   let nextTab = try #require(fixture.accessibilityFrame(for: "note-tab-\(notes[1].id.uuidString)"))
   let naturalWidth = NoteTabCompression.intrinsicWidth(
-    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false, shared: false)
+    titleWidth: NoteTabCompression.maximumTitleWidth, pinned: false)
   #expect(nextTab.width < naturalWidth)
   clickHostedPointer(atScreen: NSPoint(x: nextTab.minX + 2, y: nextTab.midY), in: fixture.window)
   await settleTabStripHost(fixture.host)
