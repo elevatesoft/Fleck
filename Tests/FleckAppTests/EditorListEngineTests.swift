@@ -163,3 +163,32 @@ import Testing
   #expect(EditorListEngine.toggleChecklist("● Task") == "○ Task")
   #expect(EditorListEngine.toggleChecklist("• Not a task") == "• Not a task")
 }
+
+@Test func listFastRejectNeverHidesAParsableLine() {
+  let samples = [
+    "", " ", "a", "ab", "word", "word more", "    word", "   word", "- item", "-- item", "* x", "+ x",
+    "• x", "◦ x", "▪ x", "– x", "○ x", "● x", "1. x", "12. x", "1) x", "a. x", "ab. x", "iv. x", "i. x",
+    "1.5 x", "v1 x", "1.) x", "...", "x. y", "word\tmore", "word\u{A0}more", "wörd more", "e\u{301}x more",
+    "ab\u{301} more", "ab\u{301}", "    - nested", "      odd", "\t- tab", "word)", "word.", "10) x",
+    "-\u{301} x", "ab😀 x", "a\u{200D}b x", "Hello world. This is prose.", "2026-12-13 notes", "TODO: later",
+  ]
+  for line in samples {
+    let ns = line as NSString
+    if EditorListEngine.cannotStartListItem(in: NSRange(location: 0, length: ns.length), text: ns) {
+      #expect(EditorListEngine.parse(line) == nil, "\(line.debugDescription)")
+    }
+  }
+  let document = "Intro line\nword more\n- item\n1. first\nab) x\n    nested text\nlast paragraph" as NSString
+  var location = 0
+  while location < document.length {
+    let range = document.paragraphRange(for: NSRange(location: location, length: 0))
+    let paragraph = document.substring(with: range).trimmingCharacters(in: .newlines)
+    if EditorListEngine.cannotStartListItem(in: range, text: document) {
+      #expect(EditorListEngine.parse(paragraph) == nil, "\(paragraph.debugDescription)")
+    }
+    location = NSMaxRange(range)
+  }
+  let prose = "Plain prose paragraph" as NSString
+  #expect(
+    EditorListEngine.cannotStartListItem(in: NSRange(location: 0, length: prose.length), text: prose))
+}

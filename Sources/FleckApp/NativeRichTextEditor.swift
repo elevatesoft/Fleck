@@ -7493,6 +7493,7 @@
     }
 
     private func parsedListItem(in paragraphRange: NSRange, string ns: NSString) -> ParsedListItem? {
+      if EditorListEngine.cannotStartListItem(in: paragraphRange, text: ns) { return nil }
       let paragraph = ns.substring(with: paragraphRange).trimmingCharacters(in: .newlines)
       guard let parsed = EditorListEngine.parse(paragraph) else { return nil }
       let markerStart = parsed.depth * 4
