@@ -127,7 +127,7 @@
       let notes = appState.trashedNotes
       guard let index = notes.firstIndex(where: { $0.id == trashedNote.id }) else { return }
       let neighbor = index + 1 < notes.count ? notes[index + 1] : (index > 0 ? notes[index - 1] : nil)
-      guard appState.restore(trashedNote, selectsRestoredNote: appearance == .glass) != nil else { return }
+      guard appState.restore(trashedNote, selectsRestoredNote: false) != nil else { return }
       if focus == .restore(trashedNote.id) { focus = neighbor.map { .restore($0.id) } ?? .done }
     }
 
