@@ -40,7 +40,7 @@
         items: items, minWidth: anchorRect.width,
         exactWidth: matchesAnchorWidth ? anchorRect.width : nil
       ) { [weak self] item in
-        self?.dismiss()
+        self?.dismiss(restoringFocus: true)
         item.action()
       }
       .environment(\.fleckThemeSnapshot, theme)
@@ -63,7 +63,7 @@
       panel.level = NSWindow.Level(rawValue: owner.level.rawValue + 1)
       panel.appearance = NSAppearance(named: theme.appearance == .light ? .aqua : .darkAqua)
       panel.contentViewController = host
-      panel.onCancel = { [weak self] in self?.dismiss() }
+      panel.onCancel = { [weak self] in self?.dismiss(restoringFocus: true) }
 
       let gap: CGFloat = 4
       let visible = screen.visibleFrame
@@ -86,7 +86,7 @@
       track(owner, anchor: view)
     }
 
-    func dismiss() {
+    func dismiss(restoringFocus: Bool = false) {
       guard let panel else { return }
       self.panel = nil
       if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
@@ -105,7 +105,9 @@
       panel.close()
       if wasKey, let owner, owner.isVisible {
         owner.makeKey()
-        if let view = responder as? NSView, view.window === owner, !view.isHiddenOrHasHiddenAncestor {
+        if restoringFocus, let view = responder as? NSView,
+          view.window === owner, !view.isHiddenOrHasHiddenAncestor
+        {
           if owner.makeFirstResponder(view),
             let fieldSelection, let field = view as? NSTextField,
             let editor = field.currentEditor() as? NSTextView,
@@ -318,7 +320,7 @@
     var maximumLabelWidth: CGFloat? = nil
     var placeholder: String = ""
     var minWidth: CGFloat = 0
-    var minimumHeight: CGFloat = 28
+    var minimumHeight: CGFloat = 0
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -329,7 +331,8 @@
         .max() ?? 0
       let labelWidth = min(ceil(widest) + 1, maximumLabelWidth ?? .greatestFiniteMagnitude)
       let height = max(
-        SettingsPaperStyle.scaled(minimumHeight, for: typeSize),
+        minimumHeight,
+        SettingsPaperStyle.scaled(28, for: typeSize),
         uiFont.textMetrics(current, size: pointSize).height + 10
       )
       return Button(action: toggle) {
@@ -356,7 +359,7 @@
         )
         .overlay { shape.strokeBorder(SettingsDropdownStyle.edge(theme)).allowsHitTesting(false) }
         .background(SettingsDropdownAnchorView(anchor: anchor).accessibilityHidden(true))
-        .contentShape(shape)
+        .contentShape(Rectangle())
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isOpen)
       }
       .buttonStyle(.plain)

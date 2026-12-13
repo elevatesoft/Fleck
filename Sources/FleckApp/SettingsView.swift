@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import AVFoundation
-  import Carbon
   import SwiftUI
   import FleckCore
   import UniformTypeIdentifiers
@@ -6196,29 +6195,7 @@
     func updateNSView(_ view: SearchBoundsView, context: Context) {}
 
     final class SearchBoundsView: NSView {
-      @MainActor
-      private final class SortFocusReturn {
-        enum Phase {
-          case pressed
-          case tracking(NSMenu)
-          case dismissed
-        }
-
-        weak var field: NSTextField?
-        let selection: NSRange
-        let pressTimestamp: TimeInterval
-        var phase: Phase = .pressed
-
-        init(field: NSTextField, selection: NSRange, pressTimestamp: TimeInterval) {
-          self.field = field
-          self.selection = selection
-          self.pressTimestamp = pressTimestamp
-        }
-      }
-
       private var monitor: Any?
-      private var menuObservers: [NSObjectProtocol] = []
-      private var sortFocusReturn: SortFocusReturn?
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -6228,81 +6205,22 @@
           NSEvent.removeMonitor(monitor)
           self.monitor = nil
         }
-        let center = NotificationCenter.default
-        menuObservers.forEach { center.removeObserver($0) }
-        menuObservers.removeAll()
-        sortFocusReturn = nil
         guard window != nil else { return }
-        menuObservers.append(center.addObserver(
-          forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
-        ) { [weak self] notification in
-          nonisolated(unsafe) let menu = notification.object as? NSMenu
-          MainActor.assumeIsolated {
-            guard let self, let menu, let focus = self.sortFocusReturn,
-              case .pressed = focus.phase
-            else { return }
-            focus.phase = .tracking(menu)
-          }
-        })
-        menuObservers.append(center.addObserver(
-          forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil
-        ) { [weak self] notification in
-          nonisolated(unsafe) let menu = notification.object as? NSMenu
-          MainActor.assumeIsolated {
-            guard let self, let menu, let focus = self.sortFocusReturn,
-              case .tracking(let trackedMenu) = focus.phase, menu === trackedMenu
-            else { return }
-            guard let event = NSApp.currentEvent, event.type == .keyDown,
-              event.keyCode == UInt16(kVK_Escape), event.timestamp >= focus.pressTimestamp
-            else {
-              self.sortFocusReturn = nil
-              return
-            }
-            focus.phase = .dismissed
-            RunLoop.main.perform(inModes: [.default]) { [weak self, weak focus] in
-              MainActor.assumeIsolated {
-                guard let focus else { return }
-                self?.restoreEditingAfterSort(focus)
-              }
-            }
-          }
-        })
         monitor = NSEvent.addLocalMonitorForEvents(
-          matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .keyDown]
+          matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] event in
           let type = event.type
           let location = event.locationInWindow
           let windowNumber = event.windowNumber
-          let timestamp = event.timestamp
           MainActor.assumeIsolated {
-            self?.handleEvent(type, at: location, windowNumber: windowNumber, timestamp: timestamp)
+            self?.handleEvent(type, at: location, windowNumber: windowNumber)
           }
           return event
         }
       }
 
-      private func handleEvent(
-        _ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int, timestamp: TimeInterval
-      ) {
-        if let focus = sortFocusReturn {
-          if case .tracking = focus.phase { return }
-          if type == .leftMouseUp {
-            guard case .pressed = focus.phase else { return }
-            if let window, window.windowNumber == windowNumber,
-              let contentView = window.contentView, containsSortTarget(at: location, in: contentView)
-            {
-              return
-            }
-            sortFocusReturn = nil
-            return
-          }
-          if type == .keyDown, window?.windowNumber == windowNumber {
-            restoreEditingAfterSort(focus)
-          }
-          sortFocusReturn = nil
-        }
-        guard type != .keyDown, type != .leftMouseUp,
-          let window, window.windowNumber == windowNumber,
+      private func handleEvent(_ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int) {
+        guard let window, window.windowNumber == windowNumber,
           !bounds.contains(convert(location, from: nil)),
           let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
           let field = editor.delegate as? NSTextField, field.currentEditor() === editor,
@@ -6310,29 +6228,12 @@
         else { return }
         let fieldCenter = NSPoint(x: field.bounds.midX, y: field.bounds.midY)
         guard bounds.contains(convert(fieldCenter, from: field)) else { return }
-        if type == .leftMouseDown, window.isKeyWindow,
-          let contentView = window.contentView, containsSortTarget(at: location, in: contentView)
+        if type == .leftMouseDown, let contentView = window.contentView,
+          containsSortTarget(at: location, in: contentView)
         {
-          sortFocusReturn = SortFocusReturn(
-            field: field, selection: editor.selectedRange(), pressTimestamp: timestamp
-          )
+          return
         }
         window.makeFirstResponder(nil)
-      }
-
-      private func restoreEditingAfterSort(_ focus: SortFocusReturn) {
-        guard sortFocusReturn === focus, case .dismissed = focus.phase else { return }
-        sortFocusReturn = nil
-        guard let window, let field = focus.field, field.window === window, window.isKeyWindow,
-          !field.isHiddenOrHasHiddenAncestor
-        else { return }
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
-        guard window.makeFirstResponder(field),
-          let editor = field.currentEditor() as? NSTextView
-        else { return }
-        if NSMaxRange(focus.selection) <= editor.string.utf16.count {
-          editor.setSelectedRange(focus.selection)
-        }
       }
 
       private func containsSortTarget(at location: NSPoint, in view: NSView) -> Bool {
