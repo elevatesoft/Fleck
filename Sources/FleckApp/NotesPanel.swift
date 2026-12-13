@@ -1968,7 +1968,6 @@
         GeometryReader { proxy in
           let medium = tabFont.textMeasurer(size: 13, weight: .medium)
           let regular = tabFont.textMeasurer(size: 13, weight: .regular)
-          let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
           var titles: [Int: String] = [:]
           let layout = NoteTabCompression.layout(
             count: notes.count, selectedIndex: selectedIndex, availableWidth: proxy.size.width
@@ -1977,7 +1976,7 @@
             let title = note.displayTitle
             titles[index] = title
             return NoteTabCompression.intrinsicWidth(
-              titleWidth: regular.metrics(title).width, pinned: note.isPinned, shared: shared[index])
+              titleWidth: regular.metrics(title).width, pinned: note.isPinned)
           }
           let overflowing = layout.hiddenCount > 0
           let inset = min(NoteTabCompression.horizontalInset,
@@ -1987,9 +1986,9 @@
           let slots = zip(layout.visibleRange, layout.widths).map { index, width in
             let note = notes[index]
             let title = titles[index] ?? note.displayTitle
-            let titleWidth = NoteTabCompression.titleWidth(tabWidth: width, pinned: note.isPinned, shared: shared[index])
+            let titleWidth = NoteTabCompression.titleWidth(tabWidth: width, pinned: note.isPinned)
             let measurer = index == selectedIndex ? medium : regular
-            return TabSlot(note: note, shared: shared[index], width: width, title: title,
+            return TabSlot(note: note, shared: appState.isSharedWithAnyActiveProfile(note.id), width: width, title: title,
               fittedTitle: measurer.tailTruncated(title, to: titleWidth))
           }
           HStack(spacing: NoteTabCompression.spacing) {
@@ -2036,11 +2035,6 @@
           Text(slot.fittedTitle)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-          if shared {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-              .font(.caption2)
-              .accessibilityLabel(AgentSharingPresentation.sharedBadgeAccessibilityLabel)
-          }
         }
         .foregroundStyle(selected ? selectedTabLabelInk(for: note) : theme.color(.textPrimary))
         .font(tabFont.font(size: 13, weight: selected ? .medium : .regular))
