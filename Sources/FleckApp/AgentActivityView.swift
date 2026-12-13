@@ -411,8 +411,7 @@
       let isFiltered = noteFilter.selectedNote != nil
       VStack(alignment: .leading, spacing: notesChrome == nil ? 12 : 0) {
         if let notesChrome {
-          solidHeader(notesChrome, shownCount: records.count, isFiltered: isFiltered)
-          notePicker(notesChrome)
+          solidHeader(notesChrome)
         } else {
           HStack {
             Text("Agent Activity").font(.title2.weight(.semibold))
@@ -432,15 +431,14 @@
           emptyActivity(isFiltered: isFiltered)
         } else {
           ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 0) {
               ForEach(records, id: \.changeID) { record in
                 AgentActivityEntryView(
                   notesChrome: notesChrome, record: record, onOpenNote: onOpenNote
                 )
               }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, notesChrome == nil ? 0 : 12)
+            .padding(.horizontal, notesChrome == nil ? 18 : 22)
             .background(AgentActivityScrollViewConfigurator())
           }
           .padding(.bottom, 18)
@@ -479,66 +477,45 @@
       }
     }
 
-    private func solidHeader(
-      _ chrome: NotesSolidChrome, shownCount: Int, isFiltered: Bool
-    ) -> some View {
+    private func solidHeader(_ chrome: NotesSolidChrome) -> some View {
       let count = appState.agentActivity.count
-      return HStack(spacing: 8) {
-        VStack(alignment: .leading, spacing: 3) {
-          Text("Agent Activity")
-            .fleckUIFont(.title2, weight: .semibold)
-            .foregroundStyle(theme.color(.textPrimary))
-            .accessibilityAddTraits(.isHeader)
-          Text(isFiltered
-            ? "\(shownCount) of \(count) changes"
-            : (count == 1 ? "1 change" : "\(count) changes"))
-            .fleckUIFont(.caption)
-            .monospacedDigit()
-            .foregroundStyle(theme.color(.textSecondary))
-        }
+      return HStack(spacing: 10) {
+        Text("Activity")
+          .fleckUIFont(.title3, weight: .semibold)
+          .foregroundStyle(theme.color(.textPrimary))
+          .accessibilityAddTraits(.isHeader)
+          .accessibilityLabel("Agent Activity")
+        notePicker(chrome)
         Spacer(minLength: 8)
-        solidButton("Clear Activity", control: .clear, role: .destructive, chrome: chrome) {
-          showsClearConfirmation = true
-        }
-        .disabled(count == 0)
+        Button("Clear") { showsClearConfirmation = true }
+          .buttonStyle(.plain)
+          .fleckUIFont(.callout, weight: .medium)
+          .foregroundStyle(theme.color(count == 0 ? .caption : .textSecondary))
+          .focused($focusedControl, equals: .clear)
+          .fleckNeutralControlOutline(isFocused: focusedControl == .clear, cornerRadius: 6)
+          .disabled(count == 0 || showsSolidClear)
+          .accessibilityLabel("Clear Activity")
+          .accessibilityHidden(showsSolidClear)
         solidButton("Done", control: .done, chrome: chrome, action: onDismiss)
           .keyboardShortcut(showsSolidClear ? nil : .cancelAction)
           .accessibilityLabel("Close Agent Activity")
       }
-      .padding(.horizontal, 18)
-      .padding(.vertical, 12)
-      .background(chrome.dialogHeader)
-      .overlay(alignment: .bottom) {
-        Rectangle()
-          .fill(chrome.dialogSeparator)
-          .frame(height: 1)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      }
+      .padding(.horizontal, 22)
+      .padding(.top, 16)
+      .padding(.bottom, 4)
     }
 
     private func notePicker(_ chrome: NotesSolidChrome) -> some View {
-      Picker("Note", selection: $selectedNoteID) {
-        Text("All Notes").tag(UUID?.none)
-        ForEach(noteFilter.notes) { note in
+      SettingsPaperMenuSelector(
+        title: "Note",
+        selection: $selectedNoteID,
+        options: [(UUID?.none, "All notes")] + noteFilter.notes.map { note in
           let folder = appState.workspace.folders.first { $0.id == note.folderID }?.name
-          Text(folder.map { "\(note.displayTitle) — \($0)" } ?? note.displayTitle)
-            .tag(Optional(note.id))
-        }
-      }
-      .pickerStyle(.menu)
+          return (Optional(note.id), folder.map { "\(note.displayTitle) — \($0)" } ?? note.displayTitle)
+        },
+        maximumLabelWidth: 180
+      )
       .accessibilityIdentifier("notes-agent-activity-note-filter")
-      .padding(.horizontal, 18)
-      .padding(.vertical, 8)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(chrome.dialogHeader)
-      .overlay(alignment: .bottom) {
-        Rectangle()
-          .fill(chrome.dialogSeparator)
-          .frame(height: 1)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      }
     }
 
     private func emptyActivity(isFiltered: Bool) -> some View {
@@ -652,27 +629,45 @@
     var body: some View {
       let records = inboxRecords
       let selectedRecord = records.first { $0.changeID == selectedChangeID }
+      let unread = records.filter { !readIDs.contains($0.changeID) }.count
       VStack(alignment: .leading, spacing: 0) {
-        HStack {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
           if selectedRecord != nil {
-            Button("Back") { selectedChangeID = nil }
+            Button {
+              selectedChangeID = nil
+            } label: {
+              Image(systemName: "chevron.left")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.color(.textSecondary))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back")
           }
-          Text("Activity Inbox")
-            .fleckUIFont(.title2, weight: .semibold)
+          Text("Activity")
+            .fleckUIFont(.headline)
             .foregroundStyle(theme.color(.textPrimary))
             .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel("Activity Inbox")
           Spacer(minLength: 0)
+          if selectedRecord == nil, unread > 0 {
+            Text("\(unread) new")
+              .fleckUIFont(.caption)
+              .monospacedDigit()
+              .foregroundStyle(theme.color(.caption))
+          }
         }
-        .padding(12)
-        .background(chrome.dialogHeader)
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
 
-        separator
         if let selectedRecord {
           ScrollView {
             AgentActivityEntryView(
               notesChrome: chrome, record: selectedRecord, onOpenNote: onOpenNote
             )
-            .padding(10)
+            .padding(.horizontal, 10)
           }
           .frame(height: 230)
           .accessibilityIdentifier("notes-activity-inbox-detail")
@@ -683,32 +678,39 @@
             readIDs = appState.agentActivityStore.inboxReadIDs()
           }
         } else if records.isEmpty {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("No Recent Activity").fleckUIFont(.headline)
-            Text("Changes made by authorized integrations appear here.")
-              .fleckUIFont(.callout)
-              .foregroundStyle(theme.color(.textSecondary))
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(16)
+          Text("Changes made by connected apps show up here.")
+            .fleckUIFont(.callout)
+            .foregroundStyle(theme.color(.textSecondary))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
         } else {
           ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
+            LazyVStack(alignment: .leading, spacing: 0) {
               ForEach(records, id: \.changeID) { record in
                 inboxRow(record)
               }
             }
-            .padding(8)
           }
-          .frame(height: 200)
+          .frame(maxHeight: 240)
+          .fixedSize(horizontal: false, vertical: records.count <= 4)
         }
-        separator
 
-        Button("Open Agent Activity", action: onOpenHistory)
-          .padding(12)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        Button(action: onOpenHistory) {
+          Text("View all activity")
+            .fleckUIFont(.caption, weight: .medium)
+            .foregroundStyle(theme.color(.textSecondary))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityLabel("Open Agent Activity")
       }
-      .frame(width: 350)
+      .padding(6)
+      .frame(width: 340)
       .background(chrome.paint?.inboxSurface ?? chrome.dialogSurface)
       .overlay {
         if let paint = chrome.paint {
@@ -729,13 +731,6 @@
       }
     }
 
-    private var separator: some View {
-      Rectangle()
-        .fill(chrome.dialogSeparator)
-        .frame(height: 1)
-        .accessibilityHidden(true)
-    }
-
     private func inboxRow(_ record: AgentActivityRecord) -> some View {
       let isRead = readIDs.contains(record.changeID)
       let actor = AgentActivityRowPresentation.actorName(record.actor)
@@ -743,14 +738,14 @@
       return Button {
         selectedChangeID = record.changeID
       } label: {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
           Circle()
-            .fill(isRead ? .clear : theme.color(.accent))
+            .fill(isRead ? .clear : theme.color(.textPrimary))
             .frame(width: 6, height: 6)
             .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 3) {
+          VStack(alignment: .leading, spacing: 2) {
             Text(record.noteTitle)
-              .fleckUIFont(.headline)
+              .fleckUIFont(.callout, weight: isRead ? .medium : .semibold)
               .foregroundStyle(theme.color(.textPrimary))
               .lineLimit(1)
             Text("\(actor) · \(operation)")
@@ -759,21 +754,30 @@
               .lineLimit(1)
           }
           Spacer(minLength: 4)
-          Text(record.createdAt, style: .relative)
+          Text(AgentActivityTime.short(record.createdAt))
             .fleckUIFont(.caption)
+            .monospacedDigit()
             .foregroundStyle(theme.color(.caption))
-          Image(systemName: "chevron.right")
-            .font(.caption)
-            .foregroundStyle(theme.color(.caption))
-            .accessibilityHidden(true)
         }
-        .padding(8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6))
+      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 8))
       .accessibilityIdentifier("notes-activity-inbox-row-\(record.changeID.uuidString)")
       .accessibilityValue(isRead ? "Read" : "Unread")
+    }
+  }
+
+  enum AgentActivityTime {
+    static func short(_ date: Date, now: Date = .now) -> String {
+      let seconds = max(0, now.timeIntervalSince(date))
+      if seconds < 60 { return "now" }
+      if seconds < 3_600 { return "\(Int(seconds / 60))m" }
+      if seconds < 86_400 { return "\(Int(seconds / 3_600))h" }
+      if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+      return date.formatted(.dateTime.month(.abbreviated).day())
     }
   }
 
@@ -793,57 +797,72 @@
     }
 
     private func activityRow(_ row: AgentActivityRowPresentation) -> some View {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack {
-          Text(row.integrationName).font(.headline)
-          Text("· \(row.noteTitle)").foregroundStyle(theme.color(.textSecondary))
-          Spacer()
-          Text(row.timestamp, style: .relative)
-            .font(.caption)
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(row.noteTitle)
+            .fleckUIFont(.callout, weight: .semibold)
+            .foregroundStyle(theme.color(.textPrimary))
+            .lineLimit(1)
+          Text("\(row.integrationName) · \(row.operationDescription)")
+            .fleckUIFont(.caption)
+            .foregroundStyle(theme.color(.textSecondary))
+            .lineLimit(1)
+          Spacer(minLength: 8)
+          Text(AgentActivityTime.short(row.timestamp))
+            .fleckUIFont(.caption)
+            .monospacedDigit()
             .foregroundStyle(theme.color(.caption))
+            .lineLimit(1)
         }
-        Text(row.operationDescription).font(.callout)
         if let lines = row.diffLines {
           diff(lines)
         } else {
-          patch("Before", row.beforeText)
-          patch("After", row.afterText)
-          Text("This change is too large to display as a line diff.")
-            .font(.caption2)
-            .foregroundStyle(theme.color(.caption))
-        }
-        HStack {
-          Button("Open Note") {
-            onOpenNote(row.record.noteID)
+          VStack(alignment: .leading, spacing: 8) {
+            patch("Before", row.beforeText)
+            patch("After", row.afterText)
+            Text("Too large to show line by line.")
+              .fleckUIFont(.caption2)
+              .foregroundStyle(theme.color(.caption))
           }
-          Button("Copy Details") {
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(diffSurface, in: RoundedRectangle(cornerRadius: 8))
+        }
+        HStack(spacing: 14) {
+          quietButton("Open note", label: "Open Note") { onOpenNote(row.record.noteID) }
+          quietButton("Copy", label: "Copy Details") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(row.copiedDetails, forType: .string)
           }
           Spacer()
-          Button("Undo") {
+          quietButton("Undo", label: "Undo") {
             Task { await appState.undoAgentChange(row.record) }
           }
           .disabled(!row.canUndo)
         }
       }
-      .padding(12)
-      .background {
-        let shape = RoundedRectangle(cornerRadius: 10)
-        if let notesChrome {
-          shape.fill(notesChrome.dialogHeader)
-          shape.strokeBorder(notesChrome.dialogSeparator, lineWidth: 1)
-        } else {
-          shape.fill(.quaternary.opacity(0.35))
-        }
+      .padding(.vertical, 14)
+    }
+
+    private var diffSurface: Color {
+      theme.color(.textPrimary).opacity(theme.increasedContrast ? 0.1 : 0.045)
+    }
+
+    private func quietButton(
+      _ title: String, label: String, action: @escaping () -> Void
+    ) -> some View {
+      Button(action: action) {
+        Text(title)
+          .fleckUIFont(.caption, weight: .medium)
+          .foregroundStyle(theme.color(.textSecondary))
+          .contentShape(Rectangle())
       }
+      .buttonStyle(.plain)
+      .accessibilityLabel(label)
     }
 
     private func diff(_ lines: [AgentActivityDiffLine]) -> some View {
-      VStack(alignment: .leading, spacing: 3) {
-        Text("Changes")
-          .font(.caption.weight(.medium))
-          .foregroundStyle(theme.color(.caption))
+      Group {
         if lines.isEmpty {
           Text("—")
             .font(.system(.caption, design: .monospaced))
@@ -854,10 +873,13 @@
               diffLine(lines[index])
             }
           }
-          .clipShape(RoundedRectangle(cornerRadius: 6))
+          .padding(.vertical, 6)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(diffSurface, in: RoundedRectangle(cornerRadius: 8))
           .textSelection(.enabled)
         }
       }
+      .accessibilityLabel("Changes")
     }
 
     private func diffLine(_ line: AgentActivityDiffLine) -> some View {
@@ -870,7 +892,7 @@
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       .foregroundStyle(diffColor(line.kind))
-      .padding(.horizontal, 6)
+      .padding(.horizontal, 10)
       .padding(.vertical, 1)
       .background(diffBackground(line.kind))
       .accessibilityElement(children: .ignore)

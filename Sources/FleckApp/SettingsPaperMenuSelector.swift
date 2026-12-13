@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import FleckCore
   import SwiftUI
 
   struct SettingsDropdownItem {
@@ -17,41 +18,108 @@
   @MainActor
   final class SettingsDropdownAnchor {
     fileprivate weak var view: NSView?
+    fileprivate var theme = EnvironmentValues().fleckThemeSnapshot
+    fileprivate var uiFont = FleckUIFont.system
+    fileprivate var typeSize = DynamicTypeSize.large
+    private var panel: SettingsDropdownPanel?
+    private var eventMonitor: Any?
+    private var observations: [NSObjectProtocol] = []
+    var onDismiss: (() -> Void)?
+
+    var isPresented: Bool { panel != nil }
 
     func present(_ items: [SettingsDropdownItem], edge: SettingsDropdownEdge) {
-      guard let view, view.window != nil else { return }
-      let menu = NSMenu()
-      menu.autoenablesItems = false
-      for item in items {
-        let target = SettingsDropdownTarget(action: item.action)
-        let menuItem = NSMenuItem(
-          title: item.title, action: #selector(SettingsDropdownTarget.invoke), keyEquivalent: ""
-        )
-        menuItem.target = target
-        menuItem.representedObject = target
-        menuItem.state = item.isSelected ? .on : .off
-        menuItem.isEnabled = item.isEnabled
-        menuItem.toolTip = item.help
-        menu.addItem(menuItem)
+      dismiss()
+      guard let view, let owner = view.window, let screen = owner.screen, !items.isEmpty else { return }
+      let anchorRect = owner.convertToScreen(view.convert(view.bounds, to: nil))
+      let list = SettingsDropdownList(
+        items: items, minWidth: anchorRect.width
+      ) { [weak self] item in
+        self?.dismiss()
+        item.action()
       }
-      menu.minimumWidth = view.bounds.width
-      let width = max(menu.size.width, view.bounds.width)
-      let x = edge == .trailing ? view.bounds.width - width : 0
-      let y = view.isFlipped ? view.bounds.height + 4 : -4
-      menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
+      .environment(\.fleckThemeSnapshot, theme)
+      .environment(\.fleckUIFont, uiFont)
+      .environment(\.dynamicTypeSize, typeSize)
+      .environment(\.colorScheme, theme.colorScheme)
+      let host = NSHostingController(rootView: AnyView(list))
+      let size = host.view.fittingSize
+      guard size.width > 0, size.height > 0 else { return }
+      let panel = SettingsDropdownPanel(
+        contentRect: NSRect(origin: .zero, size: size),
+        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+      )
+      panel.isReleasedWhenClosed = false
+      panel.isOpaque = false
+      panel.backgroundColor = .clear
+      panel.hasShadow = true
+      panel.animationBehavior = .none
+      panel.isExcludedFromWindowsMenu = true
+      panel.level = NSWindow.Level(rawValue: owner.level.rawValue + 1)
+      panel.appearance = NSAppearance(named: theme.appearance == .light ? .aqua : .darkAqua)
+      panel.contentViewController = host
+      panel.onCancel = { [weak self] in self?.dismiss() }
+
+      let gap: CGFloat = 4
+      let visible = screen.visibleFrame
+      var x = edge == .trailing ? anchorRect.maxX - size.width : anchorRect.minX
+      x = min(max(x, visible.minX), visible.maxX - size.width)
+      let below = anchorRect.minY - gap - size.height
+      let y = below >= visible.minY ? below : anchorRect.maxY + gap
+      panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+      owner.addChildWindow(panel, ordered: .above)
+      panel.makeKeyAndOrderFront(nil)
+      self.panel = panel
+      track(owner)
+    }
+
+    func dismiss() {
+      guard let panel else { return }
+      self.panel = nil
+      if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+      eventMonitor = nil
+      for observation in observations { NotificationCenter.default.removeObserver(observation) }
+      observations.removeAll()
+      let owner = panel.parent
+      let wasKey = panel.isKeyWindow
+      owner?.removeChildWindow(panel)
+      panel.orderOut(nil)
+      panel.contentViewController = nil
+      panel.close()
+      if wasKey, let owner, owner.isVisible { owner.makeKey() }
+      onDismiss?()
+    }
+
+    private func track(_ owner: NSWindow) {
+      let center = NotificationCenter.default
+      for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.willCloseNotification] {
+        observations.append(center.addObserver(forName: name, object: owner, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.dismiss() }
+        })
+      }
+      observations.append(center.addObserver(
+        forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.dismiss() }
+      })
+      eventMonitor = NSEvent.addLocalMonitorForEvents(
+        matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+      ) { [weak self] event in
+        guard let self, let panel, event.window !== panel else { return event }
+        let hitAnchor = view.map { anchor in
+          event.window === anchor.window && anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+        } ?? false
+        dismiss()
+        return hitAnchor ? nil : event
+      }
     }
   }
 
-  private final class SettingsDropdownTarget: NSObject {
-    let action: () -> Void
-
-    init(action: @escaping () -> Void) {
-      self.action = action
-    }
-
-    @objc func invoke() {
-      action()
-    }
+  private final class SettingsDropdownPanel: NSPanel {
+    var onCancel: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
   }
 
   struct SettingsDropdownAnchorView: NSViewRepresentable {
@@ -59,12 +127,130 @@
 
     func makeNSView(context: Context) -> NSView {
       let view = NSView()
-      anchor.view = view
+      update(view, context: context)
       return view
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+      update(view, context: context)
+    }
+
+    private func update(_ view: NSView, context: Context) {
       anchor.view = view
+      anchor.theme = context.environment.fleckThemeSnapshot
+      anchor.uiFont = context.environment.fleckUIFont
+      anchor.typeSize = context.environment.dynamicTypeSize
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {}
+  }
+
+  private struct SettingsDropdownList: View {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckUIFont) private var uiFont
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let items: [SettingsDropdownItem]
+    let minWidth: CGFloat
+    let onSelect: (SettingsDropdownItem) -> Void
+    @State private var highlighted: Int?
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+      VStack(alignment: .leading, spacing: 2) {
+        ForEach(items.indices, id: \.self) { index in
+          row(index)
+        }
+      }
+      .padding(5)
+      .frame(minWidth: max(minWidth, 150), alignment: .leading)
+      .fixedSize()
+      .background(SettingsDropdownStyle.panel(theme), in: shape)
+      .overlay { shape.strokeBorder(SettingsDropdownStyle.edge(theme)).allowsHitTesting(false) }
+      .clipShape(shape)
+      .focusable()
+      .focusEffectDisabled()
+      .focused($isFocused)
+      .onAppear {
+        highlighted = items.firstIndex { $0.isSelected }
+        isFocused = true
+      }
+      .onKeyPress(.upArrow) { move(-1); return .handled }
+      .onKeyPress(.downArrow) { move(1); return .handled }
+      .onKeyPress(.return) { commit(); return .handled }
+      .onKeyPress(.space) { commit(); return .handled }
+      .onKeyPress(phases: .down) { press in
+        guard press.modifiers.isEmpty, let typed = press.characters.lowercased().first,
+          typed.isLetter || typed.isNumber,
+          let match = items.indices.first(where: {
+            items[$0].isEnabled && items[$0].title.lowercased().first == typed
+          })
+        else { return .ignored }
+        highlighted = match
+        return .handled
+      }
+      .accessibilityElement(children: .contain)
+    }
+
+    private func row(_ index: Int) -> some View {
+      let item = items[index]
+      let isActive = index == highlighted || (highlighted == nil && item.isSelected)
+      let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+      return Button {
+        onSelect(item)
+      } label: {
+        HStack(spacing: 18) {
+          Text(item.title)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Image(systemName: "checkmark")
+            .font(.system(size: SettingsPaperStyle.scaled(11, for: typeSize), weight: .medium))
+            .opacity(item.isSelected ? 1 : 0)
+            .accessibilityHidden(true)
+        }
+        .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)))
+        .foregroundStyle(SettingsDropdownStyle.ink(theme))
+        .padding(.horizontal, 10)
+        .frame(minHeight: SettingsPaperStyle.scaled(30, for: typeSize))
+        .background(isActive ? SettingsDropdownStyle.highlight(theme) : .clear, in: shape)
+        .contentShape(shape)
+      }
+      .buttonStyle(.plain)
+      .disabled(!item.isEnabled)
+      .opacity(item.isEnabled ? 1 : 0.4)
+      .help(item.help ?? "")
+      .onHover { inside in if inside, item.isEnabled { highlighted = index } }
+      .accessibilityLabel(item.title)
+      .accessibilityAddTraits(item.isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func move(_ offset: Int) {
+      let enabled = items.indices.filter { items[$0].isEnabled }
+      guard !enabled.isEmpty else { return }
+      let current = highlighted.flatMap { enabled.firstIndex(of: $0) } ?? (offset > 0 ? -1 : enabled.count)
+      highlighted = enabled[min(max(current + offset, 0), enabled.count - 1)]
+    }
+
+    private func commit() {
+      guard let highlighted, items.indices.contains(highlighted), items[highlighted].isEnabled else { return }
+      onSelect(items[highlighted])
+    }
+  }
+
+  enum SettingsDropdownStyle {
+    private static func paper(_ hex: String, _ fallback: FleckThemeColor, _ theme: FleckThemeSnapshot) -> Color {
+      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: hex)!), fallback: fallback, theme: theme)
+    }
+    static func ink(_ theme: FleckThemeSnapshot) -> Color { paper("#ECECEA", .textPrimary, theme) }
+    static func secondaryInk(_ theme: FleckThemeSnapshot) -> Color { paper("#8E8E8E", .textSecondary, theme) }
+    static func field(_ theme: FleckThemeSnapshot) -> Color { paper("#262626", .raised, theme) }
+    static func fieldHover(_ theme: FleckThemeSnapshot) -> Color { paper("#2C2C2C", .hoverFill, theme) }
+    static func panel(_ theme: FleckThemeSnapshot) -> Color { paper("#262626", .card, theme) }
+    static func highlight(_ theme: FleckThemeSnapshot) -> Color { paper("#383838", .selectionFill, theme) }
+    static func edge(_ theme: FleckThemeSnapshot) -> Color {
+      if theme.increasedContrast { return theme.color(.border) }
+      return SettingsPaperStyle.usesMonochromeInk(theme)
+        ? Color(nsColor: NSColor(hex: "#3C3C3C")!) : theme.color(.border).opacity(0.45)
     }
   }
 
@@ -72,11 +258,11 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var isEnabled
     @FleckReduceMotion private var reduceMotion
     @FocusState private var isFocused: Bool
     @State private var isHovered = false
+    @State private var isOpen = false
     @State private var anchor = SettingsDropdownAnchor()
 
     let title: String
@@ -85,41 +271,42 @@
     var disabledValues: Set<Value> = []
     var menuEdge: SettingsDropdownEdge = .leading
     var maximumLabelWidth: CGFloat? = nil
+    var placeholder: String = ""
+    var minWidth: CGFloat = 0
 
     var body: some View {
-      let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-      let highContrast = theme.increasedContrast || contrast == .increased
-      let pointSize = SettingsPaperStyle.scaled(12, for: typeSize)
-      let current = options.first { $0.value == selection }?.title ?? ""
+      let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+      let pointSize = SettingsPaperStyle.scaled(12.5, for: typeSize)
+      let current = options.first { $0.value == selection }?.title ?? placeholder
       let height = max(
-        SettingsPaperStyle.scaled(26, for: typeSize),
-        uiFont.textMetrics(current, size: pointSize).height + 8
+        SettingsPaperStyle.scaled(28, for: typeSize),
+        uiFont.textMetrics(current, size: pointSize).height + 10
       )
-      let fill = isEnabled && isHovered
-        ? SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#3A3A3A")!), fallback: .hoverFill, theme: theme)
-        : SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#2F2F2F")!), fallback: .raised, theme: theme)
-      let edge = highContrast ? theme.color(.border)
-        : SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#4A4A4A")!), fallback: .border, theme: theme)
-      return Button(action: presentMenu) {
-        HStack(spacing: 7) {
+      return Button(action: toggle) {
+        HStack(spacing: 10) {
           Text(current)
             .font(uiFont.font(size: pointSize))
-            .foregroundStyle(SettingsPaperStyle.title(theme))
+            .foregroundStyle(SettingsDropdownStyle.ink(theme))
             .lineLimit(1)
             .frame(maxWidth: maximumLabelWidth, alignment: .leading)
-          Image(systemName: "chevron.up.chevron.down")
-            .font(.system(size: SettingsPaperStyle.scaled(8, for: typeSize), weight: .semibold))
-            .foregroundStyle(SettingsPaperStyle.secondary(theme))
+          Spacer(minLength: 0)
+          Image(systemName: "chevron.down")
+            .font(.system(size: SettingsPaperStyle.scaled(9, for: typeSize), weight: .semibold))
+            .foregroundStyle(SettingsDropdownStyle.secondaryInk(theme))
+            .rotationEffect(.degrees(isOpen ? 180 : 0))
             .accessibilityHidden(true)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 8)
-        .frame(height: height)
-        .background(fill, in: shape)
-        .overlay { shape.strokeBorder(edge).allowsHitTesting(false) }
+        .padding(.leading, 11)
+        .padding(.trailing, 10)
+        .frame(minWidth: minWidth, minHeight: height)
+        .background(
+          isEnabled && (isHovered || isOpen) ? SettingsDropdownStyle.fieldHover(theme) : SettingsDropdownStyle.field(theme),
+          in: shape
+        )
+        .overlay { shape.strokeBorder(SettingsDropdownStyle.edge(theme)).allowsHitTesting(false) }
         .background(SettingsDropdownAnchorView(anchor: anchor).accessibilityHidden(true))
         .contentShape(shape)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isOpen)
       }
       .buttonStyle(.plain)
       .fixedSize()
@@ -127,13 +314,18 @@
       .onHover { isHovered = $0 }
       .focusEffectDisabled()
       .focused($isFocused)
-      .fleckNeutralControlOutline(isFocused: isFocused, cornerRadius: 6)
+      .fleckNeutralControlOutline(isFocused: isFocused && !isOpen, cornerRadius: 8)
+      .onDisappear { anchor.dismiss() }
       .accessibilityLabel(title)
       .accessibilityValue(current)
       .accessibilityHint("Opens a menu of choices")
     }
 
-    private func presentMenu() {
+    private func toggle() {
+      guard !anchor.isPresented else {
+        anchor.dismiss()
+        return
+      }
       let binding = $selection
       let items = options.map { option in
         SettingsDropdownItem(
@@ -143,12 +335,11 @@
           action: { binding.wrappedValue = option.value }
         )
       }
-      let anchor = anchor
-      let edge = menuEdge
-      DispatchQueue.main.async {
-        anchor.present(items, edge: edge)
-        isHovered = false
-      }
+      anchor.onDismiss = { isOpen = false }
+      isOpen = true
+      isHovered = false
+      anchor.present(items, edge: menuEdge)
+      if !anchor.isPresented { isOpen = false }
     }
   }
 #endif
