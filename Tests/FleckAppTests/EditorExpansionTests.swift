@@ -1523,7 +1523,7 @@ private func markerPrefixRange(in text: NSString) -> NSRange {
 
 @Test func toolbarItemsKeepExpandedMenusBeforeTrailingDeleteAtEveryPrefix() {
   let items = FormattingToolbarItem.allCases
-  #expect(Array(items.suffix(5)) == [.textStyles, .text, .paragraph, .tools, .delete])
+  #expect(Array(items.suffix(13)) == [.textStyles, .text, .paragraph] + FormattingToolbarItem.toolButtons + [.delete])
   let overflowableItems = Array(items.dropLast())
   let candidates = FormattingToolbarOverflowPolicy.candidateVisibleCounts(
     itemCount: overflowableItems.count

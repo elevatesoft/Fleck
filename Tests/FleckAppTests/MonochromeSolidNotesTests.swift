@@ -117,8 +117,247 @@
     }
 
     @Test(arguments: [AppTheme.dark, AppTheme.light])
+    func colorSplitButtonsPaintPickReapplyDismissAndLeaveNoHighlightSeam(_ appearance: AppTheme) async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let note = Note(title: "Synthetic colours", body: "Synthetic alpha bravo charlie delta echo")
+      var preferences = Self.graphitePreferences
+      preferences.theme = appearance
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: []), preferences: preferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let recentKeys = ["FleckRecentTextColors", "FleckRecentHighlightColors"]
+      let savedRecents = recentKeys.map { UserDefaults.standard.object(forKey: $0) }
+      recentKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+      defer {
+        for (key, value) in zip(recentKeys, savedRecents) { UserDefaults.standard.set(value, forKey: key) }
+      }
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1_400, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: appearance == .light ? .aqua : .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      try await Self.awaitKeyWindow(window)
+      try await Self.settle(host)
+      let editor = try #require(commands.textView)
+      try #require(window.makeFirstResponder(editor))
+      let text = editor.string as NSString
+
+      func colorHex(_ key: NSAttributedString.Key, at location: Int) -> String? {
+        FleckColorHex.hex(from: editor.textStorage?.attribute(key, at: location, effectiveRange: nil) as? NSColor)
+      }
+      func openMenu(_ options: String, expecting row: String) async throws -> (NSWindow, Double) {
+        let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        let start = ContinuousClock.now
+        try Self.press(options, in: host)
+        var panel: NSWindow?
+        while panel == nil, ContinuousClock.now - start < .seconds(2) {
+          await Task.yield()
+          try await Task.sleep(for: .milliseconds(1))
+          panel = NSApp.windows.first { candidate in
+            candidate !== window && candidate.isVisible && !visible.contains(ObjectIdentifier(candidate))
+              && candidate.contentView.map { !Self.accessibilityElements(in: $0, label: row).isEmpty } == true
+          }
+        }
+        let shown = try #require(panel, "\(options) opened no menu")
+        shown.contentView?.displayIfNeeded()
+        let elapsed = ContinuousClock.now - start
+        return (shown, Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1_000)
+      }
+      func awaitDismissal(_ panel: NSWindow) async throws {
+        for _ in 0..<40 where panel.isVisible { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(!panel.isVisible, "A pick closes the menu")
+      }
+
+      let alpha = text.range(of: "alpha")
+      editor.setSelectedRange(alpha)
+      let (textMenu, textOpen) = try await openMenu("Font Color options", expecting: "Automatic")
+      print("[\(appearance)] text colour menu press→painted: \(textOpen) ms")
+      let textMenuHost = try #require(textMenu.contentView)
+      try Self.captureIfRequested(textMenuHost, name: "live-text-color-menu-\(appearance.rawValue)")
+      try Self.press("Blue", in: textMenuHost)
+      try await awaitDismissal(textMenu)
+      #expect(colorHex(.foregroundColor, at: alpha.location) == "#0091FF")
+      #expect(NSApp.keyWindow === window && window.firstResponder === editor)
+
+      let bravo = text.range(of: "bravo")
+      editor.setSelectedRange(bravo)
+      try Self.press("Font Color", in: host)
+      try await Self.settle(host)
+      #expect(colorHex(.foregroundColor, at: bravo.location) == "#0091FF", "The main half reapplies the last colour")
+
+      let charlie = text.range(of: "charlie")
+      editor.setSelectedRange(charlie)
+      let (highlightMenu, highlightOpen) = try await openMenu("Highlight options", expecting: "No Color")
+      print("[\(appearance)] highlight menu press→painted: \(highlightOpen) ms")
+      try Self.press("Yellow", in: try #require(highlightMenu.contentView))
+      try await awaitDismissal(highlightMenu)
+      #expect(colorHex(.backgroundColor, at: charlie.location) == "#FFD600")
+
+      let tail = text.range(of: " delta")
+      #expect(tail.location == NSMaxRange(charlie))
+      editor.setSelectedRange(tail)
+      let (lightMenu, _) = try await openMenu("Highlight options", expecting: "No Color")
+      try Self.press("Light Yellow 2", in: try #require(lightMenu.contentView))
+      try await awaitDismissal(lightMenu)
+      #expect(colorHex(.backgroundColor, at: tail.location) == "#FFEF99")
+      editor.setSelectedRange(NSRange(location: text.length, length: 0))
+      try await Self.settle(host)
+
+      let layout = try #require(editor.layoutManager)
+      let container = try #require(editor.textContainer)
+      let origin = editor.textContainerOrigin
+      let line = layout.lineFragmentRect(
+        forGlyphAt: layout.glyphIndexForCharacter(at: tail.location), effectiveRange: nil
+      ).offsetBy(dx: origin.x, dy: origin.y)
+      let space = layout.boundingRect(
+        forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: tail.location, length: 1), actualCharacterRange: nil),
+        in: container
+      ).offsetBy(dx: origin.x, dy: origin.y)
+      let band = CGRect(x: space.minX - 2, y: line.minY, width: 6, height: line.height).integral
+      let image = try #require(editor.bitmapImageRepForCachingDisplay(in: band))
+      editor.cacheDisplay(in: band, to: image)
+      let scale = CGFloat(image.pixelsWide) / band.width
+      #expect(scale == window.backingScaleFactor)
+      let boundary = Int(((space.minX - band.minX) * scale).rounded())
+      let rows = 1..<max(2, Int(CGFloat(image.pixelsHigh) * 0.2))
+      var gaps = 0
+      var samples = 0
+      for row in rows {
+        for x in max(0, boundary - 2)..<min(image.pixelsWide, boundary + 3) {
+          samples += 1
+          guard let pixel = image.colorAt(x: x, y: row)?.usingColorSpace(.sRGB),
+            pixel.redComponent >= 0.9, pixel.greenComponent >= 0.75, pixel.blueComponent <= 0.7
+          else { gaps += 1; continue }
+        }
+      }
+      #expect(samples >= 10)
+      try Self.captureIfRequested(editor, name: "live-highlight-seam-\(appearance.rawValue)")
+      #expect(gaps == 0, "Adjacent highlight runs paint continuously at \(scale)x")
+      await runtime.shutdown()
+    }
+
+    @Test func screenSampleAppliesOnlyToTheNoteItStartedOn() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let first = Note(title: "Synthetic first", body: "Synthetic alpha bravo")
+      let second = Note(title: "Synthetic second", body: "Synthetic charlie delta")
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [first, second], selectedNoteID: first.id, folders: []),
+        preferences: Self.graphitePreferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let recentKeys = ["FleckRecentTextColors", "FleckRecentHighlightColors"]
+      let savedRecents = recentKeys.map { UserDefaults.standard.object(forKey: $0) }
+      var pending: [(NSColor?) -> Void] = []
+      FleckTextColorMenu.screenSamplerOverride = { pending.append($0) }
+      defer {
+        FleckTextColorMenu.screenSamplerOverride = nil
+        for (key, value) in zip(recentKeys, savedRecents) { UserDefaults.standard.set(value, forKey: key) }
+      }
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1_400, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      try await Self.awaitKeyWindow(window)
+      try await Self.settle(host)
+
+      func startSample(on word: String) async throws -> (NSTextView, NSRange) {
+        let editor = try #require(commands.textView)
+        try #require(window.makeFirstResponder(editor))
+        let range = (editor.string as NSString).range(of: word)
+        try #require(range.location != NSNotFound)
+        editor.setSelectedRange(range)
+        let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        try Self.press("Font Color options", in: host)
+        var menu: NSWindow?
+        for _ in 0..<80 where menu == nil {
+          try await Task.sleep(for: .milliseconds(25))
+          menu = NSApp.windows.first { candidate in
+            candidate !== window && candidate.isVisible && !visible.contains(ObjectIdentifier(candidate))
+              && candidate.contentView.map { !Self.accessibilityElements(in: $0, label: "Pick from screen").isEmpty } == true
+          }
+        }
+        try Self.press("Pick from screen", in: try #require(menu?.contentView, "The text colour menu opened"))
+        try #require(pending.count == 1, "Pick from screen started one sampler")
+        return (editor, range)
+      }
+      func foreground(_ editor: NSTextView, at location: Int) -> String? {
+        FleckColorHex.hex(from: editor.textStorage?.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor)
+      }
+      let sampled = try #require(FleckColorHex.nsColor(from: "#30D158"))
+
+      let (firstEditor, alpha) = try await startSample(on: "alpha")
+      pending.removeFirst()(sampled)
+      try await Self.settle(host)
+      #expect(foreground(firstEditor, at: alpha.location) == "#30D158", "A sample on the same note applies")
+
+      let (_, bravo) = try await startSample(on: "bravo")
+      let bravoBefore = foreground(firstEditor, at: bravo.location)
+      state.select(second.id)
+      try await Self.settle(host)
+      #expect(state.selectedNote?.id == second.id)
+      let secondEditor = try #require(commands.textView)
+      let secondText = secondEditor.string as NSString
+      try #require(secondText.range(of: "charlie").location != NSNotFound, "The editor shows the second note")
+      secondEditor.setSelectedRange(NSRange(location: 0, length: secondText.length))
+      let recentsBefore = FleckRecentColors(kind: .text).colors
+      pending.removeFirst()(try #require(FleckColorHex.nsColor(from: "#DB34F2")))
+      try await Self.settle(host)
+      for location in 0..<secondText.length {
+        #expect(foreground(secondEditor, at: location) != "#DB34F2", "A late sample leaves the other note alone")
+      }
+      #expect(FleckRecentColors(kind: .text).colors == recentsBefore, "A late sample records no recent colour")
+      #expect(foreground(firstEditor, at: bravo.location) == bravoBefore)
+      #expect(state.selectedNote?.body == second.body)
+      await runtime.shutdown()
+    }
+
+    @Test(arguments: [AppTheme.dark, AppTheme.light])
     func notesDataToolsUseTheSameNativePathAtWideAndCompactWidths(_ appearance: AppTheme) async throws {
-      let width: CGFloat = appearance == .dark ? 920 : 460
+      let width: CGFloat = appearance == .dark ? 1_600 : 460
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: root) }
       let table = NoteMarkdownTable(
@@ -176,10 +415,13 @@
 
       func open(_ title: String, contains label: String) async throws -> NSWindow {
         let visible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        let button = String(title.dropLast())
         if appearance == .dark {
-          _ = try await Self.trackNativeNotesMenu(
-            "Tools", matchingItem: title, in: host, owner: window, choosing: title
+          try #require(
+            !Self.accessibilityElements(in: host, label: button).isEmpty,
+            "\(button) is its own toolbar button at the wide width"
           )
+          try Self.press(button, in: host)
         } else {
           try await Self.chooseNoteDataCommand(title, in: host, owner: window)
         }
@@ -1933,7 +2175,7 @@
         == CGRect(x: -648, y: 297, width: 236, height: 199))
       let lowLeft = CGRect(x: -788, y: 40, width: 28, height: 29)
       #expect(NotesMenuPlacement.belowTrailing.frame(anchor: lowLeft, menuSize: size, screen: screen)
-        == CGRect(x: -800, y: 73, width: 236, height: 199))
+        == CGRect(x: -788, y: 73, width: 236, height: 199))
       #expect(NotesMenuPlacement.alongside.frame(anchor: lowLeft, menuSize: size, screen: screen)
         == CGRect(x: -756, y: 24, width: 236, height: 199))
       let highRight = CGRect(x: -236, y: 713, width: 224, height: 29)
@@ -2618,16 +2860,14 @@
           for title in ["Line Spacing", "Space Before", "Space After"] {
             #expect(paragraphActions.first { $0.title.hasPrefix(title) }?.submenu != nil)
           }
-          let tools = try #require(menu.items.first { $0.title == "Tools / Insert" }?.submenu)
-          tools.update()
-          let items = tools.items.filter { !$0.isHidden && !$0.isSeparatorItem }
-          #expect(items.map(\.title) == [
+          let items = menu.items.filter { !$0.isHidden && !$0.isSeparatorItem }
+          #expect(Array(items.map(\.title).suffix(9)) == [
             "Web Link…", "Link to Note…", "Insert Table…", "Edit Table…", "Table Chart…",
             "Find in Note", "Replace in Note", "Find Next", "Find Previous",
           ])
           #expect(Array(items.suffix(4)).map(\.keyEquivalent) == ["f", "f", "g", "g"])
         }
-        #expect(more.items.contains { $0.title == "Tools / Insert" })
+        #expect(!more.items.contains { $0.title == "Tools / Insert" })
         #expect(NSApp.keyWindow === window)
         #expect(editor.selectedRange() == originalSelection && editor.string == originalBody)
         try await Self.verifyNotesOptions(in: host, owner: window)
@@ -2706,7 +2946,7 @@
       let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
         NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
       })
-      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 436),
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_600, height: 436),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
       let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
       let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
@@ -2729,15 +2969,22 @@
         let editor = try #require(commands.textView)
         let scroll = try #require(editor.enclosingScrollView)
         try #require(window.makeFirstResponder(editor))
-        let actions = [
-          "Web Link…", "Link to Note…", "-", "Insert Table…", "Edit Table…", "Table Chart…", "-",
+        let toolButtons = [
+          "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
           "Find in Note", "Replace in Note", "Find Next", "Find Previous",
         ]
         let captures = try Self.evidenceDirectory() != nil
         let pointerBefore = captures ? CGEvent(source: nil)?.location : nil
         defer { if let pointerBefore { _ = CGWarpMouseCursorPosition(pointerBefore) } }
         try #require(Self.accessibilityElements(in: host, label: "More formatting").isEmpty)
-        for (label, matchingItem) in [("Text", "Clear Text Formatting"), ("Paragraph", "Increase Indent"), ("Tools", "Find in Note")] {
+        for label in toolButtons {
+          let frame = try #require(
+            Self.accessibilityElements(in: host, label: label).first?.value(forKey: "accessibilityFrame") as? NSValue
+          ).rectValue
+          #expect(abs(frame.height - 28) <= 0.5, "\(label) button height")
+        }
+        #expect(Self.accessibilityElements(in: host, label: "Tools").isEmpty)
+        for (label, matchingItem) in [("Text", "Clear Text Formatting"), ("Paragraph", "Increase Indent")] {
           let trigger = try #require(Self.accessibilityElements(in: host, label: label).first)
           let frame = try #require(trigger.value(forKey: "accessibilityFrame") as? NSValue).rectValue
           #expect(abs(frame.height - 28) <= 0.5)
@@ -2751,7 +2998,7 @@
           if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-rest" + captureSuffix) }
           try await hover(at: frame)
           if captures { try await Self.captureCompositedWindow(window, name: "wide-\(label)-hover" + captureSuffix) }
-          let menu = try await Self.trackNativeNotesMenu(
+          _ = try await Self.trackNativeNotesMenu(
             label, matchingItem: matchingItem, in: host, owner: window, choosing: nil
           ) { _ in
             try Self.captureIfRequested(host, name: "wide-\(label)-open" + captureSuffix)
@@ -2767,32 +3014,13 @@
             try await Task.sleep(for: .milliseconds(20))
           }
           #expect((trigger.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue == frame)
-          if label == "Tools" {
-            let items = menu.items.filter { !$0.isHidden }
-            #expect(items.map { $0.isSeparatorItem ? "-" : $0.title } == actions)
-            let allActionsEnabled = items.filter { !$0.isSeparatorItem }.allSatisfy { $0.isEnabled }
-            #expect(allActionsEnabled)
-            let shortcuts: [(String, String, NSEvent.ModifierFlags)] = [
-              ("Find in Note", "f", [.command, .option]),
-              ("Replace in Note", "f", [.command, .option, .shift]),
-              ("Find Next", "g", .command),
-              ("Find Previous", "g", [.command, .shift]),
-            ]
-            for (title, key, modifiers) in shortcuts {
-              let item = try #require(items.first { $0.title == title })
-              #expect(item.keyEquivalent.lowercased() == key)
-              #expect(item.keyEquivalentModifierMask == modifiers, "Shortcut for \(title)")
-            }
-          }
         }
         try #require(!scroll.isFindBarVisible)
-        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window) { menu in
-          let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
-            modifierFlags: [.command, .option], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, characters: "f",
-            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
-          try #require(menu.performKeyEquivalent(with: key))
-        }
+        let findKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+          modifierFlags: [.command, .option], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber, context: nil, characters: "f",
+          charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+        try #require(window.performKeyEquivalent(with: findKey))
         for _ in 0..<80 where !scroll.isFindBarVisible {
           try await Task.sleep(for: .milliseconds(25))
         }
@@ -2806,8 +3034,7 @@
         #expect(fieldEditor.string.hasSuffix("q"))
         scroll.isFindBarVisible = false
         try #require(window.makeFirstResponder(editor))
-        _ = try await Self.trackNativeNotesMenu("Tools", matchingItem: "Find in Note", in: host, owner: window,
-          choosing: "Find in Note")
+        try Self.press("Find in Note", in: host)
         for _ in 0..<80 where !scroll.isFindBarVisible {
           try await Task.sleep(for: .milliseconds(25))
         }
@@ -3770,13 +3997,11 @@
 
     private static func chooseNoteDataCommand(_ title: String, in root: NSObject, owner: NSWindow) async throws {
       _ = try await trackNativeNotesMenu(
-        "More formatting", matchingItem: "Tools / Insert", in: root, owner: owner,
+        "More formatting", matchingItem: title, in: root, owner: owner,
         openWithAccessibility: true
       ) { menu in
-        let tools = try #require(menu.items.first { $0.title == "Tools / Insert" }?.submenu)
-        tools.update()
-        let index = try #require(tools.items.firstIndex { $0.title == title && $0.isEnabled })
-        tools.performActionForItem(at: index)
+        let index = try #require(menu.items.firstIndex { $0.title == title && $0.isEnabled })
+        menu.performActionForItem(at: index)
       }
     }
 
