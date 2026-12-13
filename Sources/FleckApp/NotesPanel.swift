@@ -1921,9 +1921,11 @@
 
     private func activateTab(_ note: Note) {
       if appState.workspace.selectedNoteID != note.id, isNoteVisible(note.id) {
-        fluidTabDrag.view?.previewSelection(
+        if fluidTabDrag.view?.previewSelection(
           noteID: note.id, color: selectedTabCapsuleFill(for: note), reduceMotion: reduceMotion
-        )
+        ) == true {
+          CATransaction.flush()
+        }
       }
       _ = activateNoteAndScope(note.id)
     }
@@ -7508,7 +7510,6 @@
       guard selectionLayoutPending else { return false }
       selectionLayoutPending = false
       syncSelectionFrame(animated: animatesPendingSelection && !reduceMotion)
-      CATransaction.flush()
       return true
     }
 
