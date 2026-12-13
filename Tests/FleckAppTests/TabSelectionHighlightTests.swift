@@ -246,3 +246,37 @@ func selectedNativeTabDragCompositePaintsCapsuleBehindCapturedContent() throws {
     }
   }
 }
+
+@Test @MainActor
+func previewedTabSelectionMovesTheCapsuleAtOnceAndTheLaterModelUpdateDoesNotRestartIt() throws {
+  let fixture = selectionFixture()
+  let color = NSColor.systemBlue.withAlphaComponent(0.22)
+  fixture.destination.updateSelection(noteID: fixture.firstID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
+
+  #expect(!fixture.destination.previewSelection(noteID: fixture.firstID, color: color, reduceMotion: false))
+  #expect(!fixture.destination.previewSelection(noteID: UUID(), color: color, reduceMotion: false))
+  #expect(fixture.destination.selectionHighlightLayer.frame == NSRect(x: 28, y: 5, width: 72, height: 27))
+
+  #expect(fixture.destination.previewSelection(noteID: fixture.secondID, color: color, reduceMotion: false))
+  #expect(fixture.destination.selectionHighlightLayer.frame == NSRect(x: 106, y: 5, width: 126, height: 27))
+  let animation = try selectionAnimation(fixture.destination)
+  #expect(Set((animation.animations ?? []).compactMap { ($0 as? CABasicAnimation)?.keyPath }) == ["position", "bounds"])
+
+  fixture.destination.updateSelection(noteID: fixture.secondID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
+  #expect(try selectionAnimation(fixture.destination).beginTime == animation.beginTime)
+  #expect(fixture.destination.selectionHighlightLayer.frame == NSRect(x: 106, y: 5, width: 126, height: 27))
+  #expect(fixture.destination.selectedCapsuleColor(for: fixture.second) != nil)
+}
+
+@Test @MainActor
+func previewedTabSelectionSnapsWithReducedMotion() throws {
+  let fixture = selectionFixture()
+  let color = NSColor.systemBlue.withAlphaComponent(0.22)
+  fixture.destination.updateSelection(noteID: fixture.firstID, color: color, reduceMotion: true)
+  fixture.destination.layoutSubtreeIfNeeded()
+  #expect(fixture.destination.previewSelection(noteID: fixture.secondID, color: color, reduceMotion: true))
+  #expect(fixture.destination.selectionHighlightLayer.frame == NSRect(x: 106, y: 5, width: 126, height: 27))
+  #expect(fixture.destination.selectionHighlightLayer.animation(forKey: "fleck.tab-selection") == nil)
+}

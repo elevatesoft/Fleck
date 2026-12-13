@@ -1919,6 +1919,15 @@
       return true
     }
 
+    private func activateTab(_ note: Note) {
+      if appState.workspace.selectedNoteID != note.id, isNoteVisible(note.id) {
+        fluidTabDrag.view?.previewSelection(
+          noteID: note.id, color: selectedTabCapsuleFill(for: note), reduceMotion: reduceMotion
+        )
+      }
+      _ = activateNoteAndScope(note.id)
+    }
+
     private func deleteFolder(_ folderID: UUID) {
       let currentFolderID = activeFolderID
       if currentFolderID == folderID {
@@ -2112,7 +2121,7 @@
           if noteDropSource == source { noteDropSource = nil }
         })
       }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
-        activate: { _ = activateNoteAndScope(note.id) }, noteID: note.id,
+        activate: { activateTab(note) }, noteID: note.id,
         tabLabel: NoteTabLabelState(title: title, fittedTitle: slot.fittedTitle, color: note.tabColorHex, selected: selected,
           pinned: note.isPinned, shared: shared, theme: theme, font: tabFont, reduceMotion: reduceMotion)))
       .contextMenu {
@@ -7490,6 +7499,17 @@
         syncSelectionFrame(animated: false)
       }
       syncHoverFrame()
+    }
+
+    @discardableResult
+    func previewSelection(noteID: UUID, color: NSColor, reduceMotion: Bool) -> Bool {
+      guard selectedID != noteID, sourceView(for: noteID) != nil else { return false }
+      updateSelection(noteID: noteID, color: color, reduceMotion: reduceMotion, capsuleOutset: capsuleOutset)
+      guard selectionLayoutPending else { return false }
+      selectionLayoutPending = false
+      syncSelectionFrame(animated: animatesPendingSelection && !reduceMotion)
+      CATransaction.flush()
+      return true
     }
 
     override func layout() {
