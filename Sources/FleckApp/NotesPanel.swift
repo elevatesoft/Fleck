@@ -7824,7 +7824,7 @@
       guard !isClosed else { return }
       isClosed = true
       settlementObservers.removeAll()
-      panel.parentWindow?.removeChildWindow(panel)
+      panel.parent?.removeChildWindow(panel)
       panel.orderOut(nil)
       panel.close()
       let completion = settlementCompletion
