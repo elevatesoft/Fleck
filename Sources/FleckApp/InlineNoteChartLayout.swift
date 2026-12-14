@@ -68,6 +68,10 @@
     private var appearance: FleckChromeAppearance?
     private var isEnabled = true
     private var entries: [Int: Entry] = [:]
+    private lazy var revealGate = InlineHostRevealGate<InlineNoteChartHostingView> { [weak self] host in
+      guard let document = self?.document else { return }
+      document.addSubview(host, positioned: .above, relativeTo: document.textView)
+    }
 
     init(document: NativeEditorDocumentView) {
       self.document = document
@@ -301,7 +305,6 @@
           let host = InlineNoteChartHostingView(rootView: root)
           host.setAccessibilityIdentifier("FleckInlineNoteChart")
           entry.host = host
-          document.addSubview(host, positioned: .above, relativeTo: document.textView)
         }
         if isNew || widthChanged || entry.height <= 0, let host = entry.host {
           let height = host.fittingSize.height
@@ -330,8 +333,14 @@
           width: entry.width, height: entry.height
         )
         if host.frame != frame { host.frame = frame }
+        let culled = cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false
         host.isLaidOut = true
-        host.isHidden = cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false
+        if culled {
+          revealGate.prefetch(host, frame: frame, in: textView.enclosingScrollView)
+        } else {
+          host.isLaidOut = revealGate.admits(host, frame: frame, in: textView.enclosingScrollView)
+        }
+        host.isHidden = culled || !host.isLaidOut
       }
       watchViewport(in: textView.enclosingScrollView?.contentView)
     }
@@ -362,9 +371,11 @@
 
     @objc private func viewportDidScroll(_ notification: Notification) {
       InlineHostCulling.update(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
+      revealGate.attachEntering(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
     }
 
     func revealHostsForOutput() {
+      revealGate.revealAll(entries.values.compactMap(\.host))
       InlineHostCulling.revealAll(entries.values.compactMap(\.host))
     }
 

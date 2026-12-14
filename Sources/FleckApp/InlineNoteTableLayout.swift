@@ -104,6 +104,10 @@
     private var appearance: FleckChromeAppearance?
     private var isEnabled = false
     private var entries: [Int: Entry] = [:]
+    private lazy var revealGate = InlineHostRevealGate<InlineNoteTableHostingView> { [weak self] host in
+      guard let document = self?.document else { return }
+      document.addSubview(host, positioned: .above, relativeTo: document.textView)
+    }
     private var shownMarkdown: Int?
     private var hiddenCharacters = IndexSet()
     private var trackedCharacterEdit = false
@@ -467,7 +471,6 @@
           let host = InlineNoteTableHostingView(rootView: root)
           host.setAccessibilityIdentifier("FleckInlineNoteTable")
           entry.host = host
-          document.addSubview(host, positioned: .above, relativeTo: document.textView)
         }
         let estimate = InlineNoteTableLayoutMetrics.estimatedHeight(
           rows: entry.block.table.rows.count, showsMarkdown: key.showsMarkdown)
@@ -497,9 +500,16 @@
           height: entry.height + InlineNoteTableLayoutMetrics.barStrip
         )
         if host.frame != frame { host.frame = frame }
-        host.isLaidOut = true
-        host.isHidden = !entry.session.hasDraft
+        let culled = !entry.session.hasDraft
           && (cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false)
+        host.isLaidOut = true
+        if culled {
+          revealGate.prefetch(host, frame: frame, in: textView.enclosingScrollView)
+        } else {
+          host.isLaidOut = revealGate.admits(
+            host, frame: frame, in: textView.enclosingScrollView, force: entry.session.hasDraft)
+        }
+        host.isHidden = culled || !host.isLaidOut
       }
       watchViewport(in: textView.enclosingScrollView?.contentView)
     }
@@ -533,9 +543,14 @@
         entries.values.filter { !$0.session.hasDraft }.compactMap(\.host),
         in: document?.enclosingScrollView
       )
+      revealGate.attachEntering(
+        entries.values.filter { !$0.session.hasDraft }.compactMap(\.host),
+        in: document?.enclosingScrollView
+      )
     }
 
     func revealHostsForOutput() {
+      revealGate.revealAll(entries.values.compactMap(\.host))
       InlineHostCulling.revealAll(entries.values.compactMap(\.host))
     }
 
@@ -563,6 +578,7 @@
         let host = entry.host, host.isLaidOut, !host.bounds.isEmpty,
         scroll.documentVisibleRect.height >= host.frame.height
       else { return false }
+      _ = revealGate.admits(host, frame: host.frame, in: scroll, force: true)
       _ = host.scrollToVisible(host.bounds)
       return true
     }
