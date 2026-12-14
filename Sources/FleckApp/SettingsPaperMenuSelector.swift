@@ -43,20 +43,32 @@
       dismiss()
       guard let view, let owner = view.window, let screen = owner.screen, !items.isEmpty else { return }
       let anchorRect = owner.convertToScreen(view.convert(view.bounds, to: nil))
-      let list = SettingsDropdownList(
-        items: items, minWidth: anchorRect.width,
-        exactWidth: matchesAnchorWidth ? anchorRect.width : nil
-      ) { [weak self] item in
-        self?.dismiss(restoringFocus: true)
-        item.action()
+      func makeHost(maxHeight: CGFloat?, exactWidth: CGFloat?) -> NSHostingController<AnyView> {
+        let list = SettingsDropdownList(
+          items: items, minWidth: anchorRect.width,
+          exactWidth: exactWidth ?? (matchesAnchorWidth ? anchorRect.width : nil),
+          maxHeight: maxHeight
+        ) { [weak self] item in
+          self?.dismiss(restoringFocus: true)
+          item.action()
+        }
+        .environment(\.fleckThemeSnapshot, theme)
+        .environment(\.fleckUIFont, uiFont)
+        .environment(\.dynamicTypeSize, typeSize)
+        .environment(\.colorScheme, theme.colorScheme)
+        return NSHostingController(rootView: AnyView(list))
       }
-      .environment(\.fleckThemeSnapshot, theme)
-      .environment(\.fleckUIFont, uiFont)
-      .environment(\.dynamicTypeSize, typeSize)
-      .environment(\.colorScheme, theme.colorScheme)
-      let host = NSHostingController(rootView: AnyView(list))
-      let size = host.view.fittingSize
+      let gap: CGFloat = 4
+      let screenMargin: CGFloat = 8
+      let visible = screen.visibleFrame
+      let roomBelow = max(anchorRect.minY - gap - screenMargin - visible.minY, 60)
+      var host = makeHost(maxHeight: nil, exactWidth: nil)
+      var size = host.view.fittingSize
       guard size.width > 0, size.height > 0 else { return }
+      if size.height > roomBelow {
+        host = makeHost(maxHeight: roomBelow, exactWidth: size.width)
+        size = NSSize(width: size.width, height: roomBelow)
+      }
       let panel = SettingsDropdownPanel(
         contentRect: NSRect(origin: .zero, size: size),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
@@ -72,12 +84,9 @@
       panel.contentViewController = host
       panel.onCancel = { [weak self] in self?.dismiss(restoringFocus: true) }
 
-      let gap: CGFloat = 4
-      let visible = screen.visibleFrame
       var x = edge == .trailing ? anchorRect.maxX - size.width : anchorRect.minX
       x = min(max(x, visible.minX), visible.maxX - size.width)
-      let below = anchorRect.minY - gap - size.height
-      let y = below >= visible.minY ? below : anchorRect.maxY + gap
+      let y = anchorRect.minY - gap - size.height
       panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
       if let field = pressedField, field.window === owner, !field.isHiddenOrHasHiddenAncestor {
         previousResponder = field
@@ -208,18 +217,36 @@
     let items: [SettingsDropdownItem]
     let minWidth: CGFloat
     var exactWidth: CGFloat? = nil
+    var maxHeight: CGFloat? = nil
     let onSelect: (SettingsDropdownItem) -> Void
     @State private var highlighted: Int?
     @FocusState private var isFocused: Bool
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-      VStack(alignment: .leading, spacing: 2) {
+      let rows = VStack(alignment: .leading, spacing: 2) {
         ForEach(items.indices, id: \.self) { index in
-          row(index)
+          row(index).id(index)
         }
       }
       .padding(5)
+      Group {
+        if let maxHeight {
+          ScrollViewReader { proxy in
+            ScrollView(.vertical) { rows }
+              .frame(height: maxHeight)
+              .onAppear {
+                guard let selected = items.firstIndex(where: { $0.isSelected }) else { return }
+                DispatchQueue.main.async { proxy.scrollTo(selected, anchor: .center) }
+              }
+              .onChange(of: highlighted) { _, index in
+                if let index { proxy.scrollTo(index) }
+              }
+          }
+        } else {
+          rows
+        }
+      }
       .frame(width: exactWidth, alignment: .leading)
       .frame(minWidth: exactWidth == nil ? max(minWidth, 150) : nil, alignment: .leading)
       .fixedSize()

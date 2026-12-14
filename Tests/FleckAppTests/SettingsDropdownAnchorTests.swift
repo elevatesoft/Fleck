@@ -34,3 +34,59 @@ import Testing
   #expect(scroll.contentView.bounds.origin == origin)
   #expect(!anchor.isPresented)
 }
+
+@MainActor
+private func presentDropdown(itemCount: Int, selected: Int?) throws -> (
+  anchor: SettingsDropdownAnchor, window: NSWindow, anchorRect: NSRect, panel: NSWindow
+) {
+  _ = NSApplication.shared
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+    styleMask: [.borderless], backing: .buffered, defer: false
+  )
+  window.isReleasedWhenClosed = false
+  let content = NSView(frame: NSRect(origin: .zero, size: window.frame.size))
+  window.contentView = content
+  let anchor = SettingsDropdownAnchor()
+  let host = NSHostingView(rootView: SettingsDropdownAnchorView(anchor: anchor))
+  host.frame = NSRect(x: 16, y: 140, width: 200, height: 30)
+  content.addSubview(host)
+  window.makeKeyAndOrderFront(nil)
+  let screen = try #require(window.screen ?? NSScreen.main)
+  window.setFrameTopLeftPoint(NSPoint(x: screen.visibleFrame.minX + 80, y: screen.visibleFrame.maxY - 40))
+  host.layoutSubtreeIfNeeded()
+  let anchorRect = window.convertToScreen(host.convert(host.bounds, to: nil))
+  let items = (0..<itemCount).map { index in
+    SettingsDropdownItem(title: "Synthetic item \(index)", isSelected: index == selected, action: {})
+  }
+  anchor.present(items, edge: .leading, matchesAnchorWidth: true)
+  try #require(anchor.isPresented)
+  let panel = try #require(window.childWindows?.first)
+  return (anchor, window, anchorRect, panel)
+}
+
+@MainActor
+@Test func settingsDropdownCapsALongListToTheScreenBelowItsAnchorAndScrolls() throws {
+  let shown = try presentDropdown(itemCount: 80, selected: 60)
+  defer {
+    shown.anchor.dismiss()
+    shown.window.close()
+  }
+  let visible = try #require(shown.window.screen ?? NSScreen.main).visibleFrame
+  #expect(abs(shown.panel.frame.maxY - (shown.anchorRect.minY - 4)) < 0.5)
+  #expect(shown.panel.frame.minY >= visible.minY - 0.5)
+  #expect(shown.panel.frame.height < 80 * 30)
+  #expect(abs(shown.panel.frame.width - shown.anchorRect.width) < 0.5)
+}
+
+@MainActor
+@Test func settingsDropdownKeepsAShortListAtItsNaturalHeightBelowItsAnchor() throws {
+  let shown = try presentDropdown(itemCount: 3, selected: 1)
+  defer {
+    shown.anchor.dismiss()
+    shown.window.close()
+  }
+  #expect(abs(shown.panel.frame.maxY - (shown.anchorRect.minY - 4)) < 0.5)
+  #expect(shown.panel.frame.height < 140)
+  #expect(shown.panel.frame.height > 80)
+}

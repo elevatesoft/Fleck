@@ -6128,7 +6128,10 @@
           }
           if !menuRow {
             shape.strokeBorder(
-              primary || theme.increasedContrast ? DictionaryPaper.primaryEdge(theme) : DictionaryPaper.edge(theme)
+              colors.map { accent in
+                SettingsPaperStyle.usesMonochromeInk(theme)
+                  ? DictionaryPaper.primaryEdge(theme) : Color(nsColor: accent.fill)
+              } ?? (theme.increasedContrast ? DictionaryPaper.primaryEdge(theme) : DictionaryPaper.edge(theme))
             )
             .allowsHitTesting(false)
           }
@@ -7018,7 +7021,7 @@
       return content
         .font(labelFont ?? uiFont.font(
           size: SettingsPaperStyle.scaled(12, for: typeSize),
-          weight: theme.increasedContrast ? .regular : .light
+          weight: .regular
         ))
         .foregroundStyle(SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#ECECEA")!),
           fallback: .textPrimary, theme: theme))
