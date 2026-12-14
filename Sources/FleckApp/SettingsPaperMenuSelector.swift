@@ -220,6 +220,7 @@
     var maxHeight: CGFloat? = nil
     let onSelect: (SettingsDropdownItem) -> Void
     @State private var highlighted: Int?
+    @State private var keyboardTarget: Int?
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -239,7 +240,7 @@
                 guard let selected = items.firstIndex(where: { $0.isSelected }) else { return }
                 DispatchQueue.main.async { proxy.scrollTo(selected, anchor: .center) }
               }
-              .onChange(of: highlighted) { _, index in
+              .onChange(of: keyboardTarget) { _, index in
                 if let index { proxy.scrollTo(index) }
               }
           }
@@ -272,6 +273,7 @@
           })
         else { return .ignored }
         highlighted = match
+        keyboardTarget = match
         return .handled
       }
       .accessibilityElement(children: .contain)
@@ -314,6 +316,7 @@
       guard !enabled.isEmpty else { return }
       let current = highlighted.flatMap { enabled.firstIndex(of: $0) } ?? (offset > 0 ? -1 : enabled.count)
       highlighted = enabled[min(max(current + offset, 0), enabled.count - 1)]
+      keyboardTarget = highlighted
     }
 
     private func commit() {
