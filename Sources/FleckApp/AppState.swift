@@ -2233,6 +2233,17 @@
       notesGlassBackgroundImage = try await notesGlassBackgroundStore.replace(with: url)
     }
 
+    func notesGlassBackgroundCropSource() async -> (image: CGImage, crop: CGRect?)? {
+      await notesGlassBackgroundStore.loadCropSource()
+    }
+
+    func cropNotesGlassBackground(to rect: CGRect) async throws {
+      guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
+      isUpdatingNotesGlassBackground = true
+      defer { isUpdatingNotesGlassBackground = false }
+      notesGlassBackgroundImage = try await notesGlassBackgroundStore.crop(to: rect)
+    }
+
     func removeNotesGlassBackground() async throws {
       guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
       isUpdatingNotesGlassBackground = true
@@ -2571,9 +2582,7 @@
           }
           // The queued write persists its snapshot, but feedback belongs to the
           // Notes surface that is visible when the write actually begins.
-          let usesDarkSolidNotesChrome = NotesSolidChrome(
-            theme: themeSnapshot, appearance: preferences.chromeAppearance
-          ).isActive
+          let usesDarkSolidNotesChrome = preferences.chromeAppearance == .solid
           let feedbackWriteID = saveFeedback.writeBegan(
             revealAfter: usesDarkSolidNotesChrome
               ? SaveFeedbackPresentation.darkSolidNotesRevealDelay

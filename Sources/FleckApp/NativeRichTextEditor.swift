@@ -44,6 +44,47 @@
   final class NoteEditorLayoutManager: NSLayoutManager {
     var photoInkHalo: NSColor?
 
+    /// AppKit fills selection with the whole line fragment, which is taller than
+    /// a photo that sits on the baseline. The editor paints a selected photo's own
+    /// tint inside its outline, so the line-sized fill would bleed past the photo.
+    override func fillBackgroundRectArray(
+      _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+      forCharacterRange charRange: NSRange, color: NSColor
+    ) {
+      if let storage = textStorage, Self.isOnlyInlineImages(in: charRange, of: storage) { return }
+      guard rectCount > 0, color.alphaComponent >= 1, NSPrintOperation.current == nil,
+        let graphics = NSGraphicsContext.current
+      else {
+        super.fillBackgroundRectArray(
+          rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+        return
+      }
+      let transform = graphics.cgContext.userSpaceToDeviceSpaceTransform
+      let aligned = (0..<rectCount).map {
+        HighlightRunGeometry.deviceAlignedOutward(rectArray[$0], userToDevice: transform)
+      }
+      aligned.withUnsafeBufferPointer { buffer in
+        super.fillBackgroundRectArray(
+          buffer.baseAddress!, count: rectCount, forCharacterRange: charRange, color: color)
+      }
+    }
+
+    private static func isOnlyInlineImages(in range: NSRange, of storage: NSTextStorage) -> Bool {
+      guard range.length > 0, NSMaxRange(range) <= storage.length else { return false }
+      let text = storage.string as NSString
+      var imageCount = 0
+      for index in range.location..<NSMaxRange(range) {
+        if storage.attribute(.attachment, at: index, effectiveRange: nil)
+          is InlineNoteImageAttachment
+        {
+          imageCount += 1
+        } else if !CharacterSet.newlines.contains(UnicodeScalar(text.character(at: index)) ?? "a") {
+          return false
+        }
+      }
+      return imageCount > 0
+    }
+
     override func showCGGlyphs(
       _ glyphs: UnsafePointer<CGGlyph>, positions: UnsafePointer<CGPoint>, count: Int, font: NSFont,
       textMatrix: CGAffineTransform, attributes: [NSAttributedString.Key: Any],
@@ -65,27 +106,6 @@
       defer { if strokeColor != nil { graphicsContext.restoreGState() } }
       super.showCGGlyphs(glyphs, positions: positions, count: count, font: font,
         textMatrix: textMatrix, attributes: attributes, in: graphicsContext)
-    }
-
-    override func fillBackgroundRectArray(
-      _ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
-      forCharacterRange charRange: NSRange, color: NSColor
-    ) {
-      guard rectCount > 0, color.alphaComponent >= 1, NSPrintOperation.current == nil,
-        let graphics = NSGraphicsContext.current
-      else {
-        super.fillBackgroundRectArray(
-          rectArray, count: rectCount, forCharacterRange: charRange, color: color)
-        return
-      }
-      let transform = graphics.cgContext.userSpaceToDeviceSpaceTransform
-      let aligned = (0..<rectCount).map {
-        HighlightRunGeometry.deviceAlignedOutward(rectArray[$0], userToDevice: transform)
-      }
-      aligned.withUnsafeBufferPointer { buffer in
-        super.fillBackgroundRectArray(
-          buffer.baseAddress!, count: rectCount, forCharacterRange: charRange, color: color)
-      }
     }
   }
 
@@ -1882,7 +1902,7 @@
     }
 
     private var usesGrayscaleTextAntialiasing: Bool {
-      NotesSolidChrome(theme: theme, appearance: chromeAppearance).isActive
+      chromeAppearance == .solid
     }
 
     private var drawsTextBackground: Bool {
@@ -7508,6 +7528,7 @@
     }
 
     private func parsedListItem(in paragraphRange: NSRange, string ns: NSString) -> ParsedListItem? {
+      if EditorListEngine.cannotStartListItem(in: paragraphRange, text: ns) { return nil }
       let paragraph = ns.substring(with: paragraphRange).trimmingCharacters(in: .newlines)
       guard let parsed = EditorListEngine.parse(paragraph) else { return nil }
       let markerStart = parsed.depth * 4

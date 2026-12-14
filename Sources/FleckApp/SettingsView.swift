@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   import AVFoundation
-  import Carbon
   import SwiftUI
   import FleckCore
   import UniformTypeIdentifiers
@@ -203,7 +202,7 @@
       static let voiceAndWritingCases: [SettingsSection] = [.dictation, .models, .vocabulary]
     #endif
 
-    func paneAppearance(for shellAppearance: FleckChromeAppearance) -> FleckChromeAppearance {
+    func updateBannerAppearance(for shellAppearance: FleckChromeAppearance) -> FleckChromeAppearance {
       switch self {
       case .editing, .shortcuts, .dictation, .models, .agents: .solid
       case .appearance, .vocabulary, .about: shellAppearance
@@ -2302,6 +2301,7 @@
     @State private var uiFontPickerIsSearching = false
     @State private var isNotesGlassBackgroundImporterPresented = false
     @State private var notesGlassBackgroundError: String?
+    @State private var notesBackgroundCropRequest: NotesBackgroundCropRequest?
     @State private var shortcutConflictAction: Shortcut.Action?
     @State private var prefersIconRail = false
     @State private var sidebarHeight: CGFloat?
@@ -2366,7 +2366,7 @@
       .background(SettingsWindowChromeConfigurator(
         usesPaperChrome: true, recordsRailInput: isRailCollapsed && !isRailSearchPresented
       ))
-      .environment(\.fleckChromeAppearance, shellAppearance)
+      .environment(\.fleckChromeAppearance, .solid)
       .modifier(AppWhatsNewPresenter(controller: updateController))
       .tint(theme.color(.accent))
       .fileImporter(
@@ -2384,6 +2384,24 @@
             notesGlassBackgroundError = "Fleck couldn’t use that image. Try another image file."
           }
         }
+      }
+      .sheet(item: $notesBackgroundCropRequest) { request in
+        NotesBackgroundCropSheet(
+          request: request,
+          windowSize: CGSize(width: appState.preferences.panelWidth, height: appState.preferences.panelHeight)
+        ) { rect in
+          notesBackgroundCropRequest = nil
+          Task {
+            do {
+              try await appState.cropNotesGlassBackground(to: rect)
+            } catch {
+              notesGlassBackgroundError = "Fleck couldn’t crop the background image."
+            }
+          }
+        } onCancel: {
+          notesBackgroundCropRequest = nil
+        }
+        .environment(\.fleckThemeSnapshot, theme)
       }
       .alert("Background image", isPresented: Binding(
         get: { notesGlassBackgroundError != nil },
@@ -2425,12 +2443,8 @@
       }
     }
 
-    private var paneAppearance: FleckChromeAppearance {
-      selectedSection.paneAppearance(for: shellAppearance)
-    }
-
     private var usesPaperPane: Bool {
-      SettingsPaperStyle.applies(theme: theme, chromeAppearance: paneAppearance)
+      SettingsPaperStyle.applies(theme: theme, chromeAppearance: .solid)
     }
 
     private var chromeMaterialPolicy: FleckChromeMaterialPolicy {
@@ -2746,6 +2760,7 @@
             AppUpdateBanner(controller: updateController, role: .settingsBanner)
               .frame(maxWidth: SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset)
               .padding(.horizontal, 12)
+              .environment(\.fleckChromeAppearance, selectedSection.updateBannerAppearance(for: shellAppearance))
           }
           if selectedSection == .models {
             #if FLECK_APPLE_DICTATION_ONLY
@@ -2760,13 +2775,9 @@
           } else {
             ScrollViewReader { proxy in
               ScrollView {
-                let keepsSectionSpacing = usesPaperPane || selectedSection == .appearance
-                let sectionSpacing: CGFloat = switch (keepsSectionSpacing, selectedSection) {
-                case (false, _), (true, .editing): 20
-                default: 18
-                }
+                let sectionSpacing: CGFloat = selectedSection == .editing ? 20 : 18
                 VStack(alignment: .leading, spacing: sectionSpacing) {
-                  if selectedSection != .vocabulary && !(usesPaperPane && selectedSection == .agents) {
+                  if selectedSection != .vocabulary && selectedSection != .agents {
                     SettingsPageHeader(
                       section: selectedSection,
                       searchRequest: searchRequest,
@@ -2841,7 +2852,6 @@
             SettingsPaperStyle.window(theme)
           }
         }
-        .environment(\.fleckChromeAppearance, paneAppearance)
       }
       .overlay(alignment: .topLeading) {
         if isRailCollapsed && isRailSearchPresented {
@@ -3242,8 +3252,7 @@
             ))
           }
           SettingsNumericValue(label: "Interface font size", value: preferenceBinding(\.uiFontSize),
-            range: AppPreferences.uiFontSizeRange,
-            toolbarChrome: NotesSolidChrome(theme: theme, appearance: shellAppearance))
+            range: AppPreferences.uiFontSizeRange)
         }
       }
     }
@@ -3268,7 +3277,6 @@
         detailLineLimit: 1
       ) {
         SettingsGlassStylePicker(selection: preferenceBinding(\.monochromeGlassStyle))
-          .frame(width: 103)
           .disabled(appState.preferences.chromeAppearance == .solid)
       }
       SettingsPaperRowSeparator(preservesLayout: true)
@@ -3291,24 +3299,22 @@
       SettingsPaperRowSeparator(preservesLayout: true)
       appearanceNotesGlassBackground
       SettingsPaperRowSeparator(preservesLayout: true)
-      Group {
-        notesBackgroundSlider("Image opacity",
-          detail: "A light veil keeps text readable, even at 100%.",
-          value: \.opacity)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
-          value: \.blur)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image dimming",
-          detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
-          value: \.dim)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
-          value: \.fade)
-        SettingsPaperRowSeparator(preservesLayout: true)
-        notesBackgroundGrainRow
-      }
-      .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
+      notesBackgroundSlider("Image opacity",
+        detail: "A light veil keeps text readable, even at 100%.",
+        value: \.opacity)
+        .settingsSearchAnchor(.appearanceImageOpacity, request: searchRequest)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
+        value: \.blur)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundSlider("Image dimming",
+        detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
+        value: \.dim)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
+        value: \.fade)
+      SettingsPaperRowSeparator(preservesLayout: true)
+      notesBackgroundGrainRow
     }
 
     private var notesBackgroundAdjustmentsDisabled: Bool {
@@ -3351,15 +3357,24 @@
         ? "The image is hidden while macOS uses opaque surfaces."
         : "Use a local image in Solid or Liquid Glass."
       return SettingsPreferenceRow("Background image", detail: detail, preservesLayout: true) {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
+          notesBackgroundThumbnail
+            .padding(.trailing, 6)
           if hasImage {
-            Button("Reset") {
-              appState.notesBackgroundPreview.discard()
-              appState.updatePreferences { $0.resetNotesBackgroundAdjustments() }
+            notesBackgroundIconButton("crop", label: "Crop background image") {
+              Task {
+                guard let source = await appState.notesGlassBackgroundCropSource() else { return }
+                notesBackgroundCropRequest = NotesBackgroundCropRequest(image: source.image, crop: source.crop)
+              }
             }
-            .accessibilityLabel("Reset background image adjustments")
-            .disabled(appState.preferences.hasDefaultNotesBackgroundAdjustments)
-            Button("Remove") {
+          }
+          notesBackgroundIconButton(
+            "square.and.pencil", label: hasImage ? "Replace background image" : "Choose background image"
+          ) {
+            isNotesGlassBackgroundImporterPresented = true
+          }
+          if hasImage {
+            notesBackgroundIconButton("trash", label: "Remove background image") {
               Task {
                 do {
                   try await appState.removeNotesGlassBackground()
@@ -3368,16 +3383,55 @@
                 }
               }
             }
-            .accessibilityLabel("Remove background image")
           }
-          Button(hasImage ? "Change…" : "Choose…") {
-            isNotesGlassBackgroundImporterPresented = true
-          }
-          .accessibilityLabel(hasImage ? "Change background image" : "Choose background image")
         }
         .disabled(appState.isUpdatingNotesGlassBackground || appState.isPersistenceBlocked)
       }
       .settingsSearchAnchor(.appearanceGlassBackground, request: searchRequest)
+    }
+
+    private var notesBackgroundThumbnail: some View {
+      let shape = RoundedRectangle(cornerRadius: 7)
+      return Button {
+        isNotesGlassBackgroundImporterPresented = true
+      } label: {
+        ZStack {
+          if let image = appState.notesGlassBackgroundImage {
+            Image(decorative: image, scale: 1)
+              .resizable()
+              .interpolation(.medium)
+              .aspectRatio(contentMode: .fill)
+          } else {
+            SettingsDropdownStyle.highlight(theme)
+            Image(systemName: "photo")
+              .font(.system(size: 14, weight: .regular))
+              .foregroundStyle(SettingsPaperStyle.secondary(theme))
+          }
+        }
+        .frame(width: 56, height: 36)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(Color.primary.opacity(0.1)).allowsHitTesting(false) }
+        .contentShape(shape)
+      }
+      .buttonStyle(.plain)
+      .help(appState.notesGlassBackgroundImage == nil ? "Choose background image" : "Replace background image")
+      .accessibilityLabel(appState.notesGlassBackgroundImage == nil ? "Choose background image" : "Replace background image")
+    }
+
+    private func notesBackgroundIconButton(
+      _ systemName: String, label: String, action: @escaping () -> Void
+    ) -> some View {
+      Button(action: action) {
+        Image(systemName: systemName)
+          .font(.system(size: 13, weight: .regular))
+          .foregroundStyle(SettingsPaperStyle.glyph(theme))
+          .frame(width: 28, height: 28)
+          .fleckHoverFill(in: RoundedRectangle(cornerRadius: 7))
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help(label)
+      .accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -4120,23 +4174,14 @@
             ? "Choose which microphone Fleck uses."
             : "Choose which microphone Fleck uses for dictation."
         ) {
-          if usesPaperPane {
-            let selected = appState.preferences.dictationMicrophoneUID
-            paperDictationPicker(
-              "Microphone",
-              selection: dictationMicrophoneBinding
-            ) {
-              dictationMicrophoneChoices
-              if let selected, !microphones.contains(where: { $0.id == selected }) {
-                Text("Unavailable microphone").tag(Optional(selected)).disabled(true)
-              }
-            }
-          } else {
-            Picker("Microphone", selection: dictationMicrophoneBinding) {
-              dictationMicrophoneChoices
-            }
-            .labelsHidden()
-          }
+          SettingsPaperMenuSelector(
+            title: "Microphone",
+            selection: dictationMicrophoneBinding,
+            options: [(String?.none, "Automatic")] + microphones.map { (Optional($0.id), $0.name) },
+            menuEdge: .trailing,
+            maximumLabelWidth: 220,
+            placeholder: "Unavailable microphone"
+          )
         }
         .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationMicrophone, request: searchRequest)
@@ -4182,14 +4227,14 @@
               .help(modifier.guidanceCopy ?? "")
               .accessibilityHint(modifier.guidanceCopy ?? "")
           }
-          paperDictationPicker(
-            "Modifier key",
-            selection: dictationModifierBinding
-          ) {
-            ForEach(options + DictationModifierKey.allCases.filter { !options.contains($0) }, id: \.self) {
-              Text($0.displayName).tag($0)
-            }
-          }
+          SettingsPaperMenuSelector(
+            title: "Modifier key",
+            selection: dictationModifierBinding,
+            options: (options + DictationModifierKey.allCases.filter { !options.contains($0) }).map {
+              ($0, $0.displayName)
+            },
+            menuEdge: .trailing
+          )
           .disabled(!modifier.isPickerEnabled)
         }
       }
@@ -4204,12 +4249,12 @@
           detail: modifier.statusCopy
         ) {
           VStack(alignment: .trailing, spacing: 4) {
-            Picker("Modifier key", selection: dictationModifierBinding) {
-              ForEach(modifier.rows) { row in
-                Text(row.title).tag(row.key)
-              }
-            }
-            .labelsHidden()
+            SettingsPaperMenuSelector(
+              title: "Modifier key",
+              selection: dictationModifierBinding,
+              options: modifier.rows.map { ($0.key, $0.title) },
+              menuEdge: .trailing
+            )
             .disabled(!modifier.isPickerEnabled)
             if let guidance = modifier.guidanceCopy {
               Text(guidance)
@@ -4221,28 +4266,6 @@
           }
         }
       }
-    }
-
-    @ViewBuilder
-    private var dictationMicrophoneChoices: some View {
-      Text("Automatic").tag(String?.none)
-      ForEach(microphones) { microphone in
-        Text(microphone.name).tag(Optional(microphone.id))
-      }
-    }
-
-    private func paperDictationPicker<Selection: Hashable, Options: View>(
-      _ title: String,
-      selection: Binding<Selection>,
-      @ViewBuilder options: () -> Options
-    ) -> some View {
-      Picker(title, selection: selection, content: options)
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .menuOrder(.fixed)
-        .controlSize(.small)
-        .fixedSize(horizontal: true, vertical: false)
-        .accessibilityLabel(title)
     }
 
     private var experienceAndHistory: some View {
@@ -4663,6 +4686,8 @@
     @FocusState private var isSearchFocused: Bool
     @FocusState private var isSearchTriggerFocused: Bool
     @FocusState private var isOptionsTriggerFocused: Bool
+    @State private var transferMenuAnchor = SettingsDropdownAnchor()
+    @State private var vocabularySortMenuAnchor = SettingsDropdownAnchor()
     @State private var isViewPresent = false
     @State private var isSearchExpanded = false
     @State private var searchPresentationSource: AppInteractionSource = .keyboard
@@ -4916,25 +4941,10 @@
     }
 
     private var dictionaryToolbar: some View {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) {
-          suggestionsHeaderAction
-          Spacer(minLength: 8)
-          searchActions
-          addControl
-        }
-
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(spacing: 8) {
-            suggestionsHeaderAction
-            Spacer(minLength: 0)
-            addControl
-          }
-          HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            searchActions
-          }
-        }
+      DictionaryToolbarLayout {
+        HStack { suggestionsHeaderAction }
+        searchActions
+        addControl
       }
       .frame(maxWidth: .infinity, minHeight: darkSolid ? 27 : 40, alignment: .leading)
     }
@@ -5049,25 +5059,31 @@
       let size = SettingsPaperStyle.scaled(12, for: dynamicTypeSize)
       let shape = RoundedRectangle(cornerRadius: 5)
       return HStack {
-        Menu {
-          Button("Import Vocabulary…") { showsImporter = true }
-            .accessibilityHint("Preview entries before importing")
-          Button("Export Vocabulary Backup…") { exportVocabularyBackup() }
-            .accessibilityHint("Includes saved entries and pending suggestions")
-          Button("Export Visible Entries as CSV…") { exportVocabularyCSV() }
-            .accessibilityHint("A CSV can’t restore your full vocabulary")
+        Button {
+          guard !transferMenuAnchor.isPresented else { return transferMenuAnchor.dismiss() }
+          transferMenuAnchor.present([
+            SettingsDropdownItem(title: "Import Vocabulary…", help: "Preview entries before importing") {
+              showsImporter = true
+            },
+            SettingsDropdownItem(
+              title: "Export Vocabulary Backup…", help: "Includes saved entries and pending suggestions"
+            ) { exportVocabularyBackup() },
+            SettingsDropdownItem(
+              title: "Export Visible Entries as CSV…", help: "A CSV can’t restore your full vocabulary"
+            ) { exportVocabularyCSV() },
+          ], edge: .leading)
         } label: {
-          Text("Import or export…").font(uiFont.font(size: size))
+          Text("Import or export…")
+            .font(uiFont.font(size: size))
+            .foregroundStyle(DictionaryPaper.ink(theme))
+            .padding(.horizontal, 11)
+            .frame(minWidth: 133, minHeight: 27)
+            .background(DictionaryPaper.button(theme), in: shape)
+            .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
+            .background(SettingsDropdownAnchorView(anchor: transferMenuAnchor).accessibilityHidden(true))
+            .contentShape(shape)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .menuOrder(.fixed)
-        .controlSize(.small)
-        .tint(DictionaryPaper.ink(theme))
-        .padding(.horizontal, 11)
-        .frame(minWidth: 133, minHeight: 27)
-        .background(DictionaryPaper.button(theme), in: shape)
-        .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
+        .buttonStyle(.plain)
         .focused($isOptionsTriggerFocused)
         .accessibilityIdentifier("settings-vocabulary-options-trigger")
         .accessibilityHint("Imports or exports your personal dictionary")
@@ -5210,52 +5226,22 @@
       viewModel.filter == .suggestions ? sortOrder.suggestionSortOrder : sortOrder
     }
 
-    private var sortPicker: some View {
-      Picker("Sort vocabulary", selection: Binding(
-        get: { sortOrderForCurrentFilter },
-        set: { order in
-          sortOrder = order
-          if isSearchExpanded { isSearchFocused = true }
-        }
-      )) {
-        ForEach(sortOrdersForCurrentFilter) { order in
-          Text(darkSolid ? order.paperTitle : order.rawValue).tag(order)
-        }
-      }
-      .labelsHidden()
-    }
-
     private var sortControl: some View {
       Group {
-        if darkSolid {
-          let label = sortOrderForCurrentFilter.paperTitle
-          let size = SettingsPaperStyle.scaled(12, for: dynamicTypeSize)
-          let shape = RoundedRectangle(cornerRadius: 5)
-          Menu {
-            sortPicker.pickerStyle(.inline)
-          } label: {
-            HStack(spacing: 5) {
-              Text(label).font(uiFont.font(size: size))
-              Image(systemName: "chevron.down")
-                .font(.system(size: SettingsPaperStyle.scaled(8, for: dynamicTypeSize), weight: .semibold))
-                .accessibilityHidden(true)
+        SettingsPaperMenuSelector(
+          title: "Sort vocabulary",
+          selection: Binding(
+            get: { sortOrderForCurrentFilter },
+            set: { order in
+              sortOrder = order
+              if isSearchExpanded { isSearchFocused = true }
             }
-            .foregroundStyle(DictionaryPaper.ink(theme))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-              shape.fill(DictionaryPaper.button(theme))
-                .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)) }
-                .frame(height: 27)
-            }
-            .contentShape(Rectangle())
-          }
-          .menuStyle(.button)
-          .buttonStyle(.plain)
-          .menuIndicator(.hidden)
-          .frame(width: max(85, uiFont.textMetrics(label, size: size).width + 36), height: 40)
-        } else {
-          sortPicker.pickerStyle(.menu)
-        }
+          ),
+          options: sortOrdersForCurrentFilter.map { ($0, darkSolid ? $0.paperTitle : $0.rawValue) },
+          menuEdge: .trailing,
+          minimumHeight: 40,
+          sharedAnchor: vocabularySortMenuAnchor
+        )
       }
       .menuOrder(.fixed)
       .controlSize(.small)
@@ -5696,7 +5682,7 @@
       }
       .clipped()
       .background(SettingsSearchProbe(identifier: "settings-vocabulary-local-search-field"))
-      .background(DictionarySearchOutsideClick().accessibilityHidden(true))
+      .background(DictionarySearchOutsideClick(sortMenu: vocabularySortMenuAnchor).accessibilityHidden(true))
     }
 
     private var hasModalPresentation: Bool {
@@ -5908,6 +5894,7 @@
       presentationGeneration += 1
       searchPresentationSource = source
       isOptionsTriggerFocused = false
+      isSearchTriggerFocused = false
       withAnimation(motion.presentationAnimation(for: source)) {
         isSearchExpanded = true
         isSearchFocused = true
@@ -6166,6 +6153,52 @@
     }
   }
 
+  private struct DictionaryToolbarLayout: Layout {
+    private let spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      let row = arrangement(width: proposal.width, subviews: subviews)
+      return CGSize(width: row.width, height: row.height)
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      let row = arrangement(width: bounds.width, subviews: subviews)
+      let addX = bounds.maxX - row.add.width
+      let searchX = row.wraps ? bounds.maxX - row.search.width : addX - spacing - row.search.width
+      place(subviews[0], size: row.suggestions, x: bounds.minX, y: bounds.minY, height: row.topHeight)
+      place(subviews[2], size: row.add, x: addX, y: bounds.minY, height: row.topHeight)
+      place(subviews[1], size: row.search, x: searchX,
+        y: bounds.minY + (row.wraps ? row.topHeight + spacing : 0),
+        height: row.wraps ? row.search.height : row.topHeight)
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> (
+      width: CGFloat, height: CGFloat, topHeight: CGFloat, wraps: Bool,
+      suggestions: CGSize, search: CGSize, add: CGSize
+    ) {
+      let suggestions = subviews[0].sizeThatFits(.unspecified)
+      let naturalSearch = subviews[1].sizeThatFits(.unspecified)
+      let add = subviews[2].sizeThatFits(.unspecified)
+      let idealWidth = suggestions.width + naturalSearch.width + add.width + 3 * spacing
+      let width = width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth
+      let wraps = idealWidth > width
+      let search = wraps
+        ? subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        : naturalSearch
+      let topHeight = wraps ? max(suggestions.height, add.height)
+        : max(suggestions.height, naturalSearch.height, add.height)
+      return (width, topHeight + (wraps ? spacing + search.height : 0),
+        topHeight, wraps, suggestions, search, add)
+    }
+
+    private func place(_ view: LayoutSubview, size: CGSize, x: CGFloat, y: CGFloat, height: CGFloat) {
+      view.place(at: CGPoint(x: x, y: y + (height - size.height) / 2), anchor: .topLeading,
+        proposal: ProposedViewSize(size))
+    }
+  }
+
   private struct DictionaryPaperSearchSize: ViewModifier {
     let darkSolid: Bool
 
@@ -6181,35 +6214,21 @@
 
   private struct DictionarySearchOutsideClick: NSViewRepresentable {
     static let sortFrameIdentifier = "settings-vocabulary-sort-frame"
+    let sortMenu: SettingsDropdownAnchor
 
-    func makeNSView(context: Context) -> SearchBoundsView { SearchBoundsView() }
+    func makeNSView(context: Context) -> SearchBoundsView {
+      let view = SearchBoundsView()
+      view.sortMenu = sortMenu
+      return view
+    }
 
-    func updateNSView(_ view: SearchBoundsView, context: Context) {}
+    func updateNSView(_ view: SearchBoundsView, context: Context) {
+      view.sortMenu = sortMenu
+    }
 
     final class SearchBoundsView: NSView {
-      @MainActor
-      private final class SortFocusReturn {
-        enum Phase {
-          case pressed
-          case tracking(NSMenu)
-          case dismissed
-        }
-
-        weak var field: NSTextField?
-        let selection: NSRange
-        let pressTimestamp: TimeInterval
-        var phase: Phase = .pressed
-
-        init(field: NSTextField, selection: NSRange, pressTimestamp: TimeInterval) {
-          self.field = field
-          self.selection = selection
-          self.pressTimestamp = pressTimestamp
-        }
-      }
-
       private var monitor: Any?
-      private var menuObservers: [NSObjectProtocol] = []
-      private var sortFocusReturn: SortFocusReturn?
+      weak var sortMenu: SettingsDropdownAnchor?
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -6219,81 +6238,24 @@
           NSEvent.removeMonitor(monitor)
           self.monitor = nil
         }
-        let center = NotificationCenter.default
-        menuObservers.forEach { center.removeObserver($0) }
-        menuObservers.removeAll()
-        sortFocusReturn = nil
         guard window != nil else { return }
-        menuObservers.append(center.addObserver(
-          forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
-        ) { [weak self] notification in
-          nonisolated(unsafe) let menu = notification.object as? NSMenu
-          MainActor.assumeIsolated {
-            guard let self, let menu, let focus = self.sortFocusReturn,
-              case .pressed = focus.phase
-            else { return }
-            focus.phase = .tracking(menu)
-          }
-        })
-        menuObservers.append(center.addObserver(
-          forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil
-        ) { [weak self] notification in
-          nonisolated(unsafe) let menu = notification.object as? NSMenu
-          MainActor.assumeIsolated {
-            guard let self, let menu, let focus = self.sortFocusReturn,
-              case .tracking(let trackedMenu) = focus.phase, menu === trackedMenu
-            else { return }
-            guard let event = NSApp.currentEvent, event.type == .keyDown,
-              event.keyCode == UInt16(kVK_Escape), event.timestamp >= focus.pressTimestamp
-            else {
-              self.sortFocusReturn = nil
-              return
-            }
-            focus.phase = .dismissed
-            RunLoop.main.perform(inModes: [.default]) { [weak self, weak focus] in
-              MainActor.assumeIsolated {
-                guard let focus else { return }
-                self?.restoreEditingAfterSort(focus)
-              }
-            }
-          }
-        })
         monitor = NSEvent.addLocalMonitorForEvents(
-          matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .keyDown]
+          matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] event in
           let type = event.type
           let location = event.locationInWindow
           let windowNumber = event.windowNumber
-          let timestamp = event.timestamp
           MainActor.assumeIsolated {
-            self?.handleEvent(type, at: location, windowNumber: windowNumber, timestamp: timestamp)
+            self?.handleEvent(type, at: location, windowNumber: windowNumber)
           }
           return event
         }
       }
 
-      private func handleEvent(
-        _ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int, timestamp: TimeInterval
-      ) {
-        if let focus = sortFocusReturn {
-          if case .tracking = focus.phase { return }
-          if type == .leftMouseUp {
-            guard case .pressed = focus.phase else { return }
-            if let window, window.windowNumber == windowNumber,
-              let contentView = window.contentView, containsSortTarget(at: location, in: contentView)
-            {
-              return
-            }
-            sortFocusReturn = nil
-            return
-          }
-          if type == .keyDown, window?.windowNumber == windowNumber {
-            restoreEditingAfterSort(focus)
-          }
-          sortFocusReturn = nil
-        }
-        guard type != .keyDown, type != .leftMouseUp,
-          let window, window.windowNumber == windowNumber,
+      private func handleEvent(_ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int) {
+        guard let window, window.windowNumber == windowNumber else { return }
+        sortMenu?.rememberFieldForPress(nil)
+        guard
           !bounds.contains(convert(location, from: nil)),
           let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
           let field = editor.delegate as? NSTextField, field.currentEditor() === editor,
@@ -6301,29 +6263,13 @@
         else { return }
         let fieldCenter = NSPoint(x: field.bounds.midX, y: field.bounds.midY)
         guard bounds.contains(convert(fieldCenter, from: field)) else { return }
-        if type == .leftMouseDown, window.isKeyWindow,
-          let contentView = window.contentView, containsSortTarget(at: location, in: contentView)
+        if type == .leftMouseDown, let contentView = window.contentView,
+          containsSortTarget(at: location, in: contentView)
         {
-          sortFocusReturn = SortFocusReturn(
-            field: field, selection: editor.selectedRange(), pressTimestamp: timestamp
-          )
+          sortMenu?.rememberFieldForPress(field, selection: editor.selectedRange())
+          return
         }
         window.makeFirstResponder(nil)
-      }
-
-      private func restoreEditingAfterSort(_ focus: SortFocusReturn) {
-        guard sortFocusReturn === focus, case .dismissed = focus.phase else { return }
-        sortFocusReturn = nil
-        guard let window, let field = focus.field, field.window === window, window.isKeyWindow,
-          !field.isHiddenOrHasHiddenAncestor
-        else { return }
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return }
-        guard window.makeFirstResponder(field),
-          let editor = field.currentEditor() as? NSTextView
-        else { return }
-        if NSMaxRange(focus.selection) <= editor.string.utf16.count {
-          editor.setSelectedRange(focus.selection)
-        }
       }
 
       private func containsSortTarget(at location: NSPoint, in view: NSView) -> Bool {

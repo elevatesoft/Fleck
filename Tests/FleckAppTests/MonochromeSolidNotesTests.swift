@@ -2133,7 +2133,7 @@
       await runtime.shutdown()
     }
 
-    @Test func notesChromeOnlyAppliesToSolidSurfaces() {
+    @Test func notesChromeUsesCurrentComponentsIndependentOfWindowMaterial() {
       for family in FleckColorTheme.allCases {
         for mode: AppTheme in [.light, .dark] {
           let theme = FleckThemeSnapshot.resolve(
@@ -2141,9 +2141,11 @@
             reduceTransparency: true, increasedContrast: true
           )
           let solid = NotesSolidChrome(theme: theme, appearance: .solid)
+          let glass = NotesSolidChrome(theme: theme, appearance: .glass)
           #expect(solid.isActive)
+          #expect(glass.isActive)
           #expect((solid.paint == nil) == (family == .monochrome && mode == .dark))
-          #expect(!NotesSolidChrome(theme: theme, appearance: .glass).isActive)
+          #expect(glass.paint == solid.paint)
         }
       }
     }
@@ -2164,7 +2166,7 @@
         palette.nsColor(.accentText), against: palette.nsColor(.accent)
       ) >= 4.5)
       let glass = NotesSolidChrome(theme: theme, appearance: .glass)
-      #expect(!glass.isActive && glass.paint == nil)
+      #expect(glass.isActive && glass.paint == solid.paint)
     }
 
     @Test func toolsMenuPrefersItsAnchorAndFitsTheUsableDisplay() {

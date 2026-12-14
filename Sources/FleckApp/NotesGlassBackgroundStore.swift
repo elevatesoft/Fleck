@@ -13,25 +13,68 @@ enum NotesGlassBackgroundStoreError: Error, Equatable {
 
 actor NotesGlassBackgroundStore {
   nonisolated static let fileName = "notes-glass-background.png"
+  nonisolated static let sourceFileName = "notes-glass-background-source.png"
+  nonisolated static let cropFileName = "notes-glass-background-crop.json"
   nonisolated static let maximumImageEdge = 2_048
   nonisolated static let maximumSourceBytes = 100 * 1_024 * 1_024
   nonisolated static let maximumPixelCount = 50_000_000
 
   nonisolated let rootURL: URL
   nonisolated let imageURL: URL
+  nonisolated let sourceURL: URL
+  nonisolated let cropURL: URL
 
   init(rootURL: URL) {
     let standardizedRoot = rootURL.standardizedFileURL
     self.rootURL = standardizedRoot
     imageURL = standardizedRoot.appendingPathComponent(Self.fileName, isDirectory: false)
+    sourceURL = standardizedRoot.appendingPathComponent(Self.sourceFileName, isDirectory: false)
+    cropURL = standardizedRoot.appendingPathComponent(Self.cropFileName, isDirectory: false)
+  }
+
+  func loadCropSource() -> (image: CGImage, crop: CGRect?)? {
+    if let source = Self.image(at: sourceURL) {
+      let crop = (try? Data(contentsOf: cropURL)).flatMap { try? JSONDecoder().decode(CGRect.self, from: $0) }
+      let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+      return (source, crop.flatMap { bounds.contains($0) && !$0.isEmpty ? $0 : nil })
+    }
+    return load().map { ($0, nil) }
+  }
+
+  func crop(to rect: CGRect) throws -> CGImage {
+    guard let (source, _) = loadCropSource() else { throw NotesGlassBackgroundStoreError.unsupportedImage }
+    let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+    let pixelRect = rect.integral.intersection(bounds)
+    guard !pixelRect.isEmpty, let cropped = source.cropping(to: pixelRect),
+      let png = Self.pngData(for: cropped)
+    else { throw NotesGlassBackgroundStoreError.importFailed }
+    do {
+      if !FileManager.default.fileExists(atPath: sourceURL.path) {
+        guard let sourcePNG = Self.pngData(for: source) else { throw NotesGlassBackgroundStoreError.importFailed }
+        try sourcePNG.write(to: sourceURL, options: .atomic)
+      }
+      try png.write(to: imageURL, options: .atomic)
+      if pixelRect == bounds {
+        try? FileManager.default.removeItem(at: cropURL)
+      } else {
+        try JSONEncoder().encode(pixelRect).write(to: cropURL, options: .atomic)
+      }
+    } catch {
+      throw NotesGlassBackgroundStoreError.importFailed
+    }
+    return cropped
   }
 
   func load() -> CGImage? {
+    Self.image(at: imageURL)
+  }
+
+  private static func image(at url: URL) -> CGImage? {
     guard let source = CGImageSourceCreateWithURL(
-      imageURL as CFURL,
+      url as CFURL,
       [kCGImageSourceShouldCache: false] as CFDictionary
     ) else { return nil }
-    return Self.decodedImage(from: source)
+    return decodedImage(from: source)
   }
 
   func replace(with sourceURL: URL) throws -> CGImage {
@@ -53,6 +96,8 @@ actor NotesGlassBackgroundStore {
     do {
       try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
       try png.write(to: imageURL, options: .atomic)
+      try? FileManager.default.removeItem(at: self.sourceURL)
+      try? FileManager.default.removeItem(at: cropURL)
     } catch {
       throw NotesGlassBackgroundStoreError.importFailed
     }
@@ -60,13 +105,14 @@ actor NotesGlassBackgroundStore {
   }
 
   func remove() throws {
-    guard FileManager.default.fileExists(atPath: imageURL.path) else { return }
-    do {
-      try FileManager.default.removeItem(at: imageURL)
-    } catch CocoaError.fileNoSuchFile {
-      return
-    } catch {
-      throw NotesGlassBackgroundStoreError.removeFailed
+    for url in [imageURL, sourceURL, cropURL] where FileManager.default.fileExists(atPath: url.path) {
+      do {
+        try FileManager.default.removeItem(at: url)
+      } catch CocoaError.fileNoSuchFile {
+        continue
+      } catch {
+        throw NotesGlassBackgroundStoreError.removeFailed
+      }
     }
   }
 
