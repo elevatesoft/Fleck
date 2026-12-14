@@ -8346,9 +8346,12 @@
   }
 
   struct FormattingOverflowLabel: View {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var appearance
+
     var body: some View {
       NotesPaperIcon(glyph: .overflow)
-        .frame(width: 28, height: 28)
+      .frame(width: 28, height: NotesSolidChrome(theme: theme, appearance: appearance).isActive ? 28 : 26)
       .contentShape(RoundedRectangle(cornerRadius: 5))
     }
   }
