@@ -2233,6 +2233,17 @@
       notesGlassBackgroundImage = try await notesGlassBackgroundStore.replace(with: url)
     }
 
+    func notesGlassBackgroundCropSource() async -> (image: CGImage, crop: CGRect?)? {
+      await notesGlassBackgroundStore.loadCropSource()
+    }
+
+    func cropNotesGlassBackground(to rect: CGRect) async throws {
+      guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
+      isUpdatingNotesGlassBackground = true
+      defer { isUpdatingNotesGlassBackground = false }
+      notesGlassBackgroundImage = try await notesGlassBackgroundStore.crop(to: rect)
+    }
+
     func removeNotesGlassBackground() async throws {
       guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
       isUpdatingNotesGlassBackground = true

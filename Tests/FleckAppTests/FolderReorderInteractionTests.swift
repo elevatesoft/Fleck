@@ -1013,6 +1013,10 @@ private final class ScrollReflectionProbe: NSScrollView {
   var resized = frames
   resized[ids[1]]?.size.width = 100
   #expect(!drag.isValid(ids: ids, pins: [ids[0]], frames: resized))
+  let mirrored = frames.mapValues { frame in
+    CGRect(x: 192 - frame.maxX, y: frame.minY, width: frame.width, height: frame.height)
+  }
+  #expect(!drag.isValid(ids: ids, pins: [ids[0]], frames: mirrored))
 }
 
 @Test func reorderInteractionFluidOverflowRecomputesFromLiveScrollAndStopsOutside() throws {
@@ -1100,6 +1104,9 @@ private final class ScrollReflectionProbe: NSScrollView {
 func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
   let ids = [UUID(), UUID(), UUID()]
   var liveIDs = ids
+  var generation: UInt64 = 0
+  var orderReads = 0
+  var pinReads = 0
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: 400, height: 40),
     styleMask: [.borderless], backing: .buffered, defer: false
@@ -1114,6 +1121,7 @@ func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
   window.contentView = scroll
   window.makeKeyAndOrderFront(nil)
   defer { window.contentView = nil; window.orderOut(nil); window.close() }
+  var sourceViews: [ReorderSourceHostingView] = []
   for (index, id) in ids.enumerated() {
     let source = ReorderSourceHostingView(
       rootView: AnyView(Color.clear.frame(width: 100, height: 30))
@@ -1121,6 +1129,7 @@ func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
     source.noteID = id
     source.frame = NSRect(x: index * 106, y: 0, width: 100, height: 30)
     destination.addSubview(source)
+    sourceViews.append(source)
   }
   let interaction = ReorderInteraction(sourceID: ids[0], originalIDs: ids)
   let session = ReorderDropSession(source: .init(
@@ -1128,29 +1137,45 @@ func reorderInteractionFluidControllerDoesNotRepublishAnUnchangedSlot() throws {
   ))
   let controller = FluidTabDragController()
   controller.view = destination
+  controller.reduceMotion = true
   controller.prepare(
     interaction: interaction,
     session: session,
-    currentIDs: { liveIDs },
-    currentPins: { [] },
+    currentIDs: { orderReads += 1; return liveIDs },
+    currentPins: { pinReads += 1; return [] },
+    workspaceGeneration: { generation },
     move: { _, _ in Issue.record("Pointer movement must not commit a reorder") },
     finish: {}
   )
   let point = window.convertPoint(toScreen: destination.convert(NSPoint(x: 20, y: 15), to: nil))
   controller.began(at: point)
-  controller.moved(to: point) // Establish the first native proposal.
   var publicationCount = 0
   let observation = controller.objectWillChange.sink { publicationCount += 1 }
   for _ in 0..<40 { controller.moved(to: point) }
 
   #expect(publicationCount == 0)
+  #expect(orderReads == 1)
+  #expect(pinReads == 1)
   #expect(controller.preview?.destination == 0)
   #expect(controller.inside)
+
+  let otherSlot = window.convertPoint(
+    toScreen: destination.convert(NSPoint(x: 180, y: 15), to: nil)
+  )
+  controller.moved(to: otherSlot)
+  #expect(controller.preview?.destination == 2)
+  #expect(sourceViews[1].layer?.transform.m41 == -106)
+  #expect(sourceViews[1].layer?.animation(forKey: "fleck.tab-reorder") == nil)
+  #expect(publicationCount == 0)
+  #expect(orderReads == 1)
+  #expect(pinReads == 1)
   withExtendedLifetime(observation) {}
 
   liveIDs.removeLast()
+  generation += 1
   controller.moved(to: point)
   #expect(controller.preview == nil)
+  #expect(sourceViews[1].layer?.transform.m41 == 0)
   #expect(!session.canAcceptDrop)
 }
 
@@ -1303,6 +1328,20 @@ func reorderDestinationCommitsAndResetsSynchronouslyAtNativeEnd() throws {
   #expect(controller.preview == nil)
   #expect(!controller.inside)
   #expect(sourceViews[0].layer?.opacity == 1)
+  #expect(sourceViews[1].layer?.transform.m41 == -106)
+  let pendingClear = try #require(controller.committedClearTask)
+  controller.prepare(
+    interaction: ReorderInteraction(sourceID: ids[1], originalIDs: ids),
+    session: ReorderDropSession(
+      source: NoteDropSource(noteID: ids[1], sourceFolderID: nil, dragSessionID: UUID())),
+    currentIDs: { ids },
+    currentPins: { [] },
+    move: { _, _ in },
+    finish: {}
+  )
+  #expect(pendingClear.isCancelled)
+  #expect(controller.committedClearTask == nil)
+  #expect(sourceViews[1].layer?.transform.m41 == 0)
 }
 
 @Test @MainActor func reorderInteractionNativeLayerReversalUsesPresentationAndMotionCanBeDisabled() throws {
