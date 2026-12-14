@@ -2693,8 +2693,8 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   #expect(source.contains("nativeOverflow.present(overflowItems(items))"))
   #expect(source.contains(".accessibilityLabel(title)\n      .help(title)"))
   #expect(source.contains("FormattingOverflowLabel()"))
-  #expect(source.contains("Image(systemName: \"ellipsis\")"))
-  #expect(source.contains(".font(.system(size: 17, weight: .bold))"))
+  #expect(source.contains("NotesPaperIcon(glyph: .overflow)"))
+  #expect(!source.contains("usesFleckGlyphs"))
   #expect(!formattingBar.contains("ellipsis.circle"))
   #expect(!formattingBar.contains(".popover(item: popoverBinding(for: .toolbar)"))
   #expect(formattingBar.contains("popoverOwner = owner\n"))
@@ -3027,12 +3027,10 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     let deleteFrame = try #require(
       delete.value(forKey: "accessibilityFrame") as? NSValue
     ).rectValue
-    if chrome == .solid {
-      if let more = snapshot["More formatting"]?.first {
-        let moreFrame = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        #expect(abs(deleteFrame.minX - moreFrame.maxX - 15) <= 0.5)
-        #expect(moreFrame.width == 28)
-      }
+    if let more = snapshot["More formatting"]?.first {
+      let moreFrame = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+      #expect(abs(deleteFrame.minX - moreFrame.maxX - 15) <= 0.5)
+      #expect(moreFrame.width == 28)
     } else {
       #expect(abs(contentFrame.maxX - deleteFrame.maxX - (deleteTrailingInset ?? 0)) <= 0.5)
     }

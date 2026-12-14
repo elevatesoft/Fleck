@@ -3129,7 +3129,7 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   )
   #expect(
     settings.range(
-      of: #"if selectedSection != \.vocabulary && !\(usesPaperPane && selectedSection == \.agents\)\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: settingsHeaderAccessory\s*\)\s*\}"#,
+      of: #"if selectedSection != \.vocabulary && selectedSection != \.agents\s*\{\s*SettingsPageHeader\(\s*section: selectedSection,\s*searchRequest: searchRequest,\s*accessory: settingsHeaderAccessory\s*\)\s*\}"#,
       options: .regularExpression
     ) != nil
   )

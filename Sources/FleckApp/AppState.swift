@@ -2582,9 +2582,7 @@
           }
           // The queued write persists its snapshot, but feedback belongs to the
           // Notes surface that is visible when the write actually begins.
-          let usesDarkSolidNotesChrome = NotesSolidChrome(
-            theme: themeSnapshot, appearance: preferences.chromeAppearance
-          ).isActive
+          let usesDarkSolidNotesChrome = preferences.chromeAppearance == .solid
           let feedbackWriteID = saveFeedback.writeBegan(
             revealAfter: usesDarkSolidNotesChrome
               ? SaveFeedbackPresentation.darkSolidNotesRevealDelay
