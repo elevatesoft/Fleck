@@ -4185,7 +4185,9 @@
       try await Self.settle(host)
 
       func hosts() -> [any InlineCullableHost] {
-        document.subviews.compactMap { $0 as? any InlineCullableHost }.filter(\.isLaidOut)
+        let charts: [any InlineCullableHost] = document.inlineCharts.inlineHosts
+        let tables: [any InlineCullableHost] = document.inlineTables.inlineHosts
+        return (charts + tables).filter(\.isLaidOut)
       }
       func visibleHosts() -> [any InlineCullableHost] {
         hosts().filter { !$0.isHidden }
@@ -4206,11 +4208,14 @@
       }
       #expect(laidOut.contains { $0.isHidden })
       #expect(laidOut.contains { !$0.isHidden })
+      #expect(laidOut.contains { $0.superview == nil })
+      #expect(laidOut.filter { !$0.isHidden }.allSatisfy { $0.superview != nil })
 
       func expectVisibleHostsRevealed(_ label: String) {
         let onScreen = scrollView.documentVisibleRect
         for entry in hosts() where onScreen.intersects(entry.frame) {
           #expect(!entry.isHidden, "\(label): host at \(entry.frame) is on screen but hidden")
+          #expect(entry.superview != nil, "\(label): host at \(entry.frame) is on screen but detached")
         }
       }
       for offset in [900, 3000, 200, 6000, 0, 1500] as [CGFloat] {
@@ -4234,13 +4239,13 @@
       try await scroll(to: 0)
       #expect(hosts().contains { $0.isHidden })
       _ = document.dataWithPDF(inside: document.bounds)
-      #expect(hosts().allSatisfy { !$0.isHidden })
+      #expect(hosts().allSatisfy { !$0.isHidden && $0.superview != nil })
 
       try await scroll(to: moved.minY)
       try await scroll(to: 0)
       #expect(hosts().contains { $0.isHidden })
       document.beginDocument()
-      #expect(hosts().allSatisfy { !$0.isHidden })
+      #expect(hosts().allSatisfy { !$0.isHidden && $0.superview != nil })
     }
 
   }

@@ -69,8 +69,9 @@
     private var isEnabled = true
     private var entries: [Int: Entry] = [:]
     private lazy var revealGate = InlineHostRevealGate<InlineNoteChartHostingView> { [weak self] host in
-      guard let document = self?.document else { return }
+      guard let self, let document = self.document, entries.values.contains(where: { $0.host === host }) else { return false }
       document.addSubview(host, positioned: .above, relativeTo: document.textView)
+      return true
     }
 
     init(document: NativeEditorDocumentView) {
@@ -313,6 +314,12 @@
       }
     }
 
+    private func hideUnplaced(_ host: InlineNoteChartHostingView) {
+      revealGate.forget(host)
+      host.isLaidOut = false
+      host.isHidden = true
+    }
+
     func position() {
       guard !entries.isEmpty, let textView = document?.textView,
         let manager = textView.layoutManager
@@ -322,11 +329,11 @@
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.anchor < (textView.textStorage?.length ?? 0)
-        else { entry.host?.isLaidOut = false; entry.host?.isHidden = true; continue }
+        else { entry.host.map(hideUnplaced); continue }
         let glyph = manager.glyphIndexForCharacter(at: entry.anchor)
-        guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
+        guard glyph < manager.numberOfGlyphs else { hideUnplaced(host); continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else { host.isLaidOut = false; host.isHidden = true; continue }
+        guard fragment.height >= entry.height + 8 else { hideUnplaced(host); continue }
         let frame = NSRect(
           x: textView.frame.minX + origin.x,
           y: textView.frame.minY + origin.y + fragment.minY + 4,
@@ -373,6 +380,8 @@
       InlineHostCulling.update(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
       revealGate.attachEntering(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
     }
+
+    var inlineHosts: [any InlineCullableHost] { entries.values.compactMap { $0.host as (any InlineCullableHost)? } }
 
     func revealHostsForOutput() {
       revealGate.revealAll(entries.values.compactMap(\.host))

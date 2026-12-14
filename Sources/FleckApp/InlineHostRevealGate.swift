@@ -7,12 +7,22 @@
     private var deferred: [Host] = []
     private var isScheduled = false
     private weak var scrollView: NSScrollView?
-    private let attach: (Host) -> Void
+    private let attach: (Host) -> Bool
 
-    init(attach: @escaping (Host) -> Void) { self.attach = attach }
+    init(attach: @escaping (Host) -> Bool) { self.attach = attach }
 
-    private func place(_ host: Host) {
-      if host.superview == nil { attach(host) }
+    @discardableResult
+    private func place(_ host: Host) -> Bool {
+      if host.superview == nil { _ = attach(host) }
+      return host.superview != nil
+    }
+
+    func forget(_ host: Host) {
+      deferred.removeAll { $0 === host }
+    }
+
+    func isDeferred(_ host: Host) -> Bool {
+      deferred.contains { $0 === host }
     }
 
     func attachEntering(_ hosts: [Host], in scrollView: NSScrollView?) {
@@ -75,11 +85,8 @@
     }
 
     func revealAll(_ hosts: [Host]) {
-      for host in hosts {
-        revealed.add(host)
-        place(host)
-      }
-      for host in deferred {
+      for host in hosts where place(host) { revealed.add(host) }
+      for host in deferred where host.superview != nil {
         host.isLaidOut = true
         host.isHidden = false
       }
@@ -95,11 +102,10 @@
         Self.distance(deferred[$0].frame, to: visible) < Self.distance(deferred[$1].frame, to: visible)
       }) else { return }
       let host = deferred.remove(at: index)
-      revealed.add(host)
-      place(host)
-      if !InlineHostCulling.isCulled(host, frame: host.frame, in: scrollView) {
+      if place(host) {
+        revealed.add(host)
         host.isLaidOut = true
-        host.isHidden = false
+        host.isHidden = InlineHostCulling.isCulled(host, frame: host.frame, in: scrollView)
       }
       if !deferred.isEmpty { scheduleReveal() }
     }

@@ -12,11 +12,18 @@
     }
 
     @MainActor
+    private final class AttachLog {
+      var order: [Host] = []
+      var refused: Set<ObjectIdentifier> = []
+    }
+
+    @MainActor
     private struct Fixture {
       let window: NSWindow
       let scrollView: NSScrollView
       let document: NSView
       let gate: InlineHostRevealGate<Host>
+      let log = AttachLog()
 
       init() {
         window = NSWindow(
@@ -27,7 +34,13 @@
         scrollView.documentView = document
         window.contentView = scrollView
         let document = document
-        gate = InlineHostRevealGate<Host> { document.addSubview($0) }
+        let log = log
+        gate = InlineHostRevealGate<Host> { host in
+          guard !log.refused.contains(ObjectIdentifier(host)) else { return false }
+          document.addSubview(host)
+          log.order.append(host)
+          return true
+        }
       }
 
       func host(atY y: CGFloat) -> Host {
@@ -57,6 +70,40 @@
       try? await Task.sleep(for: .milliseconds(30))
       #expect(nearMargin.superview === fixture.document)
       #expect(farMargin.superview === fixture.document)
+      #expect(fixture.log.order.map { $0.frame.minY } == [100, 450, 550])
+    }
+
+    @Test func neverAttachesAHostTheOwnerRefusesOrForgets() async {
+      let fixture = Fixture()
+      let removed = fixture.host(atY: 450)
+      let forgotten = fixture.host(atY: 500)
+      #expect(!fixture.gate.admits(removed, frame: removed.frame, in: fixture.scrollView))
+      #expect(!fixture.gate.admits(forgotten, frame: forgotten.frame, in: fixture.scrollView))
+      fixture.log.refused.insert(ObjectIdentifier(removed))
+      fixture.gate.forget(forgotten)
+      #expect(!fixture.gate.isDeferred(forgotten))
+
+      await Task.yield()
+      try? await Task.sleep(for: .milliseconds(30))
+      #expect(removed.superview == nil)
+      #expect(forgotten.superview == nil)
+      fixture.gate.revealAll([removed])
+      #expect(removed.superview == nil)
+    }
+
+    @Test func aDeferredHostScrolledOutBeforeItsTurnStaysManagedByCulling() async {
+      let fixture = Fixture()
+      let host = fixture.host(atY: 500)
+      #expect(!fixture.gate.admits(host, frame: host.frame, in: fixture.scrollView))
+      host.isLaidOut = false
+      host.isHidden = true
+      fixture.scroll(toY: 2000)
+
+      await Task.yield()
+      try? await Task.sleep(for: .milliseconds(30))
+      #expect(host.superview === fixture.document)
+      #expect(host.isLaidOut)
+      #expect(host.isHidden)
     }
 
     @Test func forceAndRevealAllAttachEverythingSynchronously() {
