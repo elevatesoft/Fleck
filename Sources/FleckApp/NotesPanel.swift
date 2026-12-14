@@ -2611,10 +2611,12 @@
       }
       .notesAnchoredPanel(
         isPresented: $isShowingActivityInbox, chrome: solidChrome, theme: theme,
-        glassSurface: glassSurface, glassFill: .surface
+        glassSurface: glassSurface, glassFill: .surface,
+        surfaceColor: AgentActivityInboxView.surface(solidChrome)
       ) {
         AgentActivityInboxView(
           chrome: solidChrome,
+          drawsSurface: glassSurface == nil,
           onOpenHistory: {
             isShowingActivityInbox = false
             isShowingAgentActivity = true

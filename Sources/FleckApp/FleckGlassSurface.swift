@@ -126,8 +126,7 @@
     }
 
     var fontPopover: some View {
-      Rectangle()
-        .fill(.regularMaterial)
+      FleckBehindWindowBlur()
         .overlay {
           palettePaint(.card, alpha: isDark ? 0xF5 : 0xA3)
             ?? (isDark ? paint(0x242628, 0xF5) : paint(0xEDF7F9, 0xA3))
@@ -145,8 +144,7 @@
     }
 
     func popover(surface: Color) -> some View {
-      Rectangle()
-        .fill(.regularMaterial)
+      FleckBehindWindowBlur()
         .overlay { surface.opacity(Double(isDark ? 0xF5 : 0xE0) / 255) }
         .accessibilityHidden(true)
     }
@@ -169,5 +167,17 @@
     private func white(_ alpha: UInt8, _ location: CGFloat) -> Gradient.Stop {
       .init(color: paint(0xFFFFFF, alpha), location: location)
     }
+  }
+
+  struct FleckBehindWindowBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+      let view = NSVisualEffectView()
+      view.blendingMode = .behindWindow
+      view.material = .popover
+      view.state = .active
+      return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
   }
 #endif

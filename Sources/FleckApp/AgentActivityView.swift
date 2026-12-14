@@ -625,10 +625,15 @@
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
     let chrome: NotesSolidChrome
+    var drawsSurface = true
     let onOpenHistory: () -> Void
     let onOpenNote: (UUID) -> Void
     @State private var selectedChangeID: UUID?
     @State private var readIDs: Set<UUID> = []
+
+    static func surface(_ chrome: NotesSolidChrome) -> Color {
+      chrome.paint?.inboxSurface ?? chrome.dialogSurface
+    }
 
     private var inboxRecords: [AgentActivityRecord] {
       let noteIDs = Set(appState.workspace.notes.map(\.id))
@@ -720,7 +725,7 @@
       }
       .padding(6)
       .frame(width: 340)
-      .background(chrome.paint?.inboxSurface ?? chrome.dialogSurface)
+      .background(drawsSurface ? Self.surface(chrome) : .clear)
       .overlay {
         if let paint = chrome.paint {
           RoundedRectangle(cornerRadius: 10)

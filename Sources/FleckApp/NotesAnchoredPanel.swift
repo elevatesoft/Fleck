@@ -292,7 +292,7 @@
       isPresented: Binding<Bool>, chrome: NotesSolidChrome, theme: FleckThemeSnapshot,
       nativeEdge: Edge = .top,
       glassSurface: FleckGlassSurface? = nil, glassFill: NotesAnchoredGlassFill = .fontFamily,
-      followsThemeAppearance: Bool = false,
+      surfaceColor: Color? = nil, followsThemeAppearance: Bool = false,
       @ViewBuilder content: @escaping () -> PanelContent
     ) -> some View {
       if chrome.isActive {
@@ -304,7 +304,8 @@
         background {
           NotesAnchoredPanel(
             item: item, chrome: chrome, theme: theme,
-            glassSurface: glassSurface, glassFill: glassFill, followsThemeAppearance: followsThemeAppearance
+            glassSurface: glassSurface, glassFill: glassFill, followsThemeAppearance: followsThemeAppearance,
+            surfaceColor: surfaceColor
           ) { _ in content() }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
