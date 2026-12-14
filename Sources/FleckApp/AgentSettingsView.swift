@@ -733,52 +733,24 @@
     private func paperProfileMenu(
       row: AgentSetupRowID, profiles: [AgentIntegrationProfile]
     ) -> some View {
-      let selected = selectedSetupProfileID(for: row, profiles: profiles)
-      let shape = RoundedRectangle(cornerRadius: 6)
-      let current = profiles.first { $0.id == selected }
-      return Menu {
-        ForEach(profiles) { profile in
-          Button {
-            selectSetupProfile(profile.id, for: row)
-          } label: {
-            Text(
-              "\(AgentProfilesPresentation.title(profile)) · "
-                + profile.createdAt.formatted(date: .abbreviated, time: .shortened)
-            )
-          }
-        }
-      } label: {
-        HStack(spacing: 8) {
-          Text(
-            current.map {
-              "\(AgentProfilesPresentation.title($0)) · "
-                + $0.createdAt.formatted(date: .abbreviated, time: .shortened)
-                + " · \($0.id.uuidString.prefix(8))"
-            } ?? "Choose a profile"
+      SettingsPaperMenuSelector(
+        title: "Profile",
+        selection: Binding(
+          get: { selectedSetupProfileID(for: row, profiles: profiles) },
+          set: { selectSetupProfile($0, for: row) }
+        ),
+        options: profiles.map { profile in
+          (
+            Optional(profile.id),
+            "\(AgentProfilesPresentation.title(profile)) · "
+              + profile.createdAt.formatted(date: .abbreviated, time: .shortened)
+              + " · \(profile.id.uuidString.prefix(8))"
           )
-          .font(paperFont(12))
-          .foregroundStyle(current == nil ? palette.secondaryText : palette.primaryText)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          AgentPaperSortChevron()
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 8)
-        .frame(minHeight: 28)
-        .contentShape(shape)
-      }
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .menuIndicator(.hidden)
-      .frame(maxWidth: .infinity, minHeight: 28)
-      .background(palette.popupFill, in: shape)
-      .overlay {
-        shape.strokeBorder(palette.popupBorder, lineWidth: 1)
-          .allowsHitTesting(false)
-      }
-      .accessibilityLabel("Profile")
-      .accessibilityValue(current.map(AgentProfilesPresentation.title) ?? "None")
+        },
+        maximumLabelWidth: 320,
+        placeholder: "Choose a profile"
+      )
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func paperProviderStep(for row: AgentSetupRowID, hasProfile: Bool) -> some View {
