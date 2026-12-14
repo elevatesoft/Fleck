@@ -144,6 +144,13 @@
         .accessibilityHidden(true)
     }
 
+    func popover(surface: Color) -> some View {
+      Rectangle()
+        .fill(.regularMaterial)
+        .overlay { surface.opacity(Double(isDark ? 0xF5 : 0xE0) / 255) }
+        .accessibilityHidden(true)
+    }
+
     private func palettePaint(_ role: FleckThemeColor, alpha: UInt8) -> Color? {
       guard case .palette(let palette) = self else { return nil }
       return Color(nsColor: NSColor(hex: palette[role])!).opacity(Double(alpha) / 255)

@@ -1041,13 +1041,7 @@
 
     private var theme: FleckThemeSnapshot {
       let base = notesBaseTheme
-      let glassFamily = !isEmbedded && chromeMaterialPolicy != .opaque && base.colorTheme != .monochrome
-        ? base.colorTheme.rawValue : nil
-      let solidWindowPaint = appState.preferences.chromeAppearance == .solid ? solidChrome.paint : nil
-      let paint = solidWindowPaint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
-        NotesSolidPaint.resolve(family: $0, appearance: base.appearance)
-      }
-      return paint?.apply(to: base) ?? base
+      return solidChrome.paint?.apply(to: base) ?? base
     }
 
     private var navigationDivider: some View {
@@ -1305,9 +1299,7 @@
                   .fill(.ultraThinMaterial)
                   .opacity(appState.preferences.panelOpacity)
               case .opaque:
-                Rectangle().fill(theme.color(
-                  isPinned || appState.preferences.chromeAppearance == .solid ? .editorOpaque : .window
-                ))
+                Rectangle().fill(theme.color(.editorOpaque))
               }
             }
           }
@@ -1373,8 +1365,7 @@
       .background(
         ShortcutMonitor(
           shortcuts: appState.preferences.shortcuts,
-          windowCloseHandling: appState.preferences.chromeAppearance == .solid
-            ? (isPinned ? .closeOwningWindow : .reserved) : .standard,
+          windowCloseHandling: isPinned ? .closeOwningWindow : .reserved,
           action: performShortcut
         )
           .frame(width: 0, height: 0)
@@ -2618,7 +2609,10 @@
       AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
         isShowingActivityInbox.toggle()
       }
-      .notesAnchoredPanel(isPresented: $isShowingActivityInbox, chrome: solidChrome, theme: theme) {
+      .notesAnchoredPanel(
+        isPresented: $isShowingActivityInbox, chrome: solidChrome, theme: theme,
+        glassSurface: glassSurface, glassFill: .surface
+      ) {
         AgentActivityInboxView(
           chrome: solidChrome,
           onOpenHistory: {
@@ -2644,8 +2638,13 @@
     }
 
     private var agentActivityContent: some View {
+      agentActivityContent(glassSurface: nil)
+    }
+
+    private func agentActivityContent(glassSurface: FleckGlassSurface?) -> some View {
       AgentActivityView(
         notesChrome: solidChrome.isActive ? solidChrome : nil,
+        glassSurface: glassSurface,
         onOpenNote: { noteID in
           if activateNoteAndScope(noteID) {
             isShowingAgentActivity = false
@@ -2665,7 +2664,7 @@
           .ignoresSafeArea()
           .accessibilityHidden(true)
 
-        agentActivityContent
+        agentActivityContent(glassSurface: glassSurface)
           .frame(maxWidth: 520, maxHeight: 400)
           .background {
             if !chrome.isActive {
@@ -5177,7 +5176,6 @@
           ToolbarIconLabel(systemImage: "trash", paperGlyph: solidChrome.isActive ? .editorTrash : nil)
         }
         .accessibilityLabel("Delete")
-        .keyboardShortcut(measuring || appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"))
       }
     }
 
@@ -5648,7 +5646,7 @@
         .find, .replace, .findNext, .findPrevious, .wordCount, .outline:
         return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
-        return NotesCascadeItem("Delete", shortcut: appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"),
+        return NotesCascadeItem("Delete", shortcut: nil,
           isEnabled: enabled, role: .destructive) {
           performOverflowAction(onDelete)
         }
@@ -5930,6 +5928,7 @@
           isMixed: isMixed,
           targetLabel: target.label,
           notesChrome: solidChrome,
+          usesTranslucentSurface: glassSurface != nil,
           onSearchChanged: {
             if isCurrentPresentation() { fontPickerIsSearching = $0 }
           },
@@ -6621,7 +6620,7 @@
           case .legacyMaterial:
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
           case .opaque:
-            theme.color(appearance == .solid ? .editorOpaque : .window).ignoresSafeArea()
+            theme.color(.editorOpaque).ignoresSafeArea()
           }
         }
       }

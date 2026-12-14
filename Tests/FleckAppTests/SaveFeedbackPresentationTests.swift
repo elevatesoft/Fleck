@@ -83,7 +83,7 @@ struct SaveFeedbackPresentationTests {
     fixture.state.updatePreferences { $0.chromeAppearance = .glass }
     await beforeWrite.releaseNext()
     try await pending.value
-    #expect(scheduler.delays.first == .milliseconds(800))
+    #expect(scheduler.delays.first == SaveFeedbackPresentation.darkSolidNotesRevealDelay)
     await fixture.state.quiescePersistenceForTesting()
   }
 
@@ -315,10 +315,7 @@ struct SaveFeedbackPresentationTests {
 
     await gate.waitUntilStarted(1)
     #expect(feedback.state == .pending)
-    #expect(scheduler.delays == [
-      appearance == .solid ? SaveFeedbackPresentation.darkSolidNotesRevealDelay
-        : SaveFeedbackPresentation.revealDelay
-    ])
+    #expect(scheduler.delays == [SaveFeedbackPresentation.darkSolidNotesRevealDelay])
 
     scheduler.fireAll()
     #expect(feedback.state == .saving)

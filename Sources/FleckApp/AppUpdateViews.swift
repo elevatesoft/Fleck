@@ -32,13 +32,12 @@ struct UpdateSurfacePalette {
 
   init(
     theme: FleckThemeSnapshot,
-    appearance: FleckChromeAppearance = .solid,
     role: Role = .notesBanner
   ) {
     let window = theme.nsColor(.window)
     let card = theme.nsColor(.card)
     let monochrome = SettingsPaperStyle.isMonochrome(theme)
-    let usesPaperPaint = monochrome && (appearance == .solid || theme.reduceTransparency)
+    let usesPaperPaint = monochrome
     let edge: NSColor
     if usesPaperPaint && theme.appearance == .dark {
       let paint: (String, String) = switch role {
@@ -75,7 +74,6 @@ struct AppUpdateBanner: View {
   @ObservedObject var controller: AppUpdateController
   var role: UpdateSurfacePalette.Role = .notesBanner
   @Environment(\.fleckThemeSnapshot) private var theme
-  @Environment(\.fleckChromeAppearance) private var appearance
   @Environment(\.fleckUIFont) private var font
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .callout) private var titleSize = 12.0
@@ -84,7 +82,7 @@ struct AppUpdateBanner: View {
   @State private var review: AppUpdateInformation?
 
   private var palette: UpdateSurfacePalette {
-    UpdateSurfacePalette(theme: theme, appearance: appearance, role: role)
+    UpdateSurfacePalette(theme: theme, role: role)
   }
 
   var body: some View {
@@ -247,7 +245,6 @@ struct AppUpdateBanner: View {
 
 struct UpdateSurfaceButtonStyle: ButtonStyle {
   @Environment(\.fleckThemeSnapshot) private var theme
-  @Environment(\.fleckChromeAppearance) private var appearance
   @Environment(\.fleckUIFont) private var font
   @Environment(\.isFocused) private var isFocused
   @ScaledMetric(relativeTo: .callout) private var size = 12.0
@@ -274,7 +271,7 @@ struct UpdateSurfaceButtonStyle: ButtonStyle {
   }
 
   func makeBody(configuration: Configuration) -> some View {
-    let palette = palette ?? UpdateSurfacePalette(theme: theme, appearance: appearance, role: .sheet)
+    let palette = palette ?? UpdateSurfacePalette(theme: theme, role: .sheet)
     let shape = RoundedRectangle(cornerRadius: 6)
     let fill = Self.primaryFill(palette, pressed: prominent && configuration.isPressed)
     let foreground = prominent ? Self.primaryForeground(palette, against: fill) : palette.title
@@ -416,13 +413,12 @@ private struct UpdateSummarySheet<Detail: View, Actions: View>: View {
   @ViewBuilder let detail: () -> Detail
   @ViewBuilder let actions: () -> Actions
   @Environment(\.fleckThemeSnapshot) private var theme
-  @Environment(\.fleckChromeAppearance) private var appearance
   @Environment(\.fleckUIFont) private var font
   @ScaledMetric(relativeTo: .title2) private var titleSize = 23.0
   @ScaledMetric(relativeTo: .callout) private var bodySize = 13.0
 
   var body: some View {
-    let palette = UpdateSurfacePalette(theme: theme, appearance: appearance, role: .sheet)
+    let palette = UpdateSurfacePalette(theme: theme, role: .sheet)
     VStack(alignment: .leading, spacing: 12) {
       Text(eyebrow).font(font.font(size: bodySize))
         .foregroundStyle(Color(nsColor: palette.detail))

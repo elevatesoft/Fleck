@@ -202,12 +202,6 @@
       static let voiceAndWritingCases: [SettingsSection] = [.dictation, .models, .vocabulary]
     #endif
 
-    func updateBannerAppearance(for shellAppearance: FleckChromeAppearance) -> FleckChromeAppearance {
-      switch self {
-      case .editing, .shortcuts, .dictation, .models, .agents: .solid
-      case .appearance, .vocabulary, .about: shellAppearance
-      }
-    }
     static let connectionCases: [SettingsSection] = [.agents]
     static let informationCases: [SettingsSection] = [.about]
     static let allCases: [SettingsSection] =
@@ -2760,7 +2754,6 @@
             AppUpdateBanner(controller: updateController, role: .settingsBanner)
               .frame(maxWidth: SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset)
               .padding(.horizontal, 12)
-              .environment(\.fleckChromeAppearance, selectedSection.updateBannerAppearance(for: shellAppearance))
           }
           if selectedSection == .models {
             #if FLECK_APPLE_DICTATION_ONLY

@@ -382,6 +382,7 @@
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
     var notesChrome: NotesSolidChrome?
+    var glassSurface: FleckGlassSurface?
     let onOpenNote: (UUID) -> Void
     let onDismiss: () -> Void
     @State private var showsClearConfirmation = false
@@ -449,7 +450,15 @@
       .allowsHitTesting(!showsSolidClear)
       .accessibilityHidden(showsSolidClear)
       .background {
-        if let notesChrome { notesChrome.dialogSurface }
+        if let glassSurface {
+          glassSurface.panel(
+            style: appState.preferences.monochromeGlassStyle,
+            opacity: appState.preferences.panelOpacity,
+            cornerRadius: 14
+          )
+        } else if let notesChrome {
+          notesChrome.dialogSurface
+        }
       }
       .overlay {
         if let notesChrome, showsSolidClear {
