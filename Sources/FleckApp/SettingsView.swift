@@ -202,7 +202,7 @@
       static let voiceAndWritingCases: [SettingsSection] = [.dictation, .models, .vocabulary]
     #endif
 
-    func paneAppearance(for shellAppearance: FleckChromeAppearance) -> FleckChromeAppearance {
+    func updateBannerAppearance(for shellAppearance: FleckChromeAppearance) -> FleckChromeAppearance {
       switch self {
       case .editing, .shortcuts, .dictation, .models, .agents: .solid
       case .appearance, .vocabulary, .about: shellAppearance
@@ -2366,7 +2366,7 @@
       .background(SettingsWindowChromeConfigurator(
         usesPaperChrome: true, recordsRailInput: isRailCollapsed && !isRailSearchPresented
       ))
-      .environment(\.fleckChromeAppearance, shellAppearance)
+      .environment(\.fleckChromeAppearance, .solid)
       .modifier(AppWhatsNewPresenter(controller: updateController))
       .tint(theme.color(.accent))
       .fileImporter(
@@ -2443,12 +2443,8 @@
       }
     }
 
-    private var paneAppearance: FleckChromeAppearance {
-      selectedSection.paneAppearance(for: shellAppearance)
-    }
-
     private var usesPaperPane: Bool {
-      SettingsPaperStyle.applies(theme: theme, chromeAppearance: paneAppearance)
+      SettingsPaperStyle.applies(theme: theme, chromeAppearance: .solid)
     }
 
     private var chromeMaterialPolicy: FleckChromeMaterialPolicy {
@@ -2764,6 +2760,7 @@
             AppUpdateBanner(controller: updateController, role: .settingsBanner)
               .frame(maxWidth: SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset)
               .padding(.horizontal, 12)
+              .environment(\.fleckChromeAppearance, selectedSection.updateBannerAppearance(for: shellAppearance))
           }
           if selectedSection == .models {
             #if FLECK_APPLE_DICTATION_ONLY
@@ -2778,13 +2775,9 @@
           } else {
             ScrollViewReader { proxy in
               ScrollView {
-                let keepsSectionSpacing = usesPaperPane || selectedSection == .appearance
-                let sectionSpacing: CGFloat = switch (keepsSectionSpacing, selectedSection) {
-                case (false, _), (true, .editing): 20
-                default: 18
-                }
+                let sectionSpacing: CGFloat = selectedSection == .editing ? 20 : 18
                 VStack(alignment: .leading, spacing: sectionSpacing) {
-                  if selectedSection != .vocabulary && !(usesPaperPane && selectedSection == .agents) {
+                  if selectedSection != .vocabulary && selectedSection != .agents {
                     SettingsPageHeader(
                       section: selectedSection,
                       searchRequest: searchRequest,
@@ -2859,7 +2852,6 @@
             SettingsPaperStyle.window(theme)
           }
         }
-        .environment(\.fleckChromeAppearance, paneAppearance)
       }
       .overlay(alignment: .topLeading) {
         if isRailCollapsed && isRailSearchPresented {

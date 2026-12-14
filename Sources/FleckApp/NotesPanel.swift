@@ -1043,7 +1043,8 @@
       let base = notesBaseTheme
       let glassFamily = !isEmbedded && chromeMaterialPolicy != .opaque && base.colorTheme != .monochrome
         ? base.colorTheme.rawValue : nil
-      let paint = solidChrome.paint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
+      let solidWindowPaint = appState.preferences.chromeAppearance == .solid ? solidChrome.paint : nil
+      let paint = solidWindowPaint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
         NotesSolidPaint.resolve(family: $0, appearance: base.appearance)
       }
       return paint?.apply(to: base) ?? base
@@ -1304,7 +1305,9 @@
                   .fill(.ultraThinMaterial)
                   .opacity(appState.preferences.panelOpacity)
               case .opaque:
-                Rectangle().fill(theme.color(isPinned || solidChrome.isActive ? .editorOpaque : .window))
+                Rectangle().fill(theme.color(
+                  isPinned || appState.preferences.chromeAppearance == .solid ? .editorOpaque : .window
+                ))
               }
             }
           }
@@ -1370,7 +1373,7 @@
       .background(
         ShortcutMonitor(
           shortcuts: appState.preferences.shortcuts,
-          windowCloseHandling: solidChrome.isActive
+          windowCloseHandling: appState.preferences.chromeAppearance == .solid
             ? (isPinned ? .closeOwningWindow : .reserved) : .standard,
           action: performShortcut
         )
@@ -1874,13 +1877,7 @@
     }
 
     private func notesHeaderIcon(systemName: String, paperGlyph: NotesPaperIcon.Glyph) -> some View {
-      Group {
-        if solidChrome.isActive {
-          NotesPaperIcon(glyph: paperGlyph)
-        } else {
-          Image(systemName: systemName)
-        }
-      }
+      NotesPaperIcon(glyph: paperGlyph)
     }
 
     private var folderNavigator: some View {
@@ -3469,13 +3466,7 @@
         Button {
           beginNewFolder(source: currentInteractionSource)
         } label: {
-          Group {
-            if solidChrome.isActive {
-              NotesPaperIcon(glyph: .newFolder)
-            } else {
-              Image(systemName: "folder.badge.plus")
-            }
-          }
+          NotesPaperIcon(glyph: .newFolder)
           .frame(width: solidChrome.isActive ? 26 : 28, height: solidChrome.isActive ? 26 : 28)
           .contentShape(Rectangle())
         }
@@ -3971,12 +3962,7 @@
     ) -> some View {
       let isSolidTrash = solidChrome.isActive && paperGlyph == .folderTrash
       HStack(spacing: 7) {
-        if solidChrome.isActive {
-          NotesPaperIcon(glyph: paperGlyph)
-        } else {
-          Image(systemName: systemImage)
-            .frame(width: 18)
-        }
+        NotesPaperIcon(glyph: paperGlyph)
         if revealsName {
           if showsName || !solidChrome.isActive {
             HStack(spacing: 0) {
@@ -4934,12 +4920,9 @@
       .onChange(of: fontSizeIsDirect) { _, _ in
         if solidChrome.isActive { dismissInvalidFontSizePicker() }
       }
-      .onChange(of: solidChrome.isActive) { _, isSolid in
+      .onChange(of: appState.preferences.chromeAppearance) { _, _ in
         cancelNativeMenus()
         presentedPopover = nil
-        guard !isSolid, let edit = solidFontSizeEdit else { return }
-        discardSolidFontSize(edit.field)
-        syncFontSizeText()
       }
     }
 
@@ -4968,14 +4951,11 @@
       _ owner: PopoverOwner, attachedTo trigger: Trigger, measuring: Bool
     ) -> some View {
       if !measuring {
-        let solid = solidChrome.isActive
         trigger.background {
           NotesAnchoredPanel(
             item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
-            glassSurface: !solid && owner == .control(.font) ? glassSurface : nil,
-            followsThemeAppearance: true,
-            surfaceColor: solid ? nil : theme.color(.card),
-            outlineColor: solid ? nil : theme.color(.border)
+            glassSurface: owner == .control(.font) ? glassSurface : nil,
+            followsThemeAppearance: true
           ) { popover in
             popoverContent(popover)
           }
@@ -5201,7 +5181,7 @@
           ToolbarIconLabel(systemImage: "trash", paperGlyph: solidChrome.isActive ? .editorTrash : nil)
         }
         .accessibilityLabel("Delete")
-        .keyboardShortcut(measuring || solidChrome.isActive ? nil : KeyboardShortcut("w"))
+        .keyboardShortcut(measuring || appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"))
       }
     }
 
@@ -5283,13 +5263,8 @@
       Button { presentFontPicker(from: .control(.font)) } label: {
         HStack(spacing: 5) {
           Text(fontFamilyDisplay).lineLimit(1).truncationMode(.tail)
-          if solidChrome.isActive {
-            Spacer(minLength: 4)
-            NotesPaperIcon(glyph: .fontDisclosure)
-          } else {
-            Image(systemName: "chevron.down").font(.system(size: 8))
-              .accessibilityHidden(true)
-          }
+          Spacer(minLength: 4)
+          NotesPaperIcon(glyph: .fontDisclosure)
         }
         .font(solidChrome.isActive ? .system(size: 12) : inheritedFont)
         .padding(.horizontal, solidChrome.isActive ? 8 : 0)
@@ -5336,10 +5311,8 @@
       ) {
         if kind == .text {
           FleckFontColorIcon(barColor: barHex.map(FleckColorGrid.color))
-        } else if solidChrome.isActive {
-          NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
         } else {
-          HighlighterMarkerIcon(backgroundColor: barHex.flatMap { FleckColorHex.nsColor(from: $0) }, isMixed: false)
+          NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
         }
       }
       .accessibilityElement(children: .contain)
@@ -5679,7 +5652,7 @@
         .find, .replace, .findNext, .findPrevious, .wordCount, .outline:
         return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
-        return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
+        return NotesCascadeItem("Delete", shortcut: appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"),
           isEnabled: enabled, role: .destructive) {
           performOverflowAction(onDelete)
         }
@@ -6652,8 +6625,7 @@
           case .legacyMaterial:
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
           case .opaque:
-            let solidChrome = NotesSolidChrome(theme: theme, appearance: appearance)
-            theme.color(solidChrome.isActive ? .editorOpaque : .window).ignoresSafeArea()
+            theme.color(appearance == .solid ? .editorOpaque : .window).ignoresSafeArea()
           }
         }
       }
@@ -8382,14 +8354,7 @@
     @Environment(\.fleckChromeAppearance) private var appearance
 
     var body: some View {
-      Group {
-        if NotesSolidChrome(theme: theme, appearance: appearance).isActive {
-          NotesPaperIcon(glyph: .overflow)
-        } else {
-          Image(systemName: "ellipsis")
-            .font(.system(size: 17, weight: .bold))
-        }
-      }
+      NotesPaperIcon(glyph: .overflow)
       .frame(width: 28, height: NotesSolidChrome(theme: theme, appearance: appearance).isActive ? 28 : 26)
       .contentShape(RoundedRectangle(cornerRadius: 5))
     }

@@ -2133,7 +2133,7 @@
       await runtime.shutdown()
     }
 
-    @Test func notesChromeOnlyAppliesToSolidSurfaces() {
+    @Test func notesChromeUsesCurrentComponentsIndependentOfWindowMaterial() {
       for family in FleckColorTheme.allCases {
         for mode: AppTheme in [.light, .dark] {
           let theme = FleckThemeSnapshot.resolve(
@@ -2141,9 +2141,11 @@
             reduceTransparency: true, increasedContrast: true
           )
           let solid = NotesSolidChrome(theme: theme, appearance: .solid)
+          let glass = NotesSolidChrome(theme: theme, appearance: .glass)
           #expect(solid.isActive)
+          #expect(glass.isActive)
           #expect((solid.paint == nil) == (family == .monochrome && mode == .dark))
-          #expect(!NotesSolidChrome(theme: theme, appearance: .glass).isActive)
+          #expect(glass.paint == solid.paint)
         }
       }
     }
@@ -2164,7 +2166,7 @@
         palette.nsColor(.accentText), against: palette.nsColor(.accent)
       ) >= 4.5)
       let glass = NotesSolidChrome(theme: theme, appearance: .glass)
-      #expect(!glass.isActive && glass.paint == nil)
+      #expect(glass.isActive && glass.paint == solid.paint)
     }
 
     @Test func toolsMenuPrefersItsAnchorAndFitsTheUsableDisplay() {
@@ -4132,6 +4134,113 @@
       #expect(history.records.isEmpty)
       try await captureCompositedWindow(sheet, name: "history-empty")
       #expect(!accessibilityElements(in: content, label: "No Dictation History").isEmpty)
+    }
+
+    @Test(.serialized)
+    func offscreenInlineHostsAreCulledAndRevealedByScrollFindAndOutput() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let table = NoteMarkdownTable(
+        headers: ["Week", "Replies"], rows: (1...8).map { ["Row \($0)", "\($0)"] },
+        alignments: [.none, .trailing]
+      )
+      let spec = NoteTableChartSpec(
+        kind: .bar, title: "Replies", categoryHeader: "Week", valueHeader: "Replies")
+      let markdown = try #require(table.markdown(lineEnding: "\n"))
+      let marker = try #require(spec.markdownMarker())
+      var source = "Opening paragraph.\n\n"
+      for index in 1...10 { source += "Section \(index)\n\n\(markdown)\n\n\(marker)\n\n" }
+      source += "Closing paragraph."
+      let note = Note(title: "Culling fixture", body: source)
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: []),
+        preferences: Self.graphitePreferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 460, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+      }
+      try await Self.awaitKeyWindow(window)
+      let editor = try await Self.waitForEditor(commands, in: window, host: host, body: source)
+      let document = try #require(editor.superview as? NativeEditorDocumentView)
+      let scrollView = try #require(editor.enclosingScrollView)
+      try await Self.settle(host)
+
+      func hosts() -> [any InlineCullableHost] {
+        document.subviews.compactMap { $0 as? any InlineCullableHost }.filter(\.isLaidOut)
+      }
+      func visibleHosts() -> [any InlineCullableHost] {
+        hosts().filter { !$0.isHidden }
+      }
+      func scroll(to offset: CGFloat) async throws {
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        try await Self.settle(host)
+      }
+
+      let laidOut = hosts()
+      try #require(laidOut.count >= 20)
+      let viewport = scrollView.documentVisibleRect
+      let margin = viewport.height * InlineHostCulling.marginInViewports
+      let reach = viewport.insetBy(dx: 0, dy: -margin)
+      for entry in laidOut {
+        #expect(entry.isHidden == !reach.intersects(entry.frame), "host at \(entry.frame) at top")
+      }
+      #expect(laidOut.contains { $0.isHidden })
+      #expect(laidOut.contains { !$0.isHidden })
+
+      func expectVisibleHostsRevealed(_ label: String) {
+        let onScreen = scrollView.documentVisibleRect
+        for entry in hosts() where onScreen.intersects(entry.frame) {
+          #expect(!entry.isHidden, "\(label): host at \(entry.frame) is on screen but hidden")
+        }
+      }
+      for offset in [900, 3000, 200, 6000, 0, 1500] as [CGFloat] {
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        expectVisibleHostsRevealed("synchronously after jumping to \(offset)")
+      }
+      try await scroll(to: 0)
+
+      let section = (source as NSString).range(of: "Section 8")
+      editor.scrollRangeToVisible(section)
+      try await Self.settle(host)
+      let moved = scrollView.documentVisibleRect
+      #expect(moved.minY > viewport.minY)
+      let nearby = moved.insetBy(dx: 0, dy: -moved.height * InlineHostCulling.marginInViewports)
+      for entry in hosts() {
+        #expect(entry.isHidden == !nearby.intersects(entry.frame), "host at \(entry.frame) after scrolling to a match")
+      }
+      #expect(hosts().contains { !$0.isHidden && moved.intersects($0.frame) })
+
+      try await scroll(to: 0)
+      #expect(hosts().contains { $0.isHidden })
+      _ = document.dataWithPDF(inside: document.bounds)
+      #expect(hosts().allSatisfy { !$0.isHidden })
+
+      try await scroll(to: moved.minY)
+      try await scroll(to: 0)
+      #expect(hosts().contains { $0.isHidden })
+      document.beginDocument()
+      #expect(hosts().allSatisfy { !$0.isHidden })
     }
 
   }
