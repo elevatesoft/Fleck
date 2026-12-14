@@ -4822,7 +4822,11 @@
           } else if item.hasSeparatorBefore {
             Divider().frame(height: 15)
           }
-          directItem(item, measuring: measuring)
+          if measuring && item.hasFixedIconWidth {
+            Color.clear.frame(width: 28, height: 0)
+          } else {
+            directItem(item, measuring: measuring)
+          }
         }
       } overflow: { range, measuring in
         formattingPopover(

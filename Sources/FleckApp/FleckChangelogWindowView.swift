@@ -35,7 +35,7 @@ struct FleckChangelogWindowView: View {
   @FocusState private var railFocused: Bool
 
   init(
-    catalog: FleckChangelog? = FleckChangelog.load(),
+    catalog: FleckChangelog? = FleckChangelog.bundled,
     installedVersion: String? = BuildIdentity.current().productVersion,
     mediaRoot: URL? = FleckChangelogWindowView.defaultMediaRoot(),
     chromeAppearance: FleckChromeAppearance = .solid,

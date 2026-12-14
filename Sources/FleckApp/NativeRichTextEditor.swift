@@ -1168,6 +1168,21 @@
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { drawsCanvasBackground }
 
+    override func beginDocument() {
+      revealInlineHostsForOutput()
+      super.beginDocument()
+    }
+
+    override func dataWithPDF(inside rect: NSRect) -> Data {
+      revealInlineHostsForOutput()
+      return super.dataWithPDF(inside: rect)
+    }
+
+    private func revealInlineHostsForOutput() {
+      inlineCharts.revealHostsForOutput()
+      inlineTables.revealHostsForOutput()
+    }
+
     init(
       titleField: NSTextField,
       textView: ListAwareTextView,
@@ -7513,6 +7528,7 @@
     }
 
     private func parsedListItem(in paragraphRange: NSRange, string ns: NSString) -> ParsedListItem? {
+      if EditorListEngine.cannotStartListItem(in: paragraphRange, text: ns) { return nil }
       let paragraph = ns.substring(with: paragraphRange).trimmingCharacters(in: .newlines)
       guard let parsed = EditorListEngine.parse(paragraph) else { return nil }
       let markerStart = parsed.depth * 4
