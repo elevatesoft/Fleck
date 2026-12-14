@@ -297,12 +297,12 @@
         )
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-        Picker("Hold to dictate", selection: $coordinator.selectedModifier) {
-          ForEach(DictationModifierKey.allCases, id: \.self) { modifier in
-            Text(modifier.displayName).tag(modifier)
-          }
-        }
-        .frame(maxWidth: 320)
+        SettingsPaperMenuSelector(
+          title: "Hold to dictate",
+          selection: $coordinator.selectedModifier,
+          options: DictationModifierKey.allCases.map { ($0, $0.displayName) },
+          minWidth: 200
+        )
         VStack(alignment: .leading, spacing: 6) {
           Text("Try it in Fleck")
             .font(.headline)
