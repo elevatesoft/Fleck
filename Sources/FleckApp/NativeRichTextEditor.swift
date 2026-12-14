@@ -1148,6 +1148,21 @@
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { drawsCanvasBackground }
 
+    override func beginDocument() {
+      revealInlineHostsForOutput()
+      super.beginDocument()
+    }
+
+    override func dataWithPDF(inside rect: NSRect) -> Data {
+      revealInlineHostsForOutput()
+      return super.dataWithPDF(inside: rect)
+    }
+
+    private func revealInlineHostsForOutput() {
+      inlineCharts.revealHostsForOutput()
+      inlineTables.revealHostsForOutput()
+    }
+
     init(
       titleField: NSTextField,
       textView: ListAwareTextView,
