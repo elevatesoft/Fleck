@@ -1887,7 +1887,7 @@
     }
 
     private var usesGrayscaleTextAntialiasing: Bool {
-      NotesSolidChrome(theme: theme, appearance: chromeAppearance).isActive
+      chromeAppearance == .solid
     }
 
     private var drawsTextBackground: Bool {
