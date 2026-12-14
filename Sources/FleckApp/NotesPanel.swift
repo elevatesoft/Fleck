@@ -2612,7 +2612,7 @@
       .notesAnchoredPanel(
         isPresented: $isShowingActivityInbox, chrome: solidChrome, theme: theme,
         glassSurface: glassSurface, glassFill: .surface,
-        surfaceColor: AgentActivityInboxView.surface(solidChrome)
+        surfaceColor: glassSurface == nil ? nil : AgentActivityInboxView.surface(solidChrome)
       ) {
         AgentActivityInboxView(
           chrome: solidChrome,
