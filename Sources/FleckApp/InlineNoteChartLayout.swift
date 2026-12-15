@@ -17,7 +17,7 @@
       var marker: NSRange
       var width: CGFloat = 0
       var height: CGFloat = 0
-      var host: NSHostingView<InlineNoteChartCard>?
+      var host: InlineNoteChartHostingView?
       var hiddenMarker: NSRange?
       var markerText: String
       var prepared: NoteChartPanel.Prepared
@@ -298,7 +298,7 @@
         if let host = entry.host {
           host.rootView = root
         } else {
-          let host = NSHostingView(rootView: root)
+          let host = InlineNoteChartHostingView(rootView: root)
           host.setAccessibilityIdentifier("FleckInlineNoteChart")
           entry.host = host
           document.addSubview(host, positioned: .above, relativeTo: document.textView)
@@ -315,22 +315,57 @@
         let manager = textView.layoutManager
       else { return }
       let origin = textView.textContainerOrigin
+      let cullContext = textView.enclosingScrollView.flatMap(InlineHostCulling.Context.init)
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.anchor < (textView.textStorage?.length ?? 0)
-        else { entry.host?.isHidden = true; continue }
+        else { entry.host?.isLaidOut = false; entry.host?.isHidden = true; continue }
         let glyph = manager.glyphIndexForCharacter(at: entry.anchor)
-        guard glyph < manager.numberOfGlyphs else { host.isHidden = true; continue }
+        guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else { host.isHidden = true; continue }
+        guard fragment.height >= entry.height + 8 else { host.isLaidOut = false; host.isHidden = true; continue }
         let frame = NSRect(
           x: textView.frame.minX + origin.x,
           y: textView.frame.minY + origin.y + fragment.minY + 4,
           width: entry.width, height: entry.height
         )
         if host.frame != frame { host.frame = frame }
-        host.isHidden = false
+        host.isLaidOut = true
+        host.isHidden = cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false
       }
+      watchViewport(in: textView.enclosingScrollView?.contentView)
+    }
+
+    private weak var observedClipView: NSClipView?
+    private var voiceOverObservation: NSKeyValueObservation?
+
+    private func watchViewport(in clipView: NSClipView?) {
+      if voiceOverObservation == nil {
+        voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.new]) {
+          [weak self] _, change in
+          guard change.newValue == true else { return }
+          Task { @MainActor in self?.revealHostsForOutput() }
+        }
+      }
+      guard observedClipView !== clipView, let clipView else { return }
+      if let observedClipView {
+        NotificationCenter.default.removeObserver(
+          self, name: NSView.boundsDidChangeNotification, object: observedClipView)
+      }
+      observedClipView = clipView
+      clipView.postsBoundsChangedNotifications = true
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(viewportDidScroll(_:)),
+        name: NSView.boundsDidChangeNotification, object: clipView
+      )
+    }
+
+    @objc private func viewportDidScroll(_ notification: Notification) {
+      InlineHostCulling.update(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
+    }
+
+    func revealHostsForOutput() {
+      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
     }
 
     @discardableResult
@@ -353,6 +388,11 @@
         forCharacterRange: paragraph, changeInLength: 0, actualCharacterRange: nil)
       textView.layoutManager?.invalidateLayout(forCharacterRange: paragraph, actualCharacterRange: nil)
     }
+  }
+
+  @MainActor
+  private final class InlineNoteChartHostingView: NSHostingView<InlineNoteChartCard>, InlineCullableHost {
+    var isLaidOut = false
   }
 
   @MainActor

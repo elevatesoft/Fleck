@@ -74,13 +74,18 @@
       case unavailableNoteLink
     }
 
-    @Published var workspace = Workspace() {
+    @QuietlyPublished var workspace = Workspace() {
       didSet {
         if workspace != oldValue {
           persistenceGeneration += 1
         }
       }
     }
+    private var quietWorkspacePublication: Task<Void, Never>?
+    private var quietWorkspaceHoldStart: ContinuousClock.Instant?
+    var quietWorkspaceHold: (pause: Duration, limit: Duration) = (.milliseconds(400), .seconds(10))
+    private var quietHeldRevision: (noteID: UUID, revision: UInt64)?
+    private(set) var quietlyAnnouncedRevision: (noteID: UUID, revision: UInt64)?
     @Published var preferences = AppPreferences() {
       didSet {
         if !preferences.showAgentUpdateBanners {
@@ -117,7 +122,9 @@
     @Published private(set) var selectedNoteFileReferences: [NoteFileReferencePresentation] = []
     @Published private(set) var noteFileReferenceError: String?
     @Published private(set) var startupMigrationError: FleckProductMigrationError?
-    @Published private(set) var saveStatus = SaveStatus.idle
+    /// No view reads the save status (the Notes surface observes `saveFeedback`), so changing it
+    /// must not re-render every view that observes the workspace.
+    @QuietlyPublished(announcesChanges: false) private(set) var saveStatus = SaveStatus.idle
     let saveFeedback: SaveFeedbackPresentation
     @Published private(set) var initialSnapshotSource: LocalStoreSnapshotSource?
     @Published private(set) var trashedNotes: [TrashedNote] = []
@@ -2172,10 +2179,60 @@
         updatedWorkspace.updateContent(id: id, body: body, rtf: richTextRTF)
           == .changed
       else { return }
-      workspace = updatedWorkspace
+      applyContentEdit(updatedWorkspace, noteID: id)
       scheduleSave()
       noteSaveAnalytics.record(.noteEdited)
       beginHumanNoteSaveTracking()
+    }
+
+    /// Typing changes a note's text, revision and modification date many times a second.
+    /// No Notes view displays the text, revision or modification date while the editor owns
+    /// them, so the workspace change is announced once after typing pauses (at most `limit`
+    /// into continuous typing) unless the displayed title changed.
+    private func applyContentEdit(_ updated: Workspace, noteID: UUID) {
+      let previousTitle = workspace.notes.first(where: { $0.id == noteID })?.displayTitle
+      let updatedTitle = updated.notes.first(where: { $0.id == noteID })?.displayTitle
+      guard previousTitle == updatedTitle else {
+        quietWorkspacePublication?.cancel()
+        quietWorkspacePublication = nil
+        quietWorkspaceHoldStart = nil
+        quietHeldRevision = nil
+        workspace = updated
+        return
+      }
+      _workspace.announcesChanges = false
+      workspace = updated
+      _workspace.announcesChanges = true
+      quietHeldRevision = updated.notes.first(where: { $0.id == noteID }).map { ($0.id, $0.revision) }
+      let now = ContinuousClock.now
+      let holdStart = quietWorkspaceHoldStart ?? now
+      quietWorkspaceHoldStart = holdStart
+      let delay = min(quietWorkspaceHold.pause, quietWorkspaceHold.limit - (now - holdStart))
+      quietWorkspacePublication?.cancel()
+      quietWorkspacePublication = Task { [weak self] in
+        try? await Task.sleep(for: max(delay, .zero))
+        guard !Task.isCancelled, let self else { return }
+        flushQuietWorkspacePublication()
+      }
+    }
+
+    /// Announces any workspace change that typing has held back. Every other workspace
+    /// assignment announces on its own, so note switches and agent edits never wait.
+    func flushQuietWorkspacePublication() {
+      guard quietWorkspacePublication != nil else { return }
+      quietWorkspacePublication?.cancel()
+      quietWorkspacePublication = nil
+      quietWorkspaceHoldStart = nil
+      quietlyAnnouncedRevision = quietHeldRevision
+      quietHeldRevision = nil
+      objectWillChange.send()
+    }
+
+    /// True when `note`'s current revision reached the views only because a typing pause
+    /// released a held announcement, so nothing outside the editor changed it.
+    func isQuietlyAnnounced(_ note: Note?) -> Bool {
+      guard let note, let announced = quietlyAnnouncedRevision else { return false }
+      return announced.noteID == note.id && announced.revision == note.revision
     }
 
     func updateSelectedRichTextRTF(_ rtf: Data?) {
@@ -2284,6 +2341,7 @@
       if let startupMigrationError {
         return Task { throw startupMigrationError }
       }
+      flushQuietWorkspacePublication()
       debouncedSaveTask?.cancel()
       markSaveStarted()
       if transactionOwned {
