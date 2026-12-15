@@ -61,7 +61,8 @@
       let gap: CGFloat = 4
       let screenMargin: CGFloat = 8
       let visible = screen.visibleFrame
-      let roomBelow = max(anchorRect.minY - gap - screenMargin - visible.minY, 60)
+      let roomBelow = anchorRect.minY - gap - screenMargin - visible.minY
+      guard roomBelow > 0 else { return }
       var host = makeHost(maxHeight: nil, exactWidth: nil)
       var size = host.view.fittingSize
       guard size.width > 0, size.height > 0 else { return }
@@ -241,7 +242,9 @@
                 DispatchQueue.main.async { proxy.scrollTo(selected, anchor: .center) }
               }
               .onChange(of: keyboardTarget) { _, index in
-                if let index { proxy.scrollTo(index) }
+                guard let index else { return }
+                proxy.scrollTo(index)
+                keyboardTarget = nil
               }
           }
         } else {

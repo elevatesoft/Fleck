@@ -36,7 +36,9 @@ import Testing
 }
 
 @MainActor
-private func presentDropdown(itemCount: Int, selected: Int?) throws -> (
+private func presentDropdown(
+  itemCount: Int, selected: Int?, anchorBottomInset: CGFloat? = nil
+) throws -> (
   anchor: SettingsDropdownAnchor, window: NSWindow, anchorRect: NSRect, panel: NSWindow
 ) {
   _ = NSApplication.shared
@@ -53,7 +55,16 @@ private func presentDropdown(itemCount: Int, selected: Int?) throws -> (
   content.addSubview(host)
   window.makeKeyAndOrderFront(nil)
   let screen = try #require(window.screen ?? NSScreen.main)
-  window.setFrameTopLeftPoint(NSPoint(x: screen.visibleFrame.minX + 80, y: screen.visibleFrame.maxY - 40))
+  if let anchorBottomInset {
+    window.setFrameTopLeftPoint(NSPoint(
+      x: screen.visibleFrame.minX + 80,
+      y: screen.visibleFrame.minY + anchorBottomInset + window.frame.height - host.frame.minY
+    ))
+  } else {
+    window.setFrameTopLeftPoint(
+      NSPoint(x: screen.visibleFrame.minX + 80, y: screen.visibleFrame.maxY - 40)
+    )
+  }
   host.layoutSubtreeIfNeeded()
   let anchorRect = window.convertToScreen(host.convert(host.bounds, to: nil))
   let items = (0..<itemCount).map { index in
@@ -89,4 +100,54 @@ private func presentDropdown(itemCount: Int, selected: Int?) throws -> (
   #expect(abs(shown.panel.frame.maxY - (shown.anchorRect.minY - 4)) < 0.5)
   #expect(shown.panel.frame.height < 140)
   #expect(shown.panel.frame.height > 80)
+}
+
+@MainActor
+@Test func settingsDropdownCapsToTheActualRoomBelowANearBottomAnchor() throws {
+  let shown = try presentDropdown(itemCount: 40, selected: 2, anchorBottomInset: 56)
+  defer {
+    shown.anchor.dismiss()
+    shown.window.close()
+  }
+  let visible = try #require(shown.window.screen ?? NSScreen.main).visibleFrame
+  let room = shown.anchorRect.minY - 4 - 8 - visible.minY
+  #expect((36...52).contains(room))
+  #expect(shown.panel.frame.height <= room + 0.5)
+  #expect(abs(shown.panel.frame.maxY - (shown.anchorRect.minY - 4)) < 0.5)
+  #expect(abs(shown.panel.frame.minY - (visible.minY + 8)) < 0.5)
+  #expect(abs(shown.panel.frame.width - shown.anchorRect.width) < 0.5)
+}
+
+@MainActor
+@Test func settingsDropdownRevealsANearEndSelectionWhenItOpens() throws {
+  let shown = try presentDropdown(itemCount: 80, selected: 76)
+  defer {
+    shown.anchor.dismiss()
+    shown.window.close()
+  }
+  for _ in 0..<20 {
+    shown.panel.contentView?.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  let scroll = try #require(dropdownScrollView(in: shown.panel.contentView))
+  let clip = scroll.contentView
+  let document = try #require(scroll.documentView)
+  let maxOffset = max(document.bounds.height - clip.bounds.height, 0)
+  #expect(maxOffset > 100)
+  let offset = clip.bounds.origin.y
+  if document.isFlipped {
+    #expect(offset > maxOffset * 0.5)
+  } else {
+    #expect(offset < maxOffset * 0.5)
+  }
+}
+
+@MainActor
+private func dropdownScrollView(in view: NSView?) -> NSScrollView? {
+  guard let view else { return nil }
+  if let scroll = view as? NSScrollView { return scroll }
+  for subview in view.subviews {
+    if let scroll = dropdownScrollView(in: subview) { return scroll }
+  }
+  return nil
 }
