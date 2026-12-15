@@ -237,6 +237,111 @@
     static func dismantleNSView(_ view: NSView, coordinator: ()) {}
   }
 
+  private struct SettingsDropdownRevealView: NSViewRepresentable {
+    func makeNSView(context: Context) -> RevealView { RevealView() }
+
+    func updateNSView(_ view: RevealView, context: Context) {}
+
+    static func dismantleNSView(_ view: RevealView, coordinator: ()) { view.stop() }
+
+    final class RevealView: NSView {
+      private static let stableFitChecks = 2
+
+      private var observations: [NSObjectProtocol] = []
+      private var fittingChecks = 0
+      private var isScheduled = false
+      private var isResolved = false
+
+      override var isOpaque: Bool { false }
+
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        observe()
+        schedule()
+      }
+
+      override func layout() {
+        super.layout()
+        schedule()
+      }
+
+      func stop() {
+        let center = NotificationCenter.default
+        for observation in observations { center.removeObserver(observation) }
+        observations.removeAll()
+        isResolved = true
+      }
+
+      private func schedule() {
+        guard !isScheduled, !isResolved else { return }
+        isScheduled = true
+        DispatchQueue.main.async { [weak self] in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            self.isScheduled = false
+            self.reveal()
+          }
+        }
+      }
+
+      private func reveal() {
+        guard !isResolved, let window, window.isVisible, let scroll = enclosingScrollView,
+          let document = scroll.documentView
+        else { return }
+        let clip = scroll.contentView
+        guard bounds.height > 0, clip.bounds.height > 0, document.bounds.height > 0 else {
+          return
+        }
+        guard document.bounds.height > clip.bounds.height else {
+          fittingChecks += 1
+          guard fittingChecks >= Self.stableFitChecks else { return schedule() }
+          return stop()
+        }
+        let rowMidY = clip.convert(CGPoint(x: 0, y: bounds.midY), from: self).y
+        let proposed = NSRect(
+          origin: CGPoint(
+            x: clip.bounds.origin.x,
+            y: clip.bounds.origin.y + rowMidY - clip.bounds.midY
+          ),
+          size: clip.bounds.size
+        )
+        let target = clip.constrainBoundsRect(proposed)
+        stop()
+        clip.scroll(to: target.origin)
+        scroll.reflectScrolledClipView(clip)
+      }
+
+      private func observe() {
+        guard !isResolved, observations.isEmpty else { return }
+        let center = NotificationCenter.default
+        postsFrameChangedNotifications = true
+        observations.append(center.addObserver(
+          forName: NSView.frameDidChangeNotification, object: self, queue: .main
+        ) { [weak self] _ in
+          MainActor.assumeIsolated { self?.schedule() }
+        })
+        guard let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        clip.postsBoundsChangedNotifications = true
+        observations.append(center.addObserver(
+          forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+        ) { [weak self] _ in
+          MainActor.assumeIsolated { self?.schedule() }
+        })
+        guard let document = scroll.documentView else { return }
+        document.postsFrameChangedNotifications = true
+        observations.append(center.addObserver(
+          forName: NSView.frameDidChangeNotification, object: document, queue: .main
+        ) { [weak self] _ in
+          MainActor.assumeIsolated { self?.schedule() }
+        })
+      }
+    }
+  }
+
   private struct SettingsDropdownList: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
@@ -248,43 +353,33 @@
     let onSelect: (SettingsDropdownItem) -> Void
     @State private var highlighted: Int?
     @State private var keyboardTarget: Int?
-    @State private var scrollPosition: Int?
     @FocusState private var isFocused: Bool
-
-    init(
-      items: [SettingsDropdownItem], minWidth: CGFloat, exactWidth: CGFloat? = nil,
-      maxHeight: CGFloat? = nil, onSelect: @escaping (SettingsDropdownItem) -> Void
-    ) {
-      self.items = items
-      self.minWidth = minWidth
-      self.exactWidth = exactWidth
-      self.maxHeight = maxHeight
-      self.onSelect = onSelect
-      _scrollPosition = State(initialValue: items.firstIndex { $0.isSelected })
-    }
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+      let selectedIndex = items.firstIndex { $0.isSelected }
       let rows = VStack(alignment: .leading, spacing: SettingsDropdownMetrics.rowSpacing) {
         ForEach(items.indices, id: \.self) { index in
-          row(index).id(index)
+          row(index)
+            .id(index)
+            .background {
+              if maxHeight != nil, index == selectedIndex {
+                SettingsDropdownRevealView().accessibilityHidden(true)
+              }
+            }
         }
       }
-      .scrollTargetLayout()
       .padding(SettingsDropdownMetrics.contentPadding)
       Group {
         if let maxHeight {
           ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-              rows
-            }
-            .frame(height: maxHeight)
-            .scrollPosition(id: $scrollPosition, anchor: .center)
-            .onChange(of: keyboardTarget) { _, index in
-              guard let index else { return }
-              proxy.scrollTo(index)
-              keyboardTarget = nil
-            }
+            ScrollView(.vertical) { rows }
+              .frame(height: maxHeight)
+              .onChange(of: keyboardTarget) { _, index in
+                guard let index else { return }
+                proxy.scrollTo(index)
+                keyboardTarget = nil
+              }
           }
         } else {
           rows
