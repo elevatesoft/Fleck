@@ -15,6 +15,21 @@
     case leading, trailing
   }
 
+  enum SettingsDropdownMetrics {
+    static let rowSpacing: CGFloat = 2
+    static let contentPadding: CGFloat = 5
+
+    static func rowMinimumHeight(_ typeSize: DynamicTypeSize) -> CGFloat {
+      SettingsPaperStyle.scaled(30, for: typeSize)
+    }
+
+    static func stackMinimumHeight(count: Int, typeSize: DynamicTypeSize) -> CGFloat {
+      guard count > 0 else { return 0 }
+      return CGFloat(count) * rowMinimumHeight(typeSize)
+        + CGFloat(count - 1) * rowSpacing + 2 * contentPadding
+    }
+  }
+
   @MainActor
   final class SettingsDropdownAnchor {
     fileprivate weak var view: NSView?
@@ -63,12 +78,23 @@
       let visible = screen.visibleFrame
       let roomBelow = anchorRect.minY - gap - screenMargin - visible.minY
       guard roomBelow > 0 else { return }
-      var host = makeHost(maxHeight: nil, exactWidth: nil)
-      var size = host.view.fittingSize
-      guard size.width > 0, size.height > 0 else { return }
-      if size.height > roomBelow {
-        host = makeHost(maxHeight: roomBelow, exactWidth: size.width)
-        size = NSSize(width: size.width, height: roomBelow)
+      let pinnedWidth = matchesAnchorWidth && anchorRect.width > 0 ? anchorRect.width : nil
+      var host: NSHostingController<AnyView>
+      var size: NSSize
+      if let pinnedWidth,
+        SettingsDropdownMetrics.stackMinimumHeight(count: items.count, typeSize: typeSize)
+          > roomBelow
+      {
+        host = makeHost(maxHeight: roomBelow, exactWidth: pinnedWidth)
+        size = NSSize(width: pinnedWidth, height: roomBelow)
+      } else {
+        host = makeHost(maxHeight: nil, exactWidth: nil)
+        size = host.view.fittingSize
+        guard size.width > 0, size.height > 0 else { return }
+        if size.height > roomBelow {
+          host = makeHost(maxHeight: roomBelow, exactWidth: size.width)
+          size = NSSize(width: size.width, height: roomBelow)
+        }
       }
       let panel = SettingsDropdownPanel(
         contentRect: NSRect(origin: .zero, size: size),
@@ -226,12 +252,12 @@
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-      let rows = VStack(alignment: .leading, spacing: 2) {
+      let rows = VStack(alignment: .leading, spacing: SettingsDropdownMetrics.rowSpacing) {
         ForEach(items.indices, id: \.self) { index in
           row(index).id(index)
         }
       }
-      .padding(5)
+      .padding(SettingsDropdownMetrics.contentPadding)
       Group {
         if let maxHeight {
           ScrollViewReader { proxy in
@@ -301,7 +327,7 @@
         .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)))
         .foregroundStyle(SettingsDropdownStyle.ink(theme))
         .padding(.horizontal, 10)
-        .frame(minHeight: SettingsPaperStyle.scaled(30, for: typeSize))
+        .frame(minHeight: SettingsDropdownMetrics.rowMinimumHeight(typeSize))
         .background(isActive ? SettingsDropdownStyle.highlight(theme) : .clear, in: shape)
         .contentShape(shape)
       }

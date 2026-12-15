@@ -120,11 +120,15 @@ private func presentDropdown(
 
 @MainActor
 @Test func settingsDropdownRevealsANearEndSelectionWhenItOpens() throws {
-  let shown = try presentDropdown(itemCount: 80, selected: 76)
+  let shown = try presentDropdown(itemCount: 80, selected: 76, anchorBottomInset: 372)
   defer {
     shown.anchor.dismiss()
     shown.window.close()
   }
+  let visible = try #require(shown.window.screen ?? NSScreen.main).visibleFrame
+  let room = shown.anchorRect.minY - 4 - 8 - visible.minY
+  #expect((354...366).contains(room))
+  #expect(abs(shown.panel.frame.height - room) < 0.5)
   for _ in 0..<20 {
     shown.panel.contentView?.layoutSubtreeIfNeeded()
     RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -140,6 +144,70 @@ private func presentDropdown(
   } else {
     #expect(offset < maxOffset * 0.5)
   }
+  let selectedRow = try #require(
+    dropdownRowScreenFrame(labelled: "Synthetic item 76", in: shown.panel.contentView)
+  )
+  let viewport = shown.panel.convertToScreen(clip.convert(clip.bounds, to: nil))
+  #expect(viewport.height > 100)
+  #expect(selectedRow.intersects(viewport.insetBy(dx: 1, dy: 1)))
+}
+
+@MainActor
+@Test func settingsDropdownMinimumHeightBoundStaysUnderAMeasuredPanel() throws {
+  let shown = try presentDropdown(itemCount: 3, selected: 1)
+  defer {
+    shown.anchor.dismiss()
+    shown.window.close()
+  }
+  let bound = SettingsDropdownMetrics.stackMinimumHeight(count: 3, typeSize: .large)
+  #expect(bound > 0)
+  #expect(bound <= shown.panel.frame.height + 0.5)
+}
+
+@MainActor
+private func dropdownRowScreenFrame(
+  labelled label: String, in view: NSView?, attempts: Int = 60
+) -> CGRect? {
+  guard let view else { return nil }
+  for _ in 0..<attempts {
+    if let element = dropdownAccessibilityElement(labelled: label, in: view),
+      let frame = element.value(forKey: "accessibilityFrame") as? NSValue,
+      frame.rectValue.width > 0, frame.rectValue.height > 0
+    {
+      return frame.rectValue
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  return nil
+}
+
+@MainActor
+private func dropdownAccessibilityElement(labelled label: String, in root: NSObject) -> NSObject? {
+  let children = NSSelectorFromString("accessibilityChildren")
+  var seen: Set<ObjectIdentifier> = []
+  func find(in element: NSObject) -> NSObject? {
+    guard seen.insert(ObjectIdentifier(element)).inserted else { return nil }
+    if dropdownAccessibilityLabel(element) == label { return element }
+    guard element.responds(to: children),
+      let items = element.perform(children)?.takeUnretainedValue() as? [NSObject]
+    else { return nil }
+    for item in items {
+      if let match = find(in: item) { return match }
+    }
+    return nil
+  }
+  return find(in: root)
+}
+
+@MainActor
+private func dropdownAccessibilityLabel(_ element: NSObject) -> String? {
+  let getter = NSSelectorFromString("accessibilityLabel")
+  guard element.responds(to: getter),
+    let value = element.perform(getter)?.takeUnretainedValue()
+  else { return nil }
+  if let text = value as? String, !text.isEmpty { return text }
+  if let text = value as? NSAttributedString, !text.string.isEmpty { return text.string }
+  return nil
 }
 
 @MainActor
