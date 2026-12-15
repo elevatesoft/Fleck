@@ -215,6 +215,7 @@ private func dropdownAccessibilityLabel(_ element: NSObject) -> String? {
   return nil
 }
 
+@MainActor
 private func enableHostedAccessibility() -> Any? {
   let application = NSApplication.shared
   let attribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
