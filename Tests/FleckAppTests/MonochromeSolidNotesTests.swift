@@ -242,14 +242,28 @@
       #expect(scale == window.backingScaleFactor)
       let boundary = Int(((space.minX - band.minX) * scale).rounded())
       let rows = 1..<max(2, Int(CGFloat(image.pixelsHigh) * 0.2))
+      func painted(_ x: Int, _ row: Int) -> [CGFloat]? {
+        guard let pixel = image.colorAt(x: x, y: row)?.usingColorSpace(.sRGB) else { return nil }
+        return [pixel.redComponent, pixel.greenComponent, pixel.blueComponent]
+      }
+      func isHighlight(_ rgb: [CGFloat]?) -> Bool {
+        guard let rgb else { return false }
+        return rgb[0] >= 0.85 && rgb[1] >= 0.75 && rgb[2] <= 0.8
+      }
+      let first = rows.lowerBound
+      let leftRun = painted(0, first)
+      let rightRun = painted(image.pixelsWide - 1, first)
+      #expect(isHighlight(leftRun) && isHighlight(rightRun), "Both runs paint a highlight fill")
       var gaps = 0
       var samples = 0
       for row in rows {
         for x in max(0, boundary - 2)..<min(image.pixelsWide, boundary + 3) {
           samples += 1
-          guard let pixel = image.colorAt(x: x, y: row)?.usingColorSpace(.sRGB),
-            pixel.redComponent >= 0.9, pixel.greenComponent >= 0.75, pixel.blueComponent <= 0.7
-          else { gaps += 1; continue }
+          let matchesRun = [leftRun, rightRun].contains { run in
+            guard let run, let rgb = painted(x, row) else { return false }
+            return zip(run, rgb).allSatisfy { abs($0 - $1) <= 0.02 }
+          }
+          if !matchesRun { gaps += 1 }
         }
       }
       #expect(samples >= 10)
