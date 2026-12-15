@@ -248,7 +248,20 @@
     let onSelect: (SettingsDropdownItem) -> Void
     @State private var highlighted: Int?
     @State private var keyboardTarget: Int?
+    @State private var scrollPosition: Int?
     @FocusState private var isFocused: Bool
+
+    init(
+      items: [SettingsDropdownItem], minWidth: CGFloat, exactWidth: CGFloat? = nil,
+      maxHeight: CGFloat? = nil, onSelect: @escaping (SettingsDropdownItem) -> Void
+    ) {
+      self.items = items
+      self.minWidth = minWidth
+      self.exactWidth = exactWidth
+      self.maxHeight = maxHeight
+      self.onSelect = onSelect
+      _scrollPosition = State(initialValue: items.firstIndex { $0.isSelected })
+    }
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -257,21 +270,21 @@
           row(index).id(index)
         }
       }
+      .scrollTargetLayout()
       .padding(SettingsDropdownMetrics.contentPadding)
       Group {
         if let maxHeight {
           ScrollViewReader { proxy in
-            ScrollView(.vertical) { rows }
-              .frame(height: maxHeight)
-              .onAppear {
-                guard let selected = items.firstIndex(where: { $0.isSelected }) else { return }
-                DispatchQueue.main.async { proxy.scrollTo(selected, anchor: .center) }
-              }
-              .onChange(of: keyboardTarget) { _, index in
-                guard let index else { return }
-                proxy.scrollTo(index)
-                keyboardTarget = nil
-              }
+            ScrollView(.vertical) {
+              rows
+            }
+            .frame(height: maxHeight)
+            .scrollPosition(id: $scrollPosition, anchor: .center)
+            .onChange(of: keyboardTarget) { _, index in
+              guard let index else { return }
+              proxy.scrollTo(index)
+              keyboardTarget = nil
+            }
           }
         } else {
           rows

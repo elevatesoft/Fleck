@@ -78,12 +78,15 @@ private func presentDropdown(
 
 @MainActor
 @Test func settingsDropdownCapsALongListToTheScreenBelowItsAnchorAndScrolls() throws {
-  let shown = try presentDropdown(itemCount: 80, selected: 60)
+  let shown = try presentDropdown(itemCount: 80, selected: 60, anchorBottomInset: 372)
   defer {
     shown.anchor.dismiss()
     shown.window.close()
   }
   let visible = try #require(shown.window.screen ?? NSScreen.main).visibleFrame
+  let room = shown.anchorRect.minY - 4 - 8 - visible.minY
+  #expect((354...366).contains(room))
+  #expect(shown.panel.frame.height <= room + 0.5)
   #expect(abs(shown.panel.frame.maxY - (shown.anchorRect.minY - 4)) < 0.5)
   #expect(shown.panel.frame.minY >= visible.minY - 0.5)
   #expect(shown.panel.frame.height < 80 * 30)
