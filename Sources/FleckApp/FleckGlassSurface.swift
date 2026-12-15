@@ -31,8 +31,6 @@
       return false
     }
 
-    var usesMonochromeLightPaint: Bool { isMonochrome && !isDark }
-
     var rim: LinearGradient {
       LinearGradient(
         colors: isDark

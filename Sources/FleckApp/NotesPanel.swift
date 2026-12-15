@@ -1006,9 +1006,13 @@
     }
 
     private var glassSurface: FleckGlassSurface? {
+      resolveGlassSurface()
+    }
+
+    private func resolveGlassSurface(for resolvedTheme: FleckThemeSnapshot? = nil) -> FleckGlassSurface? {
       guard !isEmbedded else { return nil }
       return FleckGlassSurface.resolve(
-        theme: theme,
+        theme: resolvedTheme ?? theme,
         appearance: appState.preferences.chromeAppearance,
         material: chromeMaterialPolicy
       )
@@ -2612,17 +2616,20 @@
     }
 
     private var agentActivityInboxButton: some View {
-      AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
+      let theme = self.theme
+      let glass = resolveGlassSurface(for: theme)
+      let chrome = solidChrome
+      return AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
         isShowingActivityInbox.toggle()
       }
       .notesAnchoredPanel(
-        isPresented: $isShowingActivityInbox, chrome: solidChrome, theme: theme,
-        glassSurface: glassSurface, glassFill: .surface,
-        surfaceColor: glassSurface == nil ? nil : AgentActivityInboxView.surface(solidChrome)
+        isPresented: $isShowingActivityInbox, chrome: chrome, theme: theme,
+        glassSurface: glass, glassFill: .surface,
+        surfaceColor: glass == nil ? nil : AgentActivityInboxView.surface(chrome)
       ) {
         AgentActivityInboxView(
-          chrome: solidChrome,
-          drawsSurface: glassSurface == nil,
+          chrome: chrome,
+          drawsSurface: glass == nil,
           onOpenHistory: {
             isShowingActivityInbox = false
             isShowingAgentActivity = true
@@ -4963,7 +4970,7 @@
         trigger.background {
           NotesAnchoredPanel(
             item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
-            glassSurface: owner == .control(.font) ? glassSurface : nil,
+            glassSurface: popoverOwner == owner && presentedPopover == .font ? glassSurface : nil,
             followsThemeAppearance: true
           ) { popover in
             popoverContent(popover)

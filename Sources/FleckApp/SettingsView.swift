@@ -1661,15 +1661,13 @@
     let title: String
     let content: Content
     private let preservesLayout: Bool
-    private let usesLightGlassPaint: Bool
 
     init(
-      _ title: String, preservesLayout: Bool = false, usesLightGlassPaint: Bool = false,
+      _ title: String, preservesLayout: Bool = false,
       @ViewBuilder content: () -> Content
     ) {
       self.title = title
       self.preservesLayout = preservesLayout
-      self.usesLightGlassPaint = usesLightGlassPaint
       self.content = content()
     }
 
@@ -1693,12 +1691,8 @@
           let shape = RoundedRectangle(cornerRadius: usesPaperLayout ? 9 : 10)
           shape.fill(darkSolid ? SettingsPaperStyle.group(theme) : theme.color(.card))
             .overlay {
-              if (darkSolid || usesLightGlassPaint) && !theme.increasedContrast {
-                shape.strokeBorder(
-                  usesLightGlassPaint ? Color(nsColor: NSColor(hex: "#D2D5D9")!)
-                    : SettingsPaperStyle.groupEdge(theme),
-                  lineWidth: 1
-                )
+              if darkSolid && !theme.increasedContrast {
+                shape.strokeBorder(SettingsPaperStyle.groupEdge(theme), lineWidth: 1)
                   .allowsHitTesting(false)
               } else {
                 SettingsContainerOutline(cornerRadius: usesPaperLayout ? 9 : 10)
@@ -2498,7 +2492,6 @@
 
     private var paperTitleBar: some View {
       let shape = RoundedRectangle(cornerRadius: 16)
-      let lightGlass = glassSurface?.usesMonochromeLightPaint == true
       return ZStack(alignment: .leading) {
         SettingsTitlebarDragSurface(excludedRect: paperToolbarHitRect)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2529,11 +2522,9 @@
           paperHistoryButton(.forward, title: "Forward", glyph: .forward)
         }
         .foregroundStyle(shellColor(SettingsPaperStyle.glyph(theme), .textSecondary))
-        .background(shape.fill(lightGlass ? Color(nsColor: NSColor(hex: "#E8EBEE")!)
-          : shellColor(SettingsPaperStyle.search(theme), .raised)))
+        .background(shape.fill(shellColor(SettingsPaperStyle.search(theme), .raised)))
         .overlay {
-          shape.strokeBorder(lightGlass ? Color(nsColor: NSColor(hex: "#D1D5DA")!)
-            : shellColor(Color(nsColor: NSColor(hex: "#454545")!), .border))
+          shape.strokeBorder(shellColor(Color(nsColor: NSColor(hex: "#454545")!), .border))
             .allowsHitTesting(false)
         }
         .onGeometryChange(for: NSRect.self) {
@@ -2620,8 +2611,6 @@
 
     private var paperSearchFieldBackground: some View {
       let shape = RoundedRectangle(cornerRadius: isRailCollapsed || isSearching ? 7 : 16)
-      let isIdleLightGlass = glassSurface?.usesMonochromeLightPaint == true && !isRailCollapsed && !isSearching
-        && !isSettingsSearchFieldFocused
       let fill = isRailCollapsed ? SettingsPaperStyle.searchPanelField(theme)
         : (isSearching ? SettingsPaperStyle.activeSearch(theme) : SettingsPaperStyle.search(theme))
       let edge: Color
@@ -2633,10 +2622,8 @@
       } else {
         edge = isSearching ? SettingsPaperStyle.activeSearchEdge(theme) : SettingsPaperStyle.searchEdge(theme)
       }
-      return shape.fill(isIdleLightGlass ? Color(nsColor: NSColor(hex: "#E8EBEE")!)
-        : shellColor(fill, .raised)).overlay {
-        shape.strokeBorder(isIdleLightGlass ? Color(nsColor: NSColor(hex: "#CDD2D7")!)
-          : shellColor(edge, isSettingsSearchFieldFocused ? .focusRing : .border),
+      return shape.fill(shellColor(fill, .raised)).overlay {
+        shape.strokeBorder(shellColor(edge, isSettingsSearchFieldFocused ? .focusRing : .border),
           lineWidth: !isRailCollapsed && isSettingsSearchFieldFocused ? 2 : 1)
       }
     }
@@ -2796,7 +2783,7 @@
                     vocabulary
                   #endif
                   case .agents:
-                    AgentSettingsView(glassWindow: glassSurface != nil)
+                    AgentSettingsView()
                   case .about:
                     AboutSettingsView(
                       identity: buildIdentity,
@@ -3486,15 +3473,13 @@
       }
       .settingsSearchAnchor(.generalConfirmTrash, request: searchRequest)
 
-      let usesLightGlassPaint = glassSurface?.usesMonochromeLightPaint == true
       return VStack(alignment: .leading, spacing: 20) {
-        GeneralSettingsGroup("Behavior", usesLightGlassPaint: usesLightGlassPaint) {
+        GeneralSettingsGroup("Behavior") {
           VStack(spacing: 0) {
             launchAtLogin
               .overlay(alignment: .bottom) {
                 Rectangle()
-                  .fill(usesLightGlassPaint ? Color(nsColor: NSColor(hex: "#E1E3E6")!)
-                    : shellColor(Color(nsColor: NSColor(hex: "#3C3C3C")!), .border))
+                  .fill(shellColor(Color(nsColor: NSColor(hex: "#3C3C3C")!), .border))
                   .frame(height: 1)
                   .allowsHitTesting(false)
                   .accessibilityHidden(true)
@@ -3503,18 +3488,18 @@
           }
           .padding(1)
         }
-        GeneralSettingsGroup("Notifications", usesLightGlassPaint: usesLightGlassPaint) {
+        GeneralSettingsGroup("Notifications") {
           AgentUpdateBannerPreference(inGeneral: true, tint: accentPresentation.color)
             .settingsSearchAnchor(.generalAgentUpdateBanners, request: searchRequest)
         }
-        GeneralSettingsGroup("Your workspace", usesLightGlassPaint: usesLightGlassPaint) {
+        GeneralSettingsGroup("Your workspace") {
           generalWorkspaceRow
             .padding(1)
         }
-        GeneralSettingsGroup("Editing", usesLightGlassPaint: usesLightGlassPaint) {
+        GeneralSettingsGroup("Editing") {
           trashConfirmation
         }
-        GeneralSettingsGroup("Privacy", usesLightGlassPaint: usesLightGlassPaint) {
+        GeneralSettingsGroup("Privacy") {
           VStack(spacing: 0) {
             SettingsPreferenceRow(
               "Agent privacy",
