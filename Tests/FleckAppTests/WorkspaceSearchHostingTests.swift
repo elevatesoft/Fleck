@@ -216,7 +216,7 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       try captureGeometry("before-focus")
       try #require(window.makeFirstResponder(queryField))
       let queryFieldEditor = try #require(queryField.currentEditor() as? NSTextView)
-      _ = try await waitForWorkspaceSearchActivationRestore {
+      _ = try await waitForWorkspaceSearchActivationRestore(timeout: .seconds(5)) {
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         host.displayIfNeeded()

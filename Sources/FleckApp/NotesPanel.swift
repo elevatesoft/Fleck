@@ -1484,8 +1484,14 @@
         activeFolderID = appState.folderScopeForSelectedNote()
         backlinkController.refresh(liveNotes: appState.workspace.notes)
       }
-      .onChange(of: appState.workspace.notes) { _, notes in
-        backlinkController.refresh(liveNotes: notes)
+      .task {
+        await appState.waitUntilInitialLoad()
+        guard !Task.isCancelled else { return }
+        let changes = appState.$workspace.map(\.notes).removeDuplicates()
+          .debounce(for: .milliseconds(120), scheduler: RunLoop.main)
+        for await notes in changes.values {
+          backlinkController.refresh(liveNotes: notes)
+        }
       }
       .onChange(of: searchController.isPresented) { _, isPresented in
         if !isPresented {
@@ -4822,7 +4828,11 @@
           } else if item.hasSeparatorBefore {
             Divider().frame(height: 15)
           }
-          directItem(item, measuring: measuring)
+          if measuring && item.hasFixedIconWidth {
+            Color.clear.frame(width: 28, height: 0)
+          } else {
+            directItem(item, measuring: measuring)
+          }
         }
       } overflow: { range, measuring in
         formattingPopover(
@@ -4873,7 +4883,9 @@
       .onChange(of: commands.currentFontSize) { _, _ in syncFontSizeText() }
       .onChange(of: commands.isFontSizeMixed) { _, _ in syncFontSizeText() }
       .onChange(of: appState.selectedNote) { oldNote, newNote in
-        if oldNote?.id != newNote?.id || oldNote?.revision != newNote?.revision {
+        if oldNote?.id != newNote?.id
+          || (oldNote?.revision != newNote?.revision && !appState.isQuietlyAnnounced(newNote))
+        {
           cancelNativeMenus()
         }
         if oldNote?.id != newNote?.id {
