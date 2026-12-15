@@ -438,6 +438,52 @@ func folderValidationErrorSurvivesQueuedPersistenceSave(
   #expect(!state.isQuietlyAnnounced(state.selectedNote), "Another change is not a quiet one")
 }
 
+@Test @MainActor func selectingANoteAnnouncesOnceAndRefreshingFileReferencesAddsNothing() async throws {
+  let first = Note(title: "First")
+  let second = Note(title: "Second")
+  let recorder = SaveRecorder()
+  let state = await folderedState(
+    workspace: Workspace(notes: [first, second], selectedNoteID: first.id),
+    recorder: recorder
+  )
+
+  let startupDeadline = ContinuousClock.now + .seconds(5)
+  while state.isUpdatingNotesGlassBackground, ContinuousClock.now < startupDeadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  try #require(
+    !state.isUpdatingNotesGlassBackground,
+    "Startup publishes finish before the selection count starts"
+  )
+
+  let savesBeforeSelection = recorder.generations.count
+  var announcements = 0
+  var errorPublications = 0
+  let subscription = state.objectWillChange.sink { announcements += 1 }
+  let errorSubscription = state.$saveError.dropFirst().sink { _ in errorPublications += 1 }
+  defer {
+    subscription.cancel()
+    errorSubscription.cancel()
+  }
+
+  state.select(second.id)
+  state.refreshSelectedNoteFileReferences()
+
+  #expect(state.selectedNote?.id == second.id)
+  #expect(announcements == 1, "Switching notes re-renders the Notes window once, not once per follow-up write")
+
+  try await waitForSaveCount(recorder, savesBeforeSelection + 1)
+  await state.quiescePersistenceForTesting()
+  try #require(
+    recorder.generations.count > savesBeforeSelection,
+    "The debounced save reaches the store before the count is rechecked"
+  )
+  #expect(state.saveError == nil)
+  #expect(
+    errorPublications == 0,
+    "A successful save with no stored error publishes no error change")
+}
+
 @Test @MainActor func typingEditsHoldBackTheWorkspaceAnnouncementUntilFlushed() async throws {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent(UUID().uuidString, isDirectory: true)
