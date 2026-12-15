@@ -126,7 +126,7 @@
     }
 
     var fontPopover: some View {
-      FleckBehindWindowBlur()
+      FleckBehindWindowBlur(isDark: isDark)
         .overlay {
           palettePaint(.card, alpha: isDark ? 0xF5 : 0xA3)
             ?? (isDark ? paint(0x242628, 0xF5) : paint(0xEDF7F9, 0xA3))
@@ -144,8 +144,14 @@
     }
 
     func popover(surface: Color) -> some View {
-      FleckBehindWindowBlur()
-        .overlay { surface.opacity(Double(isDark ? 0xF5 : 0xE0) / 255) }
+      FleckBehindWindowBlur(isDark: isDark)
+        .overlay {
+          if isMonochrome {
+            paint(isDark ? 0x282B2D : 0xFFFFFF, isDark ? 0xF5 : 0xE0)
+          } else {
+            surface.opacity(Double(isDark ? 0xF5 : 0xE0) / 255)
+          }
+        }
         .accessibilityHidden(true)
     }
 
@@ -170,14 +176,24 @@
   }
 
   struct FleckBehindWindowBlur: NSViewRepresentable {
+    let isDark: Bool
+
     func makeNSView(context: Context) -> NSVisualEffectView {
       let view = NSVisualEffectView()
       view.blendingMode = .behindWindow
       view.material = .popover
       view.state = .active
+      view.appearance = NSAppearance(named: appearanceName)
       return view
     }
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+      guard view.appearance?.name != appearanceName else { return }
+      view.appearance = NSAppearance(named: appearanceName)
+    }
+
+    private var appearanceName: NSAppearance.Name {
+      isDark ? .darkAqua : .aqua
+    }
   }
 #endif
