@@ -112,12 +112,7 @@
     let notesBackgroundPreview = NotesBackgroundPreview()
     @Published private(set) var isUpdatingNotesGlassBackground = true
     @Published var saveError: String? {
-      didSet {
-        saveErrorGeneration = UUID()
-        if saveError == nil {
-          saveFeedback.settle(persistenceFeedbackOutcome)
-        }
-      }
+      didSet { saveErrorDidChange() }
     }
     @Published private(set) var selectedNoteFileReferences: [NoteFileReferencePresentation] = []
     @Published private(set) var noteFileReferenceError: String?
@@ -513,7 +508,7 @@
         workspace.notes.contains(where: { $0.id == noteID }),
         let noteFileReferenceStore
       else {
-        selectedNoteFileReferences = []
+        if !selectedNoteFileReferences.isEmpty { selectedNoteFileReferences = [] }
         return
       }
       let previous = Dictionary(
@@ -546,9 +541,11 @@
           )
         }
       }
-      selectedNoteFileReferences = presentations
+      if selectedNoteFileReferences != presentations { selectedNoteFileReferences = presentations }
       if didEncounterSaveFailure {
-        noteFileReferenceError = Self.fileReferenceSaveFailureMessage
+        if noteFileReferenceError != Self.fileReferenceSaveFailureMessage {
+          noteFileReferenceError = Self.fileReferenceSaveFailureMessage
+        }
       } else if noteFileReferenceError == Self.fileReferenceSaveFailureMessage {
         noteFileReferenceError = nil
       }
@@ -615,8 +612,19 @@
       recordSaveError(nil, owner: owner)
     }
 
+    private func saveErrorDidChange() {
+      saveErrorGeneration = UUID()
+      if saveError == nil {
+        saveFeedback.settle(persistenceFeedbackOutcome)
+      }
+    }
+
     private func recordSaveError(_ message: String?, owner: SaveErrorOwner) {
-      saveError = message
+      if message == nil, saveError == nil {
+        saveErrorDidChange()
+      } else {
+        saveError = message
+      }
       saveErrorOwner = message == nil ? nil : owner
       saveErrorOwnerGeneration = message == nil ? nil : saveErrorGeneration
     }

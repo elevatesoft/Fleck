@@ -219,6 +219,47 @@ struct SaveFeedbackPresentationTests {
   }
 
   @Test
+  func olderTrashRefreshFailureStaysStaleAfterANewerCleanSave() async throws {
+    let scheduler = RevealScheduler()
+    let feedback = SaveFeedbackPresentation(scheduleReveal: scheduler.schedule)
+    let trash = FailingTrashRefreshGate()
+    let fixture = try await SaveFeedbackFixture(
+      feedback: feedback,
+      loadTrashOperation: { try await trash.load() }
+    ) { _, _, _, _ in
+      .committed
+    }
+    defer {
+      fixture.remove()
+      Task { await trash.release() }
+    }
+
+    await trash.arm()
+    let noteID = try #require(fixture.state.workspace.selectedNoteID)
+    try #require(
+      fixture.state.moveToTrash(noteID),
+      "The note moves to Trash so the next save refreshes it")
+    let refreshStarted = await waitForTrashRefreshStart(trash)
+    try #require(
+      refreshStarted,
+      "The older save suspends in the trash refresh before the newer save")
+
+    let newerSave = fixture.state.saveNow()
+    try await newerSave.value
+    await fixture.state.quiescePersistenceForTesting()
+    #expect(fixture.state.saveStatus == .idle)
+
+    await trash.failOnRelease()
+    await trash.release()
+    try await waitForSaveStatus(fixture.state, toEqual: .saved)
+
+    #expect(fixture.state.saveError == nil)
+    #expect(!fixture.state.canRetryPersistenceSave)
+    #expect(feedback.state == .saved)
+    await fixture.state.quiescePersistenceForTesting()
+  }
+
+  @Test
   func failureStaysVisibleUntilASaveSucceeds() {
     let scheduler = RevealScheduler()
     let feedback = SaveFeedbackPresentation(scheduleReveal: scheduler.schedule)
@@ -626,6 +667,58 @@ private actor TrashRefreshGate {
     held?.resume()
     held = nil
   }
+}
+
+private actor FailingTrashRefreshGate {
+  private var isArmed = false
+  private var hasHeldFirstLoad = false
+  private var isReleased = false
+  private var held: CheckedContinuation<Void, Never>?
+  private var failsOnRelease = false
+
+  func arm() {
+    isArmed = true
+    hasHeldFirstLoad = false
+    isReleased = false
+  }
+
+  func failOnRelease() { failsOnRelease = true }
+
+  var started: Bool { hasHeldFirstLoad }
+
+  func load() async throws -> [TrashedNote] {
+    guard isArmed else { return [] }
+    isArmed = false
+    hasHeldFirstLoad = true
+    if !isReleased {
+      await withCheckedContinuation { held = $0 }
+    }
+    let fails = failsOnRelease
+    failsOnRelease = false
+    if fails { throw SaveFeedbackTestError.failed }
+    return []
+  }
+
+  func release() {
+    isArmed = false
+    isReleased = true
+    held?.resume()
+    held = nil
+  }
+}
+
+@MainActor
+private func waitForTrashRefreshStart(
+  _ gate: FailingTrashRefreshGate,
+  timeout: Duration = .seconds(2)
+) async -> Bool {
+  let deadline = ContinuousClock.now + timeout
+  var started = await gate.started
+  while !started, ContinuousClock.now < deadline {
+    try? await Task.sleep(for: .milliseconds(10))
+    started = await gate.started
+  }
+  return started
 }
 
 private actor FailingThenHeldSaveGate {

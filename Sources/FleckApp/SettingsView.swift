@@ -1001,7 +1001,6 @@
 
   struct SettingsSidebarSurface<Content: View>: View {
     @Environment(\.fleckThemeSnapshot) private var theme
-    @FleckReduceMotion private var reduceMotion
     private let hasGlassBackdrop: Bool
     private let content: Content
 
@@ -1018,7 +1017,6 @@
         .background {
           SettingsPaperStyle.color(SettingsPaperStyle.chrome(theme), fallback: .sidebar, theme: theme)
             .opacity(hasGlassBackdrop ? 0 : 1)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: hasGlassBackdrop)
         }
         .accessibilityIdentifier("settings-sidebar-surface")
     }
@@ -1134,6 +1132,7 @@
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      window?.animationBehavior = .none
       if window != nil, railInputMonitor == nil {
         railInputMonitor = NSEvent.addLocalMonitorForEvents(
           matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]

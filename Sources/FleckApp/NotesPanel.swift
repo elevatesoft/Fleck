@@ -2844,9 +2844,14 @@
     }
 
     private func synchronizeBodyCommandGuard() {
-      editorCommands.areBodyCommandsBlocked = isBlockingOverlayPresented
-        || !isEditorVisible
-      editorCommands.isBodyCommandContextBlocked = editorFocus == .title
+      let commandsBlocked = isBlockingOverlayPresented || !isEditorVisible
+      if editorCommands.areBodyCommandsBlocked != commandsBlocked {
+        editorCommands.areBodyCommandsBlocked = commandsBlocked
+      }
+      let contextBlocked = editorFocus == .title
+      if editorCommands.isBodyCommandContextBlocked != contextBlocked {
+        editorCommands.isBodyCommandContextBlocked = contextBlocked
+      }
     }
 
     private var menuPanelResizeAppliesMargin: Bool {
