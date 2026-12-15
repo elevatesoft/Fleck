@@ -58,11 +58,13 @@
       dismiss()
       guard let view, let owner = view.window, let screen = owner.screen, !items.isEmpty else { return }
       let anchorRect = owner.convertToScreen(view.convert(view.bounds, to: nil))
+      let selectedIndex = items.firstIndex { $0.isSelected }
+      let reveal = SettingsDropdownReveal()
       func makeHost(maxHeight: CGFloat?, exactWidth: CGFloat?) -> NSHostingController<AnyView> {
         let list = SettingsDropdownList(
           items: items, minWidth: anchorRect.width,
           exactWidth: exactWidth ?? (matchesAnchorWidth ? anchorRect.width : nil),
-          maxHeight: maxHeight
+          maxHeight: maxHeight, selectedIndex: selectedIndex, reveal: reveal
         ) { [weak self] item in
           self?.dismiss(restoringFocus: true)
           item.action()
@@ -81,12 +83,14 @@
       let pinnedWidth = matchesAnchorWidth && anchorRect.width > 0 ? anchorRect.width : nil
       var host: NSHostingController<AnyView>
       var size: NSSize
+      var isCapped = false
       if let pinnedWidth,
         SettingsDropdownMetrics.stackMinimumHeight(count: items.count, typeSize: typeSize)
           > roomBelow
       {
         host = makeHost(maxHeight: roomBelow, exactWidth: pinnedWidth)
         size = NSSize(width: pinnedWidth, height: roomBelow)
+        isCapped = true
       } else {
         host = makeHost(maxHeight: nil, exactWidth: nil)
         size = host.view.fittingSize
@@ -94,6 +98,7 @@
         if size.height > roomBelow {
           host = makeHost(maxHeight: roomBelow, exactWidth: size.width)
           size = NSSize(width: size.width, height: roomBelow)
+          isCapped = true
         }
       }
       let panel = SettingsDropdownPanel(
@@ -130,6 +135,10 @@
       owner.addChildWindow(panel, ordered: .above)
       panel.makeKeyAndOrderFront(nil)
       self.panel = panel
+      if isCapped, selectedIndex != nil {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        reveal.reveal()
+      }
       track(owner, anchor: view)
     }
 
@@ -237,108 +246,52 @@
     static func dismantleNSView(_ view: NSView, coordinator: ()) {}
   }
 
+  @MainActor
+  private final class SettingsDropdownReveal {
+    private weak var selectedRow: NSView?
+
+    func register(_ row: NSView) {
+      selectedRow = row
+    }
+
+    func reveal() {
+      guard let row = selectedRow, let scroll = row.enclosingScrollView,
+        let document = scroll.documentView
+      else { return }
+      let clip = scroll.contentView
+      guard row.bounds.height > 0, clip.bounds.height > 0,
+        document.bounds.height > clip.bounds.height
+      else { return }
+      let rowMidY = clip.convert(CGPoint(x: 0, y: row.bounds.midY), from: row).y
+      let proposed = NSRect(
+        origin: CGPoint(
+          x: clip.bounds.origin.x,
+          y: clip.bounds.origin.y + rowMidY - clip.bounds.midY
+        ),
+        size: clip.bounds.size
+      )
+      clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+      scroll.reflectScrolledClipView(clip)
+    }
+  }
+
   private struct SettingsDropdownRevealView: NSViewRepresentable {
-    func makeNSView(context: Context) -> RevealView { RevealView() }
+    let reveal: SettingsDropdownReveal
 
-    func updateNSView(_ view: RevealView, context: Context) {}
+    func makeNSView(context: Context) -> NSView {
+      let view = HitlessDropdownView()
+      reveal.register(view)
+      return view
+    }
 
-    static func dismantleNSView(_ view: RevealView, coordinator: ()) { view.stop() }
+    func updateNSView(_ view: NSView, context: Context) {
+      reveal.register(view)
+    }
 
-    final class RevealView: NSView {
-      private static let stableFitChecks = 2
-
-      private var observations: [NSObjectProtocol] = []
-      private var fittingChecks = 0
-      private var isScheduled = false
-      private var isResolved = false
-
+    final class HitlessDropdownView: NSView {
       override var isOpaque: Bool { false }
 
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        guard window != nil else { return }
-        observe()
-        schedule()
-      }
-
-      override func layout() {
-        super.layout()
-        schedule()
-      }
-
-      func stop() {
-        let center = NotificationCenter.default
-        for observation in observations { center.removeObserver(observation) }
-        observations.removeAll()
-        isResolved = true
-      }
-
-      private func schedule() {
-        guard !isScheduled, !isResolved else { return }
-        isScheduled = true
-        DispatchQueue.main.async { [weak self] in
-          MainActor.assumeIsolated {
-            guard let self else { return }
-            self.isScheduled = false
-            self.reveal()
-          }
-        }
-      }
-
-      private func reveal() {
-        guard !isResolved, let window, window.isVisible, let scroll = enclosingScrollView,
-          let document = scroll.documentView
-        else { return }
-        let clip = scroll.contentView
-        guard bounds.height > 0, clip.bounds.height > 0, document.bounds.height > 0 else {
-          return
-        }
-        guard document.bounds.height > clip.bounds.height else {
-          fittingChecks += 1
-          guard fittingChecks >= Self.stableFitChecks else { return schedule() }
-          return stop()
-        }
-        let rowMidY = clip.convert(CGPoint(x: 0, y: bounds.midY), from: self).y
-        let proposed = NSRect(
-          origin: CGPoint(
-            x: clip.bounds.origin.x,
-            y: clip.bounds.origin.y + rowMidY - clip.bounds.midY
-          ),
-          size: clip.bounds.size
-        )
-        let target = clip.constrainBoundsRect(proposed)
-        stop()
-        clip.scroll(to: target.origin)
-        scroll.reflectScrolledClipView(clip)
-      }
-
-      private func observe() {
-        guard !isResolved, observations.isEmpty else { return }
-        let center = NotificationCenter.default
-        postsFrameChangedNotifications = true
-        observations.append(center.addObserver(
-          forName: NSView.frameDidChangeNotification, object: self, queue: .main
-        ) { [weak self] _ in
-          MainActor.assumeIsolated { self?.schedule() }
-        })
-        guard let scroll = enclosingScrollView else { return }
-        let clip = scroll.contentView
-        clip.postsBoundsChangedNotifications = true
-        observations.append(center.addObserver(
-          forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
-        ) { [weak self] _ in
-          MainActor.assumeIsolated { self?.schedule() }
-        })
-        guard let document = scroll.documentView else { return }
-        document.postsFrameChangedNotifications = true
-        observations.append(center.addObserver(
-          forName: NSView.frameDidChangeNotification, object: document, queue: .main
-        ) { [weak self] _ in
-          MainActor.assumeIsolated { self?.schedule() }
-        })
-      }
     }
   }
 
@@ -350,6 +303,8 @@
     let minWidth: CGFloat
     var exactWidth: CGFloat? = nil
     var maxHeight: CGFloat? = nil
+    let selectedIndex: Int?
+    let reveal: SettingsDropdownReveal
     let onSelect: (SettingsDropdownItem) -> Void
     @State private var highlighted: Int?
     @State private var keyboardTarget: Int?
@@ -357,14 +312,13 @@
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-      let selectedIndex = items.firstIndex { $0.isSelected }
       let rows = VStack(alignment: .leading, spacing: SettingsDropdownMetrics.rowSpacing) {
         ForEach(items.indices, id: \.self) { index in
           row(index)
             .id(index)
             .background {
               if maxHeight != nil, index == selectedIndex {
-                SettingsDropdownRevealView().accessibilityHidden(true)
+                SettingsDropdownRevealView(reveal: reveal).accessibilityHidden(true)
               }
             }
         }
@@ -395,7 +349,7 @@
       .focusEffectDisabled()
       .focused($isFocused)
       .onAppear {
-        highlighted = items.firstIndex { $0.isSelected }
+        highlighted = selectedIndex
         isFocused = true
       }
       .onKeyPress(.upArrow) { move(-1); return .handled }
