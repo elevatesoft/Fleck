@@ -123,6 +123,8 @@ private func presentDropdown(
 
 @MainActor
 @Test func settingsDropdownRevealsANearEndSelectionWhenItOpens() throws {
+  let previousAXEnhancedUserInterface = enableHostedAccessibility()
+  defer { restoreHostedAccessibility(previousAXEnhancedUserInterface) }
   let shown = try presentDropdown(itemCount: 80, selected: 76, anchorBottomInset: 372)
   defer {
     shown.anchor.dismiss()
@@ -211,6 +213,22 @@ private func dropdownAccessibilityLabel(_ element: NSObject) -> String? {
   if let text = value as? String, !text.isEmpty { return text }
   if let text = value as? NSAttributedString, !text.string.isEmpty { return text.string }
   return nil
+}
+
+private func enableHostedAccessibility() -> Any? {
+  let application = NSApplication.shared
+  let attribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousValue = application.accessibilityAttributeValue(attribute)
+  application.accessibilitySetValue(true, forAttribute: attribute)
+  return previousValue
+}
+
+@MainActor
+private func restoreHostedAccessibility(_ value: Any?) {
+  NSApplication.shared.accessibilitySetValue(
+    value,
+    forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  )
 }
 
 @MainActor
