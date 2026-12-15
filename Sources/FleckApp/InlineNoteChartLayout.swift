@@ -69,7 +69,7 @@
     private var isEnabled = true
     private var entries: [Int: Entry] = [:]
     private lazy var revealGate = InlineHostRevealGate<InlineNoteChartHostingView> { [weak self] host in
-      guard let self, let document = self.document, entries.values.contains(where: { $0.host === host }) else { return false }
+      guard let document = self?.document else { return false }
       document.addSubview(host, positioned: .above, relativeTo: document.textView)
       return true
     }
@@ -176,8 +176,11 @@
       guard source != nil, let textView = document?.textView else { return }
       if commands?.isFocusedDictationActive == true {
         for entry in entries.values {
-          entry.host?.removeFromSuperview()
-          entry.host = nil
+          if let host = entry.host {
+            revealGate.unregister(host)
+            host.removeFromSuperview()
+            entry.host = nil
+          }
           entry.width = 0
           entry.height = 0
           textView.inlineChartHeights.removeValue(forKey: entry.anchor)
@@ -241,7 +244,10 @@
       let added = next.values.filter { entry in !oldEntries.contains { $0 === entry } }
       entries = next
       for entry in removed {
-        entry.host?.removeFromSuperview()
+        if let host = entry.host {
+          revealGate.unregister(host)
+          host.removeFromSuperview()
+        }
         textView.inlineChartHeights.removeValue(forKey: entry.anchor)
         invalidate(at: entry.hiddenMarker?.location ?? entry.anchor)
       }
@@ -306,6 +312,7 @@
           let host = InlineNoteChartHostingView(rootView: root)
           host.setAccessibilityIdentifier("FleckInlineNoteChart")
           entry.host = host
+          revealGate.register(host)
         }
         if isNew || widthChanged || entry.height <= 0, let host = entry.host {
           let height = host.fittingSize.height
@@ -325,7 +332,8 @@
         let manager = textView.layoutManager
       else { return }
       let origin = textView.textContainerOrigin
-      let cullContext = textView.enclosingScrollView.flatMap(InlineHostCulling.Context.init)
+      let scrollView = textView.enclosingScrollView
+      let context = scrollView.flatMap(InlineHostCulling.Context.init)
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.anchor < (textView.textStorage?.length ?? 0)
@@ -340,16 +348,10 @@
           width: entry.width, height: entry.height
         )
         if host.frame != frame { host.frame = frame }
-        let culled = cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false
         host.isLaidOut = true
-        if culled {
-          revealGate.prefetch(host, frame: frame, in: textView.enclosingScrollView)
-        } else {
-          host.isLaidOut = revealGate.admits(host, frame: frame, in: textView.enclosingScrollView)
-        }
-        host.isHidden = culled || !host.isLaidOut
+        revealGate.place(host, frame: frame, context: context, in: scrollView)
       }
-      watchViewport(in: textView.enclosingScrollView?.contentView)
+      watchViewport(in: scrollView?.contentView)
     }
 
     private weak var observedClipView: NSClipView?
@@ -377,15 +379,19 @@
     }
 
     @objc private func viewportDidScroll(_ notification: Notification) {
-      InlineHostCulling.update(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
-      revealGate.attachEntering(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
+      guard let scrollView = document?.enclosingScrollView,
+        let context = InlineHostCulling.Context(scrollView: scrollView)
+      else { return }
+      for entry in entries.values {
+        guard let host = entry.host else { continue }
+        revealGate.place(host, frame: host.frame, context: context, in: scrollView)
+      }
     }
 
     var inlineHosts: [any InlineCullableHost] { entries.values.compactMap { $0.host as (any InlineCullableHost)? } }
 
     func revealHostsForOutput() {
       revealGate.revealAll(entries.values.compactMap(\.host))
-      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
     }
 
     @discardableResult

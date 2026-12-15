@@ -105,7 +105,7 @@
     private var isEnabled = false
     private var entries: [Int: Entry] = [:]
     private lazy var revealGate = InlineHostRevealGate<InlineNoteTableHostingView> { [weak self] host in
-      guard let self, let document = self.document, entries.values.contains(where: { $0.host === host }) else { return false }
+      guard let document = self?.document else { return false }
       document.addSubview(host, positioned: .above, relativeTo: document.textView)
       return true
     }
@@ -360,7 +360,10 @@
       entries = next
       for (entry, oldRange) in oldEntries {
         if next[entry.range.location] !== entry {
-          entry.host?.removeFromSuperview()
+          if let host = entry.host {
+            revealGate.unregister(host)
+            host.removeFromSuperview()
+          }
           invalidated.append(oldRange)
         } else if oldRange != entry.range {
           invalidated.append(oldRange)
@@ -471,6 +474,7 @@
           let host = InlineNoteTableHostingView(rootView: root)
           host.setAccessibilityIdentifier("FleckInlineNoteTable")
           entry.host = host
+          revealGate.register(host)
         }
         let estimate = InlineNoteTableLayoutMetrics.estimatedHeight(
           rows: entry.block.table.rows.count, showsMarkdown: key.showsMarkdown)
@@ -489,7 +493,8 @@
         let manager = textView.layoutManager
       else { return }
       let origin = textView.textContainerOrigin
-      let cullContext = textView.enclosingScrollView.flatMap(InlineHostCulling.Context.init)
+      let scrollView = textView.enclosingScrollView
+      let context = scrollView.flatMap(InlineHostCulling.Context.init)
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.range.location < (textView.textStorage?.length ?? 0)
@@ -506,18 +511,14 @@
           height: entry.height + InlineNoteTableLayoutMetrics.barStrip
         )
         if host.frame != frame { host.frame = frame }
-        let culled = !entry.session.hasDraft
-          && (cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false)
         host.isLaidOut = true
-        if culled {
-          revealGate.prefetch(host, frame: frame, in: textView.enclosingScrollView)
+        if entry.session.hasDraft {
+          _ = revealGate.forceReveal(host)
         } else {
-          host.isLaidOut = revealGate.admits(
-            host, frame: frame, in: textView.enclosingScrollView, force: entry.session.hasDraft)
+          revealGate.place(host, frame: frame, context: context, in: scrollView)
         }
-        host.isHidden = culled || !host.isLaidOut
       }
-      watchViewport(in: textView.enclosingScrollView?.contentView)
+      watchViewport(in: scrollView?.contentView)
     }
 
     private weak var observedClipView: NSClipView?
@@ -545,21 +546,19 @@
     }
 
     @objc private func viewportDidScroll(_ notification: Notification) {
-      InlineHostCulling.update(
-        entries.values.filter { !$0.session.hasDraft }.compactMap(\.host),
-        in: document?.enclosingScrollView
-      )
-      revealGate.attachEntering(
-        entries.values.filter { !$0.session.hasDraft }.compactMap(\.host),
-        in: document?.enclosingScrollView
-      )
+      guard let scrollView = document?.enclosingScrollView,
+        let context = InlineHostCulling.Context(scrollView: scrollView)
+      else { return }
+      for entry in entries.values where !entry.session.hasDraft {
+        guard let host = entry.host else { continue }
+        revealGate.place(host, frame: host.frame, context: context, in: scrollView)
+      }
     }
 
     var inlineHosts: [any InlineCullableHost] { entries.values.compactMap { $0.host as (any InlineCullableHost)? } }
 
     func revealHostsForOutput() {
       revealGate.revealAll(entries.values.compactMap(\.host))
-      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
     }
 
     func hidesCharacter(at location: Int, in text: NSString) -> Bool {
@@ -583,10 +582,10 @@
       guard hiddenCharacters.contains(location),
         let document, let scroll = document.enclosingScrollView,
         let entry = entries.values.first(where: { NSLocationInRange(location, $0.range) }),
-        let host = entry.host, host.isLaidOut || revealGate.isDeferred(host), !host.bounds.isEmpty,
-        scroll.documentVisibleRect.height >= host.frame.height
+        let host = entry.host, !host.bounds.isEmpty,
+        scroll.documentVisibleRect.height >= host.frame.height,
+        revealGate.forceReveal(host)
       else { return false }
-      _ = revealGate.admits(host, frame: host.frame, in: scroll, force: true)
       _ = host.scrollToVisible(host.bounds)
       return true
     }
