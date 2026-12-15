@@ -2690,7 +2690,7 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   #expect(directMenus.contains(".help(branch.help"))
   #expect(overflowMenus.contains("NotesCascadeItem(\"Text\", icon: \"bold\", help: \"Text formatting\""))
   #expect(overflowMenus.contains("NotesCascadeItem(\"Paragraph\", icon: \"list.bullet\", help: \"Paragraph formatting\""))
-  #expect(source.contains("nativeOverflow.present(overflowItems(items))"))
+  #expect(source.contains("nativeOverflow.present(overflowItems(indices))"))
   #expect(source.contains(".accessibilityLabel(title)\n      .help(title)"))
   #expect(source.contains("FormattingOverflowLabel()"))
   #expect(source.contains("NotesPaperIcon(glyph: .overflow)"))
@@ -2960,17 +2960,16 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     window.setContentSize(NSSize(width: panelWidth, height: 430))
     await settleHostedView(host)
     let snapshot = accessibilitySnapshot()
-    let visibleCount = leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty }.count
-    let fitsEveryItem = visibleCount == leadingLabels.count
-    #expect(leadingLabels.dropFirst(visibleCount).allSatisfy { (snapshot[$0] ?? []).isEmpty })
+    let visibleLabels = leadingLabels.filter { !(snapshot[$0] ?? []).isEmpty }
+    let fitsEveryItem = visibleLabels.count == leadingLabels.count
     if panelWidth == 2_400 {
       try #require(host.bounds.width >= 2_400, "the full-bar check needs a 2,400 pt host")
-      #expect(fitsEveryItem, "host=\(host.bounds.size) visible=\(visibleCount)")
+      #expect(fitsEveryItem, "host=\(host.bounds.size) visible=\(visibleLabels.count)")
     }
     let paragraphEnd = try #require(leadingLabels.firstIndex(of: "Paragraph")) + 1
-    #expect(visibleCount >= paragraphEnd)
+    #expect(leadingLabels.prefix(paragraphEnd).allSatisfy { !(snapshot[$0] ?? []).isEmpty })
     try expectControlFramesWithinWindow(
-      fitsEveryItem ? fullLabels : Array(leadingLabels.prefix(visibleCount)) + ["More formatting", "Delete"],
+      fitsEveryItem ? fullLabels : visibleLabels + ["More formatting", "Delete"],
       panelWidth: panelWidth,
       snapshot: snapshot
     )
@@ -3001,14 +3000,10 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     window.setContentSize(NSSize(width: panelWidth, height: 430))
     await settleHostedView(host)
     let snapshot = accessibilitySnapshot()
-    let visible = leadingLabels.prefix {
-      !(snapshot[$0] ?? []).isEmpty
-    }
-    let visibleCount = visible.count
+    let visibleLabels = leadingLabels.filter { !(snapshot[$0] ?? []).isEmpty }
+    let visibleCount = visibleLabels.count
     countsByWidth.append((panelWidth, visibleCount))
-    #expect(leadingLabels.dropFirst(visibleCount).allSatisfy {
-      (snapshot[$0] ?? []).isEmpty
-    })
+    #expect(Set(visibleLabels).count == visibleCount)
     let overflowLabels = visibleCount == leadingLabels.count ? [] : ["More formatting"]
     #expect(
       !(snapshot["More formatting"] ?? []).isEmpty
@@ -3017,7 +3012,7 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     let deletes = snapshot["Delete"] ?? []
     #expect(deletes.count == 1)
     try expectControlFramesWithinWindow(
-      Array(leadingLabels.prefix(visibleCount)) + overflowLabels + ["Delete"],
+      visibleLabels + overflowLabels + ["Delete"],
       panelWidth: panelWidth,
       snapshot: snapshot
     )
@@ -3035,24 +3030,19 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
       #expect(abs(contentFrame.maxX - deleteFrame.maxX - (deleteTrailingInset ?? 0)) <= 0.5)
     }
     var visibleFrames: [CGRect] = []
-    for label in Array(leadingLabels.prefix(visibleCount)) + overflowLabels {
+    for label in visibleLabels + overflowLabels {
       let element = try #require(snapshot[label]?.first)
       visibleFrames.append(try #require(
         element.value(forKey: "accessibilityFrame") as? NSValue
       ).rectValue)
     }
     #expect(visibleFrames.allSatisfy { $0.maxX < deleteFrame.minX })
+    #expect(zip(visibleFrames, visibleFrames.dropFirst()).allSatisfy { $0.maxX <= $1.minX + 0.5 })
   }
 
   #expect(countsByWidth.last?.visibleCount ?? leadingLabels.count < leadingLabels.count)
   #expect(Set(countsByWidth.map(\.visibleCount)).count > 3)
-  #expect(zip(countsByWidth, countsByWidth.dropFirst()).allSatisfy {
-    $1.visibleCount <= $0.visibleCount
-  })
-  let transitions = zip(countsByWidth, countsByWidth.dropFirst()).filter {
-    $0.visibleCount != $1.visibleCount
-  }
-  #expect(transitions.allSatisfy { $0.width - $1.width == 1 })
+  #expect((countsByWidth.map(\.visibleCount).max() ?? 0) > 11)
   // Owned-window key-equivalent dispatch is covered separately from fitting transitions.
 }
 
@@ -3309,36 +3299,37 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     window.setContentSize(NSSize(width: width, height: 430))
     await settleHostedView(host)
   }
-  func visibleCount() -> Int {
-    directLabels.prefix { fontPickerAccessibilityElement(host, label: $0) != nil }.count
+  func visibleLabels() -> [String] {
+    directLabels.filter { fontPickerAccessibilityElement(host, label: $0) != nil }
   }
 
   await setWidth(650)
-  let initialCount = visibleCount()
-  var samePrefixWidth: CGFloat?
+  let initialLabels = visibleLabels()
+  let checklistIsDirect = initialLabels.contains("Checklist")
+  var sameMembershipWidth: CGFloat?
   for width in [CGFloat(649), 651, 648, 652] {
     await setWidth(width)
-    if visibleCount() == initialCount,
+    if visibleLabels() == initialLabels,
       fontPickerAccessibilityElement(host, label: "More formatting") != nil
     {
-      samePrefixWidth = width
+      sameMembershipWidth = width
       break
     }
   }
-  let stableWidth = try #require(samePrefixWidth)
+  let stableWidth = try #require(sameMembershipWidth)
   await setWidth(650)
   let initial = try await trackedToolbarOverflow(in: host, expecting: .staysOpen) { menu in
     state.updatePreferences { $0.panelWidth = Double(stableWidth) }
     window.setContentSize(NSSize(width: stableWidth, height: 430))
     host.layoutSubtreeIfNeeded()
-    #expect(menu.items.contains { $0.title == "Checklist" })
+    #expect(menu.items.contains(where: { $0.title == "Checklist" }) == !checklistIsDirect)
   }
   await settleHostedView(host)
-  #expect(visibleCount() == initialCount)
+  #expect(visibleLabels() == initialLabels)
   let stable = try await trackedToolbarOverflow(in: host)
   #expect(stable.items.map(\.title) == initial.items.map(\.title))
   expectOneReachableFormattingActionAcrossVisibleWindows(owner: window, menu: stable)
-  #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == 0)
+  #expect(visibleFormattingActionCount(labels: ["Checklist"], owner: window) == (checklistIsDirect ? 1 : 0))
   #expect(visibleFormattingActionCount(labels: ["Delete"], owner: window) == 1)
 }
 
@@ -3376,8 +3367,8 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     window.setContentSize(NSSize(width: width, height: 430))
     await settleHostedView(host)
   }
-  func visibleCount() -> Int {
-    labels.prefix { fontPickerAccessibilityElement(host, label: $0) != nil }.count
+  func visibleLabels() -> [String] {
+    labels.filter { fontPickerAccessibilityElement(host, label: $0) != nil }
   }
 
   var probeWidth = CGFloat(799)
@@ -3391,31 +3382,33 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   }
   _ = try #require(fontPickerAccessibilityElement(host, label: "More formatting"))
   let startingWidth = try #require(window.contentView?.bounds.width)
-  let startingCount = visibleCount()
+  let startingLabels = visibleLabels()
   var transition: (upper: CGFloat, lower: CGFloat)?
   var previousWidth = startingWidth
-  var previousCount = startingCount
+  var previousLabels = startingLabels
   var width = startingWidth - 1
   while width >= 380 {
     await setWidth(width)
-    let count = visibleCount()
-    if count < previousCount, count >= 11 {
+    let currentLabels = visibleLabels()
+    if currentLabels != previousLabels, currentLabels.contains("Font"),
+      currentLabels.count >= 11
+    {
       transition = (previousWidth, width)
       break
     }
     previousWidth = width
-    previousCount = count
+    previousLabels = currentLabels
     width -= 1
   }
   let measuredTransition = try #require(
     transition,
-    "startingWidth=\(startingWidth) startingPrefix=\(startingCount) finalWidth=\(width) finalPrefix=\(previousCount)"
+    "startingWidth=\(startingWidth) startingLabels=\(startingLabels.count) finalWidth=\(width) finalLabels=\(previousLabels.count)"
   )
   await setWidth(measuredTransition.upper)
-  let measuredUpperCount = visibleCount()
+  let measuredUpperLabels = visibleLabels()
   await setWidth(measuredTransition.lower)
-  let measuredLowerCount = visibleCount()
-  #expect(measuredLowerCount < measuredUpperCount)
+  let measuredLowerLabels = visibleLabels()
+  #expect(measuredLowerLabels != measuredUpperLabels)
   await setWidth(measuredTransition.upper)
   for label in ["Font", "Font size", "Font Color", "Highlight", "More formatting"] {
     #expect(fontPickerAccessibilityElements(host, label: label).count == 1)
