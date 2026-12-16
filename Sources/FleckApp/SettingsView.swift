@@ -2872,7 +2872,6 @@
         runtime.preferencesDidChange()
         #endif
         await appState.refreshAgentProfiles()
-        appState.refreshAgentActivity()
       }
       #if !FLECK_APPLE_DICTATION_ONLY
       .confirmationDialog(
