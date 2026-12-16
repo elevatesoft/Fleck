@@ -98,14 +98,6 @@
     private var runLoopSource: CFRunLoopSource?
     private var keyStates = DictationModifierKey.allCases.map(KeyState.init)
     private let disabledTapRecovery = DisabledTapRecovery()
-    private let physicalKeyState: @MainActor (DictationModifierKey) -> Bool
-
-    init(
-      physicalKeyState: @escaping @MainActor (DictationModifierKey) -> Bool =
-        ModifierKeyEventTap.systemPhysicalKeyState
-    ) {
-      self.physicalKeyState = physicalKeyState
-    }
 
     func start() throws {
       guard tap == nil else { return }
@@ -151,7 +143,12 @@
     }
 
     private func synchronizePhysicalState() {
-      Self.synchronize(&keyStates, isDown: physicalKeyState)
+      Self.synchronize(&keyStates) { modifier in
+        CGEventSource.keyState(
+          .combinedSessionState,
+          key: CGKeyCode(Self.virtualKey(for: modifier))
+        )
+      }
     }
 
     static func synchronize(
@@ -169,13 +166,6 @@
     func resynchronizePhysicalState() {
       guard tap != nil else { return }
       synchronizePhysicalState()
-    }
-
-    nonisolated static func systemPhysicalKeyState(_ modifier: DictationModifierKey) -> Bool {
-      CGEventSource.keyState(
-        .combinedSessionState,
-        key: CGKeyCode(virtualKey(for: modifier))
-      )
     }
 
     private func receive(type: CGEventType, keyCode: UInt32?) {

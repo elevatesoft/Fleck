@@ -716,6 +716,9 @@
     isolated deinit {
       monitor.transitionHandler = nil
       monitor.stateHandler = nil
+      if !isUninstalled {
+        systemEvents.stop()
+      }
       if !escapeLifecycleIsRuntimeManaged {
         escapeRegistrar.eventHandler = nil
       }
