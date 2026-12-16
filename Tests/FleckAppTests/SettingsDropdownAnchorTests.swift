@@ -24,6 +24,20 @@ import Testing
     window.close()
   }
 
+  let screen = try #require(
+    window.screen ?? NSScreen.main, "the scroll-dismiss fixture window must be on a screen")
+  let visible = screen.visibleFrame
+  let initialAnchor = window.convertToScreen(host.convert(host.bounds, to: nil))
+  window.setFrameOrigin(NSPoint(
+    x: visible.minX + 60,
+    y: window.frame.minY + visible.minY + 212 - initialAnchor.minY
+  ))
+  let anchorRect = window.convertToScreen(host.convert(host.bounds, to: nil))
+  let room = anchorRect.minY - 4 - 8 - visible.minY
+  try #require(
+    visible.contains(anchorRect) && room >= 40,
+    "the scroll-dismiss fixture needs usable room below its anchor, got \(room)")
+
   anchor.present([SettingsDropdownItem(title: "Option", action: {})], edge: .leading)
   try #require(anchor.isPresented)
 
