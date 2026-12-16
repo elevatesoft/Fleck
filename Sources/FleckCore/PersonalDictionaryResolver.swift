@@ -263,7 +263,7 @@ public enum PersonalDictionaryResolver {
     for candidate in candidates {
       guard let range = text.range(
         of: candidate.alias,
-        options: [.caseInsensitive],
+        options: [.caseInsensitive, .anchored],
         range: index..<text.endIndex,
         locale: PersonalDictionaryText.normalizationLocale
       ), range.lowerBound == index,
@@ -313,7 +313,7 @@ public enum PersonalDictionaryResolver {
       for form in forms {
         guard let range = text.range(
           of: form,
-          options: [],
+          options: [.anchored],
           range: index..<text.endIndex,
           locale: nil
         ), range.lowerBound == index,
