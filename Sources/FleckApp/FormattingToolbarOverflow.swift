@@ -19,14 +19,58 @@
     case textStyles
     case text
     case paragraph
-    case tools
+    case webLink
+    case noteLink
+    case insertTable
+    case editTable
+    case tableChart
+    case image
+    case attachment
+    case divider
+    case codeBlock
+    case callout
+    case math
+    case footnote
+    case dateTime
+    case tag
+    case emoji
+    case find
+    case replace
+    case findNext
+    case findPrevious
+    case wordCount
+    case outline
     case delete
 
     var id: Self { self }
 
+    /// Insert, link and find commands, each with its own toolbar button.
+    static let toolButtons: [Self] = [
+      .webLink, .noteLink, .insertTable, .editTable, .tableChart,
+      .image, .attachment, .divider, .codeBlock, .callout, .math, .footnote, .dateTime, .tag, .emoji,
+      .find, .replace, .findNext, .findPrevious, .wordCount, .outline,
+    ]
+
+    static let barItems: [Self] = allCases.filter { $0 != .delete }
+
+    var isToolButton: Bool { Self.toolButtons.contains(self) }
+
+    var hasFixedIconWidth: Bool {
+      switch self {
+      case .undo, .redo, .bold, .italic, .underline, .strikethrough, .checklist,
+        .webLink, .noteLink, .insertTable, .editTable, .tableChart, .image, .attachment,
+        .divider, .codeBlock, .footnote, .tag, .emoji, .find, .replace, .findNext,
+        .findPrevious, .wordCount, .outline:
+        true
+      default:
+        false
+      }
+    }
+
     var hasSeparatorBefore: Bool {
       self == .undo || self == .bold || self == .textStyles || self == .text
-        || self == .paragraph || self == .tools
+        || self == .paragraph || self == .webLink || self == .insertTable
+        || self == .image || self == .find || self == .wordCount
     }
   }
 
@@ -39,14 +83,16 @@
       itemWidths: [CGFloat],
       overflowWidth: CGFloat,
       spacing: CGFloat,
-      available: CGFloat
+      available: CGFloat,
+      overflowTrailingAdjustment: CGFloat = 0
     ) -> Int {
       var prefixWidths: [CGFloat] = [0]
       for (index, width) in itemWidths.enumerated() {
         prefixWidths.append(prefixWidths[index] + width + (index == 0 ? 0 : spacing))
       }
       return candidateVisibleCounts(itemCount: itemWidths.count).first { count in
-        let extras = count == itemWidths.count ? 0 : overflowWidth + (count == 0 ? 0 : spacing)
+        let extras = count == itemWidths.count
+          ? 0 : overflowWidth + (count == 0 ? 0 : spacing) + overflowTrailingAdjustment
         return prefixWidths[count] + extras <= available
       } ?? 0
     }
@@ -64,7 +110,6 @@
     let itemCount: Int
     let spacing: CGFloat
     let minimumTrailingSpacing: CGFloat
-    let maximumOverflowGap: CGFloat?
     let onVisibleCountChange: (Int) -> Void
     @ViewBuilder let item: (Int, Bool) -> Item
     @ViewBuilder let overflow: (Range<Int>, Bool) -> Overflow
@@ -75,7 +120,6 @@
       itemCount: Int,
       spacing: CGFloat,
       minimumTrailingSpacing: CGFloat,
-      maximumOverflowGap: CGFloat? = nil,
       onVisibleCountChange: @escaping (Int) -> Void = { _ in },
       @ViewBuilder item: @escaping (Int, Bool) -> Item,
       @ViewBuilder overflow: @escaping (Range<Int>, Bool) -> Overflow,
@@ -84,7 +128,6 @@
       self.itemCount = itemCount
       self.spacing = spacing
       self.minimumTrailingSpacing = minimumTrailingSpacing
-      self.maximumOverflowGap = maximumOverflowGap
       self.onVisibleCountChange = onVisibleCountChange
       self.item = item
       self.overflow = overflow
@@ -93,26 +136,22 @@
 
     var body: some View {
       GeometryReader { geometry in
-        let width = geometry.size.width
-        let count = visibleCount(at: width)
+        let count = visibleCount(at: geometry.size.width)
         let hasOverflow = count < itemCount
-        let overflowGapLimit = hasOverflow ? maximumOverflowGap : nil
         HStack(spacing: 0) {
           HStack(spacing: spacing) {
             ForEach(0..<count, id: \.self) { item($0, false) }
-            if hasOverflow && overflowGapLimit == nil { overflow(count..<itemCount, false) }
           }
           .fixedSize(horizontal: true, vertical: false)
-          if let overflowGapLimit {
-            Spacer(minLength: 0).frame(width: min(overflowGapLimit, overflowGap(at: width, count: count)))
+          if hasOverflow {
+            Spacer(minLength: count == 0 ? 0 : spacing)
             overflow(count..<itemCount, false)
               .fixedSize(horizontal: true, vertical: false)
-              .padding(.trailing, spacing)
+            Color.clear.frame(width: spacing, height: 0)
           } else {
             Spacer(minLength: minimumTrailingSpacing)
           }
           trailing(false).fixedSize(horizontal: true, vertical: false)
-          if overflowGapLimit != nil { Spacer(minLength: 0) }
         }
         .frame(maxHeight: .infinity)
         .onChange(of: count, initial: true) { _, count in onVisibleCountChange(count) }
@@ -148,14 +187,9 @@
       else { return 0 }
       return FormattingToolbarOverflowPolicy.visibleCount(
         itemWidths: itemWidths, overflowWidth: overflowWidth, spacing: spacing,
-        available: width - trailingWidth - minimumTrailingSpacing
+        available: width - trailingWidth - minimumTrailingSpacing,
+        overflowTrailingAdjustment: spacing - minimumTrailingSpacing
       )
-    }
-
-    private func overflowGap(at width: CGFloat, count: Int) -> CGFloat {
-      let directWidth = (0..<count).reduce(CGFloat.zero) { $0 + (widths[$1] ?? 0) + spacing }
-      let available = width - directWidth - (widths[itemCount] ?? 0) - (widths[itemCount + 1] ?? 0)
-      return max(minimumTrailingSpacing, available)
     }
   }
 #endif

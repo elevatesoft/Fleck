@@ -269,6 +269,33 @@ final class MockUpdateChecker: AppUpdateChecking {
 }
 
 #if canImport(Sparkle)
+@Test(arguments: [
+  (SUSparkleErrorDomain, 1005, true),
+  (SUSparkleErrorDomain, 1003, true),
+  (NSURLErrorDomain, NSURLErrorNotConnectedToInternet, false),
+  (NSURLErrorDomain, 1005, false),
+])
+@MainActor func AppUpdateCheckFailureShowsTheCorrectAdvice(domain: String, code: Int, isLocationError: Bool) {
+  let checker = MockUpdateChecker()
+  let controller = AppUpdateController(
+    infoDictionary: stableUpdateFixtureInfo(),
+    bundleIdentifier: "com.harryjin.fleck",
+    checkerFactory: { _, _ in checker }
+  )
+
+  controller.checkForUpdates()
+  checker.finish(SparkleManualUpdateChecker.classify(NSError(domain: domain, code: code)))
+
+  #expect(controller.failurePhase == .checking)
+  if isLocationError {
+    #expect(controller.state == .invalidInstallLocation)
+    #expect(controller.checkFailureDetail == "Move Fleck to your Applications folder, then open it again to check for updates.")
+  } else {
+    #expect(controller.state == .error("The update could not be completed."))
+    #expect(controller.checkFailureDetail == "Check your connection, then try again.")
+  }
+}
+
 @Test func AppUpdateOfferRejectsResumesWithoutSkippingPreviouslyApprovedInstalls() {
   #expect(ManualUpdateOfferPolicy.rejectionChoice(
     approved: true, userInitiated: true, stage: .notDownloaded

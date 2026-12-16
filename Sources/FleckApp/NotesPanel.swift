@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Combine
   import SwiftUI
   import FleckCore
   import UniformTypeIdentifiers
@@ -1042,7 +1043,8 @@
       let base = notesBaseTheme
       let glassFamily = !isEmbedded && chromeMaterialPolicy != .opaque && base.colorTheme != .monochrome
         ? base.colorTheme.rawValue : nil
-      let paint = solidChrome.paint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
+      let solidWindowPaint = appState.preferences.chromeAppearance == .solid ? solidChrome.paint : nil
+      let paint = solidWindowPaint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
         NotesSolidPaint.resolve(family: $0, appearance: base.appearance)
       }
       return paint?.apply(to: base) ?? base
@@ -1303,7 +1305,9 @@
                   .fill(.ultraThinMaterial)
                   .opacity(appState.preferences.panelOpacity)
               case .opaque:
-                Rectangle().fill(theme.color(isPinned || solidChrome.isActive ? .editorOpaque : .window))
+                Rectangle().fill(theme.color(
+                  isPinned || appState.preferences.chromeAppearance == .solid ? .editorOpaque : .window
+                ))
               }
             }
           }
@@ -1369,7 +1373,7 @@
       .background(
         ShortcutMonitor(
           shortcuts: appState.preferences.shortcuts,
-          windowCloseHandling: solidChrome.isActive
+          windowCloseHandling: appState.preferences.chromeAppearance == .solid
             ? (isPinned ? .closeOwningWindow : .reserved) : .standard,
           action: performShortcut
         )
@@ -1480,8 +1484,14 @@
         activeFolderID = appState.folderScopeForSelectedNote()
         backlinkController.refresh(liveNotes: appState.workspace.notes)
       }
-      .onChange(of: appState.workspace.notes) { _, notes in
-        backlinkController.refresh(liveNotes: notes)
+      .task {
+        await appState.waitUntilInitialLoad()
+        guard !Task.isCancelled else { return }
+        let changes = appState.$workspace.map(\.notes).removeDuplicates()
+          .debounce(for: .milliseconds(120), scheduler: RunLoop.main)
+        for await notes in changes.values {
+          backlinkController.refresh(liveNotes: notes)
+        }
       }
       .onChange(of: searchController.isPresented) { _, isPresented in
         if !isPresented {
@@ -1873,13 +1883,7 @@
     }
 
     private func notesHeaderIcon(systemName: String, paperGlyph: NotesPaperIcon.Glyph) -> some View {
-      Group {
-        if solidChrome.isActive {
-          NotesPaperIcon(glyph: paperGlyph)
-        } else {
-          Image(systemName: systemName)
-        }
-      }
+      NotesPaperIcon(glyph: paperGlyph)
     }
 
     private var folderNavigator: some View {
@@ -1967,7 +1971,6 @@
         GeometryReader { proxy in
           let medium = tabFont.textMeasurer(size: 13, weight: .medium)
           let regular = tabFont.textMeasurer(size: 13, weight: .regular)
-          let shared = notes.map { appState.isSharedWithAnyActiveProfile($0.id) }
           var titles: [Int: String] = [:]
           let layout = NoteTabCompression.layout(
             count: notes.count, selectedIndex: selectedIndex, availableWidth: proxy.size.width
@@ -1976,7 +1979,7 @@
             let title = note.displayTitle
             titles[index] = title
             return NoteTabCompression.intrinsicWidth(
-              titleWidth: medium.metrics(title).width, pinned: note.isPinned, shared: shared[index])
+              titleWidth: regular.metrics(title).width, pinned: note.isPinned)
           }
           let overflowing = layout.hiddenCount > 0
           let inset = min(NoteTabCompression.horizontalInset,
@@ -1986,16 +1989,16 @@
           let slots = zip(layout.visibleRange, layout.widths).map { index, width in
             let note = notes[index]
             let title = titles[index] ?? note.displayTitle
-            let titleWidth = NoteTabCompression.titleWidth(tabWidth: width, pinned: note.isPinned, shared: shared[index])
+            let titleWidth = NoteTabCompression.titleWidth(tabWidth: width, pinned: note.isPinned)
             let measurer = index == selectedIndex ? medium : regular
-            return TabSlot(note: note, shared: shared[index], width: width, title: title,
+            return TabSlot(note: note, shared: appState.isSharedWithAnyActiveProfile(note.id), width: width, title: title,
               fittedTitle: measurer.tailTruncated(title, to: titleWidth))
           }
           HStack(spacing: NoteTabCompression.spacing) {
             HStack(spacing: NoteTabCompression.spacing) {
               ForEach(slots) { slot in
                 noteTab(slot, selected: slot.id == selectedID,
-                  visibleRange: layout.visibleRange, theme: tabTheme)
+                  visibleRange: layout.visibleRange, notesCount: notes.count, theme: tabTheme)
                   .frame(width: slot.width, height: NoteTabCompression.tabHeight)
               }
             }
@@ -2018,7 +2021,7 @@
 
     private func noteTab(
       _ slot: TabSlot, selected: Bool,
-      visibleRange: Range<Int>, theme: FleckThemeSnapshot
+      visibleRange: Range<Int>, notesCount: Int, theme: FleckThemeSnapshot
     ) -> some View {
       let capsule = Capsule()
       let note = slot.note
@@ -2035,11 +2038,6 @@
           Text(slot.fittedTitle)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-          if shared {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-              .font(.caption2)
-              .accessibilityLabel(AgentSharingPresentation.sharedBadgeAccessibilityLabel)
-          }
         }
         .foregroundStyle(selected ? selectedTabLabelInk(for: note) : theme.color(.textPrimary))
         .font(tabFont.font(size: 13, weight: selected ? .medium : .regular))
@@ -2080,6 +2078,15 @@
         fluidTabDrag.prepare(interaction: interaction, session: session,
           currentIDs: { displayedNotes().map(\.id) },
           currentPins: { Set(displayedNotes().lazy.filter(\.isPinned).map(\.id)) },
+          workspaceGeneration: { appState.persistenceGeneration },
+          canSettleInFrozenSlot: {
+            let current = scopedNotes()
+            guard current.count == notesCount else { return false }
+            let selected = current.firstIndex { $0.id == appState.workspace.selectedNoteID }
+            return NoteTabCompression.centeredRange(
+              count: current.count, selectedIndex: selected, visibleCount: visibleRange.count
+            ) == visibleRange
+          },
           move: { id, destination in
             guard let localDestination = TabDragReorder.partitionLocalDestination(
               draggedID: id, absoluteDestination: destination + visibleRange.lowerBound,
@@ -2104,9 +2111,7 @@
       }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
         activate: { _ = activateNoteAndScope(note.id) }, noteID: note.id,
         tabLabel: NoteTabLabelState(title: title, fittedTitle: slot.fittedTitle, color: note.tabColorHex, selected: selected,
-          pinned: note.isPinned, shared: shared, theme: theme, font: tabFont, reduceMotion: reduceMotion),
-        displacement: fluidTabDrag.inside ? fluidTabDrag.preview?.offset(for: note.id) ?? 0 : 0,
-        animatesDisplacement: !motion.reduceMotion && fluidTabDrag.animatesDisplacement))
+          pinned: note.isPinned, shared: shared, theme: theme, font: tabFont, reduceMotion: reduceMotion)))
       .contextMenu {
         Button(
           note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin"
@@ -2831,9 +2836,14 @@
     }
 
     private func synchronizeBodyCommandGuard() {
-      editorCommands.areBodyCommandsBlocked = isBlockingOverlayPresented
-        || !isEditorVisible
-      editorCommands.isBodyCommandContextBlocked = editorFocus == .title
+      let commandsBlocked = isBlockingOverlayPresented || !isEditorVisible
+      if editorCommands.areBodyCommandsBlocked != commandsBlocked {
+        editorCommands.areBodyCommandsBlocked = commandsBlocked
+      }
+      let contextBlocked = editorFocus == .title
+      if editorCommands.isBodyCommandContextBlocked != contextBlocked {
+        editorCommands.isBodyCommandContextBlocked = contextBlocked
+      }
     }
 
     private var menuPanelResizeAppliesMargin: Bool {
@@ -3467,13 +3477,7 @@
         Button {
           beginNewFolder(source: currentInteractionSource)
         } label: {
-          Group {
-            if solidChrome.isActive {
-              NotesPaperIcon(glyph: .newFolder)
-            } else {
-              Image(systemName: "folder.badge.plus")
-            }
-          }
+          NotesPaperIcon(glyph: .newFolder)
           .frame(width: solidChrome.isActive ? 26 : 28, height: solidChrome.isActive ? 26 : 28)
           .contentShape(Rectangle())
         }
@@ -3969,12 +3973,7 @@
     ) -> some View {
       let isSolidTrash = solidChrome.isActive && paperGlyph == .folderTrash
       HStack(spacing: 7) {
-        if solidChrome.isActive {
-          NotesPaperIcon(glyph: paperGlyph)
-        } else {
-          Image(systemName: systemImage)
-            .frame(width: 18)
-        }
+        NotesPaperIcon(glyph: paperGlyph)
         if revealsName {
           if showsName || !solidChrome.isActive {
             HStack(spacing: 0) {
@@ -4718,7 +4717,7 @@
   }
 
   private struct FormattingBar: View {
-    private static let overflowableItems = Array(FormattingToolbarItem.allCases.dropLast())
+    private static let overflowableItems = FormattingToolbarItem.barItems
 
     private enum PopoverOwner: Equatable {
       case toolbar
@@ -4795,9 +4794,12 @@
     @State private var webLinkTarget: EditorWebLinkTarget?
     @State private var noteDataPresentation: NoteDataPresentation?
     @State private var presentedPopover: PresentedPopover?
+    @State private var recentColorRevision = 0
     @State private var popoverOwner: PopoverOwner = .toolbar
     @State private var selectedVisibleCount: Int?
     @State private var nativeOverflow = NotesOverflowMenu()
+    @State private var wordCountMenu = NotesOverflowMenu()
+    @State private var outlineMenu = NotesOverflowMenu()
     #if FLECK_APPLE_DICTATION_ONLY
     @State private var appleDictationError: String?
     #endif
@@ -4813,11 +4815,10 @@
         itemCount: Self.overflowableItems.count,
         spacing: solidChrome.isActive ? 2 : 8,
         minimumTrailingSpacing: solidChrome.isActive ? 4 : 8,
-        maximumOverflowGap: solidChrome.isActive ? 15 : nil,
         onVisibleCountChange: { count in
           guard selectedVisibleCount != count else { return }
           selectedVisibleCount = count
-          nativeOverflow.cancel()
+          cancelNativeMenus()
           if popoverOwner == .more { presentedPopover = nil }
         }
       ) { index, measuring in
@@ -4832,7 +4833,11 @@
           } else if item.hasSeparatorBefore {
             Divider().frame(height: 15)
           }
-          directItem(item, measuring: measuring)
+          if measuring && item.hasFixedIconWidth {
+            Color.clear.frame(width: 28, height: 0)
+          } else {
+            directItem(item, measuring: measuring)
+          }
         }
       } overflow: { range, measuring in
         formattingPopover(
@@ -4879,30 +4884,16 @@
         Text(appleDictationError ?? "")
       }
       #endif
-      .popover(item: popoverBinding(for: .toolbar), arrowEdge: .bottom) { popover in
-        let fontGlass = popover == .font ? glassSurface : nil
-        popoverContent(popover)
-          .environment(\.fleckThemeSnapshot, theme)
-          .environment(\.colorScheme, theme.colorScheme)
-          .foregroundStyle(theme.color(.textPrimary))
-          .tint(theme.color(.accent))
-          .presentationBackground {
-            if let fontGlass {
-              fontGlass.fontPopover
-            } else {
-              theme.color(.card)
-            }
-          }
-          .background(fontGlass == nil ? theme.color(.card) : .clear)
-      }
       .onAppear(perform: syncFontSizeText)
       .onChange(of: commands.currentFontSize) { _, _ in syncFontSizeText() }
       .onChange(of: commands.isFontSizeMixed) { _, _ in syncFontSizeText() }
       .onChange(of: appState.selectedNote) { oldNote, newNote in
-        if oldNote?.id != newNote?.id || oldNote?.revision != newNote?.revision {
-          nativeOverflow.cancel()
+        if oldNote?.id != newNote?.id
+          || (oldNote?.revision != newNote?.revision && !appState.isQuietlyAnnounced(newNote))
+        {
+          cancelNativeMenus()
         }
-        if solidChrome.isActive && oldNote?.id != newNote?.id {
+        if oldNote?.id != newNote?.id {
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
@@ -4911,8 +4902,8 @@
         dismissStaleNoteDataPanel()
       }
       .onChange(of: isEditorVisible) { _, isVisible in
-        if !isVisible { nativeOverflow.cancel() }
-        if solidChrome.isActive && !isVisible {
+        if !isVisible { cancelNativeMenus() }
+        if !isVisible {
           presentedPopover = nil
         }
         dismissInvalidFontPicker()
@@ -4942,12 +4933,9 @@
       .onChange(of: fontSizeIsDirect) { _, _ in
         if solidChrome.isActive { dismissInvalidFontSizePicker() }
       }
-      .onChange(of: solidChrome.isActive) { _, isSolid in
-        nativeOverflow.cancel()
+      .onChange(of: appState.preferences.chromeAppearance) { _, _ in
+        cancelNativeMenus()
         presentedPopover = nil
-        guard !isSolid, let edit = solidFontSizeEdit else { return }
-        discardSolidFontSize(edit.field)
-        syncFontSizeText()
       }
     }
 
@@ -4959,7 +4947,7 @@
     }
 
     private func showPopover(_ popover: PresentedPopover, from owner: PopoverOwner) {
-      popoverOwner = solidChrome.isActive ? owner : .toolbar
+      popoverOwner = owner
       presentedPopover = popover
     }
 
@@ -4975,10 +4963,12 @@
     private func formattingPopover<Trigger: View>(
       _ owner: PopoverOwner, attachedTo trigger: Trigger, measuring: Bool
     ) -> some View {
-      if solidChrome.isActive && !measuring {
+      if !measuring {
         trigger.background {
           NotesAnchoredPanel(
-            item: popoverBinding(for: owner), chrome: solidChrome, theme: theme, followsThemeAppearance: true
+            item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
+            glassSurface: owner == .control(.font) ? glassSurface : nil,
+            followsThemeAppearance: true
           ) { popover in
             popoverContent(popover)
           }
@@ -5115,11 +5105,87 @@
         .disabled(bodyCommandDisabled)
       case .textStyles, .text, .paragraph:
         directFormattingMenu(item)
-      case .tools:
+      case .webLink:
         formattingPopover(
-          .control(.tools), attachedTo: toolsInsertMenu(measuring: measuring),
+          .control(.webLink),
+          attachedTo: toolButton("Web Link", systemImage: "link", glyph: .webLink) {
+            presentWebLinkEditor(from: .control(.webLink))
+          },
           measuring: measuring
         )
+      case .noteLink:
+        toolButton("Link to Note", systemImage: "doc.text", glyph: .noteLink) {
+          requestNoteLink(fromOverflow: false)
+        }
+      case .insertTable, .editTable, .tableChart:
+        let (title, systemImage, glyph, action): (String, String, NotesPaperIcon.Glyph, EditorNoteDataTarget.Action) =
+          switch item {
+          case .insertTable: ("Insert Table", "tablecells", .insertTable, .insert)
+          case .editTable: ("Edit Table", "tablecells.badge.ellipsis", .editTable, .edit)
+          default: ("Table Chart", "chart.bar", .tableChart, .chart)
+          }
+        formattingPopover(
+          .control(item),
+          attachedTo: toolButton(title, systemImage: systemImage, glyph: glyph) {
+            presentNoteData(action, afterOverflow: false, from: .control(item))
+          },
+          measuring: measuring
+        )
+      case .find:
+        toolButton("Find in Note", systemImage: "magnifyingglass", glyph: .find) {
+          _ = commands.performFind(.showFind)
+        }
+      case .replace:
+        toolButton("Replace in Note", systemImage: "arrow.left.arrow.right", glyph: .replace) {
+          _ = commands.performFind(.showReplace)
+        }
+      case .findNext:
+        toolButton("Find Next", systemImage: "chevron.down", glyph: .findNext) {
+          _ = commands.performFind(.nextMatch)
+        }
+      case .findPrevious:
+        toolButton("Find Previous", systemImage: "chevron.up", glyph: .findPrevious) {
+          _ = commands.performFind(.previousMatch)
+        }
+      case .image:
+        toolButton("Image", systemImage: "photo", glyph: .image) {
+          presentImagePicker(fromOverflow: false)
+        }
+        .disabled(!commands.canInsertImages)
+      case .attachment:
+        toolButton("Attachment", systemImage: "paperclip", glyph: .attachment) {
+          presentAttachmentPicker(fromOverflow: false)
+        }
+      case .divider:
+        toolButton("Divider", systemImage: "minus", glyph: .divider) { _ = commands.insertDivider() }
+      case .codeBlock:
+        toolButton("Code Block", systemImage: "chevron.left.forwardslash.chevron.right", glyph: .codeBlock) {
+          _ = commands.insertCodeBlock()
+        }
+      case .callout:
+        toolMenu("Callout", systemImage: "exclamationmark.bubble", glyph: .callout,
+          items: insertChoices(item, fromOverflow: false))
+      case .math:
+        toolMenu("Math", systemImage: "sum", glyph: .math, items: insertChoices(item, fromOverflow: false))
+      case .footnote:
+        toolButton("Footnote", systemImage: "textformat.superscript", glyph: .footnote) {
+          _ = commands.insertFootnote()
+        }
+      case .dateTime:
+        toolMenu("Date and Time", systemImage: "calendar", glyph: .dateTime,
+          items: insertChoices(item, fromOverflow: false))
+      case .tag:
+        toolButton("Tag", systemImage: "number", glyph: .tag) { _ = commands.insertTag() }
+      case .emoji:
+        toolButton("Emoji and Symbols", systemImage: "face.smiling", glyph: .emoji) {
+          _ = commands.showEmojiAndSymbols()
+        }
+      case .wordCount:
+        onDemandMenuButton("Word Count", systemImage: "textformat.123", glyph: .wordCount,
+          menu: wordCountMenu, measuring: measuring) { wordCountItems() }
+      case .outline:
+        onDemandMenuButton("Document Outline", systemImage: "list.bullet.indent", glyph: .outline,
+          menu: outlineMenu, measuring: measuring) { outlineItems(fromOverflow: false) }
       case .delete:
         Button(role: .destructive) {
           guard isEditorVisible else { return }
@@ -5128,7 +5194,7 @@
           ToolbarIconLabel(systemImage: "trash", paperGlyph: solidChrome.isActive ? .editorTrash : nil)
         }
         .accessibilityLabel("Delete")
-        .keyboardShortcut(measuring || solidChrome.isActive ? nil : KeyboardShortcut("w"))
+        .keyboardShortcut(measuring || appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"))
       }
     }
 
@@ -5210,13 +5276,8 @@
       Button { presentFontPicker(from: .control(.font)) } label: {
         HStack(spacing: 5) {
           Text(fontFamilyDisplay).lineLimit(1).truncationMode(.tail)
-          if solidChrome.isActive {
-            Spacer(minLength: 4)
-            NotesPaperIcon(glyph: .fontDisclosure)
-          } else {
-            Image(systemName: "chevron.down").font(.system(size: 8))
-              .accessibilityHidden(true)
-          }
+          Spacer(minLength: 4)
+          NotesPaperIcon(glyph: .fontDisclosure)
         }
         .font(solidChrome.isActive ? .system(size: 12) : inheritedFont)
         .padding(.horizontal, solidChrome.isActive ? 8 : 0)
@@ -5233,51 +5294,58 @@
     }
 
     private var foregroundColorButton: some View {
-      Button {
-        guard isEditorVisible else { return }
-        showPopover(.foregroundColor, from: .control(.fontColor))
-      } label: {
-        ToolbarIconLabel(systemImage: "paintpalette", paperGlyph: solidChrome.isActive ? .palette : nil)
-      }
-      .accessibilityLabel("Font Color")
-      .accessibilityValue(
-        colorAccessibilityValue(
-          color: commands.currentForegroundColor,
-          isMixed: commands.isForegroundColorMixed,
-          emptyName: "Automatic"
-        )
-      )
-      .disabled(bodyCommandDisabled)
+      colorSplitButton(.text)
     }
 
     private var backgroundColorButton: some View {
-      Button {
-        guard isEditorVisible else { return }
-        showPopover(.backgroundColor, from: .control(.highlight))
-      } label: {
-        if solidChrome.isActive {
-          NotesPaperIcon(
-            glyph: .highlighter,
-            highlightInk: commands.isBackgroundColorMixed ? nil : commands.currentBackgroundColor.map(Color.init(nsColor:))
-          )
-          .frame(width: 28, height: 26)
-          .contentShape(RoundedRectangle(cornerRadius: 5))
+      colorSplitButton(.highlight)
+    }
+
+    private func colorSplitButton(_ kind: FleckTextColorKind) -> some View {
+      let popover: PresentedPopover = kind == .text ? .foregroundColor : .backgroundColor
+      let owner: PopoverOwner = .control(kind == .text ? .fontColor : .highlight)
+      let barHex = repeatColorHex(kind)
+      let color = kind == .text ? commands.currentForegroundColor : commands.currentBackgroundColor
+      let isMixed = kind == .text ? commands.isForegroundColorMixed : commands.isBackgroundColorMixed
+      return FleckColorSplitButton(
+        kind: kind,
+        isMenuOpen: presentedPopover == popover,
+        currentValue: colorAccessibilityValue(
+          color: color, isMixed: isMixed, emptyName: kind == .text ? "Automatic" : "No Highlight"
+        ),
+        onApply: {
+          guard isEditorVisible else { return }
+          applyTextColor(kind, hex: barHex, recordsRecent: true)
+        },
+        onOpenMenu: {
+          guard isEditorVisible else { return }
+          showPopover(popover, from: owner)
+        }
+      ) {
+        if kind == .text {
+          FleckFontColorIcon(barColor: barHex.map(FleckColorGrid.color))
         } else {
-          HighlighterMarkerIcon(
-            backgroundColor: commands.currentBackgroundColor,
-            isMixed: commands.isBackgroundColorMixed
-          )
+          NotesPaperIcon(glyph: .highlighter, highlightInk: barHex.map(FleckColorGrid.color))
         }
       }
-      .accessibilityLabel("Highlight")
-      .accessibilityValue(
-        colorAccessibilityValue(
-          color: commands.currentBackgroundColor,
-          isMixed: commands.isBackgroundColorMixed,
-          emptyName: "No Highlight"
-        )
-      )
+      .accessibilityElement(children: .contain)
       .disabled(bodyCommandDisabled)
+    }
+
+    private func repeatColorHex(_ kind: FleckTextColorKind) -> String? {
+      _ = recentColorRevision
+      return FleckRecentColors(kind: kind).lastUsed ?? kind.fallbackHex
+    }
+
+    private func applyTextColor(_ kind: FleckTextColorKind, hex: String?, recordsRecent: Bool) {
+      let color = hex.flatMap { FleckColorHex.nsColor(from: $0) }
+      if kind == .text {
+        commands.applyForegroundColor(color)
+      } else {
+        commands.applyBackgroundColor(color)
+      }
+      if recordsRecent, let hex { FleckRecentColors(kind: kind).record(hex) }
+      recentColorRevision += 1
     }
 
     private var bulletsButton: some View {
@@ -5306,6 +5374,115 @@
       .disabled(bodyCommandDisabled)
     }
 
+    /// A native menu of fixed insert choices (callout kinds, math kinds, date formats).
+    private func toolMenu(
+      _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph, items: [NotesCascadeItem?]
+    ) -> some View {
+      Menu {
+        NotesNativeMenuItems(items: items)
+      } label: {
+        ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
+      }
+      .menuIndicator(.hidden)
+      .accessibilityLabel(title)
+      .help(title)
+      .disabled(bodyCommandDisabled)
+    }
+
+    /// A native menu whose items are computed only when it is clicked, never while typing.
+    private func onDemandMenuButton(
+      _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph, menu: NotesOverflowMenu,
+      measuring: Bool, items: @escaping () -> [NotesCascadeItem?]
+    ) -> some View {
+      Button {
+        guard !measuring, isEditorVisible, !bodyCommandDisabled, let note = appState.selectedNote else { return }
+        presentedPopover = nil
+        let editor = commands.textView
+        let selection = editor?.selectedRange()
+        menu.present(items(), title: title) {
+          appState.selectedNote?.id == note.id && appState.selectedNote?.revision == note.revision
+            && commands.textView === editor && commands.textView?.selectedRange() == selection
+        }
+      } label: {
+        ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
+      }
+      .background {
+        if !measuring {
+          NotesOverflowMenuAnchor(menu: menu)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
+      .accessibilityLabel(title)
+      .help(title)
+      .disabled(bodyCommandDisabled)
+    }
+
+    private func insertChoices(_ item: FormattingToolbarItem, fromOverflow: Bool) -> [NotesCascadeItem?] {
+      let perform = { (command: @escaping () -> Void) in
+        if fromOverflow { performOverflowAction(command) } else if isEditorVisible {
+          presentedPopover = nil
+          command()
+        }
+      }
+      switch item {
+      case .callout:
+        return EditorCalloutKind.allCases.map { kind in
+          NotesCascadeItem(kind.rawValue) { perform { _ = commands.insertCallout(kind) } }
+        }
+      case .math:
+        return EditorMathKind.allCases.map { kind in
+          NotesCascadeItem(kind.rawValue) { perform { _ = commands.insertMath(kind) } }
+        }
+      default:
+        return EditorDateTimeFormat.allCases.map { format in
+          NotesCascadeItem(format.rawValue) { perform { _ = commands.insertDateTime(format) } }
+        }
+      }
+    }
+
+    private func wordCountItems() -> [NotesCascadeItem?] {
+      let count = commands.wordCount()
+      let scope = count.isSelection ? " selected" : ""
+      func row(_ value: Int, _ one: String, _ many: String) -> NotesCascadeItem {
+        NotesCascadeItem("\(value.formatted()) \(value == 1 ? one : many)\(scope)", isEnabled: false) {}
+      }
+      return [
+        row(count.words, "word", "words"),
+        row(count.characters, "character", "characters"),
+        row(count.charactersExcludingSpaces, "character without spaces", "characters without spaces"),
+        row(count.paragraphs, "paragraph", "paragraphs"),
+        NotesCascadeItem("\(count.readingMinutes) min read", isEnabled: false) {},
+      ]
+    }
+
+    private func outlineItems(fromOverflow: Bool) -> [NotesCascadeItem?] {
+      let entries = commands.documentOutline()
+      guard !entries.isEmpty else { return [NotesCascadeItem("No Headings", isEnabled: false) {}] }
+      return entries.map { entry in
+        NotesCascadeItem(entry.title.isEmpty ? "Untitled" : entry.title, indentationLevel: max(0, entry.level - 1)) {
+          if fromOverflow { performOverflowAction { commands.revealOutlineEntry(entry) } }
+          else if isEditorVisible { commands.revealOutlineEntry(entry) }
+        }
+      }
+    }
+
+    private func toolButton(
+      _ title: String, systemImage: String, glyph: NotesPaperIcon.Glyph,
+      action: @escaping () -> Void
+    ) -> some View {
+      Button {
+        guard isEditorVisible, !bodyCommandDisabled else { return }
+        presentedPopover = nil
+        action()
+      } label: {
+        ToolbarIconLabel(systemImage: systemImage, paperGlyph: solidChrome.isActive ? glyph : nil)
+      }
+      .accessibilityLabel(title)
+      .help(title)
+      .disabled(bodyCommandDisabled)
+    }
+
     private func overflowMenu(items: [FormattingToolbarItem], measuring: Bool) -> some View {
       Button {
         if !measuring { openOverflowMenu(items) }
@@ -5331,6 +5508,12 @@
         openOverflowMenu(items)
         return .handled
       }
+    }
+
+    private func cancelNativeMenus() {
+      nativeOverflow.cancel()
+      wordCountMenu.cancel()
+      outlineMenu.cancel()
     }
 
     private func openOverflowMenu(_ items: [FormattingToolbarItem]) {
@@ -5371,7 +5554,8 @@
     private func overflowItems(_ items: [FormattingToolbarItem]) -> [NotesCascadeItem?] {
       items.flatMap { item in
         let row = overflowItem(item)
-        let separates = solidChrome.isActive ? item == .tools : item.hasSeparatorBefore
+        let separates = item.hasSeparatorBefore
+          && (!solidChrome.isActive || item == .webLink)
         return separates && item != items.first ? [nil, row] : [row]
       }
     }
@@ -5476,11 +5660,12 @@
         }
       case .textStyles, .text, .paragraph:
         return formattingBranch(item, fromOverflow: true)
-      case .tools:
-        return NotesCascadeItem("Tools / Insert", icon: "link", help: "Links, tables, charts, and find tools",
-          isEnabled: enabled, items: toolsInsertActions(fromOverflow: true, includesShortcuts: solidChrome.isActive))
+      case .webLink, .noteLink, .insertTable, .editTable, .tableChart,
+        .image, .attachment, .divider, .codeBlock, .callout, .math, .footnote, .dateTime, .tag, .emoji,
+        .find, .replace, .findNext, .findPrevious, .wordCount, .outline:
+        return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
-        return NotesCascadeItem("Delete", shortcut: solidChrome.isActive ? nil : KeyboardShortcut("w"),
+        return NotesCascadeItem("Delete", shortcut: appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"),
           isEnabled: enabled, role: .destructive) {
           performOverflowAction(onDelete)
         }
@@ -5534,10 +5719,11 @@
       case .textStyles:
         return NotesCascadeItem("Text Style", icon: "text.book.closed", help: "Apply durable visual paragraph styling",
           value: commands.currentTextStyle?.rawValue ?? "Mixed or custom", isEnabled: !bodyCommandDisabled,
-          items: EditorTextStyle.allCases.map { style in
-            NotesCascadeItem(style.rawValue, isSelected: commands.currentTextStyle == style) {
+          items: EditorTextStyle.allCases.flatMap { style -> [NotesCascadeItem?] in
+            let item = NotesCascadeItem(style.rawValue, isSelected: commands.currentTextStyle == style) {
               perform { _ = commands.applyTextStyle(style) }
             }
+            return style == .title ? [nil, item] : [item]
           })
       case .text:
         return NotesCascadeItem("Text", icon: "bold", help: "Text formatting", isEnabled: !bodyCommandDisabled,
@@ -5563,10 +5749,22 @@
               }),
             NotesCascadeItem("Change Case", help: "Uses locale-neutral Unicode case conversion.",
               items: EditorTextCase.allCases.map { textCase in
-                NotesCascadeItem(textCase.rawValue, isEnabled: commands.textView?.selectedRange().length != 0) {
+                NotesCascadeItem(textCase.rawValue, isEnabled: commands.hasSelection) {
                   perform { _ = commands.transformCase(textCase) }
                 }
               }),
+            nil,
+            NotesCascadeItem("Inline Code", help: "Sets the selection in the monospaced code face, or back.") {
+              perform { _ = commands.toggleInlineCode() }
+            },
+            NotesCascadeItem("Character Spacing", items: {
+              let current = commands.currentCharacterSpacing
+              return EditorCharacterSpacing.allCases.map { spacing in
+                NotesCascadeItem(spacing.rawValue, isSelected: current == spacing) {
+                  perform { _ = commands.applyCharacterSpacing(spacing) }
+                }
+              }
+            }()),
           ])
       default:
         let alignments: [(String, NSTextAlignment)] = [
@@ -5602,69 +5800,132 @@
             spacing[0], spacing[1], nil,
             NotesCascadeItem("Increase Indent") { perform { _ = commands.increaseIndent() } },
             NotesCascadeItem("Decrease Indent") { perform { _ = commands.decreaseIndent() } },
+            nil,
+            NotesCascadeItem("Sort Lines", items: [
+              NotesCascadeItem("A to Z") { perform { _ = commands.sortSelectedLines(descending: false) } },
+              NotesCascadeItem("Z to A") { perform { _ = commands.sortSelectedLines(descending: true) } },
+            ]),
           ])
       }
     }
 
-    private func toolsInsertActions(fromOverflow: Bool, includesShortcuts: Bool = false) -> [NotesCascadeItem?] {
-      let perform = { (command: () -> Void) in
-        if solidChrome.isActive { performOverflowAction(command) }
-        else { command() }
+    private func toolOverflowItem(_ item: FormattingToolbarItem, isEnabled: Bool) -> NotesCascadeItem {
+      let shortcuts = solidChrome.isActive
+      func find(_ title: String, _ action: EditorFindAction, _ shortcut: KeyboardShortcut) -> NotesCascadeItem {
+        NotesCascadeItem(title, shortcut: shortcuts ? shortcut : nil, isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.performFind(action) }
+        }
       }
-      return [
-        NotesCascadeItem("Web Link…") {
-          if fromOverflow { presentWebLinkEditor(afterOverflow: true) }
-          else { perform { presentWebLinkEditor() } }
-        },
-        NotesCascadeItem("Link to Note…") {
-          guard isEditorVisible, let textView = commands.textView as? ListAwareTextView,
-            let note = appState.selectedNote
-          else { return }
-          let range = textView.selectedRange()
-          let request: @MainActor @Sendable () -> Void = { [weak textView] in
-            guard let textView, commands.textView === textView,
-              appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
-            else { return }
-            textView.onRequestNoteLink?(range)
-          }
-          if fromOverflow {
-            presentOverflowPicker(request)
-          } else {
-            request()
-          }
-        },
-        nil,
-        NotesCascadeItem("Insert Table…") { presentNoteData(.insert, afterOverflow: fromOverflow) },
-        NotesCascadeItem("Edit Table…") { presentNoteData(.edit, afterOverflow: fromOverflow) },
-        NotesCascadeItem("Table Chart…") { presentNoteData(.chart, afterOverflow: fromOverflow) },
-        nil,
-        NotesCascadeItem("Find in Note",
-          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option]) : nil
-        ) { perform { _ = commands.performFind(.showFind) } },
-        NotesCascadeItem("Replace in Note",
-          shortcut: includesShortcuts ? KeyboardShortcut("f", modifiers: [.command, .option, .shift]) : nil
-        ) { perform { _ = commands.performFind(.showReplace) } },
-        NotesCascadeItem("Find Next",
-          shortcut: includesShortcuts ? KeyboardShortcut("g") : nil
-        ) { perform { _ = commands.performFind(.nextMatch) } },
-        NotesCascadeItem("Find Previous",
-          shortcut: includesShortcuts ? KeyboardShortcut("g", modifiers: [.command, .shift]) : nil
-        ) { perform { _ = commands.performFind(.previousMatch) } },
-      ]
+      switch item {
+      case .webLink:
+        return NotesCascadeItem("Web Link…", isEnabled: isEnabled) { presentWebLinkEditor(afterOverflow: true) }
+      case .noteLink:
+        return NotesCascadeItem("Link to Note…", isEnabled: isEnabled) { requestNoteLink(fromOverflow: true) }
+      case .insertTable:
+        return NotesCascadeItem("Insert Table…", isEnabled: isEnabled) { presentNoteData(.insert, afterOverflow: true) }
+      case .editTable:
+        return NotesCascadeItem("Edit Table…", isEnabled: isEnabled) { presentNoteData(.edit, afterOverflow: true) }
+      case .tableChart:
+        return NotesCascadeItem("Table Chart…", isEnabled: isEnabled) { presentNoteData(.chart, afterOverflow: true) }
+      case .image:
+        return NotesCascadeItem("Image…", isEnabled: isEnabled && commands.canInsertImages) {
+          presentImagePicker(fromOverflow: true)
+        }
+      case .attachment:
+        return NotesCascadeItem("Attachment…", isEnabled: isEnabled) { presentAttachmentPicker(fromOverflow: true) }
+      case .divider:
+        return NotesCascadeItem("Divider", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.insertDivider() }
+        }
+      case .codeBlock:
+        return NotesCascadeItem("Code Block", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.insertCodeBlock() }
+        }
+      case .callout, .math, .dateTime:
+        let title = item == .callout ? "Callout" : item == .math ? "Math" : "Date and Time"
+        return NotesCascadeItem(title, isEnabled: isEnabled, items: insertChoices(item, fromOverflow: true))
+      case .footnote:
+        return NotesCascadeItem("Footnote", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.insertFootnote() }
+        }
+      case .tag:
+        return NotesCascadeItem("Tag", isEnabled: isEnabled) { performOverflowAction { _ = commands.insertTag() } }
+      case .emoji:
+        return NotesCascadeItem("Emoji and Symbols", isEnabled: isEnabled) {
+          performOverflowAction { _ = commands.showEmojiAndSymbols() }
+        }
+      case .wordCount:
+        return NotesCascadeItem(deferred: "Word Count", isEnabled: isEnabled, items: { wordCountItems() })
+      case .outline:
+        return NotesCascadeItem(deferred: "Document Outline", isEnabled: isEnabled, items: { outlineItems(fromOverflow: true) })
+      case .find:
+        return find("Find in Note", .showFind, KeyboardShortcut("f", modifiers: [.command, .option]))
+      case .replace:
+        return find("Replace in Note", .showReplace, KeyboardShortcut("f", modifiers: [.command, .option, .shift]))
+      case .findNext:
+        return find("Find Next", .nextMatch, KeyboardShortcut("g"))
+      default:
+        return find("Find Previous", .previousMatch, KeyboardShortcut("g", modifiers: [.command, .shift]))
+      }
     }
 
-    private func toolsInsertMenu(measuring: Bool) -> some View {
-      Menu {
-        NotesNativeMenuItems(items: toolsInsertActions(
-          fromOverflow: false, includesShortcuts: solidChrome.isActive && !measuring
-        ))
-      } label: {
-        FormattingMenuIconLabel(systemImage: "wrench.adjustable")
+    private func requestNoteLink(fromOverflow: Bool) {
+      guard isEditorVisible, let textView = commands.textView as? ListAwareTextView,
+        let note = appState.selectedNote
+      else { return }
+      let range = textView.selectedRange()
+      let request: @MainActor @Sendable () -> Void = { [weak textView] in
+        guard let textView, commands.textView === textView,
+          appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
+        else { return }
+        textView.onRequestNoteLink?(range)
       }
-      .menuIndicator(.hidden)
-      .disabled(bodyCommandDisabled)
-      .accessibilityLabel("Tools")
-      .help("Links, tables, charts, and find tools")
+      if fromOverflow {
+        presentOverflowPicker(request)
+      } else {
+        request()
+      }
+    }
+
+    private func presentAfterMenu(_ action: @escaping @MainActor @Sendable () -> Void) {
+      guard !bodyCommandDisabled else { return }
+      presentOverflowPicker(action)
+    }
+
+    private func presentImagePicker(fromOverflow: Bool) {
+      presentAfterMenu {
+        guard let window = commands.textView?.window,
+          let target = commands.insertionTarget(note: appState.selectedNote)
+        else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Insert"
+        panel.beginSheetModal(for: window) { response in
+          guard response == .OK, target.isCurrent(note: appState.selectedNote, commands: commands)
+          else { return }
+          _ = commands.insertImageFiles(panel.urls)
+        }
+      }
+    }
+
+    private func presentAttachmentPicker(fromOverflow: Bool) {
+      presentAfterMenu {
+        guard let window = commands.textView?.window,
+          let target = commands.insertionTarget(note: appState.selectedNote)
+        else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        panel.beginSheetModal(for: window) { response in
+          guard response == .OK, let url = panel.url,
+            target.isCurrent(note: appState.selectedNote, commands: commands)
+          else { return }
+          _ = commands.insertFileLink(url)
+        }
+      }
     }
 
     private var bodyCommandDisabled: Bool {
@@ -5753,49 +6014,35 @@
     }
 
     private var foregroundColorPickerContent: some View {
-      FleckColorPicker(
-        currentHex: commands.isForegroundColorMixed
-          ? nil
-          : FleckColorHex.hex(from: commands.currentForegroundColor),
-        currentLabel: colorAccessibilityValue(
-          color: commands.currentForegroundColor,
-          isMixed: commands.isForegroundColorMixed,
-          emptyName: "Automatic"
-        ),
-        resetTitle: "Automatic",
-        onCommit: { hex in
-          guard isEditorVisible else {
-            presentedPopover = nil
-            return
-          }
-          commands.applyForegroundColor(hex.flatMap { NSColor(hex: $0) })
-          presentedPopover = nil
-        },
-        onCancel: { presentedPopover = nil }
-      )
+      textColorMenu(.text)
     }
 
     private var backgroundColorPickerContent: some View {
-      FleckColorPicker(
-        currentHex: commands.isBackgroundColorMixed
-          ? nil
-          : FleckColorHex.hex(from: commands.currentBackgroundColor),
-        currentLabel: colorAccessibilityValue(
-          color: commands.currentBackgroundColor,
-          isMixed: commands.isBackgroundColorMixed,
-          emptyName: "No Highlight"
-        ),
-        resetTitle: "No Highlight",
-        fallbackHex: "#FFD600",
-        onCommit: { hex in
+      textColorMenu(.highlight)
+    }
+
+    private func textColorMenu(_ kind: FleckTextColorKind) -> some View {
+      let color = kind == .text ? commands.currentForegroundColor : commands.currentBackgroundColor
+      let isMixed = kind == .text ? commands.isForegroundColorMixed : commands.isBackgroundColorMixed
+      return FleckTextColorMenu(
+        kind: kind,
+        currentHex: isMixed ? nil : FleckColorHex.hex(from: color),
+        onApply: { hex in
           guard isEditorVisible else {
             presentedPopover = nil
             return
           }
-          commands.applyBackgroundColor(hex.flatMap { NSColor(hex: $0) })
+          applyTextColor(kind, hex: hex, recordsRecent: false)
+        },
+        onClose: {
+          recentColorRevision += 1
           presentedPopover = nil
         },
-        onCancel: { presentedPopover = nil }
+        beginScreenSample: {
+          guard isEditorVisible, let target = EditorColorTarget(note: appState.selectedNote, commands: commands)
+          else { return nil }
+          return { target.isCurrent(note: appState.selectedNote, commands: commands) }
+        }
       )
     }
 
@@ -5890,7 +6137,7 @@
       if fontPickerTarget != nil { showPopover(.font, from: owner) }
     }
 
-    private func presentWebLinkEditor(afterOverflow: Bool = false) {
+    private func presentWebLinkEditor(afterOverflow: Bool = false, from owner: PopoverOwner = .control(.webLink)) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorWebLinkTarget(note: note, commands: commands)
       else { return }
@@ -5906,7 +6153,7 @@
         }
       } else {
         webLinkTarget = target
-        showPopover(.webLink, from: .control(.tools))
+        showPopover(.webLink, from: owner)
       }
     }
 
@@ -5923,7 +6170,9 @@
       }
     }
 
-    private func presentNoteData(_ action: EditorNoteDataTarget.Action, afterOverflow: Bool) {
+    private func presentNoteData(
+      _ action: EditorNoteDataTarget.Action, afterOverflow: Bool, from owner: PopoverOwner = .more
+    ) {
       guard !bodyCommandDisabled, let note = appState.selectedNote,
         let target = EditorNoteDataTarget(action: action, note: note, commands: commands)
       else { return }
@@ -5947,7 +6196,7 @@
           content = .guidance("Place the cursor in a Markdown table, then try again.")
         }
         noteDataPresentation = NoteDataPresentation(target: target, content: content)
-        showPopover(.noteData, from: afterOverflow ? .more : .control(.tools))
+        showPopover(.noteData, from: afterOverflow ? .more : owner)
       }
       if afterOverflow {
         presentOverflowPicker(open)
@@ -6389,8 +6638,7 @@
           case .legacyMaterial:
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
           case .opaque:
-            let solidChrome = NotesSolidChrome(theme: theme, appearance: appearance)
-            theme.color(solidChrome.isActive ? .editorOpaque : .window).ignoresSafeArea()
+            theme.color(appearance == .solid ? .editorOpaque : .window).ignoresSafeArea()
           }
         }
       }
@@ -6568,6 +6816,11 @@
     let grabOffset: CGFloat
     let spacing: CGFloat
     private let axis: CGFloat
+    private let remaining: [UUID]
+    private let remainingIndices: [UUID: Int]
+    private let slotPositions: [CGFloat]
+    private let allowed: ClosedRange<Int>
+    let originalIndex: Int
     private(set) var destination: Int
 
     init?(interaction: ReorderInteraction, frames: [UUID: CGRect], pointerX: CGFloat, spacing: CGFloat = 6) {
@@ -6580,31 +6833,48 @@
       self.interaction = interaction
       self.frames = frames
       self.spacing = spacing
-      axis = first.midX > last.midX ? -1 : 1
-      grabOffset = axis * pointerX - (axis > 0 ? source.minX : -source.maxX)
+      let direction: CGFloat = first.midX > last.midX ? -1 : 1
+      axis = direction
+      grabOffset = direction * pointerX - (direction > 0 ? source.minX : -source.maxX)
+      let remaining = interaction.originalIDs.filter { $0 != interaction.sourceID }
+      self.remaining = remaining
+      remainingIndices = Dictionary(uniqueKeysWithValues: remaining.enumerated().map {
+        ($0.element, $0.offset)
+      })
+      var positions = [direction > 0 ? first.minX : -first.maxX]
+      for id in remaining { positions.append(positions.last! + frames[id]!.width + spacing) }
+      slotPositions = positions
+      let pinnedCount = remaining.lazy.filter { interaction.pinnedIDs.contains($0) }.count
+      allowed = interaction.pinnedIDs.contains(interaction.sourceID)
+        ? 0...pinnedCount : pinnedCount...remaining.count
+      originalIndex = index
       destination = index
     }
 
-    private var remaining: [UUID] { interaction.originalIDs.filter { $0 != interaction.sourceID } }
     private var sourceFrame: CGRect { frames[interaction.sourceID]! }
     private func leadingEdge(of frame: CGRect) -> CGFloat {
       axis > 0 ? frame.minX : -frame.maxX
     }
-    private func slotX(_ index: Int) -> CGFloat {
-      leadingEdge(of: frames[interaction.originalIDs[0]]!)
-        + remaining.prefix(index).reduce(0) { $0 + frames[$1]!.width + spacing }
-    }
     var slotFrame: CGRect {
-      let leading = slotX(destination)
+      let leading = slotPositions[destination]
       let x = axis > 0 ? leading : -leading - sourceFrame.width
       return CGRect(x: x, y: sourceFrame.minY, width: sourceFrame.width, height: sourceFrame.height)
     }
-    mutating func update(pointerX: CGFloat) {
-      let pinned = interaction.pinnedIDs.contains(interaction.sourceID)
-      let pinnedCount = remaining.filter { interaction.pinnedIDs.contains($0) }.count
-      let allowed = pinned ? 0...pinnedCount : pinnedCount...remaining.count
+    @discardableResult mutating func update(pointerX: CGFloat) -> Bool {
       let leading = axis * pointerX - grabOffset
-      destination = allowed.min { abs(slotX($0) - leading) < abs(slotX($1) - leading) }!
+      var lower = allowed.lowerBound
+      var upper = allowed.upperBound
+      while lower < upper {
+        let midpoint = lower + (upper - lower) / 2
+        if leading <= (slotPositions[midpoint] + slotPositions[midpoint + 1]) / 2 {
+          upper = midpoint
+        } else {
+          lower = midpoint + 1
+        }
+      }
+      guard destination != lower else { return false }
+      destination = lower
+      let pinned = interaction.pinnedIDs.contains(interaction.sourceID)
       interaction.clearTarget()
       if destination < remaining.count,
         interaction.pinnedIDs.contains(remaining[destination]) == pinned {
@@ -6612,22 +6882,28 @@
       } else if destination > 0, interaction.pinnedIDs.contains(remaining[destination - 1]) == pinned {
         interaction.propose(over: remaining[destination - 1], after: true, currentIDs: interaction.originalIDs)
       }
+      return true
     }
     func offset(for id: UUID) -> CGFloat {
-      guard id != interaction.sourceID, let original = frames[id], let index = remaining.firstIndex(of: id)
+      guard let original = frames[id], let index = remainingIndices[id]
       else { return 0 }
-      let newX = slotX(index) + (index >= destination ? sourceFrame.width + spacing : 0)
+      let newX = slotPositions[index] + (index >= destination ? sourceFrame.width + spacing : 0)
       return axis * (newX - leadingEdge(of: original))
     }
     func isValid(ids: [UUID], pins: Set<UUID>, frames liveFrames: [UUID: CGRect],
       backingScaleFactor: CGFloat = 1) -> Bool {
       let backingPixel = 1 / max(1, backingScaleFactor)
       return ids == interaction.originalIDs && pins == interaction.pinnedIDs
-        && ids.allSatisfy { id in
-          guard let frozen = frames[id]?.size, let live = liveFrames[id]?.size else { return false }
-          return abs(frozen.width - live.width) <= backingPixel
-            && abs(frozen.height - live.height) <= backingPixel
-        }
+        && hasMatchingFrames(liveFrames, tolerance: backingPixel)
+    }
+    func hasMatchingFrames(_ liveFrames: [UUID: CGRect], tolerance: CGFloat) -> Bool {
+      interaction.originalIDs.allSatisfy { id in
+        guard let frozen = frames[id], let live = liveFrames[id] else { return false }
+        return abs(frozen.minX - live.minX) <= tolerance
+          && abs(frozen.minY - live.minY) <= tolerance
+          && abs(frozen.width - live.width) <= tolerance
+          && abs(frozen.height - live.height) <= tolerance
+      }
     }
     static func scrollDelta(pointerX: CGFloat, viewport: ClosedRange<CGFloat>) -> CGFloat {
       guard viewport.contains(pointerX) else { return 0 }
@@ -6639,32 +6915,57 @@
   }
 
   @MainActor final class FluidTabDragController: ObservableObject {
-    @Published private(set) var preview: FluidTabReorder?
-    @Published private(set) var inside = false
-    private(set) var animatesDisplacement = true
+    private(set) var preview: FluidTabReorder?
+    private(set) var inside = false
+    var reduceMotion = false {
+      didSet {
+        if reduceMotion && !oldValue {
+          settlingPreview?.close()
+          presentDisplacement(animated: false)
+        }
+      }
+    }
     weak var view: FluidTabDestinationView?
     private var session: ReorderDropSession?
     private var currentIDs: (() -> [UUID])?
     private var currentPins: (() -> Set<UUID>)?
+    private var workspaceGeneration: (() -> UInt64)?
+    private var validatedGeneration: UInt64?
+    private var canSettleInFrozenSlot: (() -> Bool)?
     private var move: ((UUID, Int) -> Void)?
     private var finish: (() -> Void)?
     private var timer: Timer?
     private var nativePoint: NSPoint?
+    private weak var viewportView: NSView?
+    private weak var scrollView: NSScrollView?
     private var viewportSize: NSSize?
+    private var geometryDirty = false
+    private var validatedScale: CGFloat?
+    private var geometryObservers: [AnyCancellable] = []
+    private var sources: [UUID: ReorderSourceHostingView] = [:]
     private var spacing: CGFloat = 6
     private var accepted = false
     private weak var sourceView: ReorderSourceHostingView?
+    private var acceptedSlot: NSRect?
+    private var settlingPreview: ReorderNativePreview?
+    private var committedSources: [UUID: ReorderSourceHostingView] = [:]
+    private(set) var committedClearTask: Task<Void, Never>?
 
     private var pendingInteraction: ReorderInteraction?
 
     func prepare(interaction: ReorderInteraction, session: ReorderDropSession,
       currentIDs: @escaping () -> [UUID], currentPins: @escaping () -> Set<UUID>,
+      workspaceGeneration: (() -> UInt64)? = nil,
+      canSettleInFrozenSlot: (() -> Bool)? = nil,
       move: @escaping (UUID, Int) -> Void, finish: @escaping () -> Void, spacing: CGFloat = 6) {
+      clearCommittedDisplacements()
       cancel()
       pendingInteraction = interaction
       self.session = session
       self.currentIDs = currentIDs
       self.currentPins = currentPins
+      self.workspaceGeneration = workspaceGeneration
+      self.canSettleInFrozenSlot = canSettleInFrozenSlot
       self.move = move
       self.finish = finish
       self.spacing = spacing
@@ -6674,24 +6975,61 @@
     func began(at pointer: NSPoint) {
       guard let interaction = pendingInteraction, let view, let window = view.window else { return }
       let localPointer = view.convert(window.convertPoint(fromScreen: pointer), from: nil)
-      let frames = view.sourceFrames()
+      let sources = view.reorderSourceViews()
+      let frames = sources.mapValues { view.convert($0.bounds, from: $0) }
       guard let initial = FluidTabReorder(
         interaction: interaction, frames: frames, pointerX: localPointer.x, spacing: spacing
       )
       else { cancel(); return }
-      guard let sourceView = view.sourceView(for: interaction.sourceID) else { cancel(); return }
-      viewportSize = viewport(for: view).bounds.size
+      guard let sourceView = sources[interaction.sourceID] else { cancel(); return }
+      let viewport = viewport(for: view)
+      viewportView = viewport
+      viewportSize = viewport.bounds.size
+      scrollView = view.enclosingScrollView
+      self.sources = sources
+      geometryDirty = false
+      validatedScale = window.backingScaleFactor
       preview = initial
       self.sourceView = sourceView
+      guard validate() else { cancel(); return }
+      observeSourceGeometry()
       setInside(true)
       nativePoint = pointer
     }
 
-    private var valid: Bool {
-      guard let preview, let currentIDs, let currentPins, let view else { return false }
-      return preview.isValid(ids: currentIDs(), pins: currentPins(), frames: view.sourceFrames(),
-        backingScaleFactor: view.window?.backingScaleFactor ?? 1)
-        && viewportSize == viewport(for: view).bounds.size
+    func sourceGeometryDidChange() { geometryDirty = true }
+
+    private func observeSourceGeometry() {
+      for source in sources.values {
+        source.postsFrameChangedNotifications = true
+        source.postsBoundsChangedNotifications = true
+        for name in [NSView.frameDidChangeNotification, NSView.boundsDidChangeNotification] {
+          geometryObservers.append(NotificationCenter.default.publisher(for: name, object: source)
+            .sink { [weak self] _ in self?.sourceGeometryDidChange() })
+        }
+      }
+    }
+
+    private func validate(force: Bool = false) -> Bool {
+      guard let preview, let currentIDs, let currentPins, let view, let window = view.window,
+        let viewportView, viewportSize == viewportView.bounds.size else { return false }
+      let generation = workspaceGeneration?()
+      if force || generation == nil || generation != validatedGeneration {
+        guard preview.interaction.originalIDs == currentIDs(),
+          preview.interaction.pinnedIDs == currentPins() else { return false }
+        validatedGeneration = generation
+      }
+      let scale = window.backingScaleFactor
+      if force || geometryDirty || scale != validatedScale {
+        let liveSources = view.reorderSourceViews()
+        guard viewportView === viewport(for: view),
+          preview.interaction.originalIDs.allSatisfy({ liveSources[$0] === sources[$0] }),
+          preview.hasMatchingFrames(liveSources.mapValues { view.convert($0.bounds, from: $0) },
+            tolerance: 1 / max(1, scale)) else { return false }
+        geometryDirty = false
+        validatedScale = scale
+      }
+      return true
     }
 
     private func viewport(for view: FluidTabDestinationView) -> NSView {
@@ -6699,48 +7037,76 @@
     }
 
     func moved(to point: NSPoint) {
-      nativePoint = point
+      guard let window = view?.window else { return }
+      update(at: window.convertPoint(fromScreen: point), screenPoint: point)
+    }
+
+    private func update(at windowPoint: NSPoint, screenPoint: NSPoint) {
       guard !accepted, preview != nil else { return }
-      guard valid else {
-        cancel()
-        return
-      }
-      guard let view, let window = view.window else { return }
-      let viewport = viewport(for: view)
-      let windowPoint = window.convertPoint(fromScreen: point)
-      let nextInside = viewport.bounds.contains(viewport.convert(windowPoint, from: nil))
-      setInside(nextInside)
-      if nextInside {
-        var next = preview
-        next?.update(pointerX: view.convert(windowPoint, from: nil).x)
-        if preview != next { preview = next }
-        if view.enclosingScrollView != nil { startTimer() }
+      guard validate(), let view, let viewportView else { cancel(); return }
+      let viewportPoint = viewportView.convert(windowPoint, from: nil)
+      nativePoint = screenPoint
+      guard viewportView.bounds.contains(viewportPoint) else { exited(); return }
+      updateProposal(pointerX: view.convert(windowPoint, from: nil).x)
+      setInside(true)
+      if let clip = scrollView?.contentView,
+        FluidTabReorder.scrollDelta(pointerX: clip.convert(windowPoint, from: nil).x,
+          viewport: clip.bounds.minX...clip.bounds.maxX) != 0 {
+        startTimer()
       } else {
         stopTimer()
       }
     }
 
+    private func updateProposal(pointerX: CGFloat) {
+      if preview?.update(pointerX: pointerX) == true, inside { presentDisplacement(animated: true) }
+    }
+
+    private func presentDisplacement(animated: Bool) {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      for (id, tab) in sources where id != preview?.interaction.sourceID {
+        tab.setReorderDisplacement(inside ? preview?.offset(for: id) ?? 0 : 0,
+          animated: animated && !reduceMotion)
+      }
+      CATransaction.commit()
+    }
+
+    // A committed drop keeps the neighbours at their dragged offsets until the reordered
+    // strip is laid out, so one commit shows the new order instead of the old one first.
+    func clearCommittedDisplacements() {
+      committedClearTask?.cancel()
+      committedClearTask = nil
+      guard !committedSources.isEmpty else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      for tab in committedSources.values { tab.setReorderDisplacement(0, animated: false) }
+      CATransaction.commit()
+      committedSources.removeAll()
+    }
+
     func operation(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard let view, let window = view.window else { return [] }
-      moved(to: window.convertPoint(toScreen: sender.draggingLocation))
-      let isValid = valid
+      let location = sender.draggingLocation
+      update(at: location, screenPoint: window.convertPoint(toScreen: location))
       let canAccept = session?.canAcceptDrop == true
       let sourcePresent = sender.draggingSource != nil
       let payloadPresent = sender.draggingPasteboard.availableType(
         from: [.init(FolderDragPayload.noteType.identifier)]
       ) != nil
-      return isValid && inside && canAccept && sourcePresent && payloadPresent ? .move : []
+      return preview != nil && inside && canAccept && sourcePresent && payloadPresent ? .move : []
     }
 
     func exited() {
-      setInside(false)
+      if !accepted { setInside(false) }
       stopTimer()
     }
 
     func finishFolderTransferPreview(sessionID: UUID) {
       guard session?.id == sessionID else { return }
+      setInside(false)
       accepted = true
-      exited()
+      stopTimer()
       sourceView?.closeNativePreview()
     }
 
@@ -6749,12 +7115,14 @@
       let data = sender.draggingPasteboard.data(
         forType: .init(FolderDragPayload.noteType.identifier)
       )
-      guard requestedOperation == .move, let preview, let session, let currentIDs,
+      guard requestedOperation == .move else { return false }
+      guard validate(force: true) else { cancel(); return false }
+      guard let preview, let session, let currentIDs,
         let currentPins, let move,
         let data
       else { return false }
       let didAccept: Bool
-      if preview.destination == preview.interaction.originalIDs.firstIndex(of: preview.interaction.sourceID) {
+      if preview.destination == preview.originalIndex {
         didAccept = session.acceptDrop(data: data, commit: {})
       } else {
         didAccept = session.acceptReorder(data: data, interaction: preview.interaction,
@@ -6762,36 +7130,74 @@
       }
       guard didAccept else { return false }
       accepted = true
+      if let view, let window = view.window {
+        acceptedSlot = window.convertToScreen(view.convert(preview.slotFrame, to: nil))
+      }
       stopTimer()
       return true
     }
 
     func ended(sessionID: UUID, operation: NSDragOperation) {
       guard session?.id == sessionID else { return }
-      stopTimer()
-      reset(animated: !(accepted && operation == .move))
+      let committed = accepted && operation == .move
+      let settling = committed && !reduceMotion && beginSettlement()
+      reset(animated: !committed, keepSourceHidden: settling)
+    }
+    private func beginSettlement() -> Bool {
+      guard canSettleInFrozenSlot?() == true,
+        let acceptedSlot, let preview, let sourceView, let window = sourceView.window,
+        currentIDs?().firstIndex(of: preview.interaction.sourceID) == preview.destination,
+        window.isVisible, let nativePreview = sourceView.takeNativePreview() else { return false }
+      settlingPreview = nativePreview
+      let started = nativePreview.settle(to: acceptedSlot, in: window) { [weak self, weak sourceView] in
+        sourceView?.setDraggingSourceHidden(false)
+        self?.settlingPreview = nil
+      }
+      if !started { settlingPreview = nil }
+      return started
     }
     func cancel() {
+      settlingPreview?.close()
       session?.cancel()
       reset()
     }
-    private func reset(animated: Bool = true) {
+    private func reset(animated: Bool = true, keepSourceHidden: Bool = false) {
       stopTimer()
       sourceView?.closeNativePreview()
-      sourceView?.setDraggingSourceHidden(false)
+      if !keepSourceHidden { sourceView?.setDraggingSourceHidden(false) }
       sourceView = nil
-      animatesDisplacement = animated
+      inside = false
+      if animated {
+        presentDisplacement(animated: true)
+      } else {
+        committedSources = sources.filter { $0.key != preview?.interaction.sourceID }
+        committedClearTask?.cancel()
+        committedClearTask = Task { @MainActor [weak self] in
+          try? await Task.sleep(for: .milliseconds(150))
+          guard !Task.isCancelled else { return }
+          self?.clearCommittedDisplacements()
+        }
+      }
+      geometryObservers.removeAll()
+      sources.removeAll()
       let finish = finish
       self.finish = nil
       currentIDs = nil
       currentPins = nil
+      workspaceGeneration = nil
+      validatedGeneration = nil
+      canSettleInFrozenSlot = nil
       move = nil
+      viewportView = nil
+      scrollView = nil
       viewportSize = nil
+      validatedScale = nil
+      geometryDirty = false
       session = nil
       pendingInteraction = nil
       preview = nil
-      inside = false
       accepted = false
+      acceptedSlot = nil
       nativePoint = nil
       finish?()
     }
@@ -6799,6 +7205,7 @@
       guard inside != value else { return }
       inside = value
       sourceView?.setDraggingSourceHidden(value)
+      presentDisplacement(animated: true)
     }
     private func startTimer() {
       guard timer == nil else { return }
@@ -6811,17 +7218,12 @@
     }
     private func stopTimer() { timer?.invalidate(); timer = nil }
     func tick() {
-      guard inside, !accepted, valid, let nativePoint, let view, let window = view.window,
-        let scroll = view.enclosingScrollView, let document = scroll.documentView else {
-        if !valid {
-          cancel()
-        } else {
-          stopTimer()
-        }
-        return
-      }
+      guard inside, !accepted, let nativePoint, let view, let window = view.window,
+        let scroll = scrollView, let document = scroll.documentView else { stopTimer(); return }
+      guard validate() else { cancel(); return }
       let clip = scroll.contentView
-      let point = clip.convert(window.convertPoint(fromScreen: nativePoint), from: nil)
+      let windowPoint = window.convertPoint(fromScreen: nativePoint)
+      let point = clip.convert(windowPoint, from: nil)
       guard clip.bounds.contains(point) else { exited(); return }
       let delta = FluidTabReorder.scrollDelta(pointerX: point.x, viewport: clip.bounds.minX...clip.bounds.maxX)
       if delta != 0 {
@@ -6830,12 +7232,12 @@
         // Treat only that numerical noise as unchanged while preserving real subpixel scrolling.
         let coordinateMagnitude = max(1, abs(x), abs(clip.bounds.minX))
         let noiseTolerance = CGFloat.ulpOfOne.squareRoot() * coordinateMagnitude
-        guard abs(x - clip.bounds.minX) > noiseTolerance else { return }
+        guard abs(x - clip.bounds.minX) > noiseTolerance else { stopTimer(); return }
         clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
         scroll.reflectScrolledClipView(clip)
-        var next = preview
-        next?.update(pointerX: view.convert(window.convertPoint(fromScreen: nativePoint), from: nil).x)
-        if preview != next { preview = next }
+        updateProposal(pointerX: view.convert(windowPoint, from: nil).x)
+      } else {
+        stopTimer()
       }
     }
   }
@@ -6861,7 +7263,7 @@
   }
 
   private struct FluidTabStripHost<Content: View>: NSViewRepresentable {
-    @ObservedObject var controller: FluidTabDragController
+    let controller: FluidTabDragController
     let selectedID: UUID?
     let selectedColor: Color?
     let hoverColor: Color?
@@ -6897,7 +7299,10 @@
       defer {
         if let interval { signposter.endInterval(FleckPerformanceSignposts.noteTabUpdate, interval) }
       }
+      controller.sourceGeometryDidChange()
+      controller.reduceMotion = reduceMotion
       view.rootView = AnyView(content.environment(\.self, context.environment))
+      controller.clearCommittedDisplacements()
       view.updateSelection(
         noteID: selectedID,
         color: selectedColor.flatMap {
@@ -6917,7 +7322,7 @@
         if oldValue !== dropRegion {
           installSelectionLayer()
           selectionTargetFrame = nil
-          syncSelectionFrame(animated: false)
+          if !selectionLayoutPending { syncSelectionFrame(animated: false) }
         }
       }
     }
@@ -6926,6 +7331,8 @@
     private var selectedColor: NSColor?
     private weak var selectedSource: ReorderSourceHostingView?
     private var selectionTargetFrame: CGRect?
+    private var selectionLayoutPending = false
+    private var animatesPendingSelection = false
     private var reduceMotion = false
     private var capsuleOutset: CGFloat = 0
     let hoverHighlightLayer = CALayer()
@@ -7058,7 +7465,13 @@
       if reduceMotion {
         selectionHighlightLayer.removeAnimation(forKey: "fleck.tab-selection")
       }
-      syncSelectionFrame(animated: changed && hadVisibleSelection && !reduceMotion)
+      if changed {
+        selectionLayoutPending = true
+        animatesPendingSelection = hadVisibleSelection && !reduceMotion && window?.isVisible != false
+        needsLayout = true
+      } else if !selectionLayoutPending {
+        syncSelectionFrame(animated: false)
+      }
       syncHoverFrame()
     }
 
@@ -7070,12 +7483,14 @@
         if let interval { signposter.endInterval(FleckPerformanceSignposts.noteTabLayout, interval) }
       }
       super.layout()
-      syncSelectionFrame(animated: false)
+      let animated = selectionLayoutPending && animatesPendingSelection && !reduceMotion
+      selectionLayoutPending = false
+      syncSelectionFrame(animated: animated)
       if hoveredSource != nil { syncHoverFrame() }
     }
 
     func selectionSourcePresentationDidChange(_ source: ReorderSourceHostingView, animated: Bool) {
-      guard source.noteID == selectedID else { return }
+      guard !selectionLayoutPending, source.noteID == selectedID else { return }
       syncSelectionFrame(animated: animated && !reduceMotion)
     }
 
@@ -7130,23 +7545,27 @@
         group.animations = [position, bounds]
         group.duration = AppMotion.selectionDuration
         group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        group.beginTime = CACurrentMediaTime()
+        group.beginTime = selectionHighlightLayer.convertTime(CACurrentMediaTime(), from: nil)
         selectionHighlightLayer.add(group, forKey: "fleck.tab-selection")
       }
       CATransaction.commit()
     }
 
     func sourceFrames() -> [UUID: CGRect] {
-      var frames: [UUID: CGRect] = [:]
+      reorderSourceViews().mapValues { convert($0.bounds, from: $0) }
+    }
+
+    func reorderSourceViews() -> [UUID: ReorderSourceHostingView] {
+      var sources: [UUID: ReorderSourceHostingView] = [:]
       func collect(_ view: NSView) {
         if let source = view as? ReorderSourceHostingView, let noteID = source.noteID {
-          frames[noteID] = convert(source.bounds, from: source)
+          sources[noteID] = source
           return
         }
         for child in view.subviews { collect(child) }
       }
       collect(self)
-      return frames
+      return sources
     }
 
     func sourceView(for noteID: UUID) -> ReorderSourceHostingView? {
@@ -7304,13 +7723,10 @@
     var activate: (() -> Void)? = nil
     var noteID: UUID? = nil
     var tabLabel: NoteTabLabelState? = nil
-    var displacement: CGFloat? = nil
-    var animatesDisplacement = false
 
     func body(content: Content) -> some View {
       let host = ReorderDragHost(content: content, begin: begin, began: began, moved: moved,
-        activate: activate, noteID: noteID, tabLabel: tabLabel, displacement: displacement,
-        animatesDisplacement: animatesDisplacement)
+        activate: activate, noteID: noteID, tabLabel: tabLabel)
       if noteID != nil {
         host.accessibilityRepresentation { content }
       } else {
@@ -7327,12 +7743,11 @@
     let activate: (() -> Void)?
     let noteID: UUID?
     let tabLabel: NoteTabLabelState?
-    let displacement: CGFloat?
-    let animatesDisplacement: Bool
 
     func makeNSView(context: Context) -> ReorderSourceHostingView {
       let view = ReorderSourceHostingView(rootView: AnyView(EmptyView()))
       view.sizingOptions = tabLabel == nil ? [.intrinsicContentSize] : []
+      if tabLabel != nil { view.wantsLayer = true }
       return view
     }
 
@@ -7367,7 +7782,6 @@
         view.tabEnabled = context.environment.isEnabled
         view.rootView = AnyView(content.environment(\.self, context.environment))
       }
-      if let displacement { view.setReorderDisplacement(displacement, animated: animatesDisplacement) }
     }
   }
 
@@ -7444,6 +7858,7 @@
     #endif
     private var pointerDown: (event: NSEvent, point: NSPoint)?
     private var sourceProxy: ReorderNativeSource?
+    private weak var settlingNativePreview: ReorderNativePreview?
 
     override func mouseDown(with event: NSEvent) {
       guard noteID != nil, !event.modifierFlags.contains(.control) else {
@@ -7513,9 +7928,12 @@
       super.rightMouseDown(with: event)
     }
 
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      if window == nil { sourceProxy?.closePreview() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      if window !== newWindow {
+        sourceProxy?.closePreview()
+        settlingNativePreview?.close()
+      }
+      super.viewWillMove(toWindow: newWindow)
     }
 
     private func draggingImage() -> NSImage {
@@ -7563,6 +7981,12 @@
       sourceProxy?.closePreview()
     }
 
+    func takeNativePreview() -> ReorderNativePreview? {
+      let preview = sourceProxy?.takePreview()
+      settlingNativePreview = preview
+      return preview
+    }
+
     override func beginDraggingSession(with items: [NSDraggingItem], event: NSEvent,
       source: any NSDraggingSource) -> NSDraggingSession {
       let id = UUID()
@@ -7589,6 +8013,8 @@
     private let initialFrame: NSRect
     private let grabOffset: NSPoint
     private var isClosed = false
+    private var settlementObservers: [AnyCancellable] = []
+    private var settlementCompletion: (() -> Void)?
 
     init?(image: NSImage, sourceView: NSView, grabPoint: NSPoint) {
       guard let sourceWindow = sourceView.window else { return nil }
@@ -7631,17 +8057,51 @@
       panel.setFrameOrigin(NSPoint(x: point.x - grabOffset.x, y: point.y - grabOffset.y))
     }
 
+    func settle(to target: NSRect, in window: NSWindow, completion: @escaping () -> Void) -> Bool {
+      let destination = NSRect(origin: target.origin, size: panel.frame.size)
+      guard !isClosed, panel.isVisible, window.isVisible, panel.frame != destination else {
+        close()
+        return false
+      }
+      settlementCompletion = completion
+      for name in [NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification] {
+        settlementObservers.append(NotificationCenter.default.publisher(for: name, object: window)
+          .sink { [weak self] _ in self?.close() })
+      }
+      settlementObservers.append(
+        NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window)
+          .sink { [weak self, weak window] _ in
+            if window?.isVisible != true || window?.occlusionState.contains(.visible) != true {
+              self?.close()
+            }
+          })
+      window.addChildWindow(panel, ordered: .above)
+      guard !isClosed else { return false }
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = AppMotion.standardDuration
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        panel.animator().setFrame(destination, display: true)
+      } completionHandler: { [weak self] in
+        MainActor.assumeIsolated { self?.close() }
+      }
+      return true
+    }
+
     func close() {
       guard !isClosed else { return }
       isClosed = true
+      settlementObservers.removeAll()
+      panel.parent?.removeChildWindow(panel)
       panel.orderOut(nil)
       panel.close()
+      let completion = settlementCompletion
+      settlementCompletion = nil
+      completion?()
     }
 
     deinit {
       MainActor.assumeIsolated {
-        panel.orderOut(nil)
-        panel.close()
+        close()
       }
     }
   }
@@ -7664,12 +8124,18 @@
     }
 
     func end(_ operation: NSDragOperation) {
-      closePreview()
+      if operation != .move { closePreview() }
       endHandler(operation)
+      closePreview()
     }
 
     func closePreview() {
       preview?.close()
+    }
+
+    func takePreview() -> ReorderNativePreview? {
+      defer { preview = nil }
+      return preview
     }
 
     func draggingSession(_ session: NSDraggingSession,
@@ -7693,7 +8159,7 @@
 
     func draggingSession(_ session: NSDraggingSession, movedTo point: NSPoint) {
       preview?.move(to: point)
-      moved?(session.draggingLocation)
+      moved?(point)
       source?.draggingSession?(session, movedTo: point)
     }
 
@@ -7901,14 +8367,7 @@
     @Environment(\.fleckChromeAppearance) private var appearance
 
     var body: some View {
-      Group {
-        if NotesSolidChrome(theme: theme, appearance: appearance).isActive {
-          NotesPaperIcon(glyph: .overflow)
-        } else {
-          Image(systemName: "ellipsis")
-            .font(.system(size: 17, weight: .bold))
-        }
-      }
+      NotesPaperIcon(glyph: .overflow)
       .frame(width: 28, height: NotesSolidChrome(theme: theme, appearance: appearance).isActive ? 28 : 26)
       .contentShape(RoundedRectangle(cornerRadius: 5))
     }

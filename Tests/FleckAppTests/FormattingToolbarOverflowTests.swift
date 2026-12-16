@@ -34,6 +34,51 @@ import Testing
   }
 }
 
+@Test @MainActor func toolbarOverflowPinsMoreBesideDeleteAtTheNormalSpacing() async throws {
+  let fixture = HostedToolbarOverflowFixture(itemWidths: [20, 20, 20, 20], spacing: 2, minimumTrailingSpacing: 4)
+  defer { fixture.close() }
+  var moreToDelete: [CGFloat] = []
+  var previousLeadingSlack: [Int: CGFloat] = [:]
+  for width in stride(from: CGFloat(48), through: 150, by: 1) {
+    let elements = await fixture.elements(at: width)
+    let delete = try #require(elements.last)
+    #expect(delete.label == "Delete")
+    #expect(abs(fixture.expectedTrailingEdge - delete.frame.maxX) <= 0.5, "width \(width): Delete is off the trailing inset")
+    #expect(zip(elements, elements.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX + 0.5 }, "width \(width): items overlap")
+    guard let more = elements.first(where: { $0.label == "More formatting" }) else { continue }
+    moreToDelete.append(delete.frame.minX - more.frame.maxX)
+    let visible = elements.filter { $0.label.hasPrefix("Item ") }
+    if let last = visible.last {
+      let slack = more.frame.minX - last.frame.maxX
+      if let previous = previousLeadingSlack[visible.count] { #expect(slack >= previous - 0.5) }
+      previousLeadingSlack[visible.count] = slack
+    }
+  }
+  let spread = (moreToDelete.max() ?? 0) - (moreToDelete.min() ?? 0)
+  #expect(!moreToDelete.isEmpty)
+  #expect(spread <= 0.5, "More-to-Delete spacing moved by \(spread) pt")
+}
+
+@Test @MainActor func toolbarOverflowShowsEveryItemThatFitsAtTheNormalSpacing() async {
+  let fixture = HostedToolbarOverflowFixture(itemWidths: [20, 20, 20, 20], spacing: 2, minimumTrailingSpacing: 4)
+  defer { fixture.close() }
+  let expectations: [(width: CGFloat, visibleCount: Int)] = [
+    (131, 4), (130, 3), (119, 3), (118, 2), (97, 2), (96, 1), (70, 1), (69, 0),
+  ]
+  for expectation in expectations {
+    #expect(await fixture.visibleCount(at: expectation.width) == expectation.visibleCount, "width \(expectation.width)")
+  }
+}
+
+@Test func toolbarFittingDoesNotReserveMoreTrailingSpaceThanTheLayoutUses() {
+  for (width, count) in [(66.0, 3), (65.0, 2), (61.0, 2), (60.0, 1), (38.0, 1), (37.0, 0)] {
+    #expect(FormattingToolbarOverflowPolicy.visibleCount(
+      itemWidths: [20, 20, 20], overflowWidth: 16, spacing: 3, available: width,
+      overflowTrailingAdjustment: -1
+    ) == count, "available \(width)")
+  }
+}
+
 @Test @MainActor func toolbarOverflowHostedFixtureRespondsToIntrinsicWidthAndIsMonotonic() async {
   let fixture = HostedToolbarOverflowFixture(itemWidths: [20, 20, 20, 20])
   defer { fixture.close() }
@@ -72,14 +117,24 @@ import Testing
   }
 }
 
+@Test func insertAndFindButtonsFollowParagraphWithNoWrench() throws {
+  let items = FormattingToolbarItem.barItems
+  let paragraph = try #require(items.firstIndex(of: .paragraph))
+  #expect(Array(items[(paragraph + 1)...]) == FormattingToolbarItem.toolButtons)
+  #expect(!items.contains(.delete))
+  #expect(FormattingToolbarItem.toolButtons.filter(\.hasSeparatorBefore) == [.webLink, .insertTable, .image, .find, .wordCount])
+}
+
 private struct HostedToolbarOverflowView: View {
   let itemWidths: [CGFloat]
+  var spacing: CGFloat = 4
+  var minimumTrailingSpacing: CGFloat = 4
 
   var body: some View {
     MeasuredTrailingToolbarOverflow(
       itemCount: itemWidths.count,
-      spacing: 4,
-      minimumTrailingSpacing: 4
+      spacing: spacing,
+      minimumTrailingSpacing: minimumTrailingSpacing
     ) { index, _ in
       HStack(spacing: 4) {
         if index == 1 {
@@ -116,17 +171,27 @@ private final class HostedToolbarOverflowFixture {
 
   private let window: NSWindow
   private let host: NSHostingView<HostedToolbarOverflowView>
+  private let spacing: CGFloat
+  private let minimumTrailingSpacing: CGFloat
 
   var expectedTrailingEdge: CGFloat {
     window.convertToScreen(window.contentView?.bounds ?? .zero).maxX - 5
   }
 
-  init(itemWidths: [CGFloat]) {
+  var expectedLeadingEdge: CGFloat {
+    window.convertToScreen(window.contentView?.bounds ?? .zero).minX + 5
+  }
+
+  init(itemWidths: [CGFloat], spacing: CGFloat = 4, minimumTrailingSpacing: CGFloat = 4) {
     NSApplication.shared.accessibilitySetValue(
       true,
       forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     )
-    host = NSHostingView(rootView: HostedToolbarOverflowView(itemWidths: itemWidths))
+    self.spacing = spacing
+    self.minimumTrailingSpacing = minimumTrailingSpacing
+    host = NSHostingView(rootView: HostedToolbarOverflowView(
+      itemWidths: itemWidths, spacing: spacing, minimumTrailingSpacing: minimumTrailingSpacing
+    ))
     window = NSWindow(
       contentRect: CGRect(x: 100, y: 100, width: 200, height: 40),
       styleMask: .borderless,
@@ -138,7 +203,9 @@ private final class HostedToolbarOverflowFixture {
   }
 
   func update(itemWidths: [CGFloat]) {
-    host.rootView = HostedToolbarOverflowView(itemWidths: itemWidths)
+    host.rootView = HostedToolbarOverflowView(
+      itemWidths: itemWidths, spacing: spacing, minimumTrailingSpacing: minimumTrailingSpacing
+    )
   }
 
   func elements(at width: CGFloat) async -> [Element] {

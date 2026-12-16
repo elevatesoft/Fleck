@@ -24,6 +24,7 @@ enum AppUpdateResult: Equatable, Sendable {
   case current
   case completed
   case error
+  case invalidInstallLocation
   case verificationFailure
   case cancelled
 }
@@ -71,6 +72,7 @@ enum AppUpdateState: Equatable, Sendable {
   case current
   case completed
   case error(String)
+  case invalidInstallLocation
   case verificationFailure(String)
   case cancelled
 }
@@ -570,10 +572,16 @@ final class AppUpdateController: ObservableObject {
 
   var canCancelDownload: Bool { cancelDownload != nil }
 
+  var checkFailureDetail: String {
+    state == .invalidInstallLocation ? statusText : "Check your connection, then try again."
+  }
+
   var statusText: String {
     switch state {
     case .unavailable(let message), .error(let message), .verificationFailure(let message):
       return message
+    case .invalidInstallLocation:
+      return "Move Fleck to your Applications folder, then open it again to check for updates."
     case .idle:
       return "Check for signed Fleck updates."
     case .checking:
@@ -733,6 +741,10 @@ final class AppUpdateController: ObservableObject {
       failurePhase = state
       bannerDismissed = false
       state = .error("The update could not be completed.")
+    case .invalidInstallLocation:
+      failurePhase = state
+      bannerDismissed = false
+      state = .invalidInstallLocation
     case .verificationFailure:
       failurePhase = state
       bannerDismissed = false

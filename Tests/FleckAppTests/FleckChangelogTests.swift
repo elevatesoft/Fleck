@@ -187,3 +187,8 @@ private func fixtureData(
   #expect(preview.railVersionLabel == "1.9.34 beta")
   #expect(preview.accessibilityLabel == "Fleck 1.9.34-beta.1, November 27, 2026")
 }
+
+@Test func bundledCatalogMatchesAFreshLoadOfTheBundledResource() {
+  #expect(FleckChangelog.bundled == FleckChangelog.load())
+  #expect(FleckChangelog.load(contentsOf: changelogResourceURL) != nil)
+}

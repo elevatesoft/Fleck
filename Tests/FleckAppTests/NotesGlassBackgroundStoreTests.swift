@@ -211,6 +211,52 @@ struct NotesGlassBackgroundStoreTests {
     #expect(try fixture.storedFileNames().isEmpty)
   }
 
+  @Test func CropKeepsOriginalForRecropping() async throws {
+    let fixture = BackgroundImageFixture()
+    defer { fixture.remove() }
+    let source = try fixture.makeImageFile("photo.png", width: 640, height: 400)
+    _ = try await fixture.store.replace(with: source)
+
+    let cropped = try await fixture.store.crop(to: CGRect(x: 40, y: 20, width: 320, height: 180))
+    #expect(cropped.width == 320)
+    #expect(cropped.height == 180)
+
+    let reloaded = fixture.reloadedStore()
+    let loadedImage = await reloaded.load()
+    #expect(loadedImage?.width == 320)
+    let loadedSource = await reloaded.loadCropSource()
+    let cropSource = try #require(loadedSource)
+    #expect(cropSource.image.width == 640)
+    #expect(cropSource.image.height == 400)
+    #expect(cropSource.crop == CGRect(x: 40, y: 20, width: 320, height: 180))
+
+    let recropped = try await reloaded.crop(to: CGRect(x: 0, y: 0, width: 640, height: 400))
+    #expect(recropped.width == 640)
+    let fullSource = await reloaded.loadCropSource()
+    #expect(fullSource?.crop == nil)
+  }
+
+  @Test func ReplacementAndRemovalDiscardCropOriginal() async throws {
+    let fixture = BackgroundImageFixture()
+    defer { fixture.remove() }
+    let first = try fixture.makeImageFile("first.png", width: 640, height: 400)
+    let second = try fixture.makeImageFile("second.png", width: 300, height: 200)
+    _ = try await fixture.store.replace(with: first)
+    _ = try await fixture.store.crop(to: CGRect(x: 0, y: 0, width: 200, height: 200))
+
+    _ = try await fixture.store.replace(with: second)
+    #expect(FileManager.default.fileExists(atPath: second.path))
+    let names = try fixture.storedFileNames()
+    #expect(names == [NotesGlassBackgroundStore.fileName])
+    let source = await fixture.store.loadCropSource()
+    #expect(source?.image.width == 300)
+    #expect(source?.crop == nil)
+
+    _ = try await fixture.store.crop(to: CGRect(x: 0, y: 0, width: 100, height: 100))
+    try await fixture.store.remove()
+    #expect(try fixture.storedFileNames().isEmpty)
+  }
+
   @Test func RemoveIsIdempotent() async throws {
     let fixture = BackgroundImageFixture()
     defer { fixture.remove() }

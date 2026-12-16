@@ -2453,8 +2453,8 @@ private final class EditorChangeRecorder: NSObject, NSTextViewDelegate {
 
   let source = try notesPanelSource()
 
-  #expect(source.contains("backgroundColor: commands.currentBackgroundColor"))
-  #expect(source.contains("isMixed: commands.isBackgroundColorMixed"))
+  #expect(source.contains("colorSplitButton(.highlight)"))
+  #expect(source.contains("commands.isBackgroundColorMixed"))
   #expect(!source.contains("HighlighterMarkerIcon()"))
 }
 
@@ -2622,8 +2622,9 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   let source = try notesPanelSource()
 
   #expect(source.contains("FleckColorPicker"))
-  #expect(source.contains("resetTitle: \"Automatic\""))
-  #expect(source.contains("resetTitle: \"No Highlight\""))
+  #expect(source.contains("FleckTextColorMenu("))
+  #expect(FleckTextColorKind.text.resetTitle == "Automatic")
+  #expect(FleckTextColorKind.highlight.resetTitle == "No Color")
   #expect(source.contains("\"Automatic\""))
   #expect(source.contains("\"No Highlight\""))
   #expect(source.contains("colorAccessibilityValue"))
@@ -2651,26 +2652,31 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   )
   let overflowMenus = try #require(
     source.components(separatedBy: "private func formattingBranch").last?
-      .components(separatedBy: "private func toolsInsertMenu").first
+      .components(separatedBy: "private func toolOverflowItem").first
   )
   let iconLabel = try #require(
     source.components(separatedBy: "private struct FormattingMenuIconLabel: View").last?
       .components(separatedBy: "struct FormattingOverflowLabel: View").first
   )
 
-  for symbol in ["textformat.alt", "arrow.up.and.down.text.horizontal", "wrench.adjustable"] {
+  for symbol in [
+    "textformat.alt", "arrow.up.and.down.text.horizontal", "link", "doc.text", "tablecells",
+    "tablecells.badge.ellipsis", "chart.bar", "magnifyingglass", "arrow.left.arrow.right",
+  ] {
     #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil)
   }
   #expect(directItems.contains("case .textStyles, .text, .paragraph:\n        directFormattingMenu(item)"))
-  #expect(directItems.contains(".control(.tools), attachedTo: toolsInsertMenu"))
+  #expect(directItems.contains("toolButton(\"Find in Note\", systemImage: \"magnifyingglass\", glyph: .find)"))
+  #expect(!directItems.contains("commands.wordCount()") && !directItems.contains("commands.documentOutline()"))
+  #expect(directItems.contains("menu: wordCountMenu, measuring: measuring) { wordCountItems() }"))
   #expect(directMenus.contains("formattingBranch(item, fromOverflow: false)"))
   #expect(overflowItems.contains("case .textStyles, .text, .paragraph:\n        return formattingBranch(item, fromOverflow: true)"))
-  #expect(overflowItems.contains("NotesCascadeItem(\"Tools / Insert\""))
-  #expect(overflowItems.contains("items: toolsInsertActions(fromOverflow: true, includesShortcuts:"))
+  #expect(!source.contains("Tools / Insert"))
+  #expect(overflowItems.contains("return toolOverflowItem(item, isEnabled: enabled)"))
   #expect(source.contains("FormattingMenuIconLabel(systemImage: \"textformat.alt\")"))
   #expect(source.contains("FormattingMenuIconLabel(systemImage: \"arrow.up.and.down.text.horizontal\")"))
-  #expect(source.contains("FormattingMenuIconLabel(systemImage: \"wrench.adjustable\")"))
-  #expect(source.components(separatedBy: "FormattingMenuIconLabel(systemImage:").count - 1 == 3)
+  #expect(!source.contains("wrench.adjustable"))
+  #expect(source.components(separatedBy: "FormattingMenuIconLabel(systemImage:").count - 1 == 2)
   #expect(iconLabel.contains("ToolbarIconLabel(systemImage: systemImage)"))
   #expect(iconLabel.components(separatedBy: "Image(systemName: \"chevron.down\")").count - 1 == 1)
   #expect(iconLabel.contains(".font(.system(size: 8, weight: .semibold))"))
@@ -2685,13 +2691,13 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   #expect(overflowMenus.contains("NotesCascadeItem(\"Text\", icon: \"bold\", help: \"Text formatting\""))
   #expect(overflowMenus.contains("NotesCascadeItem(\"Paragraph\", icon: \"list.bullet\", help: \"Paragraph formatting\""))
   #expect(source.contains("nativeOverflow.present(overflowItems(items))"))
-  #expect(source.contains(".accessibilityLabel(\"Tools\")"))
-  #expect(source.contains(".help(\"Links, tables, charts, and find tools\")"))
+  #expect(source.contains(".accessibilityLabel(title)\n      .help(title)"))
   #expect(source.contains("FormattingOverflowLabel()"))
-  #expect(source.contains("Image(systemName: \"ellipsis\")"))
-  #expect(source.contains(".font(.system(size: 17, weight: .bold))"))
+  #expect(source.contains("NotesPaperIcon(glyph: .overflow)"))
+  #expect(!source.contains("usesFleckGlyphs"))
   #expect(!formattingBar.contains("ellipsis.circle"))
-  #expect(formattingBar.components(separatedBy: ".popover(item: popoverBinding(for: .toolbar)").count - 1 == 1)
+  #expect(!formattingBar.contains(".popover(item: popoverBinding(for: .toolbar)"))
+  #expect(formattingBar.contains("popoverOwner = owner\n"))
   #expect(!formattingBar.contains(".popover(isPresented:"))
   #expect(formattingBar.contains("case webLink"))
   #expect(formattingBar.contains("case .webLink:"))
@@ -2745,7 +2751,6 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     (label: "Text Style", minimumWidth: CGFloat(28)),
     (label: "Text", minimumWidth: CGFloat(40)),
     (label: "Paragraph", minimumWidth: CGFloat(40)),
-    (label: "Tools", minimumWidth: CGFloat(40)),
   ]
 
   for profile in profiles {
@@ -2894,7 +2899,11 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   let leadingLabels = [
     "Start Dictation", "Undo", "Redo", "Bold", "Italic", "Underline", "Strikethrough", "Font",
     "Font size", "Font Color", "Highlight", "Bullets", "Numbers", "Checklist", "Text Style",
-    "Text", "Paragraph", "Tools",
+    "Text", "Paragraph",
+    "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
+    "Image", "Attachment", "Divider", "Code Block", "Callout", "Math", "Footnote",
+    "Date and Time", "Tag", "Emoji and Symbols",
+    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
   ]
   let fullLabels = leadingLabels + ["Delete"]
   func accessibilitySnapshot() -> [String: [NSObject]] {
@@ -2946,17 +2955,26 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
   }
 
   var deleteTrailingInset: CGFloat?
-  for panelWidth in [CGFloat(1_600), 1_200, 1_000] {
+  for panelWidth in [CGFloat(2_400), 1_600, 1_200, 1_000] {
     state.updatePreferences { $0.panelWidth = panelWidth }
     window.setContentSize(NSSize(width: panelWidth, height: 430))
     await settleHostedView(host)
     let snapshot = accessibilitySnapshot()
+    let visibleCount = leadingLabels.prefix { !(snapshot[$0] ?? []).isEmpty }.count
+    let fitsEveryItem = visibleCount == leadingLabels.count
+    #expect(leadingLabels.dropFirst(visibleCount).allSatisfy { (snapshot[$0] ?? []).isEmpty })
+    if panelWidth == 2_400 {
+      try #require(host.bounds.width >= 2_400, "the full-bar check needs a 2,400 pt host")
+      #expect(fitsEveryItem, "host=\(host.bounds.size) visible=\(visibleCount)")
+    }
+    let paragraphEnd = try #require(leadingLabels.firstIndex(of: "Paragraph")) + 1
+    #expect(visibleCount >= paragraphEnd)
     try expectControlFramesWithinWindow(
-      fullLabels,
+      fitsEveryItem ? fullLabels : Array(leadingLabels.prefix(visibleCount)) + ["More formatting", "Delete"],
       panelWidth: panelWidth,
       snapshot: snapshot
     )
-    #expect((snapshot["More formatting"] ?? []).isEmpty)
+    #expect((snapshot["More formatting"] ?? []).isEmpty == fitsEveryItem)
     let contentView = try #require(window.contentView)
     let contentFrame = window.convertToScreen(contentView.convert(contentView.bounds, to: nil))
     let deletes = snapshot["Delete"] ?? []
@@ -2966,10 +2984,14 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
       delete.value(forKey: "accessibilityFrame") as? NSValue
     ).rectValue
     let inset = contentFrame.maxX - deleteFrame.maxX
-    if let deleteTrailingInset {
-      #expect(abs(inset - deleteTrailingInset) <= 0.5)
+    if fitsEveryItem {
+      if let deleteTrailingInset {
+        #expect(abs(inset - deleteTrailingInset) <= 0.5)
+      } else {
+        deleteTrailingInset = inset
+      }
     } else {
-      deleteTrailingInset = inset
+      #expect(inset >= 0)
     }
   }
 
@@ -3005,12 +3027,10 @@ private func temporaryForegroundColor(in textView: NSTextView, at index: Int) ->
     let deleteFrame = try #require(
       delete.value(forKey: "accessibilityFrame") as? NSValue
     ).rectValue
-    if chrome == .solid {
-      if let more = snapshot["More formatting"]?.first {
-        let moreFrame = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        #expect(abs(deleteFrame.minX - moreFrame.maxX - 15) <= 0.5)
-        #expect(moreFrame.width == 28)
-      }
+    if let more = snapshot["More formatting"]?.first {
+      let moreFrame = try #require(more.value(forKey: "accessibilityFrame") as? NSValue).rectValue
+      #expect(abs(deleteFrame.minX - moreFrame.maxX - 15) <= 0.5)
+      #expect(moreFrame.width == 28)
     } else {
       #expect(abs(contentFrame.maxX - deleteFrame.maxX - (deleteTrailingInset ?? 0)) <= 0.5)
     }
@@ -3277,7 +3297,12 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   let directLabels = [
     "Start Dictation", "Undo", "Redo", "Bold", "Italic", "Underline", "Strikethrough",
     "Font", "Font size", "Font Color", "Highlight", "Bullets", "Numbers", "Checklist",
-    "Text Style", "Text", "Paragraph", "Tools", "Delete",
+    "Text Style", "Text", "Paragraph",
+    "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
+    "Image", "Attachment", "Divider", "Code Block", "Callout", "Math", "Footnote",
+    "Date and Time", "Tag", "Emoji and Symbols",
+    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
+    "Delete",
   ]
   func setWidth(_ width: CGFloat) async {
     state.updatePreferences { $0.panelWidth = width }
@@ -3318,6 +3343,11 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
 }
 
 @Test @MainActor func toolbarDirectPickersAndPendingSizeSurviveMeasuredPrefixTransition() async throws {
+  let recentKeys = ["FleckRecentTextColors", "FleckRecentHighlightColors"]
+  let savedRecents = recentKeys.map { UserDefaults.standard.object(forKey: $0) }
+  defer {
+    for (key, value) in zip(recentKeys, savedRecents) { UserDefaults.standard.set(value, forKey: key) }
+  }
   let previousAXEnhancedUserInterface = enableHostedAccessibility()
   defer { restoreHostedAccessibility(previousAXEnhancedUserInterface) }
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -3334,7 +3364,12 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   let labels = [
     "Start Dictation", "Undo", "Redo", "Bold", "Italic", "Underline", "Strikethrough",
     "Font", "Font size", "Font Color", "Highlight", "Bullets", "Numbers", "Checklist",
-    "Text Style", "Text", "Paragraph", "Tools", "Delete",
+    "Text Style", "Text", "Paragraph",
+    "Web Link", "Link to Note", "Insert Table", "Edit Table", "Table Chart",
+    "Image", "Attachment", "Divider", "Code Block", "Callout", "Math", "Footnote",
+    "Date and Time", "Tag", "Emoji and Symbols",
+    "Find in Note", "Replace in Note", "Find Next", "Find Previous", "Word Count", "Document Outline",
+    "Delete",
   ]
   func setWidth(_ width: CGFloat) async {
     state.updatePreferences { $0.panelWidth = width }
@@ -3423,10 +3458,14 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
   }
   await settleHostedView(host)
 
-  for (label, draft) in [("Font Color", "#123456"), ("Highlight", "#654321")] {
+  for (label, draft) in [("Font Color options", "#123456"), ("Highlight options", "#654321")] {
     await setWidth(measuredTransition.upper)
     let direct = try #require(fontPickerAccessibilityElement(host, label: label))
     try sendHostedAccessibilityPress(direct, to: window)
+    try await Task.sleep(for: .milliseconds(150))
+    await settleHostedView(host)
+    let custom = try #require(visibleAccessibilityElement(label: "Custom color…", owner: window))
+    _ = custom.perform(NSSelectorFromString("accessibilityPerformPress"))
     try await Task.sleep(for: .milliseconds(150))
     await settleHostedView(host)
     let fields = visibleHostedTextFields(
@@ -3450,8 +3489,10 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     #expect(transitionedFields.first?.stringValue == draft)
     #expect(fontPickerAccessibilityElement(host, label: label) != nil)
     #expect(fontPickerAccessibilityElement(host, label: "More formatting") != nil)
-    _ = visibleAccessibilityElement(label: "Cancel", owner: window)?
-      .perform(NSSelectorFromString("accessibilityPerformPress"))
+    let menuWindow = try #require(transitionedFields.first?.window)
+    #expect(NSApp.sendAction(#selector(NSResponder.cancelOperation(_:)), to: nil, from: nil))
+    for _ in 0..<40 where menuWindow.isVisible { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(!menuWindow.isVisible, "Escape closes the custom colour menu")
     await settleHostedView(host)
   }
 
@@ -7632,7 +7673,7 @@ private func trackedToolbarOverflow(
 ) async throws -> NSMenu {
   let owner = try #require(host.window)
   owner.makeKeyAndOrderFront(nil)
-  return try await MonochromeSolidNotesTests.trackNativeNotesMenu("More formatting", matchingItem: "Tools / Insert",
+  return try await MonochromeSolidNotesTests.trackNativeNotesMenu("More formatting", matchingItem: "Document Outline",
     in: host, owner: owner, choosing: action, expecting: expectation, openWithAccessibility: true,
     duringTracking: duringTracking)
 }
