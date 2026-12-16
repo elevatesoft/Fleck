@@ -1623,6 +1623,16 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       window.orderOut(nil)
     }
     await settlePersonalDictionarySettingsHost(host)
+    let visibleFrame = try #require(window.screen ?? NSScreen.main).visibleFrame
+    let windowFrame = window.frame
+    window.setFrameOrigin(
+      NSPoint(
+        x: visibleFrame.midX - windowFrame.width / 2,
+        y: min(visibleFrame.midY + windowFrame.height / 2, visibleFrame.maxY - 12)
+          - windowFrame.height
+      )
+    )
+    await settlePersonalDictionarySettingsHost(host)
 
     let actionIdentifiers = [
       "settings-vocabulary-search-trigger",
@@ -1793,6 +1803,13 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))
+    let sortFrame = try personalDictionarySettingsAccessibilityFrame(
+      "settings-search-target-vocabulary-sort", in: host
+    )
+    try #require(
+      visibleFrame.contains(sortFrame) && sortFrame.minY - visibleFrame.minY > 12,
+      "\(layout.name): Sort trigger \(sortFrame) must be on-screen with room below in \(visibleFrame)"
+    )
     try clickPersonalDictionaryControlAtPaddedEdge(
       "settings-search-target-vocabulary-sort",
       in: host,
