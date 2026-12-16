@@ -874,6 +874,20 @@ private final class SystemEventSpy: DictationSystemEventObserving {
   #expect(fixture.handler.handsFreeBeginCount == 0)
 }
 
+@Test @MainActor func uninstallAfterAQueuedSleepCancelsAnOwnedHandsFreeCaptureWithoutFinishingIt()
+  async throws
+{
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  await fixture.startHandsFree()
+
+  fixture.system.emit(.willSleep)
+  await fixture.shortcut.uninstall()
+
+  #expect(fixture.handler.handsFreeStopOrigins.isEmpty)
+  #expect(fixture.handler.cancelCount == 1)
+}
+
 @Test @MainActor func uninstallStopsSystemEventObservation() async throws {
   let fixture = ShortcutFixture()
   try fixture.shortcut.configure(.rightOption)

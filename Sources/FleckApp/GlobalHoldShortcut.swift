@@ -399,6 +399,7 @@
       case .monitorLost:
         await receiveMonitorLoss()
       case .system(_, let instant):
+        guard !isUninstalled else { return }
         await receiveSystemInterruption(at: instant)
       }
     }
