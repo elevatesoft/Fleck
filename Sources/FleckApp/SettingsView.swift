@@ -4284,7 +4284,7 @@
             showsHistoryClearConfirmation = true
           }
           if usesPaperPane {
-            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 105))
+            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 105, labelFont: dictationActionFont))
           } else {
             clear
           }
@@ -7020,7 +7020,7 @@
       return content
         .font(labelFont ?? uiFont.font(
           size: SettingsPaperStyle.scaled(12, for: typeSize),
-          weight: .regular
+          weight: theme.increasedContrast ? .regular : .light
         ))
         .foregroundStyle(SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#ECECEA")!),
           fallback: .textPrimary, theme: theme))
