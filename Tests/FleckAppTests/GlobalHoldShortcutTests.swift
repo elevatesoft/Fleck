@@ -747,6 +747,7 @@ private final class ShortcutFixture {
   let monitor = ModifierMonitorSpy()
   let escape = EscapeRegistrarSpy()
   let clock = TestGestureClock()
+  let system = SystemEventSpy()
   let shortcut: GlobalHoldShortcut
 
   init(
@@ -759,7 +760,8 @@ private final class ShortcutFixture {
       destinationProvider: destinationProvider,
       monitor: monitor,
       clock: clock,
-      escapeRegistrar: escape
+      escapeRegistrar: escape,
+      systemEvents: system
     )
   }
 
@@ -772,6 +774,111 @@ private final class ShortcutFixture {
     monitor.emit(.released(.rightOption))
     await shortcut.drainEvents()
   }
+}
+
+@MainActor
+private final class SystemEventSpy: DictationSystemEventObserving {
+  private var handler: (@MainActor @Sendable (DictationSystemEvent) -> Void)?
+  private(set) var stopCount = 0
+
+  func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void) {
+    self.handler = handler
+  }
+
+  func stop() {
+    stopCount += 1
+    handler = nil
+  }
+
+  func emit(_ event: DictationSystemEvent) {
+    handler?(event)
+  }
+}
+
+@Test @MainActor func sleepDuringAHoldEndsItThroughTheNormalReleasePath() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  let press = try #require(fixture.handler.beginGestures.last?.pressedAt)
+
+  fixture.clock.advance(by: .seconds(4))
+  let sleepAt = fixture.clock.now
+  fixture.system.emit(.willSleep)
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.events == [.begin, .releaseReceipt, .end])
+  #expect(fixture.handler.endGestures == [.init(pressedAt: press, releasedAt: sleepAt)])
+  #expect(fixture.handler.cancelCount == 0)
+
+  await fixture.shortcut.waitForTerminalObservation()
+  fixture.clock.advance(by: .seconds(60))
+  fixture.monitor.emit(.released(.rightOption))
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.endCount == 1)
+}
+
+@Test @MainActor func sleepFinishesAHandsFreeSessionInsteadOfCancelling() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  await fixture.startHandsFree()
+
+  fixture.clock.advance(by: .seconds(3))
+  let sleepAt = fixture.clock.now
+  fixture.system.emit(.willSleep)
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.handsFreeStopOrigins == [.toolbarAction(sleepAt)])
+  #expect(fixture.handler.cancelCount == 0)
+}
+
+@Test @MainActor func nextPressAfterWakeStartsANewSessionWhenTheKeyUpWasLost() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  fixture.clock.advance(by: .seconds(2))
+  await fixture.shortcut.drainEvents()
+
+  fixture.system.emit(.didWake)
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+  #expect(fixture.handler.endCount == 1)
+
+  fixture.clock.advance(by: .seconds(1))
+  fixture.monitor.emit(.pressed(.rightOption))
+  fixture.clock.advance(by: .milliseconds(200))
+  fixture.monitor.emit(.released(.rightOption))
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.beginCount == 2)
+  #expect(fixture.handler.endCount == 2)
+  #expect(fixture.handler.handsFreeBeginCount == 0)
+}
+
+@Test @MainActor func wakeAfterAnArmedPressReleasesItSoTheNextPressIsAccepted() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  fixture.clock.advance(by: .milliseconds(50))
+  await fixture.shortcut.drainEvents()
+
+  fixture.system.emit(.didWake)
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+
+  fixture.clock.advance(by: .milliseconds(100))
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.beginCount == 2)
+  #expect(fixture.handler.handsFreeBeginCount == 0)
+}
+
+@Test @MainActor func uninstallStopsSystemEventObservation() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  await fixture.shortcut.uninstall()
+  #expect(fixture.system.stopCount == 1)
 }
 
 @MainActor
