@@ -1802,6 +1802,13 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     #expect(searchEditorBeforeSort === reopenedEditor)
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
+    if layout.name == "wide-light" {
+      try await expectPersonalDictionarySortRefusalPreservesEditor(
+        in: host, window: window, query: { viewModel.query },
+        field: searchFieldBeforeSort, editor: searchEditorBeforeSort
+      )
+      await settlePersonalDictionarySettingsHost(host)
+    }
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))
     let sortFrame = try personalDictionarySettingsAccessibilityFrame(
       "settings-search-target-vocabulary-sort", in: host
@@ -3108,6 +3115,40 @@ private func personalDictionaryHostFrame(
 ) -> CGRect {
   guard let window = host.window else { return .zero }
   return host.convert(window.convertFromScreen(frame), from: nil)
+}
+
+@MainActor
+private func expectPersonalDictionarySortRefusalPreservesEditor(
+  in host: NSView, window: NSWindow, query: () -> String,
+  field: NSTextField, editor: NSTextView
+) async throws {
+  let screen = try #require(window.screen)
+  let visible = screen.visibleFrame
+  let original = window.frame
+  let identifier = "settings-search-target-vocabulary-sort"
+  let originalSort = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
+  let originalQuery = query()
+  let selection = NSRange(location: 2, length: 3)
+  defer { window.setFrameOrigin(original.origin) }
+  for room in [CGFloat(1), -4] {
+    let requested = original.offsetBy(dx: 0, dy: visible.minY + 12 + room - originalSort.minY)
+    window.setFrame(window.constrainFrameRect(requested, to: screen), display: false)
+    await settlePersonalDictionarySettingsHost(host)
+    let sort = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
+    try #require(visible.contains(sort) && abs(sort.minY - visible.minY - 12 - room) < 0.5)
+    try #require(window.firstResponder === editor)
+    editor.setSelectedRange(selection)
+    try clickPersonalDictionaryControlAtPaddedEdge(identifier, in: host, window: window, dispatch: NSApp.sendEvent)
+    await settlePersonalDictionaryHostAfterMenu(host)
+    try #require((window.childWindows ?? []).isEmpty, "Sort unexpectedly opened with \(room) pt below")
+    let current = try #require(personalDictionaryLocalSearchTextField(in: host))
+    #expect(current === field)
+    #expect(current.currentEditor() === editor)
+    #expect(window.firstResponder === editor)
+    #expect(editor.string == originalQuery)
+    #expect(query() == originalQuery)
+    #expect(editor.selectedRange() == selection)
+  }
 }
 
 @MainActor

@@ -241,3 +241,118 @@ private func dropdownScrollView(in view: NSView?) -> NSScrollView? {
   }
   return nil
 }
+
+@MainActor
+private struct Flec573RoomFixture {
+  let window: NSWindow
+  let anchor: SettingsDropdownAnchor
+  let field: NSTextField
+  let anchorRect: NSRect
+  let room: CGFloat
+
+  func close() {
+    anchor.dismiss()
+    window.close()
+  }
+}
+
+@MainActor
+private func flec573RoomFixture(room: CGFloat) throws -> Flec573RoomFixture {
+  _ = NSApplication.shared
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+    styleMask: [.titled], backing: .buffered, defer: false
+  )
+  window.isReleasedWhenClosed = false
+  let content = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+  window.contentView = content
+  let anchor = SettingsDropdownAnchor()
+  let host = NSHostingView(rootView: SettingsDropdownAnchorView(anchor: anchor))
+  host.frame = NSRect(x: 16, y: 140, width: 200, height: 30)
+  content.addSubview(host)
+  let field = NSTextField(frame: NSRect(x: 16, y: 40, width: 200, height: 24))
+  field.stringValue = "Synthetic"
+  content.addSubview(field)
+  window.makeKeyAndOrderFront(nil)
+  let screen = try #require(window.screen ?? NSScreen.main, "the fixture window must be on a screen")
+  host.layoutSubtreeIfNeeded()
+  let initial = window.convertToScreen(host.convert(host.bounds, to: nil))
+  window.setFrameOrigin(NSPoint(
+    x: screen.visibleFrame.minX + 80,
+    y: window.frame.minY + screen.visibleFrame.minY + room + 12 - initial.minY
+  ))
+  let anchorRect = window.convertToScreen(host.convert(host.bounds, to: nil))
+  let measuredRoom = anchorRect.minY - 4 - 8 - screen.visibleFrame.minY
+  return Flec573RoomFixture(
+    window: window, anchor: anchor, field: field, anchorRect: anchorRect,
+    room: measuredRoom)
+}
+
+@MainActor
+private func flec573CaptureLiveEditor(
+  _ fixture: Flec573RoomFixture
+) throws -> (NSTextView, NSRange) {
+  try #require(fixture.window.isKeyWindow, "the refusal path only restores inside a key owner")
+  try #require(fixture.window.makeFirstResponder(fixture.field))
+  let editor = try #require(fixture.field.currentEditor() as? NSTextView)
+  editor.setSelectedRange(NSRange(location: 3, length: 4))
+  let selection = editor.selectedRange()
+  fixture.anchor.rememberFieldForPress(fixture.field, selection: selection)
+  fixture.window.makeFirstResponder(nil)
+  return (editor, selection)
+}
+
+@Test(arguments: [-4, 1, 39]) @MainActor
+func settingsDropdownRefusesInsufficientRoomAndKeepsThePendingEditor(room: Int) throws {
+  do {
+    let fixture = try flec573RoomFixture(room: CGFloat(room))
+    defer { fixture.close() }
+    try #require(
+      abs(fixture.room - CGFloat(room)) < 0.5,
+      "fixture room \(fixture.room) must measure \(room)")
+    let (editor, selection) = try flec573CaptureLiveEditor(fixture)
+    #expect(fixture.field.currentEditor() == nil)
+
+    fixture.anchor.present(
+      [SettingsDropdownItem(title: "Option", action: {})], edge: .leading,
+      matchesAnchorWidth: true)
+
+    #expect(!fixture.anchor.isPresented, "room \(room) must not present a dropdown")
+    #expect(
+      (fixture.window.childWindows ?? []).isEmpty,
+      "room \(room) must not leave a child panel behind")
+    let restoredEditor = try #require(
+      fixture.field.currentEditor() as? NSTextView,
+      "room \(room) must hand the pending editor back")
+    #expect(restoredEditor === editor)
+    #expect(fixture.window.firstResponder === restoredEditor)
+    #expect(restoredEditor.selectedRange() == selection)
+    #expect(fixture.field.stringValue == "Synthetic")
+  }
+}
+
+@Test @MainActor
+func settingsDropdownPresentsWithRoomForOneRow() throws {
+  let fixture = try flec573RoomFixture(room: 44)
+  defer { fixture.close() }
+  try #require(abs(fixture.room - 44) <= 1, "fixture room \(fixture.room) must measure 44")
+  let (editor, selection) = try flec573CaptureLiveEditor(fixture)
+
+  fixture.anchor.present(
+    [SettingsDropdownItem(title: "Option", isSelected: true, action: {})], edge: .leading,
+    matchesAnchorWidth: true)
+
+  try #require(fixture.anchor.isPresented, "44 pt of room must present the dropdown")
+  let panel = try #require(fixture.window.childWindows?.first)
+  #expect(panel.frame.height >= 40)
+  #expect(panel.frame.maxY <= fixture.anchorRect.minY - 3.5)
+  #expect(abs(panel.frame.width - fixture.anchorRect.width) <= 1)
+
+  fixture.anchor.dismiss(restoringFocus: true)
+  #expect(!fixture.anchor.isPresented)
+  #expect((fixture.window.childWindows ?? []).isEmpty)
+  let restoredEditor = try #require(fixture.field.currentEditor() as? NSTextView)
+  #expect(restoredEditor === editor)
+  #expect(fixture.window.firstResponder === restoredEditor)
+  #expect(restoredEditor.selectedRange() == selection)
+}

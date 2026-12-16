@@ -56,8 +56,22 @@
       _ items: [SettingsDropdownItem], edge: SettingsDropdownEdge, matchesAnchorWidth: Bool = false
     ) {
       dismiss()
+      let pressedField = self.pressedField
+      let pressedSelection = self.pressedSelection
+      rememberFieldForPress(nil)
       guard let view, let owner = view.window, let screen = owner.screen, !items.isEmpty else { return }
       let anchorRect = owner.convertToScreen(view.convert(view.bounds, to: nil))
+      let gap: CGFloat = 4
+      let screenMargin: CGFloat = 8
+      let visible = screen.visibleFrame
+      let roomBelow = anchorRect.minY - gap - screenMargin - visible.minY
+      let minimumRoom = SettingsDropdownMetrics.stackMinimumHeight(count: 1, typeSize: typeSize)
+      guard roomBelow >= minimumRoom else {
+        if owner.isKeyWindow, let pressedField {
+          restoreFocus(to: pressedField, selection: pressedSelection, in: owner)
+        }
+        return
+      }
       let selectedIndex = items.firstIndex { $0.isSelected }
       let reveal = SettingsDropdownReveal()
       func makeHost(maxHeight: CGFloat?, exactWidth: CGFloat?) -> NSHostingController<AnyView> {
@@ -75,11 +89,6 @@
         .environment(\.colorScheme, theme.colorScheme)
         return NSHostingController(rootView: AnyView(list))
       }
-      let gap: CGFloat = 4
-      let screenMargin: CGFloat = 8
-      let visible = screen.visibleFrame
-      let roomBelow = anchorRect.minY - gap - screenMargin - visible.minY
-      guard roomBelow > 0 else { return }
       let pinnedWidth = matchesAnchorWidth && anchorRect.width > 0 ? anchorRect.width : nil
       var host: NSHostingController<AnyView>
       var size: NSSize
@@ -131,7 +140,6 @@
       } else {
         previousResponder = owner.firstResponder
       }
-      rememberFieldForPress(nil)
       owner.addChildWindow(panel, ordered: .above)
       panel.makeKeyAndOrderFront(nil)
       self.panel = panel
@@ -161,19 +169,25 @@
       panel.close()
       if wasKey, let owner, owner.isVisible {
         owner.makeKey()
-        if restoringFocus, let view = responder as? NSView,
-          view.window === owner, !view.isHiddenOrHasHiddenAncestor
-        {
-          if owner.makeFirstResponder(view),
-            let fieldSelection, let field = view as? NSTextField,
-            let editor = field.currentEditor() as? NSTextView,
-            NSMaxRange(fieldSelection) <= editor.string.utf16.count
-          {
-            editor.setSelectedRange(fieldSelection)
-          }
+        if restoringFocus {
+          restoreFocus(to: responder, selection: fieldSelection, in: owner)
         }
       }
       onDismiss?()
+    }
+
+    private func restoreFocus(
+      to responder: NSResponder?, selection: NSRange?, in owner: NSWindow
+    ) {
+      guard let view = responder as? NSView, view.window === owner,
+        !view.isHiddenOrHasHiddenAncestor, owner.makeFirstResponder(view)
+      else { return }
+      if let selection, let field = view as? NSTextField,
+        let editor = field.currentEditor() as? NSTextView,
+        NSMaxRange(selection) <= editor.string.utf16.count
+      {
+        editor.setSelectedRange(selection)
+      }
     }
 
     private func track(_ owner: NSWindow, anchor: NSView) {
