@@ -22,6 +22,11 @@
     func start() throws
     func stop()
     func requestAccess() -> Bool
+    func resynchronizePhysicalState()
+  }
+
+  extension ModifierKeyMonitoring {
+    func resynchronizePhysicalState() {}
   }
 
   @MainActor
@@ -93,6 +98,14 @@
     private var runLoopSource: CFRunLoopSource?
     private var keyStates = DictationModifierKey.allCases.map(KeyState.init)
     private let disabledTapRecovery = DisabledTapRecovery()
+    private let physicalKeyState: @MainActor (DictationModifierKey) -> Bool
+
+    init(
+      physicalKeyState: @escaping @MainActor (DictationModifierKey) -> Bool =
+        ModifierKeyEventTap.systemPhysicalKeyState
+    ) {
+      self.physicalKeyState = physicalKeyState
+    }
 
     func start() throws {
       guard tap == nil else { return }
@@ -138,15 +151,31 @@
     }
 
     private func synchronizePhysicalState() {
-      for index in keyStates.indices {
-        let modifier = keyStates[index].modifier
-        keyStates[index].synchronize(
-          isDown: CGEventSource.keyState(
-            .combinedSessionState,
-            key: CGKeyCode(Self.virtualKey(for: modifier))
-          )
-        )
+      Self.synchronize(&keyStates, isDown: physicalKeyState)
+    }
+
+    static func synchronize(
+      _ states: inout [KeyState],
+      isDown: @MainActor (DictationModifierKey) -> Bool
+    ) {
+      for index in states.indices {
+        states[index].synchronize(isDown: isDown(states[index].modifier))
       }
+    }
+
+    /// Re-reads the physical modifier state when no flag change reached the tap
+    /// for a key-up, which happens when the Mac sleeps during a hold. Without
+    /// this, the next real press decodes as the lost release.
+    func resynchronizePhysicalState() {
+      guard tap != nil else { return }
+      synchronizePhysicalState()
+    }
+
+    nonisolated static func systemPhysicalKeyState(_ modifier: DictationModifierKey) -> Bool {
+      CGEventSource.keyState(
+        .combinedSessionState,
+        key: CGKeyCode(virtualKey(for: modifier))
+      )
     }
 
     private func receive(type: CGEventType, keyCode: UInt32?) {

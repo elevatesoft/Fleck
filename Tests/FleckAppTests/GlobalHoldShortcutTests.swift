@@ -874,6 +874,51 @@ private final class SystemEventSpy: DictationSystemEventObserving {
   #expect(fixture.handler.handsFreeBeginCount == 0)
 }
 
+@Test @MainActor func aQueuedSleepResynchronizesTheEventTapBeforeDelivery() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.beginCount == 1)
+
+  fixture.system.emit(.willSleep)
+  #expect(fixture.monitor.resynchronizeCount == 1)
+  #expect(fixture.handler.endCount == 0)
+
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.endCount == 1)
+}
+
+@Test @MainActor func wakeResynchronizationRestoresTheNextRealPressAtTheEventTapDecoder() throws {
+  var states = DictationModifierKey.allCases.map(ModifierKeyEventTap.KeyState.init)
+  let index = try #require(states.firstIndex { $0.modifier == .rightOption })
+  #expect(states[index].receiveFlagChange() == .pressed(.rightOption))
+
+  ModifierKeyEventTap.synchronize(&states, isDown: { _ in false })
+
+  #expect(states[index].receiveFlagChange() == .pressed(.rightOption))
+  #expect(states[index].receiveFlagChange() == .released(.rightOption))
+}
+
+@MainActor
+private final class SystemEventRecorder {
+  var events: [DictationSystemEvent] = []
+}
+
+@Test @MainActor func systemEventObserverDeliversSynchronouslyOnThePostingRunLoop() {
+  let center = NotificationCenter()
+  let observer = SystemDictationEventObserver(center: center)
+  let recorder = SystemEventRecorder()
+  observer.start { recorder.events.append($0) }
+
+  center.post(name: NSWorkspace.willSleepNotification, object: nil)
+  #expect(recorder.events == [.willSleep])
+
+  observer.stop()
+  center.post(name: NSWorkspace.didWakeNotification, object: nil)
+  #expect(recorder.events == [.willSleep])
+}
+
 @Test @MainActor func uninstallAfterAQueuedSleepCancelsAnOwnedHandsFreeCaptureWithoutFinishingIt()
   async throws
 {
@@ -1038,6 +1083,7 @@ private final class ModifierMonitorSpy: ModifierKeyMonitoring {
   var startError: Error?
   private(set) var startCount = 0
   private(set) var stopCount = 0
+  private(set) var resynchronizeCount = 0
   private let disabledTapRecovery = ModifierKeyEventTap.DisabledTapRecovery()
 
   func start() throws {
@@ -1053,6 +1099,10 @@ private final class ModifierMonitorSpy: ModifierKeyMonitoring {
 
   func requestAccess() -> Bool {
     accessGranted
+  }
+
+  func resynchronizePhysicalState() {
+    resynchronizeCount += 1
   }
 
   func emit(_ transition: ModifierKeyTransition) {

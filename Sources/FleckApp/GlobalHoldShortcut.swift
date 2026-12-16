@@ -62,18 +62,28 @@
 
   @MainActor
   final class SystemDictationEventObserver: DictationSystemEventObserving {
+    private let center: NotificationCenter
     private var observations: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+
+    init(center: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+      self.center = center
+    }
 
     func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void) {
       stop()
-      let workspace = NSWorkspace.shared.notificationCenter
-      let subscriptions: [(NotificationCenter, Notification.Name, DictationSystemEvent)] = [
-        (workspace, NSWorkspace.willSleepNotification, .willSleep),
-        (workspace, NSWorkspace.didWakeNotification, .didWake),
+      let subscriptions: [(Notification.Name, DictationSystemEvent)] = [
+        (NSWorkspace.willSleepNotification, .willSleep),
+        (NSWorkspace.didWakeNotification, .didWake),
       ]
-      observations = subscriptions.map { center, name, event in
+      observations = subscriptions.map { name, event in
         let token = center.addObserver(forName: name, object: nil, queue: nil) { _ in
-          Task { @MainActor in handler(event) }
+          if Thread.isMainThread {
+            MainActor.assumeIsolated { handler(event) }
+          } else {
+            DispatchQueue.main.async {
+              MainActor.assumeIsolated { handler(event) }
+            }
+          }
         }
         return (center: center, token: token)
       }
@@ -215,6 +225,7 @@
       }
       systemEvents.start { [weak self] event in
         guard let self else { return }
+        self.monitor.resynchronizePhysicalState()
         self.enqueue(.system(event, self.clock.now))
       }
     }
