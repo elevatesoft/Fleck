@@ -1616,7 +1616,8 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       size: NSSize(width: layout.width, height: layout.height),
       dynamicTypeSize: layout.dynamicTypeSize,
       appearance: layout.appearance,
-      reduceMotion: layout.reduceMotion
+      reduceMotion: layout.reduceMotion,
+      allowsOversizedPlacement: true
     )
     defer {
       window.contentView = nil
@@ -2967,12 +2968,20 @@ private func personalDictionarySettingsFieldIsFocused(
 }
 
 @MainActor
+private final class PersonalDictionaryUnclampedFixtureWindow: NSWindow {
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    frameRect
+  }
+}
+
+@MainActor
 private func hostedPersonalDictionarySettingsSection(
   viewModel: PersonalDictionarySettingsViewModel,
   size: NSSize,
   dynamicTypeSize: DynamicTypeSize = .large,
   appearance: FleckThemeAppearance = .light,
-  reduceMotion: Bool = false
+  reduceMotion: Bool = false,
+  allowsOversizedPlacement: Bool = false
 ) async -> (NSWindow, NSHostingView<AnyView>) {
   NSApplication.shared.accessibilitySetValue(
     true,
@@ -2999,12 +3008,20 @@ private func hostedPersonalDictionarySettingsSection(
     .padding(12)
   )
   let host = NSHostingView(rootView: rootView)
-  let window = NSWindow(
-    contentRect: NSRect(origin: .zero, size: size),
-    styleMask: [.titled],
-    backing: .buffered,
-    defer: false
-  )
+  let window: NSWindow =
+    allowsOversizedPlacement
+    ? PersonalDictionaryUnclampedFixtureWindow(
+      contentRect: NSRect(origin: .zero, size: size),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    : NSWindow(
+      contentRect: NSRect(origin: .zero, size: size),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
   window.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
   window.contentView = host
   window.makeKeyAndOrderFront(nil)
