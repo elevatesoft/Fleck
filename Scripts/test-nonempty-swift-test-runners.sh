@@ -144,6 +144,9 @@ if [ "${1:-}" = build ] && [ "${2:-}" = --build-tests ]; then
       /bin/rm -rf "$candidate_bundle_target"
       /bin/mkdir -p "$candidate_bundle_target"
       candidate_bundle_output="$candidate_bundle_target"
+    elif [ "${FAKE_CANDIDATE_RESOURCE_WRAPPED:-0}" = 1 ]; then
+      /bin/mkdir -p "$candidate_bundle/Contents/Resources"
+      candidate_bundle_output="$candidate_bundle/Contents/Resources"
     else
       /bin/mkdir -p "$candidate_bundle"
       candidate_bundle_output="$candidate_bundle"
@@ -531,10 +534,14 @@ case "${1:-}" in
       [[ -d "$candidate_bundle" && ! -L "$candidate_bundle" ]] || exit 101
       [[ "$(/usr/bin/find "$app_path/Contents/Resources" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 && \
         "$(/usr/bin/find "$candidate_bundle" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 4 ]] || exit 101
+      source_bundle="$FAKE_STATE/bin/Fleck_FleckApp.bundle"
+      if [[ -d "$source_bundle/Contents/Resources" ]]; then
+        source_bundle="$source_bundle/Contents/Resources"
+      fi
       for resource_name in EnhancedModelManifest.json \
         GemmaCleanupModelManifest.json GemmaCleanupNotice.md ThirdPartyNotices.md; do
         [[ -f "$candidate_bundle/$resource_name" && ! -L "$candidate_bundle/$resource_name" ]] || exit 101
-        /usr/bin/cmp -s "$FAKE_STATE/bin/Fleck_FleckApp.bundle/$resource_name" \
+        /usr/bin/cmp -s "$source_bundle/$resource_name" \
           "$candidate_bundle/$resource_name" || exit 101
       done
       [[ ! -e "$app_path/Contents/Resources/model.safetensors" && \
@@ -667,10 +674,14 @@ if [ "${FLECK_ENHANCED_CANDIDATE:-}" = 1 ]; then
     printf '%s\n' 'error: fake LaunchServices received a candidate host without resources' >&2
     exit 98
   }
+  source_bundle="$FAKE_STATE/bin/Fleck_FleckApp.bundle"
+  if [[ -d "$source_bundle/Contents/Resources" ]]; then
+    source_bundle="$source_bundle/Contents/Resources"
+  fi
   for resource_name in EnhancedModelManifest.json \
     GemmaCleanupModelManifest.json GemmaCleanupNotice.md ThirdPartyNotices.md; do
     [[ -f "$candidate_bundle/$resource_name" && ! -L "$candidate_bundle/$resource_name" ]] && \
-      /usr/bin/cmp -s "$FAKE_STATE/bin/Fleck_FleckApp.bundle/$resource_name" \
+      /usr/bin/cmp -s "$source_bundle/$resource_name" \
         "$candidate_bundle/$resource_name" || {
       printf 'error: fake LaunchServices received mismatched candidate resource: %s\n' \
         "$resource_name" >&2
@@ -2370,6 +2381,28 @@ assert_candidate_resource_source_rejected \
 assert_candidate_resource_source_rejected \
   'candidate SwiftPM App resource document is missing or unsafe: ThirdPartyNotices.md' \
   FAKE_CANDIDATE_RESOURCE_SYMLINK=ThirdPartyNotices.md
+assert_candidate_resource_source_rejected \
+  'candidate SwiftPM App resource bundle does not contain exactly the expected metadata documents' \
+  FAKE_CANDIDATE_RESOURCE_WRAPPED=1 FAKE_CANDIDATE_RESOURCE_EXTRA=1
+assert_candidate_resource_source_rejected \
+  'candidate SwiftPM App resource bundle does not contain exactly the expected metadata documents' \
+  FAKE_CANDIDATE_RESOURCE_WRAPPED=1 FAKE_CANDIDATE_RESOURCE_MISSING=ThirdPartyNotices.md
+
+reset_invocations
+FAKE_CANDIDATE_RESOURCE_WRAPPED=1 \
+FAKE_PRESERVE_HOST_APP_PATH="$fixture_state/candidate-wrapped-host.app" \
+FAKE_LIST_OUTPUT='FleckCoreTests.known()' \
+  run_capture "$fixture_state/output" run_enhanced \
+    '^FleckCoreTests\.known\(\)$'
+assert_status 0
+candidate_wrapped_bundle="$fixture_state/candidate-wrapped-host.app/Contents/Resources/Fleck_FleckApp.bundle"
+[[ "$(/usr/bin/find "$candidate_wrapped_bundle" -mindepth 1 -maxdepth 1 -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 4 ]] ||
+  fail 'wrapped SwiftPM resource bundle did not yield exactly the four flat metadata documents'
+for resource_name in "${candidate_resource_names[@]}"; do
+  /usr/bin/cmp -s "$fixture_state/bin/Fleck_FleckApp.bundle/Contents/Resources/$resource_name" \
+    "$candidate_wrapped_bundle/$resource_name" ||
+    fail "wrapped candidate test host resource bytes differ from the SwiftPM output: $resource_name"
+done
 
 reset_invocations
 FAKE_PRESERVE_HOST_APP_PATH="$fixture_state/candidate-preserved-host.app" \
