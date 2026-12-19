@@ -4067,44 +4067,48 @@
       priority: ((Element) -> Bool)? = nil,
       usage: ((Element) -> PersonalDictionaryUsage)? = nil
     ) -> [Element] {
-      let locale = Locale(identifier: "en_US_POSIX")
-      let ranked = values.map { value in
-        let raw = key(value)
-        return (
-          value: value,
-          raw: raw,
-          folded: raw.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale),
-          id: id(value),
-          isPriority: priority?(value) ?? false,
-          usage: isUsageBased ? usage?(value) : nil
-        )
-      }
-      return ranked.sorted { lhs, rhs in
-        if lhs.isPriority != rhs.isPriority { return lhs.isPriority }
+      values.sorted { lhs, rhs in
+        if let priority, priority(lhs) != priority(rhs) {
+          return priority(lhs)
+        }
         switch self {
         case .recentlyUsed:
-          switch (lhs.usage?.lastUsedAt, rhs.usage?.lastUsedAt) {
-          case let (lhsDate?, rhsDate?) where lhsDate != rhsDate:
-            return lhsDate > rhsDate
-          case (_?, nil): return true
-          case (nil, _?): return false
-          default: break
+          if let usage {
+            let lhsDate = usage(lhs).lastUsedAt
+            let rhsDate = usage(rhs).lastUsedAt
+            if let lhsDate, let rhsDate, lhsDate != rhsDate {
+              return lhsDate > rhsDate
+            }
+            if lhsDate != nil, rhsDate == nil { return true }
+            if lhsDate == nil, rhsDate != nil { return false }
           }
         case .mostUsed:
-          if let lhsCount = lhs.usage?.useCount, let rhsCount = rhs.usage?.useCount,
-            lhsCount != rhsCount
-          {
-            return lhsCount > rhsCount
+          if let usage {
+            let lhsCount = usage(lhs).useCount
+            let rhsCount = usage(rhs).useCount
+            if lhsCount != rhsCount { return lhsCount > rhsCount }
           }
         case .aToZ, .zToA:
           break
         }
-        if lhs.folded != rhs.folded {
-          return self == .zToA ? lhs.folded > rhs.folded : lhs.folded < rhs.folded
+        let lhsKey = key(lhs).folding(
+          options: [.caseInsensitive, .diacriticInsensitive],
+          locale: Locale(identifier: "en_US_POSIX")
+        )
+        let rhsKey = key(rhs).folding(
+          options: [.caseInsensitive, .diacriticInsensitive],
+          locale: Locale(identifier: "en_US_POSIX")
+        )
+        if lhsKey != rhsKey {
+          return self == .zToA ? lhsKey > rhsKey : lhsKey < rhsKey
         }
-        if !isUsageBased, lhs.raw != rhs.raw { return lhs.raw < rhs.raw }
-        return lhs.id.uuidString < rhs.id.uuidString
-      }.map(\.value)
+        if !isUsageBased, key(lhs) != key(rhs) {
+          return key(lhs) < key(rhs)
+        }
+        let lhsID = id(lhs).uuidString
+        let rhsID = id(rhs).uuidString
+        return lhsID < rhsID
+      }
     }
   }
 
@@ -4170,10 +4174,7 @@
     }
 
     var body: some View {
-      let entries = viewModel.filter == .suggestions ? [] : sortedEntries
-      let suggestions = viewModel.filter == .suggestions ? sortedSuggestions : []
-      let revision = viewModel.revision
-      return VStack(alignment: .leading, spacing: darkSolid ? 18 : 14) {
+      VStack(alignment: .leading, spacing: darkSolid ? 18 : 14) {
         vocabularyHeader
         dictionaryToolbar
         if darkSolid {
@@ -4184,15 +4185,15 @@
               .accessibilityAddTraits(.isHeader)
               .background(SettingsSearchProbe(identifier: "settings-vocabulary-toolbar-divider"))
             if isReloading || viewModel.errorMessage != nil { messages }
-            listSurface(entries: entries, suggestions: suggestions, revision: revision)
+            listSurface
           }
         } else {
           Divider()
             .background(SettingsSearchProbe(identifier: "settings-vocabulary-toolbar-divider"))
           messages
-          listSurface(entries: entries, suggestions: suggestions, revision: revision)
+          listSurface
         }
-        transferFooter(count: entries.count + suggestions.count)
+        transferFooter
         if darkSolid && !isReloading && viewModel.errorMessage == nil { messages }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -4497,7 +4498,7 @@
       .accessibilityIdentifier("settings-vocabulary-search-trigger")
     }
 
-    private func transferFooter(count: Int) -> some View {
+    private var transferFooter: some View {
       let size = SettingsPaperStyle.scaled(12, for: dynamicTypeSize)
       let shape = RoundedRectangle(cornerRadius: 5)
       return HStack {
@@ -4537,7 +4538,7 @@
         }
         Spacer(minLength: 0)
         if darkSolid {
-          Text(entryCount(count))
+          Text(entryCount)
             .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
             .foregroundStyle(SettingsPaperStyle.secondary(theme))
         }
@@ -4566,8 +4567,9 @@
       return viewModel.filter == .suggestions ? "Suggestions" : "Saved entries"
     }
 
-    private func entryCount(_ count: Int) -> String {
+    private var entryCount: String {
       let isReview = viewModel.filter == .suggestions
+      let count = isReview ? viewModel.visibleSuggestions.count : viewModel.visibleEntries.count
       let matching = listTitle == "Results" ? "matching " : ""
       let item = isReview ? (count == 1 ? "suggestion" : "suggestions")
         : (count == 1 ? "entry" : "entries")
@@ -4751,35 +4753,33 @@
       }
     }
 
-    private func listSurface(
-      entries: [PersonalDictionaryEntry], suggestions: [PersonalDictionarySuggestion], revision: UInt64
-    ) -> some View {
+    private var listSurface: some View {
       let card = RoundedRectangle(cornerRadius: darkSolid ? 9 : 12, style: .continuous)
-      return LazyVStack(alignment: .leading, spacing: 0) {
+      return VStack(alignment: .leading, spacing: 0) {
         if viewModel.filter == .suggestions {
-          if suggestions.isEmpty {
+          if sortedSuggestions.isEmpty {
             emptyState
           } else {
-            ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
-              suggestionRow(suggestion, expectedRevision: revision)
+            ForEach(Array(sortedSuggestions.enumerated()), id: \.element.id) { index, suggestion in
+              suggestionRow(suggestion, expectedRevision: viewModel.revision)
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-              if index < suggestions.count - 1 {
+              if index < sortedSuggestions.count - 1 {
                 Divider().padding(.leading, 12)
               }
             }
           }
-        } else if entries.isEmpty {
+        } else if sortedEntries.isEmpty {
           emptyState
         } else {
-          ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-            entryRow(entry, expectedRevision: revision)
+          ForEach(Array(sortedEntries.enumerated()), id: \.element.id) { index, entry in
+            entryRow(entry, expectedRevision: viewModel.revision)
               .overlay(alignment: .bottom) {
-                if darkSolid && index < entries.count - 1 {
+                if darkSolid && index < sortedEntries.count - 1 {
                   DictionaryPaper.divider(theme).allowsHitTesting(false)
                 }
               }
-            if !darkSolid && index < entries.count - 1 {
+            if !darkSolid && index < sortedEntries.count - 1 {
               Divider().padding(.leading, 12)
             }
           }
