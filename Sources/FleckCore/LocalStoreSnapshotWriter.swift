@@ -72,15 +72,18 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
   struct Hooks: Sendable {
     var beforeManifestCommit: @Sendable (UInt64) throws -> Void
     var afterManifestCommit: @Sendable (UInt64) throws -> Void
+    var didStageRecoveryEntry: @Sendable (String) throws -> Void
     var makeUUID: @Sendable () -> UUID
 
     init(
       beforeManifestCommit: @escaping @Sendable (UInt64) throws -> Void = { _ in },
       afterManifestCommit: @escaping @Sendable (UInt64) throws -> Void = { _ in },
+      didStageRecoveryEntry: @escaping @Sendable (String) throws -> Void = { _ in },
       makeUUID: @escaping @Sendable () -> UUID = { UUID() }
     ) {
       self.beforeManifestCommit = beforeManifestCommit
       self.afterManifestCommit = afterManifestCommit
+      self.didStageRecoveryEntry = didStageRecoveryEntry
       self.makeUUID = makeUUID
     }
   }
@@ -978,12 +981,25 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
         let staged = staging.appendingPathComponent(filename)
         #if canImport(Darwin)
           if incremental {
-            let destination = recoveryURL.appendingPathComponent(filename)
-            if let expectedHash, recoveryFileMatches(destination, hash: expectedHash) { continue }
-            try copyRecoveryFile(from: source, to: staged)
-            guard rename(staged.path, destination.path) == 0 else {
-              throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            if let expectedHash,
+              recoveryFileMatches(
+                recoveryURL.appendingPathComponent(filename),
+                hash: expectedHash
+              ),
+              linkRecoveryFile(
+                from: recoveryURL.appendingPathComponent(filename),
+                to: staged
+              )
+            {
+              try hooks.didStageRecoveryEntry(filename)
+              continue
             }
+            guard
+              filename == "workspace.json"
+                || fileManager.fileExists(atPath: source.path)
+            else { continue }
+            try copyRecoveryFile(from: source, to: staged)
+            try hooks.didStageRecoveryEntry(filename)
             continue
           }
         #endif
@@ -992,6 +1008,9 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
         try copyRecoveryFile(from: source, to: staged)
       }
       if incremental {
+        #if canImport(Darwin)
+          try swapRecovery(at: staging)
+        #endif
         try? fileManager.removeItem(at: staging)
         cleanupOrphans(keeping: Set(filenames.map(\.0)), in: recoveryURL)
       } else {
@@ -1003,6 +1022,31 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       throw error
     }
   }
+
+  #if canImport(Darwin)
+    private func swapRecovery(at staging: URL) throws {
+      let result = staging.withUnsafeFileSystemRepresentation { from in
+        recoveryURL.withUnsafeFileSystemRepresentation { to in
+          renamex_np(from, to, UInt32(RENAME_SWAP))
+        }
+      }
+      if result == 0 { return }
+      guard errno == ENOTSUP || errno == EOPNOTSUPP else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+      }
+      try? fileManager.removeItem(at: recoveryURL)
+      try fileManager.moveItem(at: staging, to: recoveryURL)
+    }
+
+    private func linkRecoveryFile(from source: URL, to destination: URL) -> Bool {
+      let result = source.withUnsafeFileSystemRepresentation { from in
+        destination.withUnsafeFileSystemRepresentation { to in
+          link(from, to)
+        }
+      }
+      return result == 0
+    }
+  #endif
 
   #if canImport(Darwin)
     private func recoveryFileMatches(_ url: URL, hash: String) -> Bool {

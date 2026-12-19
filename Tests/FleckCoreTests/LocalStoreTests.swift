@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 
@@ -1746,6 +1747,221 @@ func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot(
   #expect(snapshot.workspace.notes == workspace.notes)
 }
 
+@Test func unwritableRecoveryStagingLeavesPreviousCompleteRecoveryUntouched() throws {
+  let root = temporaryStoreURL()
+  defer {
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+    try? FileManager.default.removeItem(at: root)
+  }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let staging = root.appendingPathComponent("Recovery.staging", isDirectory: true)
+  let before = try directoryContents(recovery)
+  try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+
+  workspace.notes[0].body = "three"
+  #expect(throws: (any Error).self) {
+    try writer.save(workspace: workspace, preferences: .init(), generation: 3)
+  }
+
+  #expect(try directoryContents(recovery) == before)
+  #expect(!FileManager.default.fileExists(atPath: staging.path))
+  let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(recovered.source == .root)
+  #expect(recovered.generation == 1)
+  #expect(recovered.workspace.notes.map(\.body) == ["one", "beta"])
+}
+
+@Test func interruptedRecoveryStagingKeepsLiveRecoveryCompleteUntilSwap() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", richTextRTF: Data([1, 2, 3]),
+                    createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let staging = root.appendingPathComponent("Recovery.staging", isDirectory: true)
+  let before = try directoryContents(recovery)
+  let observations = RecoveryStagingObservations()
+  let interrupted = LocalStoreSnapshotWriter(
+    rootURL: root,
+    hooks: .init(didStageRecoveryEntry: { _ in
+      guard observations.captureOnEntry(2, recovery: recovery, staging: staging)
+      else { return }
+      throw SnapshotTestError.failed
+    })
+  )
+  workspace.notes[0].body = "three"
+  #expect(
+    try interrupted.save(workspace: workspace, preferences: .init(), generation: 3)
+      == .committed
+  )
+
+  #expect(observations.recoveryDuringStaging == before)
+  #expect(observations.recoveredGeneration == 1)
+  #expect(observations.stagingWorkspaceIsStaged == false)
+  #expect(!FileManager.default.fileExists(atPath: staging.path))
+  let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(recovered.source == .root)
+  #expect(recovered.generation == 2)
+  #expect(recovered.workspace.notes.map(\.body) == ["two", "beta"])
+  #expect(try writer.loadSnapshot().generation == 3)
+}
+
+@Test func staleRecoveryStagingAndSharedRecoveryFileDoNotBlockNextSave() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let firstRecovery = recovery.appendingPathComponent("\(first.id.uuidString.lowercased()).md")
+  let secondRecovery = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
+  let staging = root.appendingPathComponent("Recovery.staging", isDirectory: true)
+  try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+  try FileManager.default.linkItem(
+    at: secondRecovery,
+    to: staging.appendingPathComponent(secondRecovery.lastPathComponent)
+  )
+  try Data("partial".utf8).write(to: staging.appendingPathComponent("workspace.json"))
+  let sharedLink = root.appendingPathComponent("shared-link")
+  try FileManager.default.linkItem(at: firstRecovery, to: sharedLink)
+  #expect(try linkCount(firstRecovery) == 2)
+  #expect(try linkCount(secondRecovery) == 2)
+
+  workspace.notes[1].body = "gamma"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+
+  #expect(!FileManager.default.fileExists(atPath: staging.path))
+  let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(recovered.source == .root)
+  #expect(recovered.generation == 2)
+  #expect(
+    try String(
+      contentsOf: recovery.appendingPathComponent(
+        "\(first.id.uuidString.lowercased()).md"
+      ),
+      encoding: .utf8
+    ) == "two"
+  )
+  #expect(
+    try String(
+      contentsOf: recovery.appendingPathComponent(
+        "\(second.id.uuidString.lowercased()).md"
+      ),
+      encoding: .utf8
+    ) == "beta"
+  )
+  #expect(try linkCount(firstRecovery) == 1)
+  #expect(try linkCount(secondRecovery) == 1)
+  #expect(try String(contentsOf: sharedLink, encoding: .utf8) == "one")
+}
+
+@Test func incrementalSaveSwapsCompleteRecoveryGenerationAndKeepsUnchangedInodes() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", richTextRTF: Data([1, 2]),
+                   createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  workspace.notes[0].richTextRTF = Data([3, 4])
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let stagedFirst = recovery.appendingPathComponent("\(first.id.uuidString.lowercased()).md")
+  let stagedSecond = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
+  let unchangedInode = try inode(stagedSecond)
+  let changedInode = try inode(stagedFirst)
+
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+
+  #expect(
+    Set(try directoryContents(recovery).keys)
+      == [
+        "workspace.json",
+        "preferences.json",
+        "\(first.id.uuidString.lowercased()).md",
+        "\(first.id.uuidString.lowercased()).rtf",
+        "\(second.id.uuidString.lowercased()).md",
+      ]
+  )
+  #expect(try String(contentsOf: stagedFirst, encoding: .utf8) == "two")
+  #expect(try inode(stagedFirst) != changedInode)
+  #expect(try inode(stagedSecond) == unchangedInode)
+  #expect(try linkCount(stagedFirst) == 1)
+  #expect(try linkCount(stagedSecond) == 1)
+  let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(recovered.source == .root)
+  #expect(recovered.generation == 2)
+  #expect(recovered.workspace.notes.map(\.body) == ["two", "beta"])
+  #expect(try writer.loadSnapshot().generation == 3)
+}
+
+@Test func recoveryStagingHoldsCompleteNextGenerationBeforeSwap() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", richTextRTF: Data([1, 2, 3]),
+                    createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let staging = root.appendingPathComponent("Recovery.staging", isDirectory: true)
+  let before = try directoryContents(recovery)
+  let observations = RecoveryStagingObservations()
+  let swapping = LocalStoreSnapshotWriter(
+    rootURL: root,
+    hooks: .init(didStageRecoveryEntry: { filename in
+      guard filename == "workspace.json" else { return }
+      observations.capture(recovery: recovery, staging: staging)
+    })
+  )
+  workspace.notes[0].body = "three"
+  #expect(
+    try swapping.save(workspace: workspace, preferences: .init(), generation: 3)
+      == .committed
+  )
+
+  #expect(observations.recoveryDuringStaging == before)
+  #expect(observations.stagingWorkspaceIsStaged == true)
+  #expect(observations.stagedContents?.keys.sorted() == before.keys.sorted())
+  let liveRecoveryDuringStaging = try #require(observations.recoveredGeneration)
+  #expect(liveRecoveryDuringStaging == 1)
+  #expect(!FileManager.default.fileExists(atPath: staging.path))
+  let swapped = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(swapped.generation == 2)
+}
+
 @Test func oldHashlessManifestLoadsAndAcquiresIntegrityOnNextSave() async throws {
   let root = temporaryStoreURL()
   defer { try? FileManager.default.removeItem(at: root) }
@@ -2604,6 +2820,75 @@ private func noteFileURL(root: URL, noteID: UUID) -> URL {
 
 private func rtfFileURL(root: URL, noteID: UUID) -> URL {
   root.appendingPathComponent("\(noteID.uuidString.lowercased()).rtf")
+}
+
+private final class RecoveryStagingObservations: @unchecked Sendable {
+  private let lock = NSLock()
+  private var captured = false
+  private var stagedEntryCount = 0
+
+  var recoveryDuringStaging: [String: Data]?
+  var stagingWorkspaceIsStaged: Bool?
+  var stagedContents: [String: Data]?
+  var recoveredGeneration: UInt64?
+
+  func captureOnEntry(_ limit: Int, recovery: URL, staging: URL) -> Bool {
+    lock.withLock {
+      stagedEntryCount += 1
+      guard stagedEntryCount == limit, !captured else { return false }
+      captured = true
+      captureLocked(recovery: recovery, staging: staging)
+      return true
+    }
+  }
+
+  func capture(recovery: URL, staging: URL) {
+    lock.withLock { captureLocked(recovery: recovery, staging: staging) }
+  }
+
+  private func captureLocked(recovery: URL, staging: URL) {
+    recoveryDuringStaging = try? directoryContents(recovery)
+    stagedContents = try? directoryContents(staging)
+    stagingWorkspaceIsStaged = FileManager.default.fileExists(
+      atPath: staging.appendingPathComponent("workspace.json").path
+    )
+    recoveredGeneration = try? LocalStoreSnapshotWriter(rootURL: recovery)
+      .loadSnapshot().generation
+  }
+}
+
+private func directoryContents(_ url: URL) throws -> [String: Data] {
+  let keys: Set<URLResourceKey> = [.isRegularFileKey]
+  let rootComponents = url.resolvingSymlinksInPath().pathComponents
+  guard
+    let enumerator = FileManager.default.enumerator(
+      at: url,
+      includingPropertiesForKeys: Array(keys)
+    )
+  else { return [:] }
+  var contents: [String: Data] = [:]
+  for case let fileURL as URL in enumerator {
+    guard try fileURL.resourceValues(forKeys: keys).isRegularFile == true else {
+      continue
+    }
+    let relativePath = fileURL.resolvingSymlinksInPath().pathComponents
+      .dropFirst(rootComponents.count)
+      .joined(separator: "/")
+    contents[relativePath] = try Data(contentsOf: fileURL)
+  }
+  return contents
+}
+
+private func inode(_ url: URL) throws -> UInt64 {
+  var info = stat()
+  guard lstat(url.path, &info) == 0 else { throw SnapshotTestError.failed }
+  return UInt64(info.st_ino)
+}
+
+private func linkCount(_ url: URL) throws -> UInt64 {
+  var info = stat()
+  guard lstat(url.path, &info) == 0 else { throw SnapshotTestError.failed }
+  return UInt64(info.st_nlink)
 }
 
 private func temporaryStoreURL() -> URL {
