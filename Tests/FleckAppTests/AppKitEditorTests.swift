@@ -3994,7 +3994,7 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
       + ".onChange(of: isEditorVisible)"
   ))
 
-  let editorCommands = try #require(source.range(of: "@StateObject private var editorCommands = EditorCommands()"))
+  let editorCommands = try #require(source.range(of: "@State private var editorCommands: EditorCommands"))
   let formattingBar = try #require(source.range(of: "if showsFormattingBar {\n            FormattingBar("))
   #expect(editorCommands.lowerBound < formattingBar.lowerBound)
   #expect(!source.contains(".id(appState.preferences.showFormattingBar)"))
@@ -4213,7 +4213,8 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
 
   #expect(navigator.contains("name: \"Trash\""))
   #expect(navigator.contains("name: \"Unfiled\""))
-  #expect(navigator.contains("ForEach(appState.workspace.folders"))
+  #expect(source.contains("folders: appState.workspace.folders"))
+  #expect(navigator.contains("ForEach(folders, id: \\.id)"))
   #expect(!navigator.contains("All Notes"))
   #expect(!navigator.contains("Inbox"))
   #expect(folderLabelsArePreserved(navigator))
@@ -7014,7 +7015,7 @@ private func folderDropAvoidsNavigation(_ navigator: String) -> Bool {
 private func folderLabelsArePreserved(_ navigator: String) -> Bool {
   navigator.contains("name: \"Trash\"")
     && navigator.contains("name: \"Unfiled\"")
-    && navigator.contains("ForEach(appState.workspace.folders")
+    && navigator.contains("ForEach(folders, id: \\.id)")
     && !navigator.contains("All Notes")
     && !navigator.contains("Inbox")
 }
