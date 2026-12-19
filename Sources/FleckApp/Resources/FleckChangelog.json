@@ -2,6 +2,95 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "1.15.1",
+      "date": "2026-12-19",
+      "title": "Typing, note switching, Settings, and scrolling do less work",
+      "intro": "Typing, undo, and redo no longer redraw the whole Notes window on every keystroke. Switching notes, closing Settings, showing the formatting toolbar, and scrolling a note full of tables and charts all skip work they used to repeat. The formatting toolbar also gains more text styles and commands.",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Typing.",
+              "text": "Fleck no longer announces every keystroke to the rest of the Notes window. The window catches up within a moment of a pause, and always before a save. Typing, undo, redo, and paste redraw less than before."
+            },
+            {
+              "type": "text",
+              "lead": "Switching notes.",
+              "text": "Clicking another note skips updates to shortcuts and editor commands that have not changed."
+            },
+            {
+              "type": "text",
+              "lead": "Closing Settings.",
+              "text": "Settings closes without the system close animation, and its sidebar changes along with the rest of the window when you switch between Solid and Liquid Glass, instead of fading in afterward."
+            },
+            {
+              "type": "text",
+              "lead": "Formatting toolbar.",
+              "text": "Fleck no longer builds buttons it already knows the width of just to measure the toolbar, which makes showing it lighter."
+            },
+            {
+              "type": "text",
+              "lead": "Tables and charts.",
+              "text": "In a long note, tables and charts that sit well outside the visible area are paused and come back as you scroll to them. They are never paused while VoiceOver is on, while printing, or while you are editing them."
+            },
+            {
+              "type": "text",
+              "lead": "Library, saving, and the agent helper.",
+              "text": "Fleck reuses work it used to repeat when it loads your library, saves a changed note, rebuilds backlinks, and answers the helper that connects your agent apps. Recovery updates only the notes that changed."
+            },
+            {
+              "type": "text",
+              "lead": "Notes tabs.",
+              "text": "Tabs return to their roomier widths, and the selection highlight now glides between tabs. The agent-sharing badge is gone from tab labels. VoiceOver still reports that a note is shared with agents."
+            },
+            {
+              "type": "text",
+              "lead": "Liquid Glass.",
+              "text": "Notes and Settings use the same current layouts in Liquid Glass as in Solid, and restoring a note from Trash keeps your current note selected in both."
+            },
+            {
+              "type": "text",
+              "lead": "Dropdowns, backgrounds, and Activity.",
+              "text": "Dropdowns, the background image controls, and the Activity screen are polished. Backgrounds get a thumbnail, a crop editor, and choose and remove controls."
+            },
+            {
+              "type": "text",
+              "lead": "Updater.",
+              "text": "If Fleck is running from a downloaded or read-only location, Check for Updates tells you to move it to Applications instead of reporting a network problem."
+            },
+            {
+              "type": "text",
+              "lead": "Buttons.",
+              "text": "Filled button labels stay readable on hover and press, and Install Update and Done in What's New use white labels where they meet the contrast target."
+            }
+          ]
+        },
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Toolbar styles and commands.",
+              "text": "The formatting toolbar adds headings 4–6, title styles, inline code, sort lines, and insert commands, plus Word Count and Outline. More and Delete stay pinned at the trailing edge, and the toolbar shows the largest set of controls that fits the window."
+            },
+            {
+              "type": "text",
+              "lead": "Text color and Highlight.",
+              "text": "Each is a split button: the main half reapplies your last color and the chevron opens a shared palette with recent colors, a custom color picker, and Pick from screen."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [
+        "The workspace announces typing edits 400 ms after your last edit, before every save, and at most 10 s into continuous typing. Agent and MCP reads always see the current text.",
+        "Off-screen table and chart hosts are hidden while more than half a viewport outside the editor and revealed synchronously during scrolling."
+      ],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
       "version": "1.15.0",
       "date": "2026-12-11",
       "title": "Tables you can type in, charts from your tables, and softer backgrounds",
