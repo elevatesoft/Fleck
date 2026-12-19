@@ -61,36 +61,7 @@
       }
     }
 
-    private struct SourceChange {
-      let prefix: Int
-      let previousSuffix: Int
-      let currentSuffix: Int
-
-      init(previous: String, current: String) {
-        let old = previous.utf16
-        let new = current.utf16
-        let oldCount = old.count
-        let newCount = new.count
-        prefix = zip(old, new).prefix(while: { $0 == $1 }).count
-        let sharedSuffix = zip(old.reversed(), new.reversed())
-          .prefix(min(oldCount, newCount) - prefix).prefix(while: { $0 == $1 }).count
-        previousSuffix = oldCount - sharedSuffix
-        currentSuffix = newCount - sharedSuffix
-      }
-
-      func previousStart(of range: NSRange) -> Int? {
-        if NSMaxRange(range) <= prefix { return range.location }
-        if range.location >= currentSuffix {
-          return previousSuffix + range.location - currentSuffix
-        }
-        return nil
-      }
-
-      func remapMarkdownAnchor(_ location: Int) -> Int? {
-        if location >= previousSuffix { return currentSuffix + location - previousSuffix }
-        return location <= prefix ? location : nil
-      }
-    }
+    private typealias SourceChange = InlineNoteDataIndex.SourceChange
 
     private static let maximumCards = 16
     private static let maximumCells = 256
@@ -106,6 +77,8 @@
     private var entries: [Int: Entry] = [:]
     private var shownMarkdown: Int?
     private var hiddenCharacters = IndexSet()
+    private var directDisplaySource: String?
+    private var trackedPresentation: (heights: [Int: CGFloat], hidden: IndexSet)?
     private var trackedCharacterEdit = false
     private var trackedEditKeepsTables = false
 
@@ -134,6 +107,13 @@
       let edited = storage.editedRange
       let delta = storage.changeInLength
       let previousLength = edited.length - delta
+      let directSource = directDisplaySource
+      directDisplaySource = nil
+      let canTranslate = trackedPresentation == nil && directSource != nil && shownMarkdown == nil
+        && commands?.isFocusedDictationActive != true
+        && entries.values.contains { $0.range.location > edited.location }
+        && entries.values.allSatisfy { $0.trackedRange == $0.range }
+        && InlineNoteSourceShift.isPlainWordCharacterShift(in: storage, from: directSource)
       let inserted = (storage.string as NSString).substring(
         with: NSIntersectionRange(edited, NSRange(location: 0, length: (storage.string as NSString).length)))
       let keepsTablesIntact =
@@ -157,6 +137,17 @@
         }
       }
       trackedEditKeepsTables = keepsTablesIntact && outsideTables
+      trackedPresentation = nil
+      if canTranslate, trackedEditKeepsTables {
+        var heights: [Int: CGFloat] = [:]
+        var hidden = IndexSet()
+        for entry in entries.values {
+          guard let range = entry.trackedRange else { continue }
+          if entry.height > 0 { heights[range.location] = entry.height + 8 }
+          hidden.insert(integersIn: range.location..<NSMaxRange(range))
+        }
+        trackedPresentation = (heights, hidden)
+      }
     }
 
     func update(
@@ -167,7 +158,7 @@
       self.commands = commands
       self.currentNote = currentNote
       let noteChanged = self.noteID != noteID
-      if noteChanged || self.source.map({ !$0.utf8.elementsEqual(source.utf8) }) == true {
+      if noteChanged || self.source.map({ !inlineSourceBytesMatch($0, source) }) == true {
         flushPendingDrafts()
       }
       let presentationChanged =
@@ -183,8 +174,8 @@
       let keepsMarkdownAnchor = !noteChanged && shownMarkdown != nil && !source.isEmpty
       let tableSource = isVisible && (containsTableSyntax || keepsMarkdownAnchor) ? source : nil
       if tableSource == nil, self.source == nil { return false }
-      if !noteChanged, !remap, !trackedCharacterEdit, let tableSource,
-        self.source?.utf8.elementsEqual(tableSource.utf8) == true
+      if !noteChanged, !remap, !trackedCharacterEdit, let tableSource, let previous = self.source,
+        inlineSourceBytesMatch(previous, tableSource)
       {
         return presentationChanged && !entries.isEmpty
       }
@@ -195,9 +186,9 @@
       let change: SourceChange?
       if !keepsTablesAndShiftsOnly, !noteChanged, let oldSource, let tableSource,
         shownMarkdown != nil || (!useTrackedRanges && !entries.isEmpty),
-        !oldSource.utf8.elementsEqual(tableSource.utf8)
+        !inlineSourceBytesMatch(oldSource, tableSource)
       {
-        change = SourceChange(previous: oldSource, current: tableSource)
+        change = document?.inlineCharts.dataIndex.change(from: oldSource, to: tableSource)
       } else {
         change = nil
       }
@@ -221,6 +212,7 @@
 
     func focusedDictationStateChanged() {
       guard source != nil else { return }
+      trackedPresentation = nil
       flushPendingDrafts()
       if commands?.isFocusedDictationActive == true {
         hiddenCharacters.removeAll()
@@ -243,8 +235,11 @@
       useTrackedRanges: Bool = false, rawDisplayLocation: Int? = nil,
       trustsTrackedRanges: Bool = false
     ) -> Bool {
+      let tracked = trackedPresentation
+      trackedPresentation = nil
+      directDisplaySource = nil
       guard commands?.isFocusedDictationActive != true else { return false }
-      guard let storage = document?.textView.textStorage else { return false }
+      guard let document, let storage = document.textView.textStorage else { return false }
       trackedCharacterEdit = false
       let oldEntries = entries.values.map { ($0, $0.range) }
       let oldKeyed: [(entry: Entry, key: Int, range: NSRange)] = oldEntries.map { entry, range in
@@ -270,14 +265,16 @@
       }
       var next: [Int: Entry] = [:]
       var reused: Set<ObjectIdentifier> = []
+      var rebased: Set<ObjectIdentifier> = []
       var invalidated: [NSRange] = []
       var cells = 0
       if let source, commands != nil {
-        let sourceIsDisplay = storage.string.utf8.elementsEqual(source.utf8)
+        let sourceIsDisplay = inlineSourceBytesMatch(storage.string, source)
+        if sourceIsDisplay { directDisplaySource = source }
         if sourceIsDisplay || trustsTrackedRanges
-          || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(source.utf8)
+          || inlineSourceBytesMatch(InlineNoteImageProjection.expanded(storage).string, source)
         {
-          let blocks = NoteMarkdownTable.blocks(in: source)
+          let blocks = document.inlineCharts.dataIndex.blocks(in: source)
           struct Plan {
             let block: NoteMarkdownTable.Block
             let range: NSRange
@@ -333,6 +330,21 @@
               !reused.contains(ObjectIdentifier(entry))
             {
               if entry.range != range {
+                let translatedByTracking = tracked.map {
+                  $0.heights[range.location] == (entry.height > 0 ? entry.height + 8 : nil)
+                    && $0.hidden.contains(range.location)
+                    && entry.trackedRange == range
+                } ?? false
+                if translatedByTracking, entry.block.table == block.table,
+                  entry.block.chart == block.chart, rawDisplayLocation == nil
+                {
+                  rebased.insert(ObjectIdentifier(entry))
+                } else {
+                  invalidated.append(range)
+                }
+              } else if let heights = tracked?.heights,
+                heights[range.location] != (entry.height > 0 ? entry.height + 8 : nil)
+              {
                 invalidated.append(range)
               }
               if entry.block.table != block.table
@@ -358,13 +370,16 @@
         if next[entry.range.location] !== entry {
           entry.host?.removeFromSuperview()
           invalidated.append(oldRange)
-        } else if oldRange != entry.range {
+          if tracked != nil, let translated = entry.trackedRange, translated != oldRange {
+            invalidated.append(translated)
+          }
+        } else if oldRange != entry.range, !rebased.contains(ObjectIdentifier(entry)) {
           invalidated.append(oldRange)
         }
       }
-      guard !invalidated.isEmpty else { return false }
+      guard !invalidated.isEmpty || !rebased.isEmpty else { return false }
       refreshHiddenCharacters()
-      for range in invalidated { invalidate(range, glyphs: !trustsTrackedRanges) }
+      for range in invalidated { invalidate(range, glyphs: true) }
       return true
     }
 
@@ -540,7 +555,8 @@
     }
 
     func hidesCharacter(at location: Int, in text: NSString) -> Bool {
-      guard hiddenCharacters.contains(location), location < text.length else { return false }
+      let characters = trackedPresentation?.hidden ?? hiddenCharacters
+      guard characters.contains(location), location < text.length else { return false }
       switch text.character(at: location) {
       case 0xA, 0xD, 0x2028, 0x2029: return false
       default: return true
@@ -549,6 +565,10 @@
 
     func linePresentation(at location: Int) -> LinePresentation? {
       guard commands?.isFocusedDictationActive != true else { return nil }
+      if let tracked = trackedPresentation {
+        if let height = tracked.heights[location] { return .grid(height) }
+        return tracked.hidden.contains(location) ? .hidden : nil
+      }
       if let entry = entries[location], entry.height > 0 {
         return shownMarkdown == entry.block.sourceRange.location
           ? .markdown(entry.height + 8) : .grid(entry.height + 8)
@@ -610,6 +630,7 @@
     }
 
     private func showMarkdown(_ location: Int?) {
+      trackedPresentation = nil
       let affected = entries.values.filter {
         $0.block.sourceRange.location == shownMarkdown || $0.block.sourceRange.location == location
       }

@@ -4257,6 +4257,203 @@
       #expect(hosts().allSatisfy { !$0.isHidden })
     }
 
+    @Test(.serialized)
+    func shiftedInlineHostsKeepFreshLayoutAfterTypingAndUndo() async throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let table = NoteMarkdownTable(
+        headers: ["Week", "Replies"], rows: (1...8).map { ["Row \($0)", "\($0)"] },
+        alignments: [.none, .trailing]
+      )
+      let spec = NoteTableChartSpec(
+        kind: .bar, title: "Replies", categoryHeader: "Week", valueHeader: "Replies")
+      let markdown = try #require(table.markdown(lineEnding: "\n"))
+      let marker = try #require(spec.markdownMarker())
+      var source = "Opening paragraph.\n\n"
+      for index in 1...10 { source += "Section \(index)\n\n\(markdown)\n\n\(marker)\n\n" }
+      source += "Closing paragraph."
+      let note = Note(title: "Culling fixture", body: source)
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: []),
+        preferences: Self.graphitePreferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 460, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+      }
+      try await Self.awaitKeyWindow(window)
+      let editor = try await Self.waitForEditor(commands, in: window, host: host, body: source)
+      let document = try #require(editor.superview as? NativeEditorDocumentView)
+      let scrollView = try #require(editor.enclosingScrollView)
+      try await Self.settle(host)
+
+      func geometry() -> [String] {
+        document.subviews.compactMap { $0 as? any InlineCullableHost }.filter(\.isLaidOut)
+          .map { "\(Int($0.frame.minX)),\(Int($0.frame.minY)),\(Int($0.frame.width)),\(Int($0.frame.height))" }
+          .sorted()
+      }
+      func settleFully() async throws {
+        try await Self.settle(host)
+        editor.layoutManager?.ensureLayout(for: editor.textContainer!)
+        try await Self.settle(host)
+      }
+      struct Snapshot: Equatable {
+        var hosts: [String]
+        var tallLines: [String]
+      }
+      func tallLines() -> [String] {
+        guard let manager = editor.layoutManager, let container = editor.textContainer else { return [] }
+        manager.ensureLayout(for: container)
+        let text = editor.string as NSString
+        var lines: [String] = []
+        var ordinal = 0
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) {
+          _, range, _, _ in
+          defer { ordinal += 1 }
+          guard range.location < text.length,
+            manager.glyphIndexForCharacter(at: range.location) < manager.numberOfGlyphs
+          else { return }
+          let fragment = manager.lineFragmentRect(
+            forGlyphAt: manager.glyphIndexForCharacter(at: range.location), effectiveRange: nil)
+          guard fragment.height > 40 else { return }
+          lines.append("\(ordinal):\(Int(fragment.height.rounded()))@\(Int(fragment.minY.rounded()))")
+        }
+        return lines
+      }
+      func snapshot() -> Snapshot { Snapshot(hosts: geometry(), tallLines: tallLines()) }
+      func fresh() async throws -> Snapshot {
+        let all = NSRange(location: 0, length: (editor.string as NSString).length)
+        editor.layoutManager?.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
+        editor.layoutManager?.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
+        (scrollView as? NativeEditorScrollView)?.relayoutDocument()
+        try await settleFully()
+        return snapshot()
+      }
+      func expectLiveMatchesFresh(_ step: String) async throws {
+        try await settleFully()
+        let live = snapshot()
+        let reference = try await fresh()
+        #expect(live == reference, "live layout after \(step) differs from a fresh one")
+      }
+      try #require(window.makeFirstResponder(editor))
+      let undo = try #require(editor.undoManager)
+      let groupsByEvent = undo.groupsByEvent
+      undo.groupsByEvent = false
+      defer { undo.groupsByEvent = groupsByEvent }
+      undo.removeAllActions()
+      func insert(_ text: String, in range: NSRange) {
+        undo.beginUndoGrouping()
+        defer { undo.endUndoGrouping() }
+        editor.breakUndoCoalescing()
+        editor.insertText(text, replacementRange: range)
+        editor.breakUndoCoalescing()
+      }
+      editor.setSelectedRange(NSRange(location: 0, length: 0))
+      try await settleFully()
+      let initial = snapshot()
+      try #require(initial.hosts.count >= 20)
+      #expect(initial.tallLines.count >= initial.hosts.count, "every inline host needs its own tall line")
+      for typed in ["x", "y", "z"] {
+        insert(typed, in: editor.selectedRange())
+        try await expectLiveMatchesFresh("typing \(typed)")
+      }
+      let base = "xyz" + source
+      #expect(editor.string == base)
+      let baseSnapshot = snapshot()
+      var undone = 0
+      while editor.string != source, undone < 3 {
+        try #require(undo.canUndo, "typing left the document in a state history cannot rewind")
+        undo.undo()
+        undone += 1
+        try await expectLiveMatchesFresh("undoing typed characters")
+      }
+      #expect(undone >= 1, "typing registered no undo group")
+      #expect(editor.string == source)
+      #expect(snapshot().hosts == initial.hosts)
+      var redone = 0
+      while editor.string != base, redone < 3 {
+        try #require(undo.canRedo, "undoing left the document in a state history cannot replay")
+        undo.redo()
+        redone += 1
+        try await expectLiveMatchesFresh("redoing typed characters")
+      }
+      #expect(redone >= 1, "typing registered no redo group")
+      #expect(editor.string == base)
+
+      let steps = [
+        (name: "return before the first table", anchor: markdown, relative: 0, span: 0,
+         replacement: "\n"),
+        (name: "multi-paragraph paste", anchor: "Opening paragraph.",
+         relative: "Opening paragraph.".count, span: 0,
+         replacement: "alpha beta gamma\n\nsecond paragraph"),
+        (name: "whole section cut", anchor: "Section 4\n\n\(markdown)\n\n\(marker)\n\n",
+         relative: 0, span: -1, replacement: ""),
+      ]
+      var expected = base
+      var texts: [String] = []
+      var forward: [Snapshot] = []
+      for step in steps {
+        let anchor = (editor.string as NSString).range(of: step.anchor)
+        try #require(anchor.location != NSNotFound, "the fixture lost its \(step.name) anchor")
+        let range = NSRange(
+          location: anchor.location + step.relative, length: step.span < 0 ? anchor.length : step.span)
+        insert(step.replacement, in: range)
+        expected = (expected as NSString).replacingCharacters(in: range, with: step.replacement)
+        try await settleFully()
+        #expect(editor.string == expected, "\(step.name) landed in the wrong place")
+        texts.append(expected)
+        forward.append(snapshot())
+      }
+      try await expectLiveMatchesFresh("the live structural sequence")
+
+      let stageTexts = [base] + texts
+      let stageSnapshots = [baseSnapshot] + forward
+      var stage = stageTexts.count - 1
+      var rewind = 0
+      while stage > 0, rewind < steps.count {
+        try #require(undo.canUndo, "a structural edit left history with nothing to undo")
+        undo.undo()
+        rewind += 1
+        try await settleFully()
+        let reached = try #require(stageTexts.firstIndex(of: editor.string), "undo produced text no stage had")
+        #expect(reached < stage, "undo moved the document forward")
+        #expect(snapshot() == stageSnapshots[reached], "undoing to stage \(reached) left a stale layout")
+        stage = reached
+      }
+      #expect(stage == 0, "undo did not rewind every structural edit")
+      var replay = 0
+      while stage < stageTexts.count - 1, replay < steps.count {
+        try #require(undo.canRedo, "a structural edit left history with nothing to redo")
+        undo.redo()
+        replay += 1
+        try await settleFully()
+        let reached = try #require(stageTexts.firstIndex(of: editor.string), "redo produced text no stage had")
+        #expect(reached > stage, "redo moved the document backward")
+        #expect(snapshot() == stageSnapshots[reached], "redoing to stage \(reached) left a stale layout")
+        stage = reached
+      }
+      #expect(stage == stageTexts.count - 1, "redo did not replay every structural edit")
+      try await expectLiveMatchesFresh("the end of the undo history")
+      #expect(snapshot().hosts == forward[forward.count - 1].hosts)
+    }
   }
 
   private final class NotesEvidenceWindow: NSWindow {

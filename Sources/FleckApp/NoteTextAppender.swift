@@ -27,17 +27,22 @@
       )
       let text = attributed.string as NSString
       var records: [RelativeTailIndent] = []
-      var location = 0
-      while location < text.length {
-        let range = text.paragraphRange(for: NSRange(location: location, length: 0))
-        if let style = attributed.attribute(.paragraphStyle, at: location, effectiveRange: nil)
-          as? NSParagraphStyle, style.tailIndent < 0, style.tailIndent.isFinite
-        {
+      attributed.enumerateAttribute(
+        .paragraphStyle, in: NSRange(location: 0, length: attributed.length)
+      ) { value, styleRange, _ in
+        guard let style = value as? NSParagraphStyle, style.tailIndent < 0, style.tailIndent.isFinite
+        else { return }
+        var range = text.paragraphRange(for: NSRange(location: styleRange.location, length: 0))
+        if range.location < styleRange.location {
+          range = NSRange(location: NSMaxRange(range), length: 0)
+        }
+        while range.location < NSMaxRange(styleRange) {
+          range = text.paragraphRange(for: NSRange(location: range.location, length: 0))
           records.append(RelativeTailIndent(
             location: range.location, length: range.length, value: Double(style.tailIndent)
           ))
+          range = NSRange(location: NSMaxRange(range), length: 0)
         }
-        location = NSMaxRange(range)
       }
       guard !records.isEmpty else { return data }
       guard data.starts(with: rtfPrefix) else { throw CocoaError(.fileWriteUnknown) }
