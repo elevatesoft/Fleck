@@ -968,7 +968,7 @@
           guard let note = workspace.notes.first(where: { $0.id == noteID }) else {
             return !previouslyDeniedNotes.contains(noteID)
           }
-          let folderPreviouslyDenied = note.folderID.map(previouslyDeniedFolders.contains) ?? false
+          let folderPreviouslyDenied = note.folderID.map({ previouslyDeniedFolders.contains($0) }) ?? false
           return !previouslyDeniedNotes.contains(noteID)
             && !folderPreviouslyDenied
         }

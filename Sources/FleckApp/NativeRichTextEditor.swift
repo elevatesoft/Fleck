@@ -5824,7 +5824,7 @@
       let hasFileReference = types.contains(.fileURL)
       if !hasFileReference {
         guard !hasMarkedText(),
-          Self.clipboardBitmapTypes.contains(where: types.contains),
+          Self.clipboardBitmapTypes.contains(where: { types.contains($0) }),
           !types.contains(where: {
             $0 == Self.managedImageReferenceType || $0 == Self.projectedSelectionType
               || $0 == .rtf || $0 == .rtfd || $0 == .html

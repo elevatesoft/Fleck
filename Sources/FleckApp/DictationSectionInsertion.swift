@@ -414,7 +414,7 @@ enum DictationSectionInsertion {
   }
 
   private static func isLineBreak(_ character: Character) -> Bool {
-    character.unicodeScalars.allSatisfy(CharacterSet.newlines.contains)
+    character.unicodeScalars.allSatisfy({ CharacterSet.newlines.contains($0) })
   }
 
   private static func paragraphFontsMatch(
