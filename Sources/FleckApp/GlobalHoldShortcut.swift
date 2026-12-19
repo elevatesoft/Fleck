@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import Carbon
   import FleckCore
 
@@ -48,6 +49,54 @@
 
   extension DictationCoordinator: ShortcutHoldHandling {}
 
+  enum DictationSystemEvent: Equatable, Sendable {
+    case willSleep
+    case didWake
+  }
+
+  @MainActor
+  protocol DictationSystemEventObserving: AnyObject {
+    func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void)
+    func stop()
+  }
+
+  @MainActor
+  final class SystemDictationEventObserver: DictationSystemEventObserving {
+    private let center: NotificationCenter
+    private var observations: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+
+    init(center: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+      self.center = center
+    }
+
+    func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void) {
+      stop()
+      let subscriptions: [(Notification.Name, DictationSystemEvent)] = [
+        (NSWorkspace.willSleepNotification, .willSleep),
+        (NSWorkspace.didWakeNotification, .didWake),
+      ]
+      observations = subscriptions.map { name, event in
+        let token = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+          if Thread.isMainThread {
+            MainActor.assumeIsolated { handler(event) }
+          } else {
+            DispatchQueue.main.async {
+              MainActor.assumeIsolated { handler(event) }
+            }
+          }
+        }
+        return (center: center, token: token)
+      }
+    }
+
+    func stop() {
+      for observation in observations {
+        observation.center.removeObserver(observation.token)
+      }
+      observations = []
+    }
+  }
+
   @MainActor
   protocol GestureClock: AnyObject {
     var now: ContinuousClock.Instant { get }
@@ -89,6 +138,7 @@
       case transition(ModifierKeyTransition, ContinuousClock.Instant)
       case escape(DictationShortcutSession)
       case monitorLost
+      case system(DictationSystemEvent, ContinuousClock.Instant)
     }
 
     private struct NormalizedShortcutContext {
@@ -106,6 +156,7 @@
     private let monitor: any ModifierKeyMonitoring
     private let clock: any GestureClock
     private let escapeRegistrar: any EscapeHotKeyRegistering
+    private let systemEvents: any DictationSystemEventObserving
     private let onRegistrationError: @MainActor (RegistrationError) -> Void
     var monitorStateHandler: @MainActor (ModifierMonitorState) -> Void
     private(set) var activeOwnership: DictationShortcutOwnership?
@@ -142,7 +193,8 @@
       clock: any GestureClock = ContinuousGestureClock(),
       escapeRegistrar: any EscapeHotKeyRegistering = EscapeHotKeyRegistrar(),
       onRegistrationError: @escaping @MainActor (RegistrationError) -> Void = { _ in },
-      onMonitorStateChange: @escaping @MainActor (ModifierMonitorState) -> Void = { _ in }
+      onMonitorStateChange: @escaping @MainActor (ModifierMonitorState) -> Void = { _ in },
+      systemEvents: any DictationSystemEventObserving = SystemDictationEventObserver()
     ) {
       self.handler = handler
       self.editorProvider = editorProvider
@@ -150,6 +202,7 @@
       self.monitor = monitor
       self.clock = clock
       self.escapeRegistrar = escapeRegistrar
+      self.systemEvents = systemEvents
       self.onRegistrationError = onRegistrationError
       monitorStateHandler = onMonitorStateChange
       ownershipHandler = { _ in }
@@ -169,6 +222,11 @@
           let session = self.activeOwnership?.session
         else { return }
         self.enqueue(.escape(session))
+      }
+      systemEvents.start { [weak self] event in
+        guard let self else { return }
+        self.monitor.resynchronizePhysicalState()
+        self.enqueue(.system(event, self.clock.now))
       }
     }
 
@@ -295,6 +353,7 @@
       monitorStopExpected = true
       monitor.stop()
       monitorStopExpected = false
+      systemEvents.stop()
       await drainEvents()
       physicalPrimaryDown = false
       clearTapState()
@@ -350,7 +409,26 @@
         await receiveEscape(session)
       case .monitorLost:
         await receiveMonitorLoss()
+      case .system(_, let instant):
+        guard !isUninstalled else { return }
+        await receiveSystemInterruption(at: instant)
       }
+    }
+
+    private func receiveSystemInterruption(at now: ContinuousClock.Instant) async {
+      let heldModifier = physicalPrimaryDown ? registeredModifier : nil
+      if let heldModifier {
+        recordPhysicalReleaseIfNeeded(.released(heldModifier), at: now)
+      }
+      physicalPrimaryDown = false
+      if let ownership = activeOwnership {
+        if ownership.isHandsFree {
+          await requestFinish(ownership, stopOrigin: .toolbarAction(now))
+        } else if heldModifier != nil {
+          await receiveSelectedRelease(at: now)
+        }
+      }
+      clearTapState()
     }
 
     private func receive(
@@ -638,6 +716,9 @@
     isolated deinit {
       monitor.transitionHandler = nil
       monitor.stateHandler = nil
+      if !isUninstalled {
+        systemEvents.stop()
+      }
       if !escapeLifecycleIsRuntimeManaged {
         escapeRegistrar.eventHandler = nil
       }
