@@ -1006,9 +1006,13 @@
     }
 
     private var glassSurface: FleckGlassSurface? {
+      resolveGlassSurface()
+    }
+
+    private func resolveGlassSurface(for resolvedTheme: FleckThemeSnapshot? = nil) -> FleckGlassSurface? {
       guard !isEmbedded else { return nil }
       return FleckGlassSurface.resolve(
-        theme: theme,
+        theme: resolvedTheme ?? theme,
         appearance: appState.preferences.chromeAppearance,
         material: chromeMaterialPolicy
       )
@@ -1041,13 +1045,7 @@
 
     private var theme: FleckThemeSnapshot {
       let base = notesBaseTheme
-      let glassFamily = !isEmbedded && chromeMaterialPolicy != .opaque && base.colorTheme != .monochrome
-        ? base.colorTheme.rawValue : nil
-      let solidWindowPaint = appState.preferences.chromeAppearance == .solid ? solidChrome.paint : nil
-      let paint = solidWindowPaint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
-        NotesSolidPaint.resolve(family: $0, appearance: base.appearance)
-      }
-      return paint?.apply(to: base) ?? base
+      return solidChrome.paint?.apply(to: base) ?? base
     }
 
     private var navigationDivider: some View {
@@ -1305,9 +1303,7 @@
                   .fill(.ultraThinMaterial)
                   .opacity(appState.preferences.panelOpacity)
               case .opaque:
-                Rectangle().fill(theme.color(
-                  isPinned || appState.preferences.chromeAppearance == .solid ? .editorOpaque : .window
-                ))
+                Rectangle().fill(theme.color(.editorOpaque))
               }
             }
           }
@@ -1373,8 +1369,7 @@
       .background(
         ShortcutMonitor(
           shortcuts: appState.preferences.shortcuts,
-          windowCloseHandling: appState.preferences.chromeAppearance == .solid
-            ? (isPinned ? .closeOwningWindow : .reserved) : .standard,
+          windowCloseHandling: isPinned ? .closeOwningWindow : .reserved,
           action: performShortcut
         )
           .frame(width: 0, height: 0)
@@ -2621,12 +2616,20 @@
     }
 
     private var agentActivityInboxButton: some View {
-      AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
+      let theme = self.theme
+      let glass = resolveGlassSurface(for: theme)
+      let chrome = solidChrome
+      return AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
         isShowingActivityInbox.toggle()
       }
-      .notesAnchoredPanel(isPresented: $isShowingActivityInbox, chrome: solidChrome, theme: theme) {
+      .notesAnchoredPanel(
+        isPresented: $isShowingActivityInbox, chrome: chrome, theme: theme,
+        glassSurface: glass, glassFill: .surface,
+        surfaceColor: glass == nil ? nil : AgentActivityInboxView.surface(chrome)
+      ) {
         AgentActivityInboxView(
-          chrome: solidChrome,
+          chrome: chrome,
+          drawsSurface: glass == nil,
           onOpenHistory: {
             isShowingActivityInbox = false
             isShowingAgentActivity = true
@@ -2650,8 +2653,13 @@
     }
 
     private var agentActivityContent: some View {
+      agentActivityContent(glassSurface: nil)
+    }
+
+    private func agentActivityContent(glassSurface: FleckGlassSurface?) -> some View {
       AgentActivityView(
         notesChrome: solidChrome.isActive ? solidChrome : nil,
+        glassSurface: glassSurface,
         onOpenNote: { noteID in
           if activateNoteAndScope(noteID) {
             isShowingAgentActivity = false
@@ -2671,7 +2679,7 @@
           .ignoresSafeArea()
           .accessibilityHidden(true)
 
-        agentActivityContent
+        agentActivityContent(glassSurface: glassSurface)
           .frame(maxWidth: 520, maxHeight: 400)
           .background {
             if !chrome.isActive {
@@ -4967,7 +4975,7 @@
         trigger.background {
           NotesAnchoredPanel(
             item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
-            glassSurface: owner == .control(.font) ? glassSurface : nil,
+            glassSurface: popoverOwner == owner && presentedPopover == .font ? glassSurface : nil,
             followsThemeAppearance: true
           ) { popover in
             popoverContent(popover)
@@ -5194,7 +5202,6 @@
           ToolbarIconLabel(systemImage: "trash", paperGlyph: solidChrome.isActive ? .editorTrash : nil)
         }
         .accessibilityLabel("Delete")
-        .keyboardShortcut(measuring || appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"))
       }
     }
 
@@ -5665,7 +5672,7 @@
         .find, .replace, .findNext, .findPrevious, .wordCount, .outline:
         return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
-        return NotesCascadeItem("Delete", shortcut: appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"),
+        return NotesCascadeItem("Delete", shortcut: nil,
           isEnabled: enabled, role: .destructive) {
           performOverflowAction(onDelete)
         }
@@ -5947,6 +5954,7 @@
           isMixed: isMixed,
           targetLabel: target.label,
           notesChrome: solidChrome,
+          usesTranslucentSurface: glassSurface != nil,
           onSearchChanged: {
             if isCurrentPresentation() { fontPickerIsSearching = $0 }
           },
@@ -6638,7 +6646,7 @@
           case .legacyMaterial:
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
           case .opaque:
-            theme.color(appearance == .solid ? .editorOpaque : .window).ignoresSafeArea()
+            theme.color(.editorOpaque).ignoresSafeArea()
           }
         }
       }
