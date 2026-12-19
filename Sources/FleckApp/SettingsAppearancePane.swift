@@ -503,7 +503,8 @@
     private var appearanceModePicker: some View {
       SettingsPaperSegmentPicker(
         title: "Mode", selection: preferenceBinding(\.theme),
-        options: AppTheme.allCases.map { ($0, $0.rawValue.capitalized, 60) }
+        options: AppTheme.allCases.map { ($0, $0.rawValue.capitalized, 60) },
+        animatesSelection: false
       )
       .background(SettingsSearchProbe(identifier: "settings-appearance-mode-picker"))
     }
@@ -807,7 +808,8 @@
     private var appearanceChromePicker: some View {
       SettingsPaperSegmentPicker(
         title: "Window appearance", selection: preferenceBinding(\.chromeAppearance),
-        options: [(.solid, "Solid", 60), (.glass, "Liquid Glass", 96)]
+        options: [(.solid, "Solid", 60), (.glass, "Liquid Glass", 96)],
+        animatesSelection: false
       )
     }
 

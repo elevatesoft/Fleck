@@ -927,6 +927,13 @@
     let title: String
     @Binding var selection: Value
     let options: [(value: Value, title: String, width: CGFloat)]
+    /// Off for pickers whose value drives a window-wide appearance change: the sliding
+    /// pill costs a full Settings re-layout per frame, which delays the new appearance.
+    var animatesSelection = true
+
+    static func selectionAnimation(reduceMotion: Bool, animatesSelection: Bool) -> Animation? {
+      reduceMotion || !animatesSelection ? nil : .easeInOut(duration: 0.2)
+    }
 
     var body: some View {
       let track = RoundedRectangle(cornerRadius: 6)
@@ -971,7 +978,9 @@
             ))
             .frame(width: widths[selectedIndex], height: height)
             .offset(x: layoutDirection == .leftToRight ? offset : -offset)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selection)
+            .animation(
+              Self.selectionAnimation(reduceMotion: reduceMotion, animatesSelection: animatesSelection),
+              value: selection)
             .allowsHitTesting(false)
         }
       }
