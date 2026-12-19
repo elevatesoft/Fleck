@@ -1616,12 +1616,23 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       size: NSSize(width: layout.width, height: layout.height),
       dynamicTypeSize: layout.dynamicTypeSize,
       appearance: layout.appearance,
-      reduceMotion: layout.reduceMotion
+      reduceMotion: layout.reduceMotion,
+      allowsOversizedPlacement: true
     )
     defer {
       window.contentView = nil
       window.orderOut(nil)
     }
+    await settlePersonalDictionarySettingsHost(host)
+    let visibleFrame = try #require(window.screen ?? NSScreen.main).visibleFrame
+    let windowFrame = window.frame
+    window.setFrameOrigin(
+      NSPoint(
+        x: visibleFrame.midX - windowFrame.width / 2,
+        y: min(visibleFrame.midY + windowFrame.height / 2, visibleFrame.maxY - 12)
+          - windowFrame.height
+      )
+    )
     await settlePersonalDictionarySettingsHost(host)
 
     let actionIdentifiers = [
@@ -1792,9 +1803,20 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     #expect(searchEditorBeforeSort === reopenedEditor)
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
+    let sortIdentifier = "settings-search-target-vocabulary-sort"
+    if layout.name == "wide-light" {
+      try await expectPersonalDictionarySortRefusalPreservesEditor(
+        in: host, window: window, query: { viewModel.query },
+        field: searchFieldBeforeSort, editor: searchEditorBeforeSort
+      )
+      await settlePersonalDictionarySettingsHost(host)
+    }
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))
+    try await positionPersonalDictionarySortForOpening(sortIdentifier, in: host, window: window)
+    try #require(searchFieldBeforeSort.currentEditor() === searchEditorBeforeSort)
+    try #require(window.firstResponder === searchEditorBeforeSort)
     try clickPersonalDictionaryControlAtPaddedEdge(
-      "settings-search-target-vocabulary-sort",
+      sortIdentifier,
       in: host,
       window: window,
       dispatch: NSApp.sendEvent
@@ -1901,12 +1923,15 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       let editor = try #require(field.currentEditor() as? NSTextView)
       try #require(window.firstResponder === editor)
 
+      try await positionPersonalDictionarySortForOpening(sortIdentifier, in: host, window: window)
+      try #require(field.currentEditor() === editor && window.firstResponder === editor)
+
       let clickAway = NSPoint(
         x: host.bounds.minX + 12,
         y: host.isFlipped ? host.bounds.maxY - 12 : host.bounds.minY + 12
       )
       try clickPersonalDictionaryControlAtPaddedEdge(
-        "settings-search-target-vocabulary-sort", in: host, window: window,
+        sortIdentifier, in: host, window: window,
         dispatch: NSApp.sendEvent
       )
       try #require(window.childWindows?.first is NSPanel)
@@ -2943,12 +2968,20 @@ private func personalDictionarySettingsFieldIsFocused(
 }
 
 @MainActor
+private final class PersonalDictionaryUnclampedFixtureWindow: NSWindow {
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    frameRect
+  }
+}
+
+@MainActor
 private func hostedPersonalDictionarySettingsSection(
   viewModel: PersonalDictionarySettingsViewModel,
   size: NSSize,
   dynamicTypeSize: DynamicTypeSize = .large,
   appearance: FleckThemeAppearance = .light,
-  reduceMotion: Bool = false
+  reduceMotion: Bool = false,
+  allowsOversizedPlacement: Bool = false
 ) async -> (NSWindow, NSHostingView<AnyView>) {
   NSApplication.shared.accessibilitySetValue(
     true,
@@ -2975,12 +3008,20 @@ private func hostedPersonalDictionarySettingsSection(
     .padding(12)
   )
   let host = NSHostingView(rootView: rootView)
-  let window = NSWindow(
-    contentRect: NSRect(origin: .zero, size: size),
-    styleMask: [.titled],
-    backing: .buffered,
-    defer: false
-  )
+  let window: NSWindow =
+    allowsOversizedPlacement
+    ? PersonalDictionaryUnclampedFixtureWindow(
+      contentRect: NSRect(origin: .zero, size: size),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    : NSWindow(
+      contentRect: NSRect(origin: .zero, size: size),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
   window.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
   window.contentView = host
   window.makeKeyAndOrderFront(nil)
@@ -3091,6 +3132,59 @@ private func personalDictionaryHostFrame(
 ) -> CGRect {
   guard let window = host.window else { return .zero }
   return host.convert(window.convertFromScreen(frame), from: nil)
+}
+
+@MainActor
+private func positionPersonalDictionarySortForOpening(
+  _ identifier: String, in host: NSView, window: NSWindow
+) async throws {
+  let visible = try #require(window.screen).visibleFrame
+  let before = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
+  let requiredBottom = visible.minY + 4 + 8 + 80
+  if before.minY < requiredBottom {
+    let origin = window.frame.origin
+    window.setFrameOrigin(NSPoint(x: origin.x, y: origin.y + requiredBottom - before.minY))
+    await settlePersonalDictionarySettingsHost(host)
+  }
+  let sort = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
+  try #require(
+    visible.contains(sort) && sort.minY >= requiredBottom - 0.5,
+    "Sort must have usable room below: trigger \(sort), owner \(window.frame), screen \(visible)"
+  )
+}
+
+@MainActor
+private func expectPersonalDictionarySortRefusalPreservesEditor(
+  in host: NSView, window: NSWindow, query: () -> String,
+  field: NSTextField, editor: NSTextView
+) async throws {
+  let screen = try #require(window.screen)
+  let visible = screen.visibleFrame
+  let original = window.frame
+  let identifier = "settings-search-target-vocabulary-sort"
+  let originalSort = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
+  let originalQuery = query()
+  let selection = NSRange(location: 2, length: 3)
+  defer { window.setFrameOrigin(original.origin) }
+  for room in [CGFloat(1), -4] {
+    let requested = original.offsetBy(dx: 0, dy: visible.minY + 12 + room - originalSort.minY)
+    window.setFrame(window.constrainFrameRect(requested, to: screen), display: false)
+    await settlePersonalDictionarySettingsHost(host)
+    let sort = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
+    try #require(visible.contains(sort) && abs(sort.minY - visible.minY - 12 - room) < 0.5)
+    try #require(window.firstResponder === editor)
+    editor.setSelectedRange(selection)
+    try clickPersonalDictionaryControlAtPaddedEdge(identifier, in: host, window: window, dispatch: NSApp.sendEvent)
+    await settlePersonalDictionaryHostAfterMenu(host)
+    try #require((window.childWindows ?? []).isEmpty, "Sort unexpectedly opened with \(room) pt below")
+    let current = try #require(personalDictionaryLocalSearchTextField(in: host))
+    #expect(current === field)
+    #expect(current.currentEditor() === editor)
+    #expect(window.firstResponder === editor)
+    #expect(editor.string == originalQuery)
+    #expect(query() == originalQuery)
+    #expect(editor.selectedRange() == selection)
+  }
 }
 
 @MainActor

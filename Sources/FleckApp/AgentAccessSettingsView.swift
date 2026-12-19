@@ -14,12 +14,7 @@
         Text("Agent privacy")
           .font(.title2.weight(.semibold))
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 16) {
-            globalPrivacyControls
-            Divider()
-            eventSubscriptions
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
+          privacyRows
         }
         HStack {
           Spacer()
@@ -54,8 +49,8 @@
       }
     }
 
-    private var globalPrivacyControls: some View {
-      VStack(alignment: .leading, spacing: 8) {
+    private var privacyRows: some View {
+      LazyVStack(alignment: .leading, spacing: 8) {
         Text("Global privacy")
           .font(.headline)
         Text(AgentEventOwnerPresentation.globalPrivacyDescription)
@@ -83,11 +78,10 @@
               .accessibilityHint("Overrides folder grants for every agent profile and excludes notes in this folder")
           }
         }
-      }
-    }
 
-    private var eventSubscriptions: some View {
-      VStack(alignment: .leading, spacing: 8) {
+        Divider()
+          .padding(.vertical, 8)
+
         HStack {
           Text("Event subscriptions")
             .font(.headline)
@@ -126,6 +120,7 @@
           }
         }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func eventSubscriptionRow(

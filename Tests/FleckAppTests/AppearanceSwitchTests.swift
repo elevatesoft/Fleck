@@ -49,8 +49,8 @@ struct AppearanceSwitchTests {
     let host = NSHostingView(
       rootView: Color.clear
         .frame(width: 1, height: 1)
-        .background(ColorSchemeProbe(recorder: recorder))
         .fleckTheme(state)
+        .background(ColorSchemeProbe(recorder: recorder))
     )
     host.sizingOptions = []
     let window = NSWindow(
