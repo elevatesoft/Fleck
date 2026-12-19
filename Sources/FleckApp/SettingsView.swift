@@ -933,6 +933,9 @@
     let title: String
     @Binding var selection: Value
     let options: [(value: Value, title: String, width: CGFloat)]
+    /// Off for pickers whose value drives a window-wide appearance change: the sliding
+    /// pill costs a full Settings re-layout per frame, which delays the new appearance.
+    var animatesSelection = true
 
     var body: some View {
       let track = RoundedRectangle(cornerRadius: 6)
@@ -977,7 +980,9 @@
             ))
             .frame(width: widths[selectedIndex], height: height)
             .offset(x: layoutDirection == .leftToRight ? offset : -offset)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selection)
+            .animation(
+              reduceMotion || !animatesSelection ? nil : .easeInOut(duration: 0.2),
+              value: selection)
             .allowsHitTesting(false)
         }
       }
@@ -3135,7 +3140,8 @@
     private var appearanceModePicker: some View {
       SettingsPaperSegmentPicker(
         title: "Mode", selection: preferenceBinding(\.theme),
-        options: AppTheme.allCases.map { ($0, $0.rawValue.capitalized, 60) }
+        options: AppTheme.allCases.map { ($0, $0.rawValue.capitalized, 60) },
+        animatesSelection: false
       )
       .background(SettingsSearchProbe(identifier: "settings-appearance-mode-picker"))
     }
@@ -3437,7 +3443,8 @@
     private var appearanceChromePicker: some View {
       SettingsPaperSegmentPicker(
         title: "Window appearance", selection: preferenceBinding(\.chromeAppearance),
-        options: [(.solid, "Solid", 60), (.glass, "Liquid Glass", 96)]
+        options: [(.solid, "Solid", 60), (.glass, "Liquid Glass", 96)],
+        animatesSelection: false
       )
     }
 
