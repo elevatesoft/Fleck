@@ -109,7 +109,7 @@ struct FormattingToolbarHoverTests {
       .components(separatedBy: "case .fontColor:").first)
     let size = try #require(source.components(separatedBy: "private var fontSizePickerContent:").last?
       .components(separatedBy: "private var foregroundColorPickerContent:").first)
-    #expect(source.contains("nativeOverflow.present(overflowItems(items))"))
+    #expect(source.contains("nativeOverflow.present(overflowItems(indices))"))
     #expect(row.contains("accessibilityLabel: \"Font Size\""))
     #expect(row.contains("perform: presentFontSizePicker"))
     #expect(menu.contains("menu.addItem(.separator())"))

@@ -1006,9 +1006,13 @@
     }
 
     private var glassSurface: FleckGlassSurface? {
+      resolveGlassSurface()
+    }
+
+    private func resolveGlassSurface(for resolvedTheme: FleckThemeSnapshot? = nil) -> FleckGlassSurface? {
       guard !isEmbedded else { return nil }
       return FleckGlassSurface.resolve(
-        theme: theme,
+        theme: resolvedTheme ?? theme,
         appearance: appState.preferences.chromeAppearance,
         material: chromeMaterialPolicy
       )
@@ -1041,13 +1045,7 @@
 
     private var theme: FleckThemeSnapshot {
       let base = notesBaseTheme
-      let glassFamily = !isEmbedded && chromeMaterialPolicy != .opaque && base.colorTheme != .monochrome
-        ? base.colorTheme.rawValue : nil
-      let solidWindowPaint = appState.preferences.chromeAppearance == .solid ? solidChrome.paint : nil
-      let paint = solidWindowPaint ?? (base.notesSolidTheme?.rawValue ?? glassFamily).flatMap {
-        NotesSolidPaint.resolve(family: $0, appearance: base.appearance)
-      }
-      return paint?.apply(to: base) ?? base
+      return solidChrome.paint?.apply(to: base) ?? base
     }
 
     private var navigationDivider: some View {
@@ -1305,9 +1303,7 @@
                   .fill(.ultraThinMaterial)
                   .opacity(appState.preferences.panelOpacity)
               case .opaque:
-                Rectangle().fill(theme.color(
-                  isPinned || appState.preferences.chromeAppearance == .solid ? .editorOpaque : .window
-                ))
+                Rectangle().fill(theme.color(.editorOpaque))
               }
             }
           }
@@ -1373,8 +1369,7 @@
       .background(
         ShortcutMonitor(
           shortcuts: appState.preferences.shortcuts,
-          windowCloseHandling: appState.preferences.chromeAppearance == .solid
-            ? (isPinned ? .closeOwningWindow : .reserved) : .standard,
+          windowCloseHandling: isPinned ? .closeOwningWindow : .reserved,
           action: performShortcut
         )
           .frame(width: 0, height: 0)
@@ -2621,12 +2616,20 @@
     }
 
     private var agentActivityInboxButton: some View {
-      AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
+      let theme = self.theme
+      let glass = resolveGlassSurface(for: theme)
+      let chrome = solidChrome
+      return AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
         isShowingActivityInbox.toggle()
       }
-      .notesAnchoredPanel(isPresented: $isShowingActivityInbox, chrome: solidChrome, theme: theme) {
+      .notesAnchoredPanel(
+        isPresented: $isShowingActivityInbox, chrome: chrome, theme: theme,
+        glassSurface: glass, glassFill: .surface,
+        surfaceColor: glass == nil ? nil : AgentActivityInboxView.surface(chrome)
+      ) {
         AgentActivityInboxView(
-          chrome: solidChrome,
+          chrome: chrome,
+          drawsSurface: glass == nil,
           onOpenHistory: {
             isShowingActivityInbox = false
             isShowingAgentActivity = true
@@ -2650,8 +2653,13 @@
     }
 
     private var agentActivityContent: some View {
+      agentActivityContent(glassSurface: nil)
+    }
+
+    private func agentActivityContent(glassSurface: FleckGlassSurface?) -> some View {
       AgentActivityView(
         notesChrome: solidChrome.isActive ? solidChrome : nil,
+        glassSurface: glassSurface,
         onOpenNote: { noteID in
           if activateNoteAndScope(noteID) {
             isShowingAgentActivity = false
@@ -2671,7 +2679,7 @@
           .ignoresSafeArea()
           .accessibilityHidden(true)
 
-        agentActivityContent
+        agentActivityContent(glassSurface: glassSurface)
           .frame(maxWidth: 520, maxHeight: 400)
           .background {
             if !chrome.isActive {
@@ -4718,6 +4726,43 @@
 
   private struct FormattingBar: View {
     private static let overflowableItems = FormattingToolbarItem.barItems
+    private static let normalGrouping = toolbarGrouping(solid: false)
+    private static let solidGrouping = toolbarGrouping(solid: true)
+    private static let normalMenuGroups = overflowMenuGroups(solid: false)
+    private static let solidMenuGroups = overflowMenuGroups(solid: true)
+
+    private enum SeparatorStyle: Hashable {
+      case native
+      case compact
+      case compactWide
+    }
+
+    private static func separatorStyle(for item: FormattingToolbarItem, solid: Bool) -> SeparatorStyle {
+      guard solid else { return .native }
+      return item.rawValue >= FormattingToolbarItem.textStyles.rawValue && item.hasSeparatorBefore
+        ? .compactWide : .compact
+    }
+
+    private static func toolbarGrouping(solid: Bool) -> FormattingToolbarGrouping {
+      var group = 0
+      let groups = overflowableItems.enumerated().map { index, item in
+        if index > 0, item.hasSeparatorBefore || (solid && (item == .font || item == .fontColor)) {
+          group += 1
+        }
+        return group
+      }
+      return FormattingToolbarGrouping(groups: groups) {
+        separatorStyle(for: overflowableItems[$0], solid: solid)
+      }
+    }
+
+    private static func overflowMenuGroups(solid: Bool) -> [Int] {
+      var group = 0
+      return overflowableItems.enumerated().map { index, item in
+        if index > 0, item.hasSeparatorBefore, !solid || item == .webLink { group += 1 }
+        return group
+      }
+    }
 
     private enum PopoverOwner: Equatable {
       case toolbar
@@ -4796,7 +4841,7 @@
     @State private var presentedPopover: PresentedPopover?
     @State private var recentColorRevision = 0
     @State private var popoverOwner: PopoverOwner = .toolbar
-    @State private var selectedVisibleCount: Int?
+    @State private var selectedVisibleItems: [Bool]?
     @State private var nativeOverflow = NotesOverflowMenu()
     @State private var wordCountMenu = NotesOverflowMenu()
     @State private var outlineMenu = NotesOverflowMenu()
@@ -4815,33 +4860,25 @@
         itemCount: Self.overflowableItems.count,
         spacing: solidChrome.isActive ? 2 : 8,
         minimumTrailingSpacing: solidChrome.isActive ? 4 : 8,
-        onVisibleCountChange: { count in
-          guard selectedVisibleCount != count else { return }
-          selectedVisibleCount = count
+        grouping: solidChrome.isActive ? Self.solidGrouping : Self.normalGrouping,
+        onVisibleItemsChange: { visible in
+          guard selectedVisibleItems != visible else { return }
+          selectedVisibleItems = visible
           cancelNativeMenus()
           if popoverOwner == .more { presentedPopover = nil }
         }
       ) { index, measuring in
         let item = Self.overflowableItems[index]
-        HStack(spacing: solidChrome.isActive ? 2 : 8) {
-          if solidChrome.isActive {
-            if item.rawValue >= FormattingToolbarItem.textStyles.rawValue, item.hasSeparatorBefore {
-              compactSeparator.padding(.horizontal, 6)
-            } else if item.hasSeparatorBefore || item == .font || item == .fontColor {
-              compactSeparator.padding(.horizontal, 5)
-            }
-          } else if item.hasSeparatorBefore {
-            Divider().frame(height: 15)
-          }
-          if measuring && item.hasFixedIconWidth {
-            Color.clear.frame(width: 28, height: 0)
-          } else {
-            directItem(item, measuring: measuring)
-          }
+        if measuring && item.hasFixedIconWidth {
+          Color.clear.frame(width: 28, height: 0)
+        } else {
+          directItem(item, measuring: measuring)
         }
-      } overflow: { range, measuring in
+      } separator: { index, _ in
+        toolbarSeparator(for: Self.overflowableItems[index])
+      } overflow: { hidden, measuring in
         formattingPopover(
-          .more, attachedTo: overflowMenu(items: Array(Self.overflowableItems[range]), measuring: measuring),
+          .more, attachedTo: overflowMenu(indices: hidden, measuring: measuring),
           measuring: measuring
         )
       } trailing: { measuring in
@@ -4939,6 +4976,18 @@
       }
     }
 
+    @ViewBuilder
+    private func toolbarSeparator(for item: FormattingToolbarItem) -> some View {
+      switch Self.separatorStyle(for: item, solid: solidChrome.isActive) {
+      case .native:
+        Divider().frame(height: 15)
+      case .compact:
+        compactSeparator.padding(.horizontal, 5)
+      case .compactWide:
+        compactSeparator.padding(.horizontal, 6)
+      }
+    }
+
     private var compactSeparator: some View {
       Rectangle()
         .fill(solidChrome.separator)
@@ -4967,7 +5016,7 @@
         trigger.background {
           NotesAnchoredPanel(
             item: popoverBinding(for: owner), chrome: solidChrome, theme: theme,
-            glassSurface: owner == .control(.font) ? glassSurface : nil,
+            glassSurface: popoverOwner == owner && presentedPopover == .font ? glassSurface : nil,
             followsThemeAppearance: true
           ) { popover in
             popoverContent(popover)
@@ -5194,7 +5243,6 @@
           ToolbarIconLabel(systemImage: "trash", paperGlyph: solidChrome.isActive ? .editorTrash : nil)
         }
         .accessibilityLabel("Delete")
-        .keyboardShortcut(measuring || appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"))
       }
     }
 
@@ -5483,9 +5531,9 @@
       .disabled(bodyCommandDisabled)
     }
 
-    private func overflowMenu(items: [FormattingToolbarItem], measuring: Bool) -> some View {
+    private func overflowMenu(indices: [Int], measuring: Bool) -> some View {
       Button {
-        if !measuring { openOverflowMenu(items) }
+        if !measuring { openOverflowMenu(indices) }
       } label: {
         FormattingOverflowLabel()
           .background {
@@ -5505,7 +5553,7 @@
       .accessibilityLabel("More formatting")
       .onKeyPress(.downArrow) {
         guard !measuring, isEditorVisible else { return .ignored }
-        openOverflowMenu(items)
+        openOverflowMenu(indices)
         return .handled
       }
     }
@@ -5516,19 +5564,19 @@
       outlineMenu.cancel()
     }
 
-    private func openOverflowMenu(_ items: [FormattingToolbarItem]) {
+    private func openOverflowMenu(_ indices: [Int]) {
       guard isEditorVisible, let note = appState.selectedNote else { return }
       if popoverOwner == .more, presentedPopover != nil {
         presentedPopover = nil
         return
       }
       presentedPopover = nil
-      let visibleCount = selectedVisibleCount
+      let visibleItems = selectedVisibleItems
       let editor = commands.textView
       let selection = editor?.selectedRange()
-      nativeOverflow.present(overflowItems(items)) {
+      nativeOverflow.present(overflowItems(indices)) {
         appState.selectedNote?.id == note.id && appState.selectedNote?.revision == note.revision
-          && selectedVisibleCount == visibleCount && commands.textView === editor
+          && selectedVisibleItems == visibleItems && commands.textView === editor
           && commands.textView?.selectedRange() == selection
       }
     }
@@ -5551,13 +5599,18 @@
       }
     }
 
-    private func overflowItems(_ items: [FormattingToolbarItem]) -> [NotesCascadeItem?] {
-      items.flatMap { item in
-        let row = overflowItem(item)
-        let separates = item.hasSeparatorBefore
-          && (!solidChrome.isActive || item == .webLink)
-        return separates && item != items.first ? [nil, row] : [row]
+    private func overflowItems(_ indices: [Int]) -> [NotesCascadeItem?] {
+      let groups = solidChrome.isActive ? Self.solidMenuGroups : Self.normalMenuGroups
+      var items: [NotesCascadeItem?] = []
+      items.reserveCapacity(indices.count * 2)
+      var previousGroup: Int?
+      for index in indices {
+        guard groups.indices.contains(index) else { continue }
+        if let previousGroup, previousGroup != groups[index] { items.append(nil) }
+        previousGroup = groups[index]
+        items.append(overflowItem(Self.overflowableItems[index]))
       }
+      return items
     }
 
     private func overflowItem(_ item: FormattingToolbarItem) -> NotesCascadeItem {
@@ -5665,7 +5718,7 @@
         .find, .replace, .findNext, .findPrevious, .wordCount, .outline:
         return toolOverflowItem(item, isEnabled: enabled)
       case .delete:
-        return NotesCascadeItem("Delete", shortcut: appState.preferences.chromeAppearance == .solid ? nil : KeyboardShortcut("w"),
+        return NotesCascadeItem("Delete", shortcut: nil,
           isEnabled: enabled, role: .destructive) {
           performOverflowAction(onDelete)
         }
@@ -5947,6 +6000,7 @@
           isMixed: isMixed,
           targetLabel: target.label,
           notesChrome: solidChrome,
+          usesTranslucentSurface: glassSurface != nil,
           onSearchChanged: {
             if isCurrentPresentation() { fontPickerIsSearching = $0 }
           },
@@ -6113,11 +6167,11 @@
       _ action: @escaping @MainActor @Sendable () -> Void
     ) {
       guard isEditorVisible, let note = appState.selectedNote else { return }
-      let visibleCount = selectedVisibleCount
+      let visibleItems = selectedVisibleItems
       let appearance = appState.preferences.chromeAppearance
       presentedPopover = nil
       DispatchQueue.main.async {
-        guard isEditorVisible, presentedPopover == nil, selectedVisibleCount == visibleCount,
+        guard isEditorVisible, presentedPopover == nil, selectedVisibleItems == visibleItems,
           appState.preferences.chromeAppearance == appearance,
           appState.selectedNote?.id == note.id, appState.selectedNote?.revision == note.revision
         else { return }
@@ -6486,7 +6540,9 @@
     }
 
     private var fontSizeIsDirect: Bool {
-      (selectedVisibleCount ?? 0) > FormattingToolbarItem.fontSize.rawValue
+      let index = FormattingToolbarItem.fontSize.rawValue
+      guard let visible = selectedVisibleItems, visible.indices.contains(index) else { return false }
+      return visible[index]
     }
 
     private func makeSolidFontSizeEdit(for field: FontSizeField) -> SolidFontSizeEdit? {
@@ -6638,7 +6694,7 @@
           case .legacyMaterial:
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
           case .opaque:
-            theme.color(appearance == .solid ? .editorOpaque : .window).ignoresSafeArea()
+            theme.color(.editorOpaque).ignoresSafeArea()
           }
         }
       }
