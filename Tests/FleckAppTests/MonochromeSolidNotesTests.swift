@@ -4162,9 +4162,13 @@
         kind: .bar, title: "Replies", categoryHeader: "Week", valueHeader: "Replies")
       let markdown = try #require(table.markdown(lineEnding: "\n"))
       let marker = try #require(spec.markdownMarker())
+      let smallMarkdown = try #require(
+        NoteMarkdownTable(
+          headers: ["Flag", "Count"], rows: [["On", "1"], ["Off", "0"]], alignments: [.none, .trailing]
+        ).markdown(lineEnding: "\n"))
       var source = "Opening paragraph.\n\n"
       for index in 1...10 { source += "Section \(index)\n\n\(markdown)\n\n\(marker)\n\n" }
-      source += "Closing paragraph."
+      source += "\(smallMarkdown)\n\nClosing paragraph."
       let note = Note(title: "Culling fixture", body: source)
       let store = LocalStore(rootURL: root)
       try await store.save(
@@ -4199,10 +4203,12 @@
       try await Self.settle(host)
 
       func hosts() -> [any InlineCullableHost] {
-        document.subviews.compactMap { $0 as? any InlineCullableHost }.filter(\.isLaidOut)
+        let charts: [any InlineCullableHost] = document.inlineCharts.inlineHosts
+        let tables: [any InlineCullableHost] = document.inlineTables.inlineHosts
+        return charts + tables
       }
-      func visibleHosts() -> [any InlineCullableHost] {
-        hosts().filter { !$0.isHidden }
+      func positionedHosts() -> [any InlineCullableHost] {
+        hosts().filter(\.isLaidOut)
       }
       func scroll(to offset: CGFloat) async throws {
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: offset))
@@ -4210,7 +4216,7 @@
         try await Self.settle(host)
       }
 
-      let laidOut = hosts()
+      let laidOut = positionedHosts()
       try #require(laidOut.count >= 20)
       let viewport = scrollView.documentVisibleRect
       let margin = viewport.height * InlineHostCulling.marginInViewports
@@ -4220,13 +4226,34 @@
       }
       #expect(laidOut.contains { $0.isHidden })
       #expect(laidOut.contains { !$0.isHidden })
+      #expect(laidOut.contains { $0.superview == nil })
+      #expect(laidOut.filter { !$0.isHidden }.allSatisfy { $0.superview != nil })
 
       func expectVisibleHostsRevealed(_ label: String) {
         let onScreen = scrollView.documentVisibleRect
         for entry in hosts() where onScreen.intersects(entry.frame) {
           #expect(!entry.isHidden, "\(label): host at \(entry.frame) is on screen but hidden")
+          #expect(entry.superview != nil, "\(label): host at \(entry.frame) is on screen but detached")
         }
       }
+
+      // A zero-length caret inside a rendered cell must attach and show that grid at
+      // once, leaving nothing queued for a later turn.
+      let cell = (source as NSString).range(of: smallMarkdown)
+      #expect(cell.location != NSNotFound)
+      let revealTarget = try #require(
+        document.inlineTables.inlineHosts.max { $0.frame.minY < $1.frame.minY })
+      #expect(revealTarget.superview == nil)
+      #expect(document.inlineTables.revealGrid(containing: cell.location + 2))
+      #expect(revealTarget.superview === document)
+      #expect(!revealTarget.isHidden)
+      #expect(scrollView.documentVisibleRect.intersects(revealTarget.frame))
+      try await scroll(to: 0)
+
+      editor.scrollRangeToVisible(NSRange(location: cell.location + 2, length: 0))
+      #expect(revealTarget.superview === document)
+      #expect(!revealTarget.isHidden)
+
       for offset in [900, 3000, 200, 6000, 0, 1500] as [CGFloat] {
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: offset))
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -4240,7 +4267,7 @@
       let moved = scrollView.documentVisibleRect
       #expect(moved.minY > viewport.minY)
       let nearby = moved.insetBy(dx: 0, dy: -moved.height * InlineHostCulling.marginInViewports)
-      for entry in hosts() {
+      for entry in positionedHosts() {
         #expect(entry.isHidden == !nearby.intersects(entry.frame), "host at \(entry.frame) after scrolling to a match")
       }
       #expect(hosts().contains { !$0.isHidden && moved.intersects($0.frame) })
@@ -4248,13 +4275,13 @@
       try await scroll(to: 0)
       #expect(hosts().contains { $0.isHidden })
       _ = document.dataWithPDF(inside: document.bounds)
-      #expect(hosts().allSatisfy { !$0.isHidden })
+      #expect(hosts().allSatisfy { !$0.isHidden && $0.superview != nil })
 
       try await scroll(to: moved.minY)
       try await scroll(to: 0)
       #expect(hosts().contains { $0.isHidden })
       document.beginDocument()
-      #expect(hosts().allSatisfy { !$0.isHidden })
+      #expect(hosts().allSatisfy { !$0.isHidden && $0.superview != nil })
     }
 
   }

@@ -104,6 +104,11 @@
     private var appearance: FleckChromeAppearance?
     private var isEnabled = false
     private var entries: [Int: Entry] = [:]
+    private lazy var revealGate = InlineHostRevealGate<InlineNoteTableHostingView> { [weak self] host in
+      guard let document = self?.document else { return false }
+      document.addSubview(host, positioned: .above, relativeTo: document.textView)
+      return true
+    }
     private var shownMarkdown: Int?
     private var hiddenCharacters = IndexSet()
     private var trackedCharacterEdit = false
@@ -225,8 +230,7 @@
       if commands?.isFocusedDictationActive == true {
         hiddenCharacters.removeAll()
         for entry in entries.values {
-          entry.host?.isLaidOut = false
-          entry.host?.isHidden = true
+          entry.host.map(hideUnplaced)
           invalidate(entry.range, glyphs: true)
         }
         relayout()
@@ -356,7 +360,10 @@
       entries = next
       for (entry, oldRange) in oldEntries {
         if next[entry.range.location] !== entry {
-          entry.host?.removeFromSuperview()
+          if let host = entry.host {
+            revealGate.unregister(host)
+            host.removeFromSuperview()
+          }
           invalidated.append(oldRange)
         } else if oldRange != entry.range {
           invalidated.append(oldRange)
@@ -467,7 +474,7 @@
           let host = InlineNoteTableHostingView(rootView: root)
           host.setAccessibilityIdentifier("FleckInlineNoteTable")
           entry.host = host
-          document.addSubview(host, positioned: .above, relativeTo: document.textView)
+          revealGate.register(host)
         }
         let estimate = InlineNoteTableLayoutMetrics.estimatedHeight(
           rows: entry.block.table.rows.count, showsMarkdown: key.showsMarkdown)
@@ -475,20 +482,27 @@
       }
     }
 
+    private func hideUnplaced(_ host: InlineNoteTableHostingView) {
+      revealGate.forget(host)
+      host.isLaidOut = false
+      host.isHidden = true
+    }
+
     func position() {
       guard commands?.isFocusedDictationActive != true, !entries.isEmpty, let textView = document?.textView,
         let manager = textView.layoutManager
       else { return }
       let origin = textView.textContainerOrigin
-      let cullContext = textView.enclosingScrollView.flatMap(InlineHostCulling.Context.init)
+      let scrollView = textView.enclosingScrollView
+      let context = scrollView.flatMap(InlineHostCulling.Context.init)
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.range.location < (textView.textStorage?.length ?? 0)
-        else { entry.host?.isLaidOut = false; entry.host?.isHidden = true; continue }
+        else { entry.host.map(hideUnplaced); continue }
         let glyph = manager.glyphIndexForCharacter(at: entry.range.location)
-        guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
+        guard glyph < manager.numberOfGlyphs else { hideUnplaced(host); continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else { host.isLaidOut = false; host.isHidden = true; continue }
+        guard fragment.height >= entry.height + 8 else { hideUnplaced(host); continue }
         let frame = NSRect(
           x: textView.frame.minX + origin.x - InlineNoteTableLayoutMetrics.leadingGutter,
           y: textView.frame.minY + origin.y + fragment.minY
@@ -498,10 +512,13 @@
         )
         if host.frame != frame { host.frame = frame }
         host.isLaidOut = true
-        host.isHidden = !entry.session.hasDraft
-          && (cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false)
+        if entry.session.hasDraft {
+          _ = revealGate.forceReveal(host)
+        } else {
+          revealGate.place(host, frame: frame, context: context, in: scrollView)
+        }
       }
-      watchViewport(in: textView.enclosingScrollView?.contentView)
+      watchViewport(in: scrollView?.contentView)
     }
 
     private weak var observedClipView: NSClipView?
@@ -529,14 +546,19 @@
     }
 
     @objc private func viewportDidScroll(_ notification: Notification) {
-      InlineHostCulling.update(
-        entries.values.filter { !$0.session.hasDraft }.compactMap(\.host),
-        in: document?.enclosingScrollView
-      )
+      guard let scrollView = document?.enclosingScrollView,
+        let context = InlineHostCulling.Context(scrollView: scrollView)
+      else { return }
+      for entry in entries.values where !entry.session.hasDraft {
+        guard let host = entry.host else { continue }
+        revealGate.place(host, frame: host.frame, context: context, in: scrollView)
+      }
     }
 
+    var inlineHosts: [any InlineCullableHost] { entries.values.compactMap { $0.host as (any InlineCullableHost)? } }
+
     func revealHostsForOutput() {
-      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
+      revealGate.revealAll(entries.values.compactMap(\.host))
     }
 
     func hidesCharacter(at location: Int, in text: NSString) -> Bool {
@@ -560,8 +582,9 @@
       guard hiddenCharacters.contains(location),
         let document, let scroll = document.enclosingScrollView,
         let entry = entries.values.first(where: { NSLocationInRange(location, $0.range) }),
-        let host = entry.host, host.isLaidOut, !host.bounds.isEmpty,
-        scroll.documentVisibleRect.height >= host.frame.height
+        let host = entry.host, !host.bounds.isEmpty,
+        scroll.documentVisibleRect.height >= host.frame.height,
+        revealGate.forceReveal(host)
       else { return false }
       _ = host.scrollToVisible(host.bounds)
       return true
