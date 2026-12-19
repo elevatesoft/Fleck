@@ -33,7 +33,8 @@
     private var startTask: Task<Void, Error>?
 
     init(
-      engine: any SpeechEngine = AppleSpeechCapture(diagnosticsEnabled: false),
+      engine: any SpeechEngine = AppleSpeechCapture(
+        liveFeedbackEnabled: false, diagnosticsEnabled: false),
       usageAnalytics: UsageAnalytics = .shared,
       activeEditor: @escaping @MainActor (EditorCommands) -> Bool = { editor in
         guard let textView = editor.textView,

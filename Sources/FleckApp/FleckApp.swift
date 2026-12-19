@@ -544,7 +544,14 @@
     let engineProvider: any SpeechEngineProviding
     let coordinator: DictationCoordinator
     let shortcutController: GlobalHoldShortcut
-    let capsuleController: DictationCapsuleController
+    var capsuleController: DictationCapsuleController {
+      if let presentedCapsule { return presentedCapsule }
+      let controller = DictationCapsuleController(theme: appState?.themeSnapshot ?? .initial)
+      presentedCapsule = controller
+      configureCapsuleInteraction(controller)
+      if capsuleDock != .bottom { controller.setDock(capsuleDock) }
+      return controller
+    }
     let historyController: DictationHistoryController
     let personalDictionaryStore: PersonalDictionaryStore
     let personalDictionarySettingsViewModel: PersonalDictionarySettingsViewModel
@@ -574,6 +581,7 @@
       @MainActor (@escaping @MainActor () async -> Void) -> Void
     private var desiredModifier: DictationModifierKey?
     private var needsModifierApplication = false
+    private(set) var presentedCapsule: DictationCapsuleController?
     private var capsuleOwner: CapsuleOwner?
     private var capsuleDock = DictationCapsuleDock.bottom
     private var appliedCapsuleEnabled: Bool?
@@ -744,7 +752,6 @@
           diagnosticExporter.submit(observation)
         }
       }
-      let capsuleController = DictationCapsuleController(theme: appState.themeSnapshot)
       let shortcutController = GlobalHoldShortcut(
         handler: coordinator,
         editorProvider: { [weak editorRegistry] in
@@ -813,7 +820,6 @@
         engineProvider: engineProvider,
         coordinator: coordinator,
         shortcutController: shortcutController,
-        capsuleController: capsuleController,
         historyController: historyController,
         permissionController: permissionController,
         editorRegistry: editorRegistry,
@@ -838,7 +844,7 @@
       engineProvider: any SpeechEngineProviding,
       coordinator: DictationCoordinator,
       shortcutController: GlobalHoldShortcut,
-      capsuleController: DictationCapsuleController,
+      capsuleController: DictationCapsuleController? = nil,
       historyController: DictationHistoryController,
       permissionController: DictationPermissionController,
       editorRegistry: DictationEditorRegistry,
@@ -880,7 +886,7 @@
         preconditionFailure("DictationRuntime requires idle Escape registrar ownership")
       }
       self.escapeRegistrar = escapeRegistrar
-      self.capsuleController = capsuleController
+      presentedCapsule = capsuleController
       let resolvedPersonalDictionaryStore = personalDictionaryStore
         ?? PersonalDictionaryStore(rootURL: AgentBridgeEndpoint.applicationSupportURL())
       self.personalDictionaryStore = resolvedPersonalDictionaryStore
@@ -935,8 +941,8 @@
         .sink { [weak self] isActive in
           self?.receiveRepairActivity(isActive)
         }
-      themeSnapshotSubscription = appState.$themeSnapshot.sink { [weak capsuleController] snapshot in
-        capsuleController?.updateTheme(snapshot)
+      themeSnapshotSubscription = appState.$themeSnapshot.sink { [weak self] snapshot in
+        self?.presentedCapsule?.updateTheme(snapshot)
       }
 
       coordinator.setEventObserver { [weak self] event in
@@ -951,9 +957,9 @@
         }
         switch self.phase {
         case .arming, .listening:
-          self.capsuleController.updateAudioLevel(level)
+          self.presentedCapsule?.updateAudioLevel(level)
         case .idle, .finalizing, .cleaning, .routing, .saved, .failed:
-          self.capsuleController.updateAudioLevel(0)
+          self.presentedCapsule?.updateAudioLevel(0)
         }
       }
       shortcutController.monitorStateHandler = { [weak self] state in
@@ -967,7 +973,47 @@
       shortcutController.ownershipHandler = { [weak self] ownership in
         self?.receiveOwnership(ownership)
       }
-      capsuleController.configureInteraction(
+      if let capsuleController { configureCapsuleInteraction(capsuleController) }
+      terminationObserver = ObserverToken(
+        NotificationCenter.default.addObserver(
+          forName: NSApplication.willTerminateNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in
+          Task { @MainActor [weak self] in
+            await self?.shutdown()
+          }
+        }
+      )
+      activationObserver = ObserverToken(
+        NotificationCenter.default.addObserver(
+          forName: NSApplication.didBecomeActiveNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in
+          Task { @MainActor [weak self] in
+            self?.applicationDidBecomeActive()
+          }
+        }
+      )
+      let assessment = startupAssessment
+      startupAssessmentTask = Task { @MainActor [weak self] in
+        await assessment()
+        guard !Task.isCancelled else { return }
+        self?.refreshAvailability()
+        self?.synchronizePreferences()
+      }
+      initialLoadSynchronizationTask = Task { @MainActor [weak self, weak appState] in
+        await appState?.waitUntilInitialLoad()
+        guard !Task.isCancelled, let self, let appState else { return }
+        self.applyLoadedPreferences(appState.preferences)
+      }
+      synchronizePreferences()
+      startResourceMonitoring()
+    }
+
+    private func configureCapsuleInteraction(_ controller: DictationCapsuleController) {
+      controller.configureInteraction(
         onPrimaryClick: { [weak self] in
           self?.capsulePrimaryClick()
         },
@@ -1008,42 +1054,6 @@
           }
         }
       )
-      terminationObserver = ObserverToken(
-        NotificationCenter.default.addObserver(
-          forName: NSApplication.willTerminateNotification,
-          object: nil,
-          queue: .main
-        ) { [weak self] _ in
-          Task { @MainActor [weak self] in
-            await self?.shutdown()
-          }
-        }
-      )
-      activationObserver = ObserverToken(
-        NotificationCenter.default.addObserver(
-          forName: NSApplication.didBecomeActiveNotification,
-          object: nil,
-          queue: .main
-        ) { [weak self] _ in
-          Task { @MainActor [weak self] in
-            self?.applicationDidBecomeActive()
-          }
-        }
-      )
-      let assessment = startupAssessment
-      startupAssessmentTask = Task { @MainActor [weak self] in
-        await assessment()
-        guard !Task.isCancelled else { return }
-        self?.refreshAvailability()
-        self?.synchronizePreferences()
-      }
-      initialLoadSynchronizationTask = Task { @MainActor [weak self, weak appState] in
-        await appState?.waitUntilInitialLoad()
-        guard !Task.isCancelled, let self, let appState else { return }
-        self.applyLoadedPreferences(appState.preferences)
-      }
-      synchronizePreferences()
-      startResourceMonitoring()
     }
 
     var isListening: Bool {
@@ -1176,11 +1186,12 @@
     }
 
     private func capsulePrimaryClick() {
-      switch capsuleController.currentContext.status {
+      guard let capsule = presentedCapsule else { return }
+      switch capsule.currentContext.status {
       case .idle:
         _ = shortcutController.startPointerHandsFree()
       case .arming, .listening:
-        guard capsuleController.currentContext.isHandsFree else { return }
+        guard capsule.currentContext.isHandsFree else { return }
         Task { @MainActor [weak self] in
           await self?.shortcutController.finishOwnedHandsFree()
         }
@@ -1294,12 +1305,12 @@
       guard let status = currentCapsuleStatus, case .failed = status,
         capsuleOwner == .dictation
       else { return }
-      if let captureFailure {
+      if let captureFailure, let presentedCapsule {
         self.captureFailure = .init(
           message: captureFailure.message,
           actions: availability.openSystemSettings
         )
-        let previous = capsuleController.currentContext
+        let previous = presentedCapsule.currentContext
         let context = DictationCapsuleContext(
           status: status,
           sessionID: previous.sessionID,
@@ -1900,7 +1911,7 @@
       detailText: String? = nil,
       compactDetailText: String? = nil
     ) -> DictationCapsuleContext {
-      let currentContext = capsuleController.currentContext
+      let currentContext = presentedCapsule?.currentContext ?? .init(status: .idle)
       let cleanupOutcome: DictationCleanupOutcome?
       if case .savedWithoutCleanup = status,
         currentContext.cleanupFallbackProvenance == .serviceFallback
@@ -1914,15 +1925,15 @@
         detailText: detailText,
         compactDetailText: compactDetailText,
         sessionID: currentContext.sessionID,
-        trigger: capsuleController.currentContext.trigger,
-        mode: capsuleController.currentContext.mode,
-        isHandsFree: capsuleController.currentContext.isHandsFree,
-        pipelineStage: capsuleController.currentContext.pipelineStage,
+        trigger: currentContext.trigger,
+        mode: currentContext.mode,
+        isHandsFree: currentContext.isHandsFree,
+        pipelineStage: currentContext.pipelineStage,
         cleanupOutcome: cleanupOutcome,
         cleanupFallbackProvenance: currentContext.cleanupFallbackProvenance,
-        failureStage: capsuleController.currentContext.failureStage,
-        failureProvenance: capsuleController.currentContext.failureProvenance,
-        failureKind: capsuleController.currentContext.failureKind
+        failureStage: currentContext.failureStage,
+        failureProvenance: currentContext.failureProvenance,
+        failureKind: currentContext.failureKind
       )
     }
 
@@ -2024,7 +2035,7 @@
     }
 
     private func refreshIdleShortcutAccessibility() {
-      capsuleController.updateIdleAccessibilityLabel(
+      presentedCapsule?.updateIdleAccessibilityLabel(
         modifierShortcutPresentation.capsuleAccessibilityLabel
       )
     }
@@ -2064,7 +2075,7 @@
       capsuleDock = dock
       appliedCapsuleEnabled = enabled
       if dockChanged {
-        capsuleController.setDock(dock)
+        presentedCapsule?.setDock(dock)
       }
       guard enabled else {
         preloadCapsuleUpdate = nil
@@ -2099,7 +2110,7 @@
     private func openFleckPanel() {
       NSApp.activate(ignoringOtherApps: true)
       NSApp.windows.first {
-        $0 !== capsuleController.panel && $0.title == "Fleck"
+        $0 !== presentedCapsule?.panel && $0.title == "Fleck"
       }?.makeKeyAndOrderFront(nil)
     }
 
@@ -2116,6 +2127,7 @@
     }
 
     private func performErrorRecoveryAction(_ token: UInt64) async {
+      guard let capsuleController = presentedCapsule else { return }
       let errorModel = capsuleController.errorPresentationModel
       guard let presentation = errorModel.presentation(forActionToken: token) else { return }
       switch presentation.kind {
@@ -2217,7 +2229,7 @@
       appState?.select(noteID)
       NSApp.activate(ignoringOtherApps: true)
       NSApp.windows.first {
-        $0 !== capsuleController.panel && $0.title == "Fleck"
+        $0 !== presentedCapsule?.panel && $0.title == "Fleck"
       }?.makeKeyAndOrderFront(nil)
       showIdleCapsule(ifOwnedBy: .dictation)
     }
@@ -2253,7 +2265,7 @@
       invalidateCapsuleReturn()
       currentCapsuleStatus = nil
       capsuleOwner = nil
-      capsuleController.dismiss()
+      presentedCapsule?.dismiss()
     }
 
     private func refreshAvailability(
@@ -2282,7 +2294,7 @@
       guard shutdownCount == 0 else { return }
       let coordinator = coordinator
       let shortcutController = shortcutController
-      let capsuleController = capsuleController
+      let capsuleController = presentedCapsule
       let stopResourceMonitoring = stopResourceMonitoring
       let forceEnhancedInferenceCold = forceEnhancedInferenceCold
       let disableCleanup = disableCleanup
@@ -2307,7 +2319,7 @@
         await initialLoadSynchronizationTask?.value
         await terminalSynchronizationTask?.value
         await forceEnhancedInferenceCold()
-        capsuleController.dismiss()
+        capsuleController?.dismiss()
       }
     }
 

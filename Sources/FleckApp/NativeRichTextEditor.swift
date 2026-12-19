@@ -1917,14 +1917,6 @@
       )
     }
 
-    private var usesGrayscaleTextAntialiasing: Bool {
-      chromeAppearance == .solid
-    }
-
-    private var drawsTextBackground: Bool {
-      !usesGrayscaleTextAntialiasing && !usesTranslucentCanvas
-    }
-
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -2022,7 +2014,7 @@
       documentView.setCanvasColor(theme.nsColor(.editorOpaque), titleTextColor: titleTextColor)
       documentView.drawsCanvasBackground = !usesTranslucentCanvas
       documentView.photoInkHalo = usesTranslucentCanvas ? photoInkHalo : nil
-      documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
+      documentView.setGrayscaleTextAntialiasing(true)
       _ = updateInlineNoteData(in: documentView, source: text)
       documentView.autoresizingMask = [.width]
       scrollView.scheduleScrollRestore(rememberedScrollOffset, revealingCaretIfNeeded: false)
@@ -2079,10 +2071,10 @@
       else { return }
       documentView.drawsCanvasBackground = !usesTranslucentCanvas
       documentView.photoInkHalo = usesTranslucentCanvas ? photoInkHalo : nil
-      documentView.setGrayscaleTextAntialiasing(usesGrayscaleTextAntialiasing)
+      documentView.setGrayscaleTextAntialiasing(true)
       let textView = documentView.textView
-      if textView.drawsBackground != drawsTextBackground {
-        textView.drawsBackground = drawsTextBackground
+      if textView.drawsBackground {
+        textView.drawsBackground = false
       }
       let coordinator = context.coordinator
       if coordinator.parent.noteID != noteID || coordinator.parent.commands !== commands {
@@ -2540,7 +2532,7 @@
 
     private func applyColors(to textView: NSTextView) {
       Self.applyAppearance(
-        to: textView, palette: theme.palette, drawsBackground: drawsTextBackground
+        to: textView, palette: theme.palette, drawsBackground: false
       )
     }
 
@@ -2695,7 +2687,7 @@
           let dirtyRange = linkTextView.defaultInkDirtyParagraphs(),
           let foreground = NSColor(hex: parent.theme.palette[.textPrimary]),
           foreground == linkTextView.defaultInkColor,
-          textView.drawsBackground == parent.drawsTextBackground,
+          !textView.drawsBackground,
           textView.backgroundColor == NSColor(hex: parent.theme.palette[.editorOpaque])
         {
           linkTextView.clearNoteLinkPresentation()
