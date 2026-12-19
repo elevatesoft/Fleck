@@ -21,7 +21,7 @@ ROOT = SCRIPTS.parent
 IDENTITY = runpy.run_path(str(SCRIPTS / "fleck-build-identity.py"))
 STABLE = runpy.run_path(str(SCRIPTS / "fleck-stable-update-package.py"))
 REPOSITORY = "elevatesoft/Fleck"
-VERSION = "1.15.0"
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 BUNDLE_ID = "com.harryjin.fleck"
 SPARKLE_LINK = "@rpath/Sparkle.framework/Versions/B/Sparkle"
 SPARKLE_LICENSE_SHA256 = "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
@@ -349,8 +349,8 @@ def build(args, output, scratch):
     require("FLECK_ENHANCED_CANDIDATE" not in os.environ, "unset the Enhanced graph flag")
     require(not args.stage_sparkle or os.environ.get("FLECK_BUILD_WITHOUT_SPARKLE") != "1",
             "unset FLECK_BUILD_WITHOUT_SPARKLE for a Sparkle stage")
-    require(IDENTITY["product_version"](ROOT) == (VERSION, VERSION),
-            "the manual release exception applies only to the approved stable VERSION")
+    require("-" not in VERSION and IDENTITY["product_version"](ROOT) == (VERSION, VERSION),
+            "the manual release applies only to an unsuffixed stable VERSION")
     commit, tree = IDENTITY["source_state"](ROOT)
     require(commit == args.source_commit, "requested source does not match the clean checkout")
     verify_main(commit)
