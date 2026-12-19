@@ -15,6 +15,21 @@
     case leading, trailing
   }
 
+  enum SettingsDropdownMetrics {
+    static let rowSpacing: CGFloat = 2
+    static let contentPadding: CGFloat = 5
+
+    static func rowMinimumHeight(_ typeSize: DynamicTypeSize) -> CGFloat {
+      SettingsPaperStyle.scaled(30, for: typeSize)
+    }
+
+    static func stackMinimumHeight(count: Int, typeSize: DynamicTypeSize) -> CGFloat {
+      guard count > 0 else { return 0 }
+      return CGFloat(count) * rowMinimumHeight(typeSize)
+        + CGFloat(count - 1) * rowSpacing + 2 * contentPadding
+    }
+  }
+
   @MainActor
   final class SettingsDropdownAnchor {
     fileprivate weak var view: NSView?
@@ -41,22 +56,60 @@
       _ items: [SettingsDropdownItem], edge: SettingsDropdownEdge, matchesAnchorWidth: Bool = false
     ) {
       dismiss()
+      let pressedField = self.pressedField
+      let pressedSelection = self.pressedSelection
+      rememberFieldForPress(nil)
       guard let view, let owner = view.window, let screen = owner.screen, !items.isEmpty else { return }
       let anchorRect = owner.convertToScreen(view.convert(view.bounds, to: nil))
-      let list = SettingsDropdownList(
-        items: items, minWidth: anchorRect.width,
-        exactWidth: matchesAnchorWidth ? anchorRect.width : nil
-      ) { [weak self] item in
-        self?.dismiss(restoringFocus: true)
-        item.action()
+      let gap: CGFloat = 4
+      let screenMargin: CGFloat = 8
+      let visible = screen.visibleFrame
+      let roomBelow = anchorRect.minY - gap - screenMargin - visible.minY
+      let minimumRoom = SettingsDropdownMetrics.stackMinimumHeight(count: 1, typeSize: typeSize)
+      guard roomBelow >= minimumRoom else {
+        if owner.isKeyWindow, let pressedField {
+          restoreFocus(to: pressedField, selection: pressedSelection, in: owner)
+        }
+        return
       }
-      .environment(\.fleckThemeSnapshot, theme)
-      .environment(\.fleckUIFont, uiFont)
-      .environment(\.dynamicTypeSize, typeSize)
-      .environment(\.colorScheme, theme.colorScheme)
-      let host = NSHostingController(rootView: AnyView(list))
-      let size = host.view.fittingSize
-      guard size.width > 0, size.height > 0 else { return }
+      let selectedIndex = items.firstIndex { $0.isSelected }
+      let reveal = SettingsDropdownReveal()
+      func makeHost(maxHeight: CGFloat?, exactWidth: CGFloat?) -> NSHostingController<AnyView> {
+        let list = SettingsDropdownList(
+          items: items, minWidth: anchorRect.width,
+          exactWidth: exactWidth ?? (matchesAnchorWidth ? anchorRect.width : nil),
+          maxHeight: maxHeight, selectedIndex: selectedIndex, reveal: reveal
+        ) { [weak self] item in
+          self?.dismiss(restoringFocus: true)
+          item.action()
+        }
+        .environment(\.fleckThemeSnapshot, theme)
+        .environment(\.fleckUIFont, uiFont)
+        .environment(\.dynamicTypeSize, typeSize)
+        .environment(\.colorScheme, theme.colorScheme)
+        return NSHostingController(rootView: AnyView(list))
+      }
+      let pinnedWidth = matchesAnchorWidth && anchorRect.width > 0 ? anchorRect.width : nil
+      var host: NSHostingController<AnyView>
+      var size: NSSize
+      var isCapped = false
+      if let pinnedWidth,
+        SettingsDropdownMetrics.stackMinimumHeight(count: items.count, typeSize: typeSize)
+          > roomBelow
+      {
+        host = makeHost(maxHeight: roomBelow, exactWidth: pinnedWidth)
+        size = NSSize(width: pinnedWidth, height: roomBelow)
+        isCapped = true
+      } else {
+        host = makeHost(maxHeight: nil, exactWidth: nil)
+        size = host.view.fittingSize
+        guard size.width > 0, size.height > 0 else { return }
+        if size.height > roomBelow {
+          host = makeHost(maxHeight: roomBelow, exactWidth: size.width)
+          size = NSSize(width: size.width, height: roomBelow)
+          isCapped = true
+        }
+      }
       let panel = SettingsDropdownPanel(
         contentRect: NSRect(origin: .zero, size: size),
         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
@@ -72,12 +125,9 @@
       panel.contentViewController = host
       panel.onCancel = { [weak self] in self?.dismiss(restoringFocus: true) }
 
-      let gap: CGFloat = 4
-      let visible = screen.visibleFrame
       var x = edge == .trailing ? anchorRect.maxX - size.width : anchorRect.minX
       x = min(max(x, visible.minX), visible.maxX - size.width)
-      let below = anchorRect.minY - gap - size.height
-      let y = below >= visible.minY ? below : anchorRect.maxY + gap
+      let y = anchorRect.minY - gap - size.height
       panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
       if let field = pressedField, field.window === owner, !field.isHiddenOrHasHiddenAncestor {
         previousResponder = field
@@ -90,10 +140,13 @@
       } else {
         previousResponder = owner.firstResponder
       }
-      rememberFieldForPress(nil)
       owner.addChildWindow(panel, ordered: .above)
       panel.makeKeyAndOrderFront(nil)
       self.panel = panel
+      if isCapped, selectedIndex != nil {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        reveal.reveal()
+      }
       track(owner, anchor: view)
     }
 
@@ -116,19 +169,25 @@
       panel.close()
       if wasKey, let owner, owner.isVisible {
         owner.makeKey()
-        if restoringFocus, let view = responder as? NSView,
-          view.window === owner, !view.isHiddenOrHasHiddenAncestor
-        {
-          if owner.makeFirstResponder(view),
-            let fieldSelection, let field = view as? NSTextField,
-            let editor = field.currentEditor() as? NSTextView,
-            NSMaxRange(fieldSelection) <= editor.string.utf16.count
-          {
-            editor.setSelectedRange(fieldSelection)
-          }
+        if restoringFocus {
+          restoreFocus(to: responder, selection: fieldSelection, in: owner)
         }
       }
       onDismiss?()
+    }
+
+    private func restoreFocus(
+      to responder: NSResponder?, selection: NSRange?, in owner: NSWindow
+    ) {
+      guard let view = responder as? NSView, view.window === owner,
+        !view.isHiddenOrHasHiddenAncestor, owner.makeFirstResponder(view)
+      else { return }
+      if let selection, let field = view as? NSTextField,
+        let editor = field.currentEditor() as? NSTextView,
+        NSMaxRange(selection) <= editor.string.utf16.count
+      {
+        editor.setSelectedRange(selection)
+      }
     }
 
     private func track(_ owner: NSWindow, anchor: NSView) {
@@ -201,6 +260,55 @@
     static func dismantleNSView(_ view: NSView, coordinator: ()) {}
   }
 
+  @MainActor
+  private final class SettingsDropdownReveal {
+    private weak var selectedRow: NSView?
+
+    func register(_ row: NSView) {
+      selectedRow = row
+    }
+
+    func reveal() {
+      guard let row = selectedRow, let scroll = row.enclosingScrollView,
+        let document = scroll.documentView
+      else { return }
+      let clip = scroll.contentView
+      guard row.bounds.height > 0, clip.bounds.height > 0,
+        document.bounds.height > clip.bounds.height
+      else { return }
+      let rowMidY = clip.convert(CGPoint(x: 0, y: row.bounds.midY), from: row).y
+      let proposed = NSRect(
+        origin: CGPoint(
+          x: clip.bounds.origin.x,
+          y: clip.bounds.origin.y + rowMidY - clip.bounds.midY
+        ),
+        size: clip.bounds.size
+      )
+      clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+      scroll.reflectScrolledClipView(clip)
+    }
+  }
+
+  private struct SettingsDropdownRevealView: NSViewRepresentable {
+    let reveal: SettingsDropdownReveal
+
+    func makeNSView(context: Context) -> NSView {
+      let view = HitlessDropdownView()
+      reveal.register(view)
+      return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+      reveal.register(view)
+    }
+
+    final class HitlessDropdownView: NSView {
+      override var isOpaque: Bool { false }
+
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+  }
+
   private struct SettingsDropdownList: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
@@ -208,18 +316,43 @@
     let items: [SettingsDropdownItem]
     let minWidth: CGFloat
     var exactWidth: CGFloat? = nil
+    var maxHeight: CGFloat? = nil
+    let selectedIndex: Int?
+    let reveal: SettingsDropdownReveal
     let onSelect: (SettingsDropdownItem) -> Void
     @State private var highlighted: Int?
+    @State private var keyboardTarget: Int?
     @FocusState private var isFocused: Bool
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-      VStack(alignment: .leading, spacing: 2) {
+      let rows = VStack(alignment: .leading, spacing: SettingsDropdownMetrics.rowSpacing) {
         ForEach(items.indices, id: \.self) { index in
           row(index)
+            .id(index)
+            .background {
+              if maxHeight != nil, index == selectedIndex {
+                SettingsDropdownRevealView(reveal: reveal).accessibilityHidden(true)
+              }
+            }
         }
       }
-      .padding(5)
+      .padding(SettingsDropdownMetrics.contentPadding)
+      Group {
+        if let maxHeight {
+          ScrollViewReader { proxy in
+            ScrollView(.vertical) { rows }
+              .frame(height: maxHeight)
+              .onChange(of: keyboardTarget) { _, index in
+                guard let index else { return }
+                proxy.scrollTo(index)
+                keyboardTarget = nil
+              }
+          }
+        } else {
+          rows
+        }
+      }
       .frame(width: exactWidth, alignment: .leading)
       .frame(minWidth: exactWidth == nil ? max(minWidth, 150) : nil, alignment: .leading)
       .fixedSize()
@@ -230,7 +363,7 @@
       .focusEffectDisabled()
       .focused($isFocused)
       .onAppear {
-        highlighted = items.firstIndex { $0.isSelected }
+        highlighted = selectedIndex
         isFocused = true
       }
       .onKeyPress(.upArrow) { move(-1); return .handled }
@@ -245,6 +378,7 @@
           })
         else { return .ignored }
         highlighted = match
+        keyboardTarget = match
         return .handled
       }
       .accessibilityElement(children: .contain)
@@ -269,7 +403,7 @@
         .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize)))
         .foregroundStyle(SettingsDropdownStyle.ink(theme))
         .padding(.horizontal, 10)
-        .frame(minHeight: SettingsPaperStyle.scaled(30, for: typeSize))
+        .frame(minHeight: SettingsDropdownMetrics.rowMinimumHeight(typeSize))
         .background(isActive ? SettingsDropdownStyle.highlight(theme) : .clear, in: shape)
         .contentShape(shape)
       }
@@ -287,6 +421,7 @@
       guard !enabled.isEmpty else { return }
       let current = highlighted.flatMap { enabled.firstIndex(of: $0) } ?? (offset > 0 ? -1 : enabled.count)
       highlighted = enabled[min(max(current + offset, 0), enabled.count - 1)]
+      keyboardTarget = highlighted
     }
 
     private func commit() {
