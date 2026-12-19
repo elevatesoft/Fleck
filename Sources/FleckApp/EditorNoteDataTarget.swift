@@ -264,7 +264,7 @@
       if !preservesColumnPositions, headers.count != block.table.headers.count {
         return isBound(spec, in: headers) ? .preserve(spec) : .legacy(spec)
       }
-      guard ([indices.category] + indices.values).allSatisfy(headers.indices.contains) else {
+      guard ([indices.category] + indices.values).allSatisfy({ headers.indices.contains($0) }) else {
         return .reject
       }
       var rewritten = spec
