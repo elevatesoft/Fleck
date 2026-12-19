@@ -50,7 +50,7 @@ struct UnappliedContainsReferenceSourceTests {
     #expect(scanned == listedPaths.count, "Unscanned source files: \(missing)")
     #expect(
       offenders.isEmpty,
-      "Unapplied .contains reference: Release builds return the inverse for CharacterSet. Call it in a closure instead: \(offenders)"
+      "Unapplied .contains reference: Release builds can miscompile unapplied CharacterSet and Set method references. Call it in a closure instead: \(offenders)"
     )
   }
 }
