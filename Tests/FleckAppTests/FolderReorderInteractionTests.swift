@@ -292,8 +292,55 @@ func menuWindowDropRoutesBetweenTabFolderAndOutsideWithOnePerform() throws {
   #expect(performs == 1)
 }
 
-@Test(arguments: [false, true]) @MainActor
-func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async throws {
+enum NativeNoteDropSurface: CaseIterable, Sendable {
+  case menu, pinned, embedded
+}
+
+@Test @MainActor
+func nativeFolderReorderAuthenticatesAndCommitsExactlyOnce() throws {
+  let original = [UUID(), UUID(), UUID()]
+  let source = original[2]
+  var proposal = ReorderInteraction(sourceID: source, originalIDs: original)
+  proposal.propose(over: original[0], after: false, currentIDs: original)
+  let folder = FolderDragPayload.FolderValue(folderID: source, sessionID: proposal.sessionID)
+  let data = try JSONEncoder().encode(folder)
+  let foreign = try JSONEncoder().encode(
+    FolderDragPayload.FolderValue(folderID: source, sessionID: UUID()))
+  var moves = 0
+  var order = original
+  func apply(_ id: UUID, _ destination: Int) -> Bool {
+    moves += 1
+    guard let previous = order.firstIndex(of: id), (0..<order.count).contains(destination)
+    else { return false }
+    order.remove(at: previous)
+    order.insert(id, at: destination)
+    return true
+  }
+
+  let forged = ReorderDropSession(folder: folder)
+  #expect(!forged.commitFolderReorderFromDestination(data: foreign, interaction: proposal,
+    currentIDs: original, move: apply))
+  forged.end(operation: .move)
+  let cancelled = ReorderDropSession(folder: folder)
+  cancelled.end(operation: [])
+  #expect(!cancelled.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: original, move: apply))
+
+  let session = ReorderDropSession(folder: folder)
+  #expect(!session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: Array(original.reversed()), move: apply))
+  #expect(moves == 0)
+  #expect(session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: original, move: apply))
+  #expect(order == [source, original[0], original[1]])
+  #expect(!session.commitFolderReorderFromDestination(data: data, interaction: proposal,
+    currentIDs: original, move: apply))
+  session.end(operation: .move)
+  #expect(moves == 1)
+}
+
+@Test(arguments: [false, true], NativeNoteDropSurface.allCases) @MainActor
+func notesFolderDropsCommitBeforeNativeSourceEnd(toUnfiled: Bool, surface: NativeNoteDropSurface) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let folder = try Folder(name: "Destination")
@@ -306,7 +353,10 @@ func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async thr
   state.workspace = Workspace(notes: [note, selected], selectedNoteID: selected.id, folders: [folder])
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
   let host = NSHostingView(rootView: NotesPanel(
-    dictationRuntime: runtime, isPinned: true, sizing: .container
+    dictationRuntime: runtime,
+    isPinned: surface != .menu,
+    isEmbedded: surface == .embedded,
+    sizing: surface == .menu ? .storedPreferences : .container
   ).environmentObject(state))
   let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 680, height: 430),
     styleMask: [.titled], backing: .buffered, defer: false)
@@ -326,7 +376,9 @@ func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async thr
     host.layoutSubtreeIfNeeded()
     await Task.yield()
   }
-  #expect(!(window.delegate is MenuWindowDropProxy))
+  if surface != .menu {
+    #expect(!(window.delegate is MenuWindowDropProxy))
+  }
 
   func findSource(_ view: NSView) -> ReorderSourceHostingView? {
     if let source = view as? ReorderSourceHostingView, source.noteID == note.id { return source }
@@ -375,7 +427,7 @@ func pinnedNotesFolderDropsDisableNativeDropAnimation(toUnfiled: Bool) async thr
   #expect(!info.animatesToDestination)
   #expect(destination.performDragOperation(info))
   #expect(!destination.performDragOperation(info))
-  #expect(state.folderID(for: note.id) == initialFolderID)
+  #expect(state.folderID(for: note.id) == targetFolderID)
   nativeSource.end(.move)
   #expect(state.folderID(for: note.id) == targetFolderID)
   #expect(state.workspace.selectedNoteID == selected.id)
@@ -908,6 +960,54 @@ func reorderInteractionNativeFolderDataStagesOnceAndRevalidatesAtEnd() throws {
     candidate.end(operation: .move)
     #expect(rejectedMoves == 0)
   }
+}
+
+@Test @MainActor
+func nativeFolderDestinationCommitsAuthenticatedTransferBeforeSourceEnds() throws {
+  let destination = try Folder(name: "Destination")
+  let note = Note(title: "Move me")
+  let source = NoteDropSource(noteID: note.id, sourceFolderID: nil)
+  let data = try JSONEncoder().encode(source)
+  let wrongSession = try JSONEncoder().encode(NoteDropSource(noteID: note.id, sourceFolderID: nil))
+  var moves = 0
+  var dismissals = 0
+  let live = ReorderDropSession(source: source, onNoteTransferStaged: { dismissals += 1 })
+  func attempt(_ session: ReorderDropSession, data: Data, folders: Set<UUID>, moveSucceeds: Bool = true) -> Bool {
+    session.commitNoteTransferFromDestination(data: data, source: source,
+      targetFolderID: destination.id, currentSourceNotes: { [note] }, validTargetFolderIDs: { folders }
+    ) { acceptedSource, target in
+      #expect(acceptedSource == source)
+      #expect(target == destination.id)
+      moves += 1
+      return moveSucceeds
+    }
+  }
+
+  let cancelled = ReorderDropSession(source: source)
+  cancelled.cancel()
+  #expect(!attempt(cancelled, data: data, folders: [destination.id]))
+  let invalid = ReorderDropSession(source: source)
+  #expect(!attempt(invalid, data: wrongSession, folders: [destination.id]))
+  #expect(!attempt(invalid, data: data, folders: [destination.id]))
+  #expect(!attempt(live, data: data, folders: []))
+  #expect(moves == 0)
+  #expect(dismissals == 0)
+
+  #expect(attempt(live, data: data, folders: [destination.id]))
+  #expect(moves == 1)
+  #expect(dismissals == 1)
+  #expect(!attempt(live, data: data, folders: [destination.id]))
+  live.end(operation: .move)
+  live.cancel()
+  #expect(moves == 1)
+  #expect(dismissals == 1)
+
+  let rejected = ReorderDropSession(source: source, onNoteTransferStaged: { dismissals += 1 })
+  #expect(!attempt(rejected, data: data, folders: [destination.id], moveSucceeds: false))
+  #expect(!attempt(rejected, data: data, folders: [destination.id]))
+  rejected.end(operation: .move)
+  #expect(moves == 2)
+  #expect(dismissals == 1)
 }
 
 @MainActor

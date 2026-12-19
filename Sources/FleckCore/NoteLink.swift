@@ -117,6 +117,12 @@ public enum NoteLinkParser {
   }
 
   public static func excerpt(around range: NSRange, in body: String, limit: Int) -> String {
+    excerpt(around: range, in: body, limit: limit, parsedLinks: nil)
+  }
+
+  static func excerpt(
+    around range: NSRange, in body: String, limit: Int, parsedLinks: [NoteLink]?
+  ) -> String {
     guard limit > 0, !body.isEmpty else { return "" }
     let source = body as NSString
     let bodyLength = source.length
@@ -126,7 +132,7 @@ public enum NoteLinkParser {
     let end = min(max(start, NSMaxRange(range)), bodyLength)
     let requested = NSRange(location: start, length: end - start)
     let composedRange = source.rangeOfComposedCharacterSequences(for: requested)
-    let parsedLinks = links(in: body)
+    let parsedLinks = parsedLinks ?? links(in: body)
     let normalized = normalizedCharacters(in: source, links: parsedLinks)
     guard !normalized.characters.isEmpty else { return "" }
 
