@@ -937,6 +937,10 @@
     /// pill costs a full Settings re-layout per frame, which delays the new appearance.
     var animatesSelection = true
 
+    static func selectionAnimation(reduceMotion: Bool, animatesSelection: Bool) -> Animation? {
+      reduceMotion || !animatesSelection ? nil : .easeInOut(duration: 0.2)
+    }
+
     var body: some View {
       let track = RoundedRectangle(cornerRadius: 6)
       let highContrast = theme.increasedContrast || contrast == .increased
@@ -981,7 +985,7 @@
             .frame(width: widths[selectedIndex], height: height)
             .offset(x: layoutDirection == .leftToRight ? offset : -offset)
             .animation(
-              reduceMotion || !animatesSelection ? nil : .easeInOut(duration: 0.2),
+              Self.selectionAnimation(reduceMotion: reduceMotion, animatesSelection: animatesSelection),
               value: selection)
             .allowsHitTesting(false)
         }
