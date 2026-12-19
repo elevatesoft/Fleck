@@ -579,7 +579,7 @@
 
     private var proposed: NoteTableChartSpec? {
       guard table.headers.indices.contains(category), !plotted.isEmpty,
-        plotted.allSatisfy(table.headers.indices.contains)
+        plotted.allSatisfy({ table.headers.indices.contains($0) })
       else { return nil }
       return NoteTableChartSpec(
         kind: kind, title: trimmedTitle, categoryHeader: header(category),

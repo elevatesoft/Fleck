@@ -592,7 +592,7 @@ struct FaithfulCleanupValidator: Sendable {
 
   private static func isAmbiguousNumericSpecialRun(_ lexeme: CleanupLexeme) -> Bool {
     guard lexeme.kind == .code,
-          lexeme.original.unicodeScalars.contains(where: CharacterSet.decimalDigits.contains)
+          lexeme.original.unicodeScalars.contains(where: { CharacterSet.decimalDigits.contains($0) })
     else { return false }
     return lexeme.original.contains {
       ["(", ")", "=", "_", "`"].contains(String($0))
@@ -1016,7 +1016,7 @@ struct FaithfulCleanupValidator: Sendable {
     if let numeric = parseScannerNumericForm(canonical) {
       return numeric
     }
-    if canonical.unicodeScalars.contains(where: CharacterSet.decimalDigits.contains) {
+    if canonical.unicodeScalars.contains(where: { CharacterSet.decimalDigits.contains($0) }) {
       return .ambiguous
     }
     if isBoundedNumericLookingForm(canonical) {

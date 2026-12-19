@@ -558,7 +558,7 @@
         return 0
       }
       if title.hasPrefix(query) { return 1 }
-      if tokens.allSatisfy(title.contains) { return 2 }
+      if tokens.allSatisfy({ title.contains($0) }) { return 2 }
 
       return tokens.allSatisfy { token in candidate.terms.contains(where: { $0.contains(token) }) }
         ? 3
