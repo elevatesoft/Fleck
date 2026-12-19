@@ -31,7 +31,7 @@
 
     @objc func storageWillProcess(_ notification: Notification) {
       guard let storage = notification.object as? NSTextStorage else { return }
-      result = InlineNoteDataIndex.isPlainWordCharacterShift(in: storage, from: prior)
+      result = InlineNoteSourceShift.isPlainWordCharacterShift(in: storage, from: prior)
     }
   }
 
