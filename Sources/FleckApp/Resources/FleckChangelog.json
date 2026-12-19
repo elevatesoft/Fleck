@@ -8,6 +8,19 @@
       "intro": "Typing, undo, and redo no longer redraw the whole Notes window on every keystroke. Switching notes, closing Settings, showing the formatting toolbar, and scrolling a note full of tables and charts all skip work they used to repeat. The formatting toolbar also gains more text styles and commands.",
       "sections": [
         {
+          "heading": "",
+          "items": [
+            {
+              "type": "image",
+              "file": "ad3fe86c13ca04d9.jpg",
+              "alt": "Fleck 1.15.1 release artwork: a note comparing 1.15.0 and 1.15.1 median times for saving a recovery copy, loading the library, and building backlinks, above a short list of what's new",
+              "width": 1400,
+              "height": 1400,
+              "sha256": "ad3fe86c13ca04d948b18bead70396d8d8b3447df92a9a15c20a56b2756c1aff"
+            }
+          ]
+        },
+        {
           "heading": "Changed",
           "items": [
             {
