@@ -33,6 +33,14 @@ import SwiftUI
       private var prewarmTask: Task<Void, Never>?
       private var attemptedPrewarm = false
 
+      private static var requiredIdleSeconds: CFTimeInterval { 0.75 }
+      private static var maximumIdleChecks: Int { 40 }
+
+      private static func userHasBeenIdle(for seconds: CFTimeInterval) -> Bool {
+        let anyInput = CGEventType(rawValue: ~0)!
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) >= seconds
+      }
+
       func show(
         _ section: SettingsSection, prewarm: [SettingsSection],
         makeRoot: @escaping (SettingsSection) -> AnyView
@@ -102,7 +110,14 @@ import SwiftUI
         guard prewarmTask == nil, !sections.isEmpty else { return }
         prewarmTask = Task(priority: .background) { @MainActor [weak self] in
           try? await Task.sleep(for: .seconds(1))
-          guard let self, !Task.isCancelled, window?.isVisible == true, !bounds.isEmpty else {
+          var idleChecks = 0
+          while !Task.isCancelled, !Self.userHasBeenIdle(for: Self.requiredIdleSeconds), idleChecks < Self.maximumIdleChecks {
+            idleChecks += 1
+            try? await Task.sleep(for: .milliseconds(250))
+          }
+          guard let self, !Task.isCancelled, window?.isVisible == true, !bounds.isEmpty,
+            Self.userHasBeenIdle(for: Self.requiredIdleSeconds)
+          else {
             self?.prewarmTask = nil
             return
           }
