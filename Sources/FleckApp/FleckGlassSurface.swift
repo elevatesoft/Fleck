@@ -31,8 +31,6 @@
       return false
     }
 
-    var usesMonochromeLightPaint: Bool { isMonochrome && !isDark }
-
     var rim: LinearGradient {
       LinearGradient(
         colors: isDark
@@ -126,8 +124,7 @@
     }
 
     var fontPopover: some View {
-      Rectangle()
-        .fill(.regularMaterial)
+      FleckBehindWindowBlur(isDark: isDark)
         .overlay {
           palettePaint(.card, alpha: isDark ? 0xF5 : 0xA3)
             ?? (isDark ? paint(0x242628, 0xF5) : paint(0xEDF7F9, 0xA3))
@@ -140,6 +137,18 @@
             startPoint: .topLeading,
             endPoint: .bottomTrailing
           )
+        }
+        .accessibilityHidden(true)
+    }
+
+    func popover(surface: Color) -> some View {
+      FleckBehindWindowBlur(isDark: isDark)
+        .overlay {
+          if isMonochrome {
+            paint(isDark ? 0x282B2D : 0xFFFFFF, isDark ? 0xF5 : 0xE0)
+          } else {
+            surface.opacity(Double(isDark ? 0xF5 : 0xE0) / 255)
+          }
         }
         .accessibilityHidden(true)
     }
@@ -161,6 +170,28 @@
 
     private func white(_ alpha: UInt8, _ location: CGFloat) -> Gradient.Stop {
       .init(color: paint(0xFFFFFF, alpha), location: location)
+    }
+  }
+
+  struct FleckBehindWindowBlur: NSViewRepresentable {
+    let isDark: Bool
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+      let view = NSVisualEffectView()
+      view.blendingMode = .behindWindow
+      view.material = .popover
+      view.state = .active
+      view.appearance = NSAppearance(named: appearanceName)
+      return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+      guard view.appearance?.name != appearanceName else { return }
+      view.appearance = NSAppearance(named: appearanceName)
+    }
+
+    private var appearanceName: NSAppearance.Name {
+      isDark ? .darkAqua : .aqua
     }
   }
 #endif

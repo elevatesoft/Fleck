@@ -35,6 +35,10 @@
 
   enum EditorListEngine {
     static let indentation = "    "
+    private static let incompleteChecklistMarker = "○"
+    private static let completeChecklistMarker = "●"
+    private static let incompleteChecklistCodeUnit = incompleteChecklistMarker.utf16.first!
+    private static let completeChecklistCodeUnit = completeChecklistMarker.utf16.first!
 
     static func automaticBullet(depth: Int) -> EditorBulletStyle {
       [.disc, .circle, .square][max(0, depth) % 3]
@@ -67,12 +71,12 @@
         )
       }
 
-      if marker == "○" || marker == "●" {
+      if marker == incompleteChecklistMarker || marker == completeChecklistMarker {
         return ParsedEditorListLine(
           depth: depth,
           style: .checklist,
           content: content,
-          isChecklistComplete: marker == "●",
+          isChecklistComplete: marker == completeChecklistMarker,
           ordinal: nil
         )
       }
@@ -137,6 +141,17 @@
         )
       }
       return nil
+    }
+
+    static func mayStartChecklist(in range: NSRange, text: NSString) -> Bool {
+      for index in range.location..<NSMaxRange(range) {
+        switch text.character(at: index) {
+        case 0x20, 0x0A...0x0D, 0x85, 0x2028, 0x2029: continue
+        case incompleteChecklistCodeUnit, completeChecklistCodeUnit: return true
+        default: return false
+        }
+      }
+      return false
     }
 
     /// True when the paragraph's first word is plain ASCII, at least two units long and
@@ -310,7 +325,7 @@
       case "1. ", "1) ":
         return indent + "1. "
       case "[] ", "[ ] ":
-        return indent + "○ "
+        return indent + incompleteChecklistMarker + " "
       default:
         return nil
       }
@@ -319,7 +334,8 @@
     static func toggleChecklist(_ line: String) -> String {
       guard let parsed = parse(line), parsed.style == .checklist else { return line }
       let indent = String(repeating: indentation, count: parsed.depth)
-      return indent + (parsed.isChecklistComplete ? "○ " : "● ") + parsed.content
+      return indent + (parsed.isChecklistComplete ? incompleteChecklistMarker : completeChecklistMarker)
+        + " " + parsed.content
     }
 
     private static func emptyParagraphToggle(
@@ -409,7 +425,7 @@
       case .number(.decimal): return "\(ordinal)."
       case .number(.alphabetic): return alphabeticMarker(ordinal) + "."
       case .number(.roman): return romanMarker(ordinal) + "."
-      case .checklist: return checklistComplete ? "●" : "○"
+      case .checklist: return checklistComplete ? completeChecklistMarker : incompleteChecklistMarker
       }
     }
 

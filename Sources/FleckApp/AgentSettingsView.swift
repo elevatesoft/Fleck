@@ -214,7 +214,6 @@
     @Environment(\.settingsSearchRequest) private var searchRequest
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var chromeAppearance
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckUIFont) private var uiFont
@@ -241,25 +240,18 @@
     @State private var renameError: String?
     @FocusState private var renameFieldFocused: Bool
     private let copyText: @MainActor (String) -> Bool
-    private let glassWindow: Bool
 
     init(
-      glassWindow: Bool = false,
       copyText: @escaping @MainActor (String) -> Bool = { value in
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(value, forType: .string)
       }
     ) {
-      self.glassWindow = glassWindow
       self.copyText = copyText
     }
 
     private var palette: AgentsConnectPalette {
-      AgentsConnectPalette.resolve(
-        theme: theme,
-        glassWindow: glassWindow,
-        increasedContrast: colorSchemeContrast == .increased || theme.increasedContrast
-      )
+      AgentsConnectPalette.resolve(theme: theme)
     }
 
     var body: some View {

@@ -37,19 +37,15 @@ import Testing
 }
 
 @MainActor private func checkRevokeContrast(_ theme: FleckThemeSnapshot) {
-  for glassWindow in [false, true] {
-    let palette = AgentsConnectPalette.resolve(
-      theme: theme, glassWindow: glassWindow, increasedContrast: theme.increasedContrast
+  let palette = AgentsConnectPalette.resolve(theme: theme)
+  for pressed in [false, true] {
+    let colors = AgentSettingsPaperButton.colors(
+      palette, primary: false, destructive: true, pressed: pressed, hovered: false
     )
-    for pressed in [false, true] {
-      let colors = AgentSettingsPaperButton.colors(
-        palette, primary: false, destructive: true, pressed: pressed, hovered: false
-      )
-      #expect(FleckColorContrast.contrastRatio(NSColor(colors.ink), against: NSColor(colors.fill)) >= 4.5)
-      if pressed {
-        #expect(colors.fill == palette.primaryButtonFill)
-        #expect(colors.ink == palette.primaryButtonText)
-      }
+    #expect(FleckColorContrast.contrastRatio(NSColor(colors.ink), against: NSColor(colors.fill)) >= 4.5)
+    if pressed {
+      #expect(colors.fill == palette.primaryButtonFill)
+      #expect(colors.ink == palette.primaryButtonText)
     }
   }
 }

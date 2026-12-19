@@ -750,7 +750,6 @@
 
   enum InlineNoteImageProjection {
     static func expanded(_ display: NSAttributedString) -> NSAttributedString {
-      let result = NSMutableAttributedString(attributedString: display)
       var replacements: [(NSRange, NSAttributedString)] = []
       display.enumerateAttribute(
         .attachment,
@@ -768,6 +767,12 @@
           )
         ))
       }
+      guard !replacements.isEmpty else {
+        return display is NSMutableAttributedString
+          ? NSAttributedString(attributedString: display)
+          : display
+      }
+      let result = NSMutableAttributedString(attributedString: display)
       for (range, sourceReference) in replacements.reversed() {
         result.replaceCharacters(in: range, with: sourceReference)
       }
