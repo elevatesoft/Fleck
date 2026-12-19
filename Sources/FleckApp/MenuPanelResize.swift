@@ -1579,10 +1579,18 @@
     private var pendingNativeReleaseOwner: UUID?
     private var suppressedRevocationOwners: Set<UUID> = []
     private var installedCursorAreaSpecs: [MenuPanelResizeCursorRegistration] = []
-    private var cursorAreaRevision = 0
+    private(set) var cursorAreaRevision = 0
     private var cursorAreaRefreshInstallation: Int?
     private var isReconcilingCursorAreas = false
     private var isProbingContent = false
+    private var lastLiveLayoutRefresh: (geometry: LiveLayoutGeometry, cursorRevision: Int)?
+
+    private struct LiveLayoutGeometry: Equatable {
+      let ownerID: UUID
+      let frame: CGRect
+      let clip: CGRect
+      let bodyPolicy: MenuPanelResizeBodyPolicy
+    }
 
     var isInstalled: Bool { monitor != nil && installedWindow != nil }
     private var ownsTracking: Bool {
@@ -2759,19 +2767,31 @@
         let window = installedWindow, self.window === window,
         let attachmentID, controller.isPresentationOwner(attachmentID)
       else {
+        lastLiveLayoutRefresh = nil
         invalidateResizeCursorRegions()
         return
       }
-      publishResizeLayout(ownerID: attachmentID)
-      invalidateResizeCursorRegions()
+      let policy = resolvedBodyPolicy()
+      let liveGeometry = ownsTracking ? LiveLayoutGeometry(
+        ownerID: attachmentID,
+        frame: window.frame,
+        clip: bounds.intersection(visibleRect),
+        bodyPolicy: policy
+      ) : nil
+      if liveGeometry == nil || lastLiveLayoutRefresh?.geometry != liveGeometry
+        || lastLiveLayoutRefresh?.cursorRevision != cursorAreaRevision {
+        publishResizeLayout(ownerID: attachmentID, policy: policy)
+        invalidateResizeCursorRegions()
+        lastLiveLayoutRefresh = liveGeometry.map { ($0, cursorAreaRevision) }
+      }
       if !isLiveResizeEligible(in: window), ownsTracking {
         cancelAndRestore(in: window)
       }
     }
 
-    private func publishResizeLayout(ownerID: UUID) {
+    private func publishResizeLayout(ownerID: UUID, policy: MenuPanelResizeBodyPolicy) {
       guard controller.setPresentationBodyPolicy(
-        resolvedBodyPolicy(),
+        policy,
         ownerID: ownerID,
         publication: .deferred
       ) else { return }
@@ -2986,7 +3006,7 @@
     ) {
       defer {
         if let attachmentID, controller.isPresentationOwner(attachmentID) {
-          publishResizeLayout(ownerID: attachmentID)
+          publishResizeLayout(ownerID: attachmentID, policy: resolvedBodyPolicy())
         }
         invalidateResizeCursorRegions()
       }

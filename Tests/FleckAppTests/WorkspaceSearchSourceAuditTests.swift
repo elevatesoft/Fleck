@@ -52,9 +52,11 @@ func WorkspaceSearchSourceAuditUsesTheProductionPanelAndNativeOverlay() throws {
   }
   #expect(
     searchView.components(
-      separatedBy: "Text(\n                          workspaceSearchHighlightedAttributedString("
+      separatedBy: "WorkspaceSearchHighlightedText("
     ).count - 1 == 2
   )
+  #expect(searchView.contains("Text(workspaceSearchHighlightedAttributedString("))
+  #expect(searchView.components(separatedBy: ".equatable()").count - 1 == 2)
   #expect(searchView.components(separatedBy: "underlineMatches: isSelected").count - 1 == 2)
   #expect(searchView.contains("accent: isSelected ? theme.color(.selectionText) : matchInk"))
   #expect(searchView.contains("accent: compact || paint != nil ? theme.color(.caption)"))
