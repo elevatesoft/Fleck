@@ -212,6 +212,93 @@ import Testing
   #expect(FileManager.default.fileExists(atPath: canonical.path))
 }
 
+@Test(arguments: LegacyRootFixture.allCases, CanonicalRootFixture.allCases)
+func reorderedDecisionMatchesPreChangeMigrationOutcome(
+  legacyFixture: LegacyRootFixture,
+  canonicalFixture: CanonicalRootFixture
+) throws {
+  let parent = migrationTestDirectory()
+  defer { try? FileManager.default.removeItem(at: parent) }
+  let legacy = legacyMigrationURL(in: parent)
+  let canonical = canonicalMigrationURL(in: parent)
+  try createMigrationRoot(legacyFixture, at: legacy)
+  try createMigrationRoot(canonicalFixture, at: canonical)
+
+  let outcome = FleckProductMigration(applicationSupportParent: parent).prepare()
+
+  let oracle = preChangeMigrationOutcome(
+    legacyExists: legacyFixture.exists,
+    legacyHasWorkspace: legacyFixture.hasWorkspaceData,
+    legacyLoadsAsWorkspace: legacyFixture.loadsAsWorkspace,
+    canonicalExists: canonicalFixture.exists,
+    canonicalHasWorkspace: canonicalFixture.hasWorkspaceData,
+    canonicalIsDisposable: canonicalFixture.isDisposable,
+    canIgnoreRecreatedLegacyWorkspace: false
+  )
+  #expect(oracle == migrationOutcome(legacyFixture, canonicalFixture))
+  #expect(migrationResult(outcome) == oracle)
+}
+
+@Test func reorderedDecisionKeepsRecreatedLegacyWorkspaceIgnored() throws {
+  let parent = migrationTestDirectory()
+  defer { try? FileManager.default.removeItem(at: parent) }
+  let legacy = legacyMigrationURL(in: parent)
+  let canonical = canonicalMigrationURL(in: parent)
+  try createLegacyMigrationFixture(at: canonical)
+  try writeMigrationReceipt(legacy: legacy, canonical: canonical)
+  try createEmptyLegacyMigrationFixture(at: legacy)
+  let expectedLegacy = try migrationFileContents(at: legacy)
+  let expectedCanonical = try migrationFileContents(at: canonical)
+
+  let outcome = FleckProductMigration(applicationSupportParent: parent).prepare()
+
+  let oracle = preChangeMigrationOutcome(
+    legacyExists: true,
+    legacyHasWorkspace: true,
+    legacyLoadsAsWorkspace: true,
+    canonicalExists: true,
+    canonicalHasWorkspace: true,
+    canonicalIsDisposable: false,
+    canIgnoreRecreatedLegacyWorkspace: true
+  )
+  #expect(oracle == .alreadyMigrated)
+  #expect(outcome == .alreadyMigrated(canonical))
+  #expect(try migrationFileContents(at: legacy) == expectedLegacy)
+  #expect(try migrationFileContents(at: canonical) == expectedCanonical)
+}
+
+@Test func reorderedDecisionKeepsTwoWorkspaceConflict() throws {
+  let parent = migrationTestDirectory()
+  defer { try? FileManager.default.removeItem(at: parent) }
+  let legacy = legacyMigrationURL(in: parent)
+  let canonical = canonicalMigrationURL(in: parent)
+  try createLegacyMigrationFixture(at: legacy)
+  try createLegacyMigrationFixture(at: canonical)
+
+  let outcome = FleckProductMigration(applicationSupportParent: parent).prepare()
+
+  let oracle = preChangeMigrationOutcome(
+    legacyExists: true,
+    legacyHasWorkspace: true,
+    legacyLoadsAsWorkspace: true,
+    canonicalExists: true,
+    canonicalHasWorkspace: true,
+    canonicalIsDisposable: false,
+    canIgnoreRecreatedLegacyWorkspace: false
+  )
+  #expect(oracle == .conflict)
+  #expect(
+    outcome
+      == .failed(
+        canonical,
+        .conflictingWorkspaces(
+          legacyPath: legacy.path,
+          canonicalPath: canonical.path
+        )
+      )
+  )
+}
+
 @Test func receiptBackedRecreatedEmptyLegacyWorkspaceUsesCanonicalRoot() throws {
   let parent = migrationTestDirectory()
   defer { try? FileManager.default.removeItem(at: parent) }
@@ -620,6 +707,159 @@ private final class DirectoryReadFailingFileManager:
       at: url,
       includingPropertiesForKeys: keys,
       options: mask
+    )
+  }
+}
+
+enum LegacyRootFixture: CaseIterable, Sendable {
+  case absent
+  case emptyDirectory
+  case compatibilityScaffolding
+  case workspaceData
+
+  var exists: Bool {
+    self != .absent
+  }
+
+  var hasWorkspaceData: Bool {
+    switch self {
+    case .absent, .emptyDirectory: false
+    case .compatibilityScaffolding, .workspaceData: true
+    }
+  }
+
+  var loadsAsWorkspace: Bool {
+    self == .workspaceData
+  }
+}
+
+enum CanonicalRootFixture: CaseIterable, Sendable {
+  case absent
+  case generatedScaffolding
+  case workspaceData
+  case unrelatedContent
+
+  var exists: Bool {
+    self != .absent
+  }
+
+  var hasWorkspaceData: Bool {
+    switch self {
+    case .absent, .unrelatedContent: false
+    case .generatedScaffolding, .workspaceData: true
+    }
+  }
+
+  var isDisposable: Bool {
+    self == .generatedScaffolding
+  }
+}
+
+private enum PreChangeMigrationOutcome: Equatable, Sendable {
+  case freshInstall
+  case migrated
+  case alreadyMigrated
+  case conflict
+  case filesystemFailure
+  case invalidMigratedWorkspace
+}
+
+private func preChangeMigrationOutcome(
+  legacyExists: Bool,
+  legacyHasWorkspace: Bool,
+  legacyLoadsAsWorkspace: Bool,
+  canonicalExists: Bool,
+  canonicalHasWorkspace: Bool,
+  canonicalIsDisposable: Bool,
+  canIgnoreRecreatedLegacyWorkspace: Bool
+) -> PreChangeMigrationOutcome {
+  if legacyHasWorkspace && canonicalHasWorkspace && !canonicalIsDisposable {
+    if canIgnoreRecreatedLegacyWorkspace {
+      return .alreadyMigrated
+    }
+    return .conflict
+  }
+  if canonicalExists {
+    if legacyHasWorkspace {
+      guard canonicalIsDisposable else {
+        return .filesystemFailure
+      }
+      return legacyLoadsAsWorkspace ? .migrated : .invalidMigratedWorkspace
+    }
+    return .alreadyMigrated
+  }
+  guard legacyExists && legacyHasWorkspace else {
+    return .freshInstall
+  }
+  return legacyLoadsAsWorkspace ? .migrated : .invalidMigratedWorkspace
+}
+
+private func migrationOutcome(
+  _ legacy: LegacyRootFixture,
+  _ canonical: CanonicalRootFixture
+) -> PreChangeMigrationOutcome {
+  switch (legacy, canonical) {
+  case (.absent, .absent), (.emptyDirectory, .absent):
+    return .freshInstall
+  case (.absent, _), (.emptyDirectory, _):
+    return .alreadyMigrated
+  case (.compatibilityScaffolding, .workspaceData),
+    (.workspaceData, .workspaceData):
+    return .conflict
+  case (.compatibilityScaffolding, .unrelatedContent),
+    (.workspaceData, .unrelatedContent):
+    return .filesystemFailure
+  case (.compatibilityScaffolding, _):
+    return .invalidMigratedWorkspace
+  case (.workspaceData, _):
+    return .migrated
+  }
+}
+
+private func migrationResult(
+  _ outcome: FleckProductMigrationOutcome
+) -> PreChangeMigrationOutcome? {
+  switch outcome {
+  case .freshInstall: .freshInstall
+  case .migrated: .migrated
+  case .alreadyMigrated: .alreadyMigrated
+  case .failed(_, .conflictingWorkspaces): .conflict
+  case .failed(_, .filesystemFailure): .filesystemFailure
+  case .failed(_, .invalidMigratedWorkspace): .invalidMigratedWorkspace
+  case .failed: nil
+  }
+}
+
+private func createMigrationRoot(_ fixture: LegacyRootFixture, at url: URL) throws {
+  switch fixture {
+  case .absent:
+    return
+  case .emptyDirectory:
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+  case .compatibilityScaffolding:
+    try createEmptyLegacyCompatibilityDirectories(at: url)
+  case .workspaceData:
+    try createLegacyMigrationFixture(at: url)
+  }
+}
+
+private func createMigrationRoot(_ fixture: CanonicalRootFixture, at url: URL) throws {
+  switch fixture {
+  case .absent:
+    return
+  case .generatedScaffolding:
+    for directory in ["Prepared", "Records", "Tombstones"] {
+      try FileManager.default.createDirectory(
+        at: url.appendingPathComponent("AgentActivity/\(directory)"),
+        withIntermediateDirectories: true
+      )
+    }
+  case .workspaceData:
+    try createLegacyMigrationFixture(at: url)
+  case .unrelatedContent:
+    try FileManager.default.createDirectory(
+      at: url.appendingPathComponent("Unknown"),
+      withIntermediateDirectories: true
     )
   }
 }

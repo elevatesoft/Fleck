@@ -1525,13 +1525,19 @@ private func markerPrefixRange(in text: NSString) -> NSRange {
   let items = FormattingToolbarItem.allCases
   #expect(Array(items.suffix(25)) == [.textStyles, .text, .paragraph] + FormattingToolbarItem.toolButtons + [.delete])
   let overflowableItems = Array(items.dropLast())
-  let candidates = FormattingToolbarOverflowPolicy.candidateVisibleCounts(
-    itemCount: overflowableItems.count
-  )
-  #expect(candidates == Array(stride(from: overflowableItems.count, through: 0, by: -1)))
-  for visibleCount in candidates {
-    let visible = Array(overflowableItems.prefix(visibleCount))
-    let overflow = Array(overflowableItems.dropFirst(visibleCount))
+  let itemWidths = [CGFloat](repeating: 20, count: overflowableItems.count)
+  let groups = [Int](repeating: 0, count: overflowableItems.count)
+  let separatorWidths = [CGFloat](repeating: 0, count: overflowableItems.count)
+  for visibleCount in stride(from: overflowableItems.count, through: 0, by: -1) {
+    let budget = visibleCount == 0 ? 18 : 20 + CGFloat(visibleCount - 1) * 23 + 19
+    let fits = FormattingToolbarOverflowPolicy.visibleItems(
+      itemWidths: itemWidths, groups: groups, separatorWidths: separatorWidths,
+      overflowWidth: 16, spacing: 3, available: budget
+    )
+    let visible = overflowableItems.enumerated().filter { fits[$0.offset] }.map(\.element)
+    let overflow = overflowableItems.enumerated().filter { !fits[$0.offset] }.map(\.element)
+    #expect(visible == Array(overflowableItems.prefix(visibleCount)))
+    #expect(overflow == Array(overflowableItems.dropFirst(visibleCount)))
     #expect(visible + overflow == overflowableItems)
     #expect(!visible.contains(.delete))
     #expect(!overflow.contains(.delete))
