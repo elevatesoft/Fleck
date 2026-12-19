@@ -74,13 +74,18 @@
       case unavailableNoteLink
     }
 
-    @Published var workspace = Workspace() {
+    @QuietlyPublished var workspace = Workspace() {
       didSet {
         if workspace != oldValue {
           persistenceGeneration += 1
         }
       }
     }
+    private var quietWorkspacePublication: Task<Void, Never>?
+    private var quietWorkspaceHoldStart: ContinuousClock.Instant?
+    var quietWorkspaceHold: (pause: Duration, limit: Duration) = (.milliseconds(400), .seconds(10))
+    private var quietHeldRevision: (noteID: UUID, revision: UInt64)?
+    private(set) var quietlyAnnouncedRevision: (noteID: UUID, revision: UInt64)?
     @Published var preferences = AppPreferences() {
       didSet {
         if !preferences.showAgentUpdateBanners {
@@ -107,17 +112,14 @@
     let notesBackgroundPreview = NotesBackgroundPreview()
     @Published private(set) var isUpdatingNotesGlassBackground = true
     @Published var saveError: String? {
-      didSet {
-        saveErrorGeneration = UUID()
-        if saveError == nil {
-          saveFeedback.settle(persistenceFeedbackOutcome)
-        }
-      }
+      didSet { saveErrorDidChange() }
     }
     @Published private(set) var selectedNoteFileReferences: [NoteFileReferencePresentation] = []
     @Published private(set) var noteFileReferenceError: String?
     @Published private(set) var startupMigrationError: FleckProductMigrationError?
-    @Published private(set) var saveStatus = SaveStatus.idle
+    /// No view reads the save status (the Notes surface observes `saveFeedback`), so changing it
+    /// must not re-render every view that observes the workspace.
+    @QuietlyPublished(announcesChanges: false) private(set) var saveStatus = SaveStatus.idle
     let saveFeedback: SaveFeedbackPresentation
     @Published private(set) var initialSnapshotSource: LocalStoreSnapshotSource?
     @Published private(set) var trashedNotes: [TrashedNote] = []
@@ -506,7 +508,7 @@
         workspace.notes.contains(where: { $0.id == noteID }),
         let noteFileReferenceStore
       else {
-        selectedNoteFileReferences = []
+        if !selectedNoteFileReferences.isEmpty { selectedNoteFileReferences = [] }
         return
       }
       let previous = Dictionary(
@@ -539,9 +541,11 @@
           )
         }
       }
-      selectedNoteFileReferences = presentations
+      if selectedNoteFileReferences != presentations { selectedNoteFileReferences = presentations }
       if didEncounterSaveFailure {
-        noteFileReferenceError = Self.fileReferenceSaveFailureMessage
+        if noteFileReferenceError != Self.fileReferenceSaveFailureMessage {
+          noteFileReferenceError = Self.fileReferenceSaveFailureMessage
+        }
       } else if noteFileReferenceError == Self.fileReferenceSaveFailureMessage {
         noteFileReferenceError = nil
       }
@@ -608,8 +612,19 @@
       recordSaveError(nil, owner: owner)
     }
 
+    private func saveErrorDidChange() {
+      saveErrorGeneration = UUID()
+      if saveError == nil {
+        saveFeedback.settle(persistenceFeedbackOutcome)
+      }
+    }
+
     private func recordSaveError(_ message: String?, owner: SaveErrorOwner) {
-      saveError = message
+      if message == nil, saveError == nil {
+        saveErrorDidChange()
+      } else {
+        saveError = message
+      }
       saveErrorOwner = message == nil ? nil : owner
       saveErrorOwnerGeneration = message == nil ? nil : saveErrorGeneration
     }
@@ -2172,10 +2187,60 @@
         updatedWorkspace.updateContent(id: id, body: body, rtf: richTextRTF)
           == .changed
       else { return }
-      workspace = updatedWorkspace
+      applyContentEdit(updatedWorkspace, noteID: id)
       scheduleSave()
       noteSaveAnalytics.record(.noteEdited)
       beginHumanNoteSaveTracking()
+    }
+
+    /// Typing changes a note's text, revision and modification date many times a second.
+    /// No Notes view displays the text, revision or modification date while the editor owns
+    /// them, so the workspace change is announced once after typing pauses (at most `limit`
+    /// into continuous typing) unless the displayed title changed.
+    private func applyContentEdit(_ updated: Workspace, noteID: UUID) {
+      let previousTitle = workspace.notes.first(where: { $0.id == noteID })?.displayTitle
+      let updatedTitle = updated.notes.first(where: { $0.id == noteID })?.displayTitle
+      guard previousTitle == updatedTitle else {
+        quietWorkspacePublication?.cancel()
+        quietWorkspacePublication = nil
+        quietWorkspaceHoldStart = nil
+        quietHeldRevision = nil
+        workspace = updated
+        return
+      }
+      _workspace.announcesChanges = false
+      workspace = updated
+      _workspace.announcesChanges = true
+      quietHeldRevision = updated.notes.first(where: { $0.id == noteID }).map { ($0.id, $0.revision) }
+      let now = ContinuousClock.now
+      let holdStart = quietWorkspaceHoldStart ?? now
+      quietWorkspaceHoldStart = holdStart
+      let delay = min(quietWorkspaceHold.pause, quietWorkspaceHold.limit - (now - holdStart))
+      quietWorkspacePublication?.cancel()
+      quietWorkspacePublication = Task { [weak self] in
+        try? await Task.sleep(for: max(delay, .zero))
+        guard !Task.isCancelled, let self else { return }
+        flushQuietWorkspacePublication()
+      }
+    }
+
+    /// Announces any workspace change that typing has held back. Every other workspace
+    /// assignment announces on its own, so note switches and agent edits never wait.
+    func flushQuietWorkspacePublication() {
+      guard quietWorkspacePublication != nil else { return }
+      quietWorkspacePublication?.cancel()
+      quietWorkspacePublication = nil
+      quietWorkspaceHoldStart = nil
+      quietlyAnnouncedRevision = quietHeldRevision
+      quietHeldRevision = nil
+      objectWillChange.send()
+    }
+
+    /// True when `note`'s current revision reached the views only because a typing pause
+    /// released a held announcement, so nothing outside the editor changed it.
+    func isQuietlyAnnounced(_ note: Note?) -> Bool {
+      guard let note, let announced = quietlyAnnouncedRevision else { return false }
+      return announced.noteID == note.id && announced.revision == note.revision
     }
 
     func updateSelectedRichTextRTF(_ rtf: Data?) {
@@ -2233,6 +2298,17 @@
       notesGlassBackgroundImage = try await notesGlassBackgroundStore.replace(with: url)
     }
 
+    func notesGlassBackgroundCropSource() async -> (image: CGImage, crop: CGRect?)? {
+      await notesGlassBackgroundStore.loadCropSource()
+    }
+
+    func cropNotesGlassBackground(to rect: CGRect) async throws {
+      guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
+      isUpdatingNotesGlassBackground = true
+      defer { isUpdatingNotesGlassBackground = false }
+      notesGlassBackgroundImage = try await notesGlassBackgroundStore.crop(to: rect)
+    }
+
     func removeNotesGlassBackground() async throws {
       guard !isUpdatingNotesGlassBackground, !isPersistenceBlocked else { return }
       isUpdatingNotesGlassBackground = true
@@ -2273,6 +2349,7 @@
       if let startupMigrationError {
         return Task { throw startupMigrationError }
       }
+      flushQuietWorkspacePublication()
       debouncedSaveTask?.cancel()
       markSaveStarted()
       if transactionOwned {
@@ -2571,9 +2648,7 @@
           }
           // The queued write persists its snapshot, but feedback belongs to the
           // Notes surface that is visible when the write actually begins.
-          let usesDarkSolidNotesChrome = NotesSolidChrome(
-            theme: themeSnapshot, appearance: preferences.chromeAppearance
-          ).isActive
+          let usesDarkSolidNotesChrome = preferences.chromeAppearance == .solid
           let feedbackWriteID = saveFeedback.writeBegan(
             revealAfter: usesDarkSolidNotesChrome
               ? SaveFeedbackPresentation.darkSolidNotesRevealDelay

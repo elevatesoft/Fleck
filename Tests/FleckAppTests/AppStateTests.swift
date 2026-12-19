@@ -396,6 +396,135 @@ func folderValidationErrorSurvivesQueuedPersistenceSave(
   #expect(state.selectedNote?.revision == 1)
 }
 
+@Test @MainActor func heldTypingAnnouncementReleasesAfterAPauseAndDuringContinuousTyping() async throws {
+  let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let state = AppState(store: LocalStore(rootURL: root), saveOperation: { _, _, _ in })
+  await state.waitUntilInitialLoad()
+  state.updateSelected(title: "Titled")
+  state.quietWorkspaceHold = (pause: .milliseconds(60), limit: .milliseconds(150))
+  var announcements = 0
+  let subscription = state.objectWillChange.sink { announcements += 1 }
+  defer { subscription.cancel() }
+
+  func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !condition(), ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
+  state.updateSelected(body: "a", richTextRTF: nil)
+  #expect(announcements == 0)
+  try await waitUntil { state.isQuietlyAnnounced(state.selectedNote) }
+  #expect(state.isQuietlyAnnounced(state.selectedNote), "A typing pause announces the held change")
+  #expect(announcements >= 1)
+
+  state.quietWorkspaceHold = (pause: .seconds(60), limit: .milliseconds(120))
+  announcements = 0
+  var body = "a"
+  for _ in 0..<20 {
+    body += "b"
+    state.updateSelected(body: body, richTextRTF: nil)
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  try await waitUntil { state.isQuietlyAnnounced(state.selectedNote) }
+  #expect(
+    state.isQuietlyAnnounced(state.selectedNote),
+    "Continuous typing is announced at the hold limit, not only after a pause")
+
+  state.updateSelected(title: "Renamed")
+  #expect(!state.isQuietlyAnnounced(state.selectedNote), "Another change is not a quiet one")
+}
+
+@Test @MainActor func selectingANoteAnnouncesOnceAndRefreshingFileReferencesAddsNothing() async throws {
+  let first = Note(title: "First")
+  let second = Note(title: "Second")
+  let recorder = SaveRecorder()
+  let state = await folderedState(
+    workspace: Workspace(notes: [first, second], selectedNoteID: first.id),
+    recorder: recorder
+  )
+
+  let startupDeadline = ContinuousClock.now + .seconds(5)
+  while state.isUpdatingNotesGlassBackground, ContinuousClock.now < startupDeadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  try #require(
+    !state.isUpdatingNotesGlassBackground,
+    "Startup publishes finish before the selection count starts"
+  )
+
+  let savesBeforeSelection = recorder.generations.count
+  var announcements = 0
+  var errorPublications = 0
+  let subscription = state.objectWillChange.sink { announcements += 1 }
+  let errorSubscription = state.$saveError.dropFirst().sink { _ in errorPublications += 1 }
+  defer {
+    subscription.cancel()
+    errorSubscription.cancel()
+  }
+
+  state.select(second.id)
+  state.refreshSelectedNoteFileReferences()
+
+  #expect(state.selectedNote?.id == second.id)
+  #expect(announcements == 1, "Switching notes re-renders the Notes window once, not once per follow-up write")
+
+  try await waitForSaveCount(recorder, savesBeforeSelection + 1)
+  await state.quiescePersistenceForTesting()
+  try #require(
+    recorder.generations.count > savesBeforeSelection,
+    "The debounced save reaches the store before the count is rechecked"
+  )
+  #expect(state.saveError == nil)
+  #expect(
+    errorPublications == 0,
+    "A successful save with no stored error publishes no error change")
+}
+
+@Test @MainActor func typingEditsHoldBackTheWorkspaceAnnouncementUntilFlushed() async throws {
+  let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let state = AppState(store: LocalStore(rootURL: root), saveOperation: { _, _, _ in })
+  await state.waitUntilInitialLoad()
+  state.updateSelected(title: "Titled")
+  let revision = state.selectedNote?.revision ?? 0
+  var announcements = 0
+  var published = 0
+  let subscription = state.objectWillChange.sink { announcements += 1 }
+  let valueSubscription = state.$workspace.dropFirst().sink { _ in published += 1 }
+  defer {
+    subscription.cancel()
+    valueSubscription.cancel()
+  }
+
+  state.updateSelected(body: "a", richTextRTF: nil)
+  state.updateSelected(body: "ab", richTextRTF: nil)
+  state.updateSelected(body: "abc", richTextRTF: nil)
+  #expect(state.selectedNote?.body == "abc")
+  #expect(state.selectedNote?.revision == revision + 3)
+  #expect(published == 3, "The workspace publisher still emits every edit")
+  #expect(announcements == 0, "Typing edits are not announced one by one")
+
+  state.flushQuietWorkspacePublication()
+  #expect(announcements == 1)
+  state.flushQuietWorkspacePublication()
+  #expect(announcements == 1, "Nothing is left to announce")
+
+  state.updateSelected(body: "abcd", richTextRTF: nil)
+  #expect(announcements == 1)
+  state.updateSelected(title: "Renamed")
+  #expect(announcements == 2, "Any other workspace change announces immediately")
+
+  state.updateSelected(title: "")
+  let beforeTitleEdit = announcements
+  state.updateSelected(body: "first line", richTextRTF: nil)
+  #expect(announcements > beforeTitleEdit, "A changed display title is announced immediately")
+}
+
 @Test @MainActor func persistenceGenerationTracksPersistedStateMutationsOnly() async {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent(UUID().uuidString, isDirectory: true)

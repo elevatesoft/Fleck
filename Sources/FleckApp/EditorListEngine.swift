@@ -154,6 +154,27 @@
       return false
     }
 
+    /// True when the paragraph's first word is plain ASCII, at least two units long and
+    /// does not end like a number marker, so `parse` cannot accept the line. Anything
+    /// unusual (whitespace other than spaces, non-ASCII, combining marks) answers
+    /// false and is parsed in full.
+    static func cannotStartListItem(in range: NSRange, text: NSString) -> Bool {
+      let end = NSMaxRange(range)
+      var index = range.location
+      while index < end, text.character(at: index) == 0x20 { index += 1 }
+      let start = index
+      while index < end {
+        let unit = text.character(at: index)
+        if unit == 0x20 { break }
+        guard (0x21...0x7E).contains(unit) else { return false }
+        index += 1
+      }
+      guard index - start >= 2 else { return false }
+      if index + 1 < end, text.character(at: index + 1) >= 0x300 { return false }
+      let last = text.character(at: index - 1)
+      return last != 0x2E && last != 0x29
+    }
+
     static func toggle(style: EditorListStyle, in text: String) -> String {
       if let emptyParagraph = emptyParagraphToggle(style: style, text: text) {
         return emptyParagraph

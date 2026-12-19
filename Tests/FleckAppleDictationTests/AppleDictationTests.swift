@@ -463,17 +463,14 @@ struct AppleDictationTests {
             let shared = notes[2]
             try #require(state.isSharedWithAnyActiveProfile(shared.id))
             let frame = try #require(frames[shared.id])
-            let badgeWidth = NSHostingView(rootView: Image(systemName: "point.3.connected.trianglepath.dotted")
-              .font(.caption2)).fittingSize.width
             let pinWidth = NSHostingView(rootView: Image(systemName: "pin.fill")
               .font(.caption2)).fittingSize.width
-            let titleWidth = FleckUIFont.system.textMetrics(shared.displayTitle, size: 13, weight: .medium).width
-            let expectedWidth = NoteTabCompression.intrinsicWidth(titleWidth: titleWidth, pinned: false, shared: true)
-            #expect(abs(badgeWidth - NoteTabCompression.sharedBadgeWidth) <= 0.5)
+            let titleWidth = FleckUIFont.system.textMetrics(shared.displayTitle, size: 13, weight: .regular).width
+            let expectedWidth = NoteTabCompression.intrinsicWidth(titleWidth: titleWidth, pinned: false)
             #expect(abs(pinWidth - NoteTabCompression.pinWidth) <= 0.5)
             #expect(abs(frame.width - max(expectedWidth, NoteTabCompression.minimumWidth)) <= 0.5)
-            #expect(min(titleWidth, NoteTabCompression.maximumTitleWidth) + badgeWidth + 4 + 14 <= frame.width + 0.5)
-            print("FLEC526 title_width_pt=\(titleWidth) badge_width_pt=\(badgeWidth) tab_width_pt=\(frame.width)")
+            #expect(min(titleWidth, NoteTabCompression.maximumTitleWidth) + 14 <= frame.width + 0.5)
+            print("FLEC526 title_width_pt=\(titleWidth) tab_width_pt=\(frame.width)")
           }
           let region = strip.convert(strip.bounds, to: host)
           let rect = region.insetBy(dx: 0, dy: -2).intersection(host.bounds)

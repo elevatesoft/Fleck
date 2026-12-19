@@ -795,30 +795,37 @@
     var width: CGFloat = 0
     var primary = false
 
+    static func colors(
+      _ palette: AgentsConnectPalette, primary: Bool, destructive: Bool, pressed: Bool, hovered: Bool
+    ) -> (ink: Color, fill: Color) {
+      if primary || pressed { return (palette.primaryButtonText, palette.primaryButtonFill) }
+      if destructive {
+        let ink = FleckColorContrast.accessibleForeground(
+          NSColor(palette.destructiveText), against: NSColor(palette.destructiveFill)
+        )
+        return (Color(nsColor: ink), palette.destructiveFill)
+      }
+      return (palette.primaryText, hovered ? palette.hoverFill : palette.buttonFill)
+    }
+
     func makeBody(configuration: Configuration) -> some View {
       let palette = inheritedPalette ?? AgentsConnectPalette.resolve(theme: theme)
       let destructive = configuration.role == .destructive
       let shape = RoundedRectangle(cornerRadius: 6)
-      let fill = primary
-        ? palette.primaryButtonFill
-        : destructive
-          ? (configuration.isPressed ? palette.primaryButtonFill : palette.destructiveFill)
-          : configuration.isPressed
-            ? palette.primaryButtonFill
-            : isHovered ? palette.hoverFill : palette.buttonFill
+      let colors = Self.colors(
+        palette, primary: primary, destructive: destructive, pressed: configuration.isPressed,
+        hovered: isHovered
+      )
       let border = primary
         ? palette.primaryButtonFill
         : destructive ? palette.destructiveBorder : palette.buttonBorder
-      let foreground = primary || (configuration.isPressed && !destructive)
-        ? palette.primaryButtonText
-        : destructive ? palette.destructiveText : palette.primaryText
       configuration.label
         .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize), weight: .medium))
-        .foregroundStyle(foreground)
+        .foregroundStyle(colors.ink)
         .multilineTextAlignment(.center)
         .padding(.horizontal, destructive && width == 0 ? 12 : 10)
         .frame(minWidth: typeSize.isAccessibilitySize ? 0 : width, minHeight: height)
-        .background(fill, in: shape)
+        .background(colors.fill, in: shape)
         .overlay {
           shape.strokeBorder(border, lineWidth: 1)
             .allowsHitTesting(false)

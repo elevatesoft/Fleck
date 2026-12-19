@@ -819,11 +819,19 @@ if [[ "$bin_path" != /* || ! -d "$bin_path" || -L "$bin_path" || "$bin_path" == 
 fi
 readonly bin_path
 
-readonly candidate_resource_bundle="$bin_path/Fleck_FleckApp.bundle"
+readonly candidate_resource_bundle_root="$bin_path/Fleck_FleckApp.bundle"
+candidate_resource_bundle="$candidate_resource_bundle_root"
 if (( candidate_graph_selected )); then
-  if [[ ! -d "$candidate_resource_bundle" || -L "$candidate_resource_bundle" ]]; then
+  if [[ ! -d "$candidate_resource_bundle_root" || -L "$candidate_resource_bundle_root" ]]; then
     printf '%s\n' 'error: candidate SwiftPM App resource bundle is missing or unsafe' >&2
     exit 1
+  fi
+  if [[ "$(directory_entry_count "$candidate_resource_bundle_root")" = 1 &&
+    -d "$candidate_resource_bundle_root/Contents" &&
+    ! -L "$candidate_resource_bundle_root/Contents" &&
+    -d "$candidate_resource_bundle_root/Contents/Resources" &&
+    ! -L "$candidate_resource_bundle_root/Contents/Resources" ]]; then
+    candidate_resource_bundle="$candidate_resource_bundle_root/Contents/Resources"
   fi
   if [[ "$(directory_entry_count "$candidate_resource_bundle")" != \
     "${#candidate_resource_names[@]}" ]]; then
@@ -839,6 +847,7 @@ if (( candidate_graph_selected )); then
     fi
   done
 fi
+readonly candidate_resource_bundle
 
 if (( target_selected )); then
   bundle_path="$bin_path/$test_target.xctest"

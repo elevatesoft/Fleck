@@ -4,9 +4,10 @@
   import SwiftUI
 
   @MainActor
-  final class InlineNoteTableHostingView: NSHostingView<InlineNoteTableCard> {
+  final class InlineNoteTableHostingView: NSHostingView<InlineNoteTableCard>, InlineCullableHost {
     var tableRect: CGRect = .zero
     var chromeVisible = false
+    var isLaidOut = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
       let local = superview.map { convert(point, from: $0) } ?? point
@@ -216,6 +217,7 @@
       if commands?.isFocusedDictationActive == true {
         hiddenCharacters.removeAll()
         for entry in entries.values {
+          entry.host?.isLaidOut = false
           entry.host?.isHidden = true
           invalidate(entry.range, glyphs: true)
         }
@@ -489,14 +491,15 @@
         let manager = textView.layoutManager
       else { return }
       let origin = textView.textContainerOrigin
+      let cullContext = textView.enclosingScrollView.flatMap(InlineHostCulling.Context.init)
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.range.location < (textView.textStorage?.length ?? 0)
-        else { entry.host?.isHidden = true; continue }
+        else { entry.host?.isLaidOut = false; entry.host?.isHidden = true; continue }
         let glyph = manager.glyphIndexForCharacter(at: entry.range.location)
-        guard glyph < manager.numberOfGlyphs else { host.isHidden = true; continue }
+        guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else { host.isHidden = true; continue }
+        guard fragment.height >= entry.height + 8 else { host.isLaidOut = false; host.isHidden = true; continue }
         let frame = NSRect(
           x: textView.frame.minX + origin.x - InlineNoteTableLayoutMetrics.leadingGutter,
           y: textView.frame.minY + origin.y + fragment.minY
@@ -505,8 +508,46 @@
           height: entry.height + InlineNoteTableLayoutMetrics.barStrip
         )
         if host.frame != frame { host.frame = frame }
-        host.isHidden = false
+        host.isLaidOut = true
+        host.isHidden = !entry.session.hasDraft
+          && (cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false)
       }
+      watchViewport(in: textView.enclosingScrollView?.contentView)
+    }
+
+    private weak var observedClipView: NSClipView?
+    private var voiceOverObservation: NSKeyValueObservation?
+
+    private func watchViewport(in clipView: NSClipView?) {
+      if voiceOverObservation == nil {
+        voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.new]) {
+          [weak self] _, change in
+          guard change.newValue == true else { return }
+          Task { @MainActor in self?.revealHostsForOutput() }
+        }
+      }
+      guard observedClipView !== clipView, let clipView else { return }
+      if let observedClipView {
+        NotificationCenter.default.removeObserver(
+          self, name: NSView.boundsDidChangeNotification, object: observedClipView)
+      }
+      observedClipView = clipView
+      clipView.postsBoundsChangedNotifications = true
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(viewportDidScroll(_:)),
+        name: NSView.boundsDidChangeNotification, object: clipView
+      )
+    }
+
+    @objc private func viewportDidScroll(_ notification: Notification) {
+      InlineHostCulling.update(
+        entries.values.filter { !$0.session.hasDraft }.compactMap(\.host),
+        in: document?.enclosingScrollView
+      )
+    }
+
+    func revealHostsForOutput() {
+      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
     }
 
     func hidesCharacter(at location: Int, in text: NSString) -> Bool {
@@ -535,7 +576,7 @@
       guard hiddenCharacters.contains(location),
         let document, let scroll = document.enclosingScrollView,
         let entry = entries.values.first(where: { NSLocationInRange(location, $0.range) }),
-        let host = entry.host, !host.isHidden, !host.bounds.isEmpty,
+        let host = entry.host, host.isLaidOut, !host.bounds.isEmpty,
         scroll.documentVisibleRect.height >= host.frame.height
       else { return false }
       _ = host.scrollToVisible(host.bounds)

@@ -45,10 +45,12 @@ func nativeTabSelectionHighlightSnapsInitiallyThenAnimatesPositionAndBoundsToget
   let color = NSColor.systemPurple.withAlphaComponent(0.22)
 
   fixture.destination.updateSelection(noteID: fixture.firstID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
   #expect(fixture.destination.selectionHighlightLayer.frame == NSRect(x: 28, y: 5, width: 72, height: 27))
   #expect(fixture.destination.selectionHighlightLayer.animationKeys()?.isEmpty != false)
 
   fixture.destination.updateSelection(noteID: fixture.secondID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
   let animation = try selectionAnimation(fixture.destination)
   let basicAnimations = (animation.animations ?? []).compactMap { $0 as? CABasicAnimation }
   let keyPaths = Set(basicAnimations.compactMap(\.keyPath))
@@ -61,6 +63,7 @@ func nativeTabSelectionHighlightSnapsInitiallyThenAnimatesPositionAndBoundsToget
   let expectedInterruptionOrigin = fixture.destination.selectionHighlightLayer.presentation()?.position
     ?? fixture.destination.selectionHighlightLayer.position
   fixture.destination.updateSelection(noteID: fixture.firstID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
   let interruptedPosition = try #require(
     selectionAnimation(fixture.destination).animations?.compactMap { $0 as? CABasicAnimation }
       .first { $0.keyPath == "position" }
@@ -98,6 +101,7 @@ func nativeTabSelectionUsesCenteredLabelFittingSizeInsideThirtySevenPointHost() 
     color: NSColor.systemPurple.withAlphaComponent(0.22),
     reduceMotion: false
   )
+  destination.layoutSubtreeIfNeeded()
   #expect(destination.selectionHighlightLayer.frame == NSRect(
     x: 13, y: 4.5, width: fittingSize.width, height: 28
   ))
@@ -108,7 +112,9 @@ func unchangedNativeTabSelectionDoesNotRestartMovementAndReduceMotionCancelsIt()
   let fixture = selectionFixture()
   let color = NSColor.systemBlue.withAlphaComponent(0.22)
   fixture.destination.updateSelection(noteID: fixture.firstID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
   fixture.destination.updateSelection(noteID: fixture.secondID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
   let initialBeginTime = try selectionAnimation(fixture.destination).beginTime
 
   fixture.destination.updateSelection(
@@ -132,9 +138,11 @@ func nativeTabSelectionHandlesMissingDisplacedAndHiddenSources() {
   let fixture = selectionFixture()
   let color = NSColor.systemOrange.withAlphaComponent(0.22)
   fixture.destination.updateSelection(noteID: UUID(), color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
   #expect(fixture.destination.selectionHighlightLayer.isHidden)
 
   fixture.destination.updateSelection(noteID: fixture.firstID, color: color, reduceMotion: false)
+  fixture.destination.layoutSubtreeIfNeeded()
   fixture.first.setReorderDisplacement(34, animated: true)
   #expect(fixture.destination.selectionHighlightLayer.position.x == 98)
   #expect(fixture.destination.selectionHighlightLayer.animation(forKey: "fleck.tab-selection") != nil)

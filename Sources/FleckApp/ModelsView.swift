@@ -435,13 +435,12 @@
 
     private var filters: some View {
       HStack(spacing: 12) {
-        Picker("Provider", selection: $providerFilter) {
-          Text("All providers").tag("all")
-          ForEach(providerOptions) { provider in
-            Text(provider.rawValue).tag(provider.rawValue)
-          }
-        }
-        .pickerStyle(.menu)
+        SettingsPaperMenuSelector(
+          title: "Provider",
+          selection: $providerFilter,
+          options: [("all", "All providers")] + providerOptions.map { ($0.rawValue, $0.rawValue) },
+          maximumLabelWidth: 110
+        )
         .accessibilityIdentifier("models-provider-filter")
 
         Picker(

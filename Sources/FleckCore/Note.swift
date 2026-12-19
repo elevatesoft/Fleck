@@ -98,7 +98,7 @@ public struct Note: Identifiable, Codable, Equatable, Sendable {
 
     let firstLine =
       body
-      .split(whereSeparator: \Character.isNewline)
+      .split(maxSplits: 1, whereSeparator: \Character.isNewline)
       .first?
       .trimmingCharacters(in: .whitespacesAndNewlines)
     return firstLine.flatMap { $0.isEmpty ? nil : String($0.prefix(40)) } ?? "Untitled"
