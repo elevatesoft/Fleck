@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(Darwin)
+  import Darwin
+#endif
 
 public enum LocalStoreFolderMigrationWarning: Equatable, Sendable {
   case malformedFolderCollection
@@ -65,18 +68,25 @@ public enum LocalStoreSnapshotWriteResult: Equatable, Sendable {
 }
 
 public final class LocalStoreSnapshotWriter: @unchecked Sendable {
+  private static let hexDigits = Array("0123456789abcdef".utf8)
   struct Hooks: Sendable {
     var beforeManifestCommit: @Sendable (UInt64) throws -> Void
     var afterManifestCommit: @Sendable (UInt64) throws -> Void
+    var didStageRecoveryEntry: @Sendable (String) throws -> Void
+    var didHashRecoveryEntry: @Sendable (String) -> Void
     var makeUUID: @Sendable () -> UUID
 
     init(
       beforeManifestCommit: @escaping @Sendable (UInt64) throws -> Void = { _ in },
       afterManifestCommit: @escaping @Sendable (UInt64) throws -> Void = { _ in },
+      didStageRecoveryEntry: @escaping @Sendable (String) throws -> Void = { _ in },
+      didHashRecoveryEntry: @escaping @Sendable (String) -> Void = { _ in },
       makeUUID: @escaping @Sendable () -> UUID = { UUID() }
     ) {
       self.beforeManifestCommit = beforeManifestCommit
       self.afterManifestCommit = afterManifestCommit
+      self.didStageRecoveryEntry = didStageRecoveryEntry
+      self.didHashRecoveryEntry = didHashRecoveryEntry
       self.makeUUID = makeUUID
     }
   }
@@ -358,6 +368,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
     let snapshot: LocalStoreSnapshot
     let manifest: Manifest
     let directory: URL
+    let markdownWithChangedEncoding: Set<UUID>
   }
 
   private static let formatVersion = 2
@@ -368,8 +379,29 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
 
   private let rootURL: URL
   private let recoveryURL: URL
+
+  private struct RecoveryFingerprint: Equatable {
+    var device: UInt64
+    var inode: UInt64
+    var size: Int64
+    var modifiedSeconds: Int64
+    var modifiedNanoseconds: Int64
+    var changedSeconds: Int64
+    var changedNanoseconds: Int64
+  }
+
+  private struct VerifiedRecoveryFile {
+    var fingerprint: RecoveryFingerprint
+    var hash: String
+    var verifiedAt: UInt64
+  }
+
+  private var verifiedRecoveryFiles: [String: VerifiedRecoveryFile] = [:]
+
   private let fileManager: FileManager
   private let now: @Sendable () -> Date
+  private let recoveryVerificationIntervalNanoseconds: UInt64
+  private let monotonicNow: @Sendable () -> UInt64
   private let hooks: Hooks
   private let lock = NSLock()
   private var highestCommittedGeneration: UInt64?
@@ -378,12 +410,22 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
   public convenience init(
     rootURL: URL,
     fileManager: FileManager = .default,
-    now: @escaping @Sendable () -> Date = Date.init
+    now: @escaping @Sendable () -> Date = Date.init,
+    recoveryVerificationInterval: TimeInterval = 300,
+    monotonicNow: @escaping @Sendable () -> UInt64 = {
+      #if canImport(Darwin)
+        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+      #else
+        DispatchTime.now().uptimeNanoseconds
+      #endif
+    }
   ) {
     self.init(
       rootURL: rootURL,
       fileManager: fileManager,
       now: now,
+      recoveryVerificationInterval: recoveryVerificationInterval,
+      monotonicNow: monotonicNow,
       hooks: Hooks()
     )
   }
@@ -392,12 +434,31 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
     rootURL: URL,
     fileManager: FileManager = .default,
     now: @escaping @Sendable () -> Date = Date.init,
+    recoveryVerificationInterval: TimeInterval = 300,
+    monotonicNow: @escaping @Sendable () -> UInt64 = {
+      #if canImport(Darwin)
+        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+      #else
+        DispatchTime.now().uptimeNanoseconds
+      #endif
+    },
     hooks: Hooks
   ) {
     self.rootURL = rootURL
     recoveryURL = rootURL.appendingPathComponent("Recovery", isDirectory: true)
     self.fileManager = fileManager
     self.now = now
+    let verificationInterval = recoveryVerificationInterval
+    if !verificationInterval.isFinite
+      || verificationInterval * 1_000_000_000 >= Double(UInt64.max)
+    {
+      recoveryVerificationIntervalNanoseconds = .max
+    } else {
+      recoveryVerificationIntervalNanoseconds = UInt64(
+        max(0, verificationInterval) * 1_000_000_000
+      )
+    }
+    self.monotonicNow = monotonicNow
     self.hooks = hooks
   }
 
@@ -492,54 +553,45 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       try eventJournal.trim(now: saveDate)
       let eventJournalSHA256 = sha256(try eventJournal.canonicalData())
 
+      let reusableManifest = validRoot.flatMap {
+        Self.supportsIntegrity($0.manifest.snapshotIntegrityVersion) ? $0.manifest : nil
+      }
       let preferencesData = try encoder().encode(preferences)
       let preferencesHash = sha256(preferencesData)
-      let canReusePreferences = canReuse(
-        hash: preferencesHash,
-        expectedHash: validRoot?.manifest.preferencesSHA256,
-        root: validRoot
-      )
-      if !canReusePreferences {
+      if preferencesHash != reusableManifest?.preferencesSHA256 {
         try preferencesData.write(
           to: rootURL.appendingPathComponent("preferences.json"),
           options: .atomic
         )
       }
 
+      let previousNotes = reusableManifest == nil ? [:] : Dictionary(
+        (validRoot?.snapshot.workspace.notes ?? []).map { ($0.id, $0) },
+        uniquingKeysWith: { first, _ in first }
+      )
       var markdownHashes: [String: String] = [:]
       var rtfHashes: [String: String] = [:]
       for note in workspace.notes {
         let key = note.id.uuidString.lowercased()
-        let bodyData = Data(note.body.utf8)
-        let bodyHash = sha256(bodyData)
-        let canReuseBody = canReuse(
-          hash: bodyHash,
-          expectedHash: validRoot?.manifest.markdownSHA256?[key],
-          root: validRoot
-        )
-        if !canReuseBody {
+        let previous = previousNotes[note.id]
+        if let previous, let previousHash = reusableManifest?.markdownSHA256?[key],
+          validRoot?.markdownWithChangedEncoding.contains(note.id) == false,
+          previous.body.utf8.elementsEqual(note.body.utf8)
+        {
+          markdownHashes[key] = previousHash
+        } else {
+          let bodyData = Data(note.body.utf8)
+          markdownHashes[key] = sha256(bodyData)
           try bodyData.write(to: noteURL(note.id, in: rootURL), options: .atomic)
         }
-        if canReuseBody, let expectedHash = validRoot?.manifest.markdownSHA256?[key] {
-          markdownHashes[key] = expectedHash
-        } else {
-          markdownHashes[key] = bodyHash
-        }
-        let richTextURL = rtfURL(note.id, in: rootURL)
         if let richTextRTF = note.richTextRTF {
-          let richTextHash = sha256(richTextRTF)
-          let canReuseRichText = canReuse(
-            hash: richTextHash,
-            expectedHash: validRoot?.manifest.rtfSHA256?[key],
-            root: validRoot
-          )
-          if !canReuseRichText {
-            try richTextRTF.write(to: richTextURL, options: .atomic)
-          }
-          if canReuseRichText, let expectedHash = validRoot?.manifest.rtfSHA256?[key] {
-            rtfHashes[key] = expectedHash
+          if let previousHash = reusableManifest?.rtfSHA256?[key],
+            previous?.richTextRTF == richTextRTF
+          {
+            rtfHashes[key] = previousHash
           } else {
-            rtfHashes[key] = richTextHash
+            rtfHashes[key] = sha256(richTextRTF)
+            try richTextRTF.write(to: rtfURL(note.id, in: rootURL), options: .atomic)
           }
         }
       }
@@ -561,9 +613,6 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
           .prefix(Self.maximumCommitProofs)
       )
 
-      let manifestPreferencesHash = canReusePreferences
-        ? validRoot?.manifest.preferencesSHA256 ?? preferencesHash
-        : preferencesHash
       let manifest = Manifest(
         formatVersion: Self.formatVersion,
         noteOrder: workspace.notes.map(\.id),
@@ -594,7 +643,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
           ? Self.integrityVersion : Self.filingIntegrityVersion,
         markdownSHA256: markdownHashes,
         rtfSHA256: rtfHashes,
-        preferencesSHA256: manifestPreferencesHash,
+        preferencesSHA256: preferencesHash,
         agentCommitProofs: proofs,
         agentEventJournal: eventJournal,
         agentEventJournalSHA256: eventJournalSHA256,
@@ -798,8 +847,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       return nil
     }
 
-    var verifiedMarkdownBodies: [UUID: String] = [:]
-    var verifiedRTFData: [UUID: Data] = [:]
+    let integrityHashes: (markdown: [String: String], rtf: [String: String])?
     if Self.supportsIntegrity(manifest.snapshotIntegrityVersion) {
       guard
         let preferencesData,
@@ -810,29 +858,11 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       else {
         return nil
       }
-      for id in manifest.noteOrder {
-        let key = id.uuidString.lowercased()
-        guard
-          let expected = markdownSHA256[key],
-          let bodyData = try? Data(contentsOf: noteURL(id, in: directory)),
-          sha256(bodyData) == expected,
-          let body = String(data: bodyData, encoding: .utf8)
-        else {
-          return nil
-        }
-        verifiedMarkdownBodies[id] = body
-        if let expectedRTF = rtfSHA256[key] {
-          guard
-            let richTextData = try? Data(contentsOf: rtfURL(id, in: directory)),
-            sha256(richTextData) == expectedRTF
-          else {
-            return nil
-          }
-          verifiedRTFData[id] = richTextData
-        }
-      }
+      integrityHashes = (markdownSHA256, rtfSHA256)
     } else if manifest.snapshotIntegrityVersion != nil {
       return nil
+    } else {
+      integrityHashes = nil
     }
 
     if manifest.snapshotIntegrityVersion == Self.filingIntegrityVersion,
@@ -851,32 +881,45 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
     let folderRepair = repairFolders(manifest.folders)
     var folderMigrationWarnings = folderRepair.warnings
     let validFolderIDs = Set(folderRepair.folders.map(\.id))
-    let notes = manifest.noteOrder.compactMap { id -> Note? in
-      guard let metadata = manifest.metadata[id] else { return nil }
+    var markdownWithChangedEncoding = Set<UUID>()
+    var notes: [Note] = []
+    notes.reserveCapacity(manifest.noteOrder.count)
+    for id in manifest.noteOrder {
+      guard let metadata = manifest.metadata[id] else {
+        if integrityHashes != nil { return nil }
+        continue
+      }
       let body: String
-      if let verifiedBody = verifiedMarkdownBodies[id] {
+      let richTextRTF: Data?
+      if let integrityHashes {
+        let key = id.uuidString.lowercased()
+        guard
+          let expected = integrityHashes.markdown[key],
+          let bodyData = try? Data(contentsOf: noteURL(id, in: directory)),
+          sha256(bodyData) == expected,
+          let verifiedBody = String(data: bodyData, encoding: .utf8)
+        else { return nil }
         body = verifiedBody
+        if verifiedBody.utf8.count != bodyData.count {
+          markdownWithChangedEncoding.insert(id)
+        }
+        if let expectedRTF = integrityHashes.rtf[key] {
+          guard
+            let richTextData = try? Data(contentsOf: rtfURL(id, in: directory)),
+            sha256(richTextData) == expectedRTF
+          else { return nil }
+          richTextRTF = richTextData
+        } else {
+          richTextRTF = nil
+        }
       } else {
         guard
           let legacyBody = try? String(
             contentsOf: noteURL(id, in: directory),
             encoding: .utf8
           )
-        else {
-          return nil
-        }
+        else { continue }
         body = legacyBody
-      }
-      let key = id.uuidString.lowercased()
-      let shouldLoadRTF =
-        manifest.snapshotIntegrityVersion == nil
-        || manifest.rtfSHA256?[key] != nil
-      let richTextRTF: Data?
-      if !shouldLoadRTF {
-        richTextRTF = nil
-      } else if let verifiedRTF = verifiedRTFData[id] {
-        richTextRTF = verifiedRTF
-      } else {
         richTextRTF = try? Data(contentsOf: rtfURL(id, in: directory))
       }
       let folderID: UUID?
@@ -895,7 +938,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       } else {
         folderID = nil
       }
-      return Note(
+      notes.append(Note(
         id: id,
         title: metadata.title,
         body: body,
@@ -908,12 +951,7 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
         revision: metadata.revision ?? 0,
         folderID: folderID,
         titleFontFamily: metadata.titleFontFamily
-      )
-    }
-    if manifest.snapshotIntegrityVersion != nil,
-      notes.count != manifest.noteOrder.count
-    {
-      return nil
+      ))
     }
     var workspace = Workspace(
       notes: notes,
@@ -934,11 +972,29 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
         agentEventJournal: manifest.agentEventJournal
       ),
       manifest: manifest,
-      directory: directory
+      directory: directory,
+      markdownWithChangedEncoding: markdownWithChangedEncoding
     )
   }
 
   private func createRecovery(from root: LoadedCandidate) throws {
+    #if canImport(Darwin)
+      var recoveryInfo = stat()
+      if Self.supportsIntegrity(root.manifest.snapshotIntegrityVersion),
+        lstat(recoveryURL.path, &recoveryInfo) == 0,
+        recoveryInfo.st_mode & S_IFMT == S_IFDIR
+      {
+        do {
+          try writeRecovery(from: root, incremental: true)
+          return
+        } catch {
+        }
+      }
+    #endif
+    try writeRecovery(from: root, incremental: false)
+  }
+
+  private func writeRecovery(from root: LoadedCandidate, incremental: Bool) throws {
     let staging = rootURL.appendingPathComponent(
       "Recovery.staging",
       isDirectory: true
@@ -949,12 +1005,17 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       withIntermediateDirectories: true
     )
     do {
-      var filenames: [String] = []
+      #if canImport(Darwin)
+        // Carrying the live generation replaces staging wholesale, so it has to
+        // happen before anything else writes into it.
+        let carriedGeneration = incremental && cloneRecoveryDirectory(to: staging)
+      #endif
+      var filenames: [(String, String?)] = []
       let preferencesSource = root.directory.appendingPathComponent(
         "preferences.json"
       )
       if fileManager.fileExists(atPath: preferencesSource.path) {
-        filenames.append("preferences.json")
+        filenames.append(("preferences.json", root.manifest.preferencesSHA256))
       } else {
         try encoder().encode(root.snapshot.preferences).write(
           to: staging.appendingPathComponent("preferences.json"),
@@ -962,33 +1023,232 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
         )
       }
       for id in root.manifest.noteOrder {
-        filenames.append(noteURL(id, in: root.directory).lastPathComponent)
-        if root.manifest.rtfSHA256?[id.uuidString.lowercased()] != nil
-          || fileManager.fileExists(
-            atPath: rtfURL(id, in: root.directory).path
-          )
+        let key = id.uuidString.lowercased()
+        filenames.append((noteURL(id, in: root.directory).lastPathComponent,
+                          root.manifest.markdownSHA256?[key]))
+        let richText = rtfURL(id, in: root.directory)
+        let richTextHash = root.manifest.rtfSHA256?[key]
+        if richTextHash != nil || (!incremental && fileManager.fileExists(atPath: richText.path))
         {
-          filenames.append(rtfURL(id, in: root.directory).lastPathComponent)
+          filenames.append((richText.lastPathComponent, richTextHash))
         }
       }
-      for filename in filenames {
+      filenames.append(("workspace.json", nil))
+      var stagedFiles: [String: VerifiedRecoveryFile] = [:]
+      for (filename, expectedHash) in filenames {
         let source = root.directory.appendingPathComponent(filename)
-        guard fileManager.fileExists(atPath: source.path) else { continue }
-        try fileManager.copyItem(
-          at: source,
-          to: staging.appendingPathComponent(filename)
-        )
+        let staged = staging.appendingPathComponent(filename)
+        #if canImport(Darwin)
+          if carriedGeneration {
+            var carried = false
+            if let expectedHash {
+              switch cachedRecoveryState(
+                recoveryURL.appendingPathComponent(filename),
+                filename: filename,
+                hash: expectedHash
+              ) {
+              case .verified(let entry):
+                if let fingerprint = recoveryFingerprint(staged) {
+                  stagedFiles[filename] = VerifiedRecoveryFile(
+                    fingerprint: fingerprint,
+                    hash: expectedHash,
+                    verifiedAt: entry.verifiedAt
+                  )
+                  carried = true
+                }
+              case .unknown:
+                if let verified = verifiedStagedFile(
+                  staged,
+                  filename: filename,
+                  hash: expectedHash
+                ) {
+                  stagedFiles[filename] = verified
+                  carried = true
+                }
+              case .stale:
+                break
+              }
+            }
+            if carried {
+              try hooks.didStageRecoveryEntry(filename)
+              continue
+            }
+            try? fileManager.removeItem(at: staged)
+          }
+          if incremental {
+            guard
+              filename == "workspace.json"
+                || fileManager.fileExists(atPath: source.path)
+            else { continue }
+            try copyRecoveryFile(from: source, to: staged)
+            if let expectedHash, let fingerprint = recoveryFingerprint(staged) {
+              stagedFiles[filename] = VerifiedRecoveryFile(
+                fingerprint: fingerprint,
+                hash: expectedHash,
+                verifiedAt: monotonicNow()
+              )
+            }
+            try hooks.didStageRecoveryEntry(filename)
+            continue
+          }
+        #endif
+        guard filename == "workspace.json" || fileManager.fileExists(atPath: source.path)
+        else { continue }
+        try copyRecoveryFile(from: source, to: staged)
       }
-      try fileManager.copyItem(
-        at: root.directory.appendingPathComponent("workspace.json"),
-        to: staging.appendingPathComponent("workspace.json")
-      )
-      try? fileManager.removeItem(at: recoveryURL)
-      try fileManager.moveItem(at: staging, to: recoveryURL)
+      if incremental {
+        #if canImport(Darwin)
+          if carriedGeneration {
+            cleanupOrphans(keeping: Set(filenames.map(\.0)), in: staging)
+          }
+          try swapRecovery(at: staging)
+        #endif
+        // Staging holds exactly this generation's files, so the swap leaves no
+        // orphans behind; the swapped-out generation is the only removal left.
+        try? fileManager.removeItem(at: staging)
+        #if canImport(Darwin)
+          verifiedRecoveryFiles = stagedFiles
+        #endif
+      } else {
+        try? fileManager.removeItem(at: recoveryURL)
+        try fileManager.moveItem(at: staging, to: recoveryURL)
+        #if canImport(Darwin)
+          verifiedRecoveryFiles = filenames.reduce(into: [:]) { cached, entry in
+            guard let hash = entry.1,
+              let fingerprint = recoveryFingerprint(
+                recoveryURL.appendingPathComponent(entry.0)
+              )
+            else { return }
+            cached[entry.0] = VerifiedRecoveryFile(
+              fingerprint: fingerprint,
+              hash: hash,
+              verifiedAt: monotonicNow()
+            )
+          }
+        #endif
+      }
     } catch {
       try? fileManager.removeItem(at: staging)
       throw error
     }
+  }
+
+  #if canImport(Darwin)
+    private func swapRecovery(at staging: URL) throws {
+      let result = staging.withUnsafeFileSystemRepresentation { from in
+        recoveryURL.withUnsafeFileSystemRepresentation { to in
+          renamex_np(from, to, UInt32(RENAME_SWAP))
+        }
+      }
+      if result == 0 { return }
+      guard errno == ENOTSUP || errno == EOPNOTSUPP else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+      }
+      try? fileManager.removeItem(at: recoveryURL)
+      try fileManager.moveItem(at: staging, to: recoveryURL)
+    }
+
+    /// Clones the live generation into staging with one copy-on-write directory
+    /// clone. Unchanged files then need no per-file copy, and hard-linking them
+    /// individually costs far more than the whole clone.
+    private func cloneRecoveryDirectory(to staging: URL) -> Bool {
+      try? fileManager.removeItem(at: staging)
+      let result = recoveryURL.withUnsafeFileSystemRepresentation { from in
+        staging.withUnsafeFileSystemRepresentation { to in
+          clonefile(from, to, UInt32(CLONE_NOFOLLOW))
+        }
+      }
+      if result == 0 {
+        // Staging carries the previous generation's manifest only until the
+        // fresh one is staged, so no reader can pair it with new files.
+        try? fileManager.removeItem(
+          at: staging.appendingPathComponent("workspace.json")
+        )
+        return true
+      }
+      try? fileManager.removeItem(at: staging)
+      try? fileManager.createDirectory(
+        at: staging,
+        withIntermediateDirectories: true
+      )
+      return false
+    }
+  #endif
+
+  #if canImport(Darwin)
+    private func recoveryFingerprint(_ url: URL) -> RecoveryFingerprint? {
+      var info = stat()
+      guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        info.st_nlink == 1
+      else { return nil }
+      return RecoveryFingerprint(
+        device: UInt64(info.st_dev),
+        inode: UInt64(info.st_ino),
+        size: Int64(info.st_size),
+        modifiedSeconds: Int64(info.st_mtimespec.tv_sec),
+        modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec),
+        changedSeconds: Int64(info.st_ctimespec.tv_sec),
+        changedNanoseconds: Int64(info.st_ctimespec.tv_nsec)
+      )
+    }
+
+    private enum CachedRecoveryState {
+      case verified(VerifiedRecoveryFile)
+      case stale
+      case unknown
+    }
+
+    /// A recovery file whose fingerprint still matches the one recorded after
+    /// its last verified write holds the expected bytes without re-reading and
+    /// hashing them. A file with additional hard links, a different inode,
+    /// size, modification or change time, or a verification older than the
+    /// trust window is not trusted; the recorded verification instant is
+    /// carried forward unchanged, so a steady stream of saves cannot keep
+    /// extending it.
+    private func cachedRecoveryState(
+      _ url: URL,
+      filename: String,
+      hash: String
+    ) -> CachedRecoveryState {
+      guard let fingerprint = recoveryFingerprint(url) else { return .unknown }
+      guard let verified = verifiedRecoveryFiles[filename],
+        verified.fingerprint == fingerprint,
+        monotonicNow() &- verified.verifiedAt < recoveryVerificationIntervalNanoseconds
+      else { return .unknown }
+      // The recorded hash describes these bytes, so a different expected hash
+      // means the file is known to be stale and needs no read to prove it.
+      return verified.hash == hash ? .verified(verified) : .stale
+    }
+
+    /// Verifies the bytes that will actually be swapped in, not the live file
+    /// they were cloned from.
+    private func verifiedStagedFile(
+      _ url: URL,
+      filename: String,
+      hash: String
+    ) -> VerifiedRecoveryFile? {
+      guard let data = try? Data(contentsOf: url) else { return nil }
+      hooks.didHashRecoveryEntry(filename)
+      guard let fingerprint = recoveryFingerprint(url), sha256(data) == hash
+      else { return nil }
+      return VerifiedRecoveryFile(
+        fingerprint: fingerprint,
+        hash: hash,
+        verifiedAt: monotonicNow()
+      )
+    }
+  #endif
+
+  private func copyRecoveryFile(from source: URL, to destination: URL) throws {
+    #if canImport(Darwin)
+      let result = source.withUnsafeFileSystemRepresentation { from in
+        destination.withUnsafeFileSystemRepresentation { to in
+          clonefile(from, to, UInt32(CLONE_NOFOLLOW))
+        }
+      }
+      if result == 0 { return }
+    #endif
+    try fileManager.copyItem(at: source, to: destination)
   }
 
   private func cleanupOrphans(workspace: Workspace) {
@@ -1000,9 +1260,13 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
             : [rtfURL($0.id, in: rootURL).lastPathComponent])
       }
     )
+    cleanupOrphans(keeping: live, in: rootURL)
+  }
+
+  private func cleanupOrphans(keeping live: Set<String>, in directory: URL) {
     guard
       let contents = try? fileManager.contentsOfDirectory(
-        at: rootURL,
+        at: directory,
         includingPropertiesForKeys: nil
       )
     else { return }
@@ -1129,23 +1393,20 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
   }
 
   private func sha256(_ data: Data) -> String {
-    SHA256.hash(data: data)
-      .map { String(format: "%02x", $0) }
-      .joined()
+    let digest = SHA256.hash(data: data)
+    return String(unsafeUninitializedCapacity: SHA256.Digest.byteCount * 2) { output in
+      var offset = 0
+      for byte in digest {
+        output[offset] = Self.hexDigits[Int(byte >> 4)]
+        output[offset + 1] = Self.hexDigits[Int(byte & 0x0f)]
+        offset += 2
+      }
+      return offset
+    }
   }
 
   private static func supportsIntegrity(_ version: Int?) -> Bool {
     version == integrityVersion || version == filingIntegrityVersion
-  }
-
-  private func canReuse(
-    hash: String,
-    expectedHash: String?,
-    root: LoadedCandidate?
-  ) -> Bool {
-    // loadCandidate has already validated the root bytes against expectedHash.
-    Self.supportsIntegrity(root?.manifest.snapshotIntegrityVersion)
-      && expectedHash == hash
   }
 
   private func encoder() -> JSONEncoder {
