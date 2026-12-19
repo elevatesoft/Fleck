@@ -73,17 +73,20 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
     var beforeManifestCommit: @Sendable (UInt64) throws -> Void
     var afterManifestCommit: @Sendable (UInt64) throws -> Void
     var didStageRecoveryEntry: @Sendable (String) throws -> Void
+    var didHashRecoveryEntry: @Sendable (String) -> Void
     var makeUUID: @Sendable () -> UUID
 
     init(
       beforeManifestCommit: @escaping @Sendable (UInt64) throws -> Void = { _ in },
       afterManifestCommit: @escaping @Sendable (UInt64) throws -> Void = { _ in },
       didStageRecoveryEntry: @escaping @Sendable (String) throws -> Void = { _ in },
+      didHashRecoveryEntry: @escaping @Sendable (String) -> Void = { _ in },
       makeUUID: @escaping @Sendable () -> UUID = { UUID() }
     ) {
       self.beforeManifestCommit = beforeManifestCommit
       self.afterManifestCommit = afterManifestCommit
       self.didStageRecoveryEntry = didStageRecoveryEntry
+      self.didHashRecoveryEntry = didHashRecoveryEntry
       self.makeUUID = makeUUID
     }
   }
@@ -376,8 +379,29 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
 
   private let rootURL: URL
   private let recoveryURL: URL
+
+  private struct RecoveryFingerprint: Equatable {
+    var device: UInt64
+    var inode: UInt64
+    var size: Int64
+    var modifiedSeconds: Int64
+    var modifiedNanoseconds: Int64
+    var changedSeconds: Int64
+    var changedNanoseconds: Int64
+  }
+
+  private struct VerifiedRecoveryFile {
+    var fingerprint: RecoveryFingerprint
+    var hash: String
+    var verifiedAt: UInt64
+  }
+
+  private var verifiedRecoveryFiles: [String: VerifiedRecoveryFile] = [:]
+
   private let fileManager: FileManager
   private let now: @Sendable () -> Date
+  private let recoveryVerificationIntervalNanoseconds: UInt64
+  private let monotonicNow: @Sendable () -> UInt64
   private let hooks: Hooks
   private let lock = NSLock()
   private var highestCommittedGeneration: UInt64?
@@ -386,12 +410,22 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
   public convenience init(
     rootURL: URL,
     fileManager: FileManager = .default,
-    now: @escaping @Sendable () -> Date = Date.init
+    now: @escaping @Sendable () -> Date = Date.init,
+    recoveryVerificationInterval: TimeInterval = 300,
+    monotonicNow: @escaping @Sendable () -> UInt64 = {
+      #if canImport(Darwin)
+        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+      #else
+        DispatchTime.now().uptimeNanoseconds
+      #endif
+    }
   ) {
     self.init(
       rootURL: rootURL,
       fileManager: fileManager,
       now: now,
+      recoveryVerificationInterval: recoveryVerificationInterval,
+      monotonicNow: monotonicNow,
       hooks: Hooks()
     )
   }
@@ -400,12 +434,31 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
     rootURL: URL,
     fileManager: FileManager = .default,
     now: @escaping @Sendable () -> Date = Date.init,
+    recoveryVerificationInterval: TimeInterval = 300,
+    monotonicNow: @escaping @Sendable () -> UInt64 = {
+      #if canImport(Darwin)
+        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+      #else
+        DispatchTime.now().uptimeNanoseconds
+      #endif
+    },
     hooks: Hooks
   ) {
     self.rootURL = rootURL
     recoveryURL = rootURL.appendingPathComponent("Recovery", isDirectory: true)
     self.fileManager = fileManager
     self.now = now
+    let verificationInterval = recoveryVerificationInterval
+    if !verificationInterval.isFinite
+      || verificationInterval * 1_000_000_000 >= Double(UInt64.max)
+    {
+      recoveryVerificationIntervalNanoseconds = .max
+    } else {
+      recoveryVerificationIntervalNanoseconds = UInt64(
+        max(0, verificationInterval) * 1_000_000_000
+      )
+    }
+    self.monotonicNow = monotonicNow
     self.hooks = hooks
   }
 
@@ -952,6 +1005,11 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       withIntermediateDirectories: true
     )
     do {
+      #if canImport(Darwin)
+        // Carrying the live generation replaces staging wholesale, so it has to
+        // happen before anything else writes into it.
+        let carriedGeneration = incremental && cloneRecoveryDirectory(to: staging)
+      #endif
       var filenames: [(String, String?)] = []
       let preferencesSource = root.directory.appendingPathComponent(
         "preferences.json"
@@ -976,29 +1034,60 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
         }
       }
       filenames.append(("workspace.json", nil))
+      var stagedFiles: [String: VerifiedRecoveryFile] = [:]
       for (filename, expectedHash) in filenames {
         let source = root.directory.appendingPathComponent(filename)
         let staged = staging.appendingPathComponent(filename)
         #if canImport(Darwin)
-          if incremental {
-            if let expectedHash,
-              recoveryFileMatches(
+          if carriedGeneration {
+            var carried = false
+            if let expectedHash {
+              switch cachedRecoveryState(
                 recoveryURL.appendingPathComponent(filename),
+                filename: filename,
                 hash: expectedHash
-              ),
-              linkRecoveryFile(
-                from: recoveryURL.appendingPathComponent(filename),
-                to: staged
-              )
-            {
+              ) {
+              case .verified(let entry):
+                if let fingerprint = recoveryFingerprint(staged) {
+                  stagedFiles[filename] = VerifiedRecoveryFile(
+                    fingerprint: fingerprint,
+                    hash: expectedHash,
+                    verifiedAt: entry.verifiedAt
+                  )
+                  carried = true
+                }
+              case .unknown:
+                if let verified = verifiedStagedFile(
+                  staged,
+                  filename: filename,
+                  hash: expectedHash
+                ) {
+                  stagedFiles[filename] = verified
+                  carried = true
+                }
+              case .stale:
+                break
+              }
+            }
+            if carried {
               try hooks.didStageRecoveryEntry(filename)
               continue
             }
+            try? fileManager.removeItem(at: staged)
+          }
+          if incremental {
             guard
               filename == "workspace.json"
                 || fileManager.fileExists(atPath: source.path)
             else { continue }
             try copyRecoveryFile(from: source, to: staged)
+            if let expectedHash, let fingerprint = recoveryFingerprint(staged) {
+              stagedFiles[filename] = VerifiedRecoveryFile(
+                fingerprint: fingerprint,
+                hash: expectedHash,
+                verifiedAt: monotonicNow()
+              )
+            }
             try hooks.didStageRecoveryEntry(filename)
             continue
           }
@@ -1009,13 +1098,34 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       }
       if incremental {
         #if canImport(Darwin)
+          if carriedGeneration {
+            cleanupOrphans(keeping: Set(filenames.map(\.0)), in: staging)
+          }
           try swapRecovery(at: staging)
         #endif
+        // Staging holds exactly this generation's files, so the swap leaves no
+        // orphans behind; the swapped-out generation is the only removal left.
         try? fileManager.removeItem(at: staging)
-        cleanupOrphans(keeping: Set(filenames.map(\.0)), in: recoveryURL)
+        #if canImport(Darwin)
+          verifiedRecoveryFiles = stagedFiles
+        #endif
       } else {
         try? fileManager.removeItem(at: recoveryURL)
         try fileManager.moveItem(at: staging, to: recoveryURL)
+        #if canImport(Darwin)
+          verifiedRecoveryFiles = filenames.reduce(into: [:]) { cached, entry in
+            guard let hash = entry.1,
+              let fingerprint = recoveryFingerprint(
+                recoveryURL.appendingPathComponent(entry.0)
+              )
+            else { return }
+            cached[entry.0] = VerifiedRecoveryFile(
+              fingerprint: fingerprint,
+              hash: hash,
+              verifiedAt: monotonicNow()
+            )
+          }
+        #endif
       }
     } catch {
       try? fileManager.removeItem(at: staging)
@@ -1038,23 +1148,94 @@ public final class LocalStoreSnapshotWriter: @unchecked Sendable {
       try fileManager.moveItem(at: staging, to: recoveryURL)
     }
 
-    private func linkRecoveryFile(from source: URL, to destination: URL) -> Bool {
-      let result = source.withUnsafeFileSystemRepresentation { from in
-        destination.withUnsafeFileSystemRepresentation { to in
-          link(from, to)
+    /// Clones the live generation into staging with one copy-on-write directory
+    /// clone. Unchanged files then need no per-file copy, and hard-linking them
+    /// individually costs far more than the whole clone.
+    private func cloneRecoveryDirectory(to staging: URL) -> Bool {
+      try? fileManager.removeItem(at: staging)
+      let result = recoveryURL.withUnsafeFileSystemRepresentation { from in
+        staging.withUnsafeFileSystemRepresentation { to in
+          clonefile(from, to, UInt32(CLONE_NOFOLLOW))
         }
       }
-      return result == 0
+      if result == 0 {
+        // Staging carries the previous generation's manifest only until the
+        // fresh one is staged, so no reader can pair it with new files.
+        try? fileManager.removeItem(
+          at: staging.appendingPathComponent("workspace.json")
+        )
+        return true
+      }
+      try? fileManager.removeItem(at: staging)
+      try? fileManager.createDirectory(
+        at: staging,
+        withIntermediateDirectories: true
+      )
+      return false
     }
   #endif
 
   #if canImport(Darwin)
-    private func recoveryFileMatches(_ url: URL, hash: String) -> Bool {
+    private func recoveryFingerprint(_ url: URL) -> RecoveryFingerprint? {
       var info = stat()
       guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-        info.st_nlink == 1, let data = try? Data(contentsOf: url)
-      else { return false }
-      return sha256(data) == hash
+        info.st_nlink == 1
+      else { return nil }
+      return RecoveryFingerprint(
+        device: UInt64(info.st_dev),
+        inode: UInt64(info.st_ino),
+        size: Int64(info.st_size),
+        modifiedSeconds: Int64(info.st_mtimespec.tv_sec),
+        modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec),
+        changedSeconds: Int64(info.st_ctimespec.tv_sec),
+        changedNanoseconds: Int64(info.st_ctimespec.tv_nsec)
+      )
+    }
+
+    private enum CachedRecoveryState {
+      case verified(VerifiedRecoveryFile)
+      case stale
+      case unknown
+    }
+
+    /// A recovery file whose fingerprint still matches the one recorded after
+    /// its last verified write holds the expected bytes without re-reading and
+    /// hashing them. A file with additional hard links, a different inode,
+    /// size, modification or change time, or a verification older than the
+    /// trust window is not trusted; the recorded verification instant is
+    /// carried forward unchanged, so a steady stream of saves cannot keep
+    /// extending it.
+    private func cachedRecoveryState(
+      _ url: URL,
+      filename: String,
+      hash: String
+    ) -> CachedRecoveryState {
+      guard let fingerprint = recoveryFingerprint(url) else { return .unknown }
+      guard let verified = verifiedRecoveryFiles[filename],
+        verified.fingerprint == fingerprint,
+        monotonicNow() &- verified.verifiedAt < recoveryVerificationIntervalNanoseconds
+      else { return .unknown }
+      // The recorded hash describes these bytes, so a different expected hash
+      // means the file is known to be stale and needs no read to prove it.
+      return verified.hash == hash ? .verified(verified) : .stale
+    }
+
+    /// Verifies the bytes that will actually be swapped in, not the live file
+    /// they were cloned from.
+    private func verifiedStagedFile(
+      _ url: URL,
+      filename: String,
+      hash: String
+    ) -> VerifiedRecoveryFile? {
+      guard let data = try? Data(contentsOf: url) else { return nil }
+      hooks.didHashRecoveryEntry(filename)
+      guard let fingerprint = recoveryFingerprint(url), sha256(data) == hash
+      else { return nil }
+      return VerifiedRecoveryFile(
+        fingerprint: fingerprint,
+        hash: hash,
+        verifiedAt: monotonicNow()
+      )
     }
   #endif
 

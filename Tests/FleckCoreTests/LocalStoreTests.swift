@@ -1877,7 +1877,7 @@ func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot(
   #expect(try String(contentsOf: sharedLink, encoding: .utf8) == "one")
 }
 
-@Test func incrementalSaveSwapsCompleteRecoveryGenerationAndKeepsUnchangedInodes() throws {
+@Test func incrementalSaveSwapsCompleteRecoveryGenerationAndKeepsUnchangedContent() throws {
   let root = temporaryStoreURL()
   defer { try? FileManager.default.removeItem(at: root) }
   let date = Date(timeIntervalSince1970: 1_700_000_000)
@@ -1894,7 +1894,6 @@ func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot(
   let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
   let stagedFirst = recovery.appendingPathComponent("\(first.id.uuidString.lowercased()).md")
   let stagedSecond = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
-  let unchangedInode = try inode(stagedSecond)
   let changedInode = try inode(stagedFirst)
 
   workspace.notes[0].body = "three"
@@ -1911,8 +1910,8 @@ func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot(
       ]
   )
   #expect(try String(contentsOf: stagedFirst, encoding: .utf8) == "two")
+  #expect(try String(contentsOf: stagedSecond, encoding: .utf8) == "beta")
   #expect(try inode(stagedFirst) != changedInode)
-  #expect(try inode(stagedSecond) == unchangedInode)
   #expect(try linkCount(stagedFirst) == 1)
   #expect(try linkCount(stagedSecond) == 1)
   let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
@@ -1920,6 +1919,324 @@ func interruptedSaveRepairsCorruptRecoveryBeforeUpdatingRoot(
   #expect(recovered.generation == 2)
   #expect(recovered.workspace.notes.map(\.body) == ["two", "beta"])
   #expect(try writer.loadSnapshot().generation == 3)
+}
+
+@Test func recoveryFingerprintChangeIsReverifiedWithoutDisturbingContent() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let counter = SnapshotHashCounter()
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(
+    rootURL: root,
+    hooks: .init(didHashRecoveryEntry: { counter.hashed($0) })
+  )
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let stagedSecond = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
+  try FileManager.default.setAttributes(
+    [.modificationDate: date.addingTimeInterval(500)],
+    ofItemAtPath: stagedSecond.path
+  )
+
+  counter.reset()
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+  #expect(counter.count == 1)
+  #expect(counter.hashedNames == [stagedSecond.lastPathComponent])
+  #expect(try String(contentsOf: stagedSecond, encoding: .utf8) == "beta")
+
+  let freshWriter = LocalStoreSnapshotWriter(rootURL: root)
+  workspace.notes[0].body = "four"
+  #expect(try freshWriter.save(workspace: workspace, preferences: .init(), generation: 4) == .committed)
+  #expect(try String(contentsOf: stagedSecond, encoding: .utf8) == "beta")
+  let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(recovered.source == .root)
+  #expect(recovered.generation == 3)
+}
+
+@Test func mutatedRecoveryFileWithUnchangedSizeIsReverifiedAndRestaged() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let stagedSecond = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
+  try Data("BETA".utf8).write(to: stagedSecond)
+
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+
+  #expect(try String(contentsOf: stagedSecond, encoding: .utf8) == "beta")
+  let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(recovered.source == .root)
+  #expect(recovered.workspace.notes.map(\.body) == ["two", "beta"])
+}
+
+@Test func tamperedRecoveryFileBehindAHardLinkIsReverifiedAndRepaired() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let stagedSecond = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
+  let attributes = try FileManager.default.attributesOfItem(atPath: stagedSecond.path)
+  let sharedLink = root.appendingPathComponent("shared-link")
+  try FileManager.default.linkItem(at: stagedSecond, to: sharedLink)
+  try Data("BETA".utf8).write(to: sharedLink)
+  try FileManager.default.setAttributes(
+    [.modificationDate: try #require(attributes[.modificationDate] as? Date)],
+    ofItemAtPath: sharedLink.path
+  )
+  #expect(try linkCount(stagedSecond) == 2)
+
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+
+  #expect(try String(contentsOf: stagedSecond, encoding: .utf8) == "beta")
+  #expect(try linkCount(stagedSecond) == 1)
+}
+
+@Test func warmWriterHashesNoUnchangedRecoveryFilesOnTheNextSave() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let counter = SnapshotHashCounter()
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", richTextRTF: Data([1, 2]),
+                   createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(
+    rootURL: root,
+    hooks: .init(didHashRecoveryEntry: { counter.hashed($0) })
+  )
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+  #expect(counter.count == 0)
+
+  counter.reset()
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+  #expect(counter.count == 0)
+}
+
+@Test func freshWriterInstanceHashesEveryRecoveryFile() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", richTextRTF: Data([1, 2]),
+                   createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let counter = SnapshotHashCounter()
+  let freshWriter = LocalStoreSnapshotWriter(
+    rootURL: root,
+    hooks: .init(didHashRecoveryEntry: { counter.hashed($0) })
+  )
+  workspace.notes[0].body = "three"
+  #expect(try freshWriter.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+  #expect(counter.count == 4)
+}
+
+@Test func mtimeRestoredRecoveryCorruptionIsDetectedByChangeTime() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let stagedSecond = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
+  var before = stat()
+  try #require(lstat(stagedSecond.path, &before) == 0)
+  try Data("BETA".utf8).write(to: stagedSecond)
+  var times = [before.st_mtimespec, before.st_mtimespec]
+  try #require(utimensat(AT_FDCWD, stagedSecond.path, &times, 0) == 0)
+  var restored = stat()
+  try #require(lstat(stagedSecond.path, &restored) == 0)
+  #expect(restored.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec)
+  #expect(restored.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec)
+  #expect(restored.st_size == before.st_size)
+  #expect(restored.st_ino == before.st_ino)
+
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+  #expect(try String(contentsOf: stagedSecond, encoding: .utf8) == "beta")
+}
+
+@Test func fingerprintOlderThanTheTrustWindowIsRehashedInFull() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let clock = TestClock()
+  let counter = SnapshotHashCounter()
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(
+    rootURL: root,
+    recoveryVerificationInterval: 30,
+    monotonicNow: { clock.now },
+    hooks: .init(didHashRecoveryEntry: { counter.hashed($0) })
+  )
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+  #expect(counter.count == 0)
+
+  counter.reset()
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+  #expect(counter.count == 0)
+
+  counter.reset()
+  clock.advance(by: 31)
+  workspace.notes[0].body = "four"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 4) == .committed)
+  #expect(counter.count == 3)
+}
+
+@Test func trustWindowSlidesFromTheLastRealVerificationNotFromEachSave() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let clock = TestClock()
+  let counter = SnapshotHashCounter()
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(
+    rootURL: root,
+    recoveryVerificationInterval: 30,
+    monotonicNow: { clock.now },
+    hooks: .init(didHashRecoveryEntry: { counter.hashed($0) })
+  )
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  counter.reset()
+  clock.advance(by: 20)
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+  #expect(counter.count == 0)
+
+  counter.reset()
+  clock.advance(by: 20)
+  workspace.notes[0].body = "four"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 4) == .committed)
+  // The edited note was re-materialised from the root generation at 20 s, so
+  // only the two files whose verification is now 40 s old are re-hashed.
+  #expect(counter.hashedNames == ["preferences.json", "\(second.id.uuidString.lowercased()).md"].sorted())
+
+  counter.reset()
+  workspace.notes[0].body = "five"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 5) == .committed)
+  #expect(counter.count == 0)
+}
+
+@Test func zeroTrustWindowRehashesEveryRecoveryFileOnEverySave() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let counter = SnapshotHashCounter()
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(
+    rootURL: root,
+    recoveryVerificationInterval: 0,
+    hooks: .init(didHashRecoveryEntry: { counter.hashed($0) })
+  )
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+  #expect(counter.count == 0)
+
+  counter.reset()
+  workspace.notes[0].body = "three"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+  #expect(counter.count == 3)
+
+  counter.reset()
+  workspace.notes[0].body = "four"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 4) == .committed)
+  #expect(counter.count == 3)
+}
+
+@Test func unreadableRecoveryGenerationFallsBackToACopiedGeneration() throws {
+  let root = temporaryStoreURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let date = Date(timeIntervalSince1970: 1_700_000_000)
+  let first = Note(title: "First", body: "one", createdAt: date, modifiedAt: date)
+  let second = Note(title: "Second", body: "beta", createdAt: date, modifiedAt: date)
+  var workspace = Workspace(notes: [first, second], selectedNoteID: first.id)
+  let writer = LocalStoreSnapshotWriter(rootURL: root)
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 1) == .committed)
+  workspace.notes[0].body = "two"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 2) == .committed)
+
+  let recovery = root.appendingPathComponent("Recovery", isDirectory: true)
+  let stagedFirst = recovery.appendingPathComponent("\(first.id.uuidString.lowercased()).md")
+  let stagedSecond = recovery.appendingPathComponent("\(second.id.uuidString.lowercased()).md")
+  let before = try directoryContents(recovery)
+  // A generation clone cannot copy an unreadable member (clonefile returns
+  // EACCES), which is the failure this test injects. The readable sibling is
+  // marked so the assertions can tell a carried copy from a copy of the root.
+  try FileManager.default.setAttributes(
+    [.posixPermissions: 0o000],
+    ofItemAtPath: stagedFirst.path
+  )
+  try FileManager.default.setAttributes(
+    [.posixPermissions: 0o600],
+    ofItemAtPath: stagedSecond.path
+  )
+
+  workspace.notes[1].body = "gamma"
+  #expect(try writer.save(workspace: workspace, preferences: .init(), generation: 3) == .committed)
+
+  #expect(
+    try FileManager.default.attributesOfItem(atPath: stagedSecond.path)[.posixPermissions]
+      as? Int == 0o644
+  )
+  #expect(Set(try directoryContents(recovery).keys) == Set(before.keys))
+  #expect(try String(contentsOf: stagedFirst, encoding: .utf8) == "two")
+  #expect(try String(contentsOf: stagedSecond, encoding: .utf8) == "beta")
+  #expect(try linkCount(stagedFirst) == 1)
+  #expect(try linkCount(stagedSecond) == 1)
+  let recovered = try LocalStoreSnapshotWriter(rootURL: recovery).loadSnapshot()
+  #expect(recovered.source == .root)
+  #expect(recovered.workspace.notes.map(\.body) == ["two", "beta"])
 }
 
 @Test func recoveryStagingHoldsCompleteNextGenerationBeforeSwap() throws {
@@ -2820,6 +3137,38 @@ private func noteFileURL(root: URL, noteID: UUID) -> URL {
 
 private func rtfFileURL(root: URL, noteID: UUID) -> URL {
   root.appendingPathComponent("\(noteID.uuidString.lowercased()).rtf")
+}
+
+private final class SnapshotHashCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var names: [String] = []
+
+  var count: Int { lock.withLock { names.count } }
+
+  var hashedNames: [String] { lock.withLock { names.sorted() } }
+
+  func hashed(_ name: String) {
+    lock.withLock { names.append(name) }
+  }
+
+  func reset() {
+    lock.withLock { names.removeAll() }
+  }
+}
+
+private final class TestClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var nanoseconds: UInt64
+
+  init(_ start: UInt64 = 1_000) {
+    nanoseconds = start
+  }
+
+  var now: UInt64 { lock.withLock { nanoseconds } }
+
+  func advance(by interval: TimeInterval) {
+    lock.withLock { nanoseconds += UInt64(interval * 1_000_000_000) }
+  }
 }
 
 private final class RecoveryStagingObservations: @unchecked Sendable {
