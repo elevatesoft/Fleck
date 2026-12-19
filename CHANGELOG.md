@@ -6,7 +6,7 @@ add a changelog entry.
 
 ## [1.15.1] - 2026-12-19
 
-Typing, note switching, Settings, and scrolling do less work, and the
+Typing, note switching, Settings, saving, and scrolling do less work, and the
 formatting toolbar gains more text styles and commands. See
 [the 1.15.1 release notes](docs/release-notes/1.15.1.md). Harry approved the
 version, which follows unshipped private 1.15.2 and 2.0.0 beta builds, and
@@ -15,8 +15,7 @@ ad-hoc app signing for this release only.
 ### Added
 
 - **Toolbar:** Add headings 4–6, title styles, inline code, sort lines, insert
-  commands, Word Count, and Outline. More and Delete stay pinned at the
-  trailing edge, and the toolbar shows the largest set of controls that fits.
+  commands, Word Count, and Outline.
 - **Toolbar:** Text color and Highlight are split buttons that share one
   palette with recent colors, a custom color picker, and Pick from screen.
 
@@ -26,26 +25,42 @@ ad-hoc app signing for this release only.
   window on every keystroke; the announcement is released 400 ms after a
   pause, before every save, and at most 10 s into continuous typing.
 - **Notes:** Switching notes skips updates to shortcuts and editor commands
-  that have not changed.
-- **Settings:** Settings closes without the system close animation, and its
-  sidebar changes with the rest of the window between Solid and Liquid Glass.
+  that have not changed, tab share state is computed once for all tabs, search
+  uses a rebuilt index, and the folder list and Agent Activity do less work.
+- **Library and saving:** Fleck reuses repeated work when loading the library,
+  saving a changed note, rebuilding backlinks, and answering the agent helper.
+  Recovery updates only changed notes and still replaces the whole folder at
+  once.
+- **Settings:** Settings is split into cached panes with a prepared search
+  index, Appearance sliders move in one-percent steps, Mode and Window
+  appearance changes apply without the picker sliding, opening Settings skips
+  the Agent Activity refresh, and Settings closes without the system close
+  animation.
+- **Dropdowns:** Long dropdowns open below their button at its width and scroll
+  within the room on screen, with the selected row in view.
 - **Toolbar:** Fixed-width buttons are not built just to measure the hidden
-  toolbar row.
+  toolbar row, and controls that fit after one that does not still appear;
+  More and Delete stay at the trailing edge.
 - **Tables and charts:** Inline tables and charts more than half a viewport
   outside the editor are hidden while scrolling and revealed as they near. They
   stay visible while VoiceOver is on, while printing, and while you edit them.
-- **Library and saving:** Fleck reuses repeated work when loading the library,
-  saving a changed note, rebuilding backlinks, and answering the agent helper,
-  and Recovery updates only changed notes.
 - **Tabs:** Note tabs return to their roomier widths, the selection highlight
   animates between tabs, and the agent-sharing badge is removed from tab labels.
-- **Liquid Glass:** Notes and Settings use the current layouts, and restoring a
-  note from Trash keeps the current note selected in both window modes.
-- **Settings:** Dropdowns, background image controls, and Agent Activity are
-  polished.
+- **Liquid Glass:** Notes and Settings use the current layouts and foreground
+  styling, and restoring a note from Trash keeps the current note selected in
+  both window modes. In Liquid Glass the Delete button no longer carries ⌘W.
+- **Backgrounds and Activity:** Background image controls and Agent Activity
+  are polished.
 - **Updates:** Check for Updates advises moving Fleck to Applications when it
   runs from a downloaded or read-only location.
 - **Buttons:** Filled button labels stay readable on hover and press.
+
+### Fixed
+
+- **Text checks:** Eleven character, index, and set-membership checks pass a
+  built-in function to another function as an unapplied method reference,
+  which Swift 6.4 can miscompile in optimized builds. Each is now an explicit
+  closure. No visible failure was found and behavior is otherwise unchanged.
 
 ## [1.15.0] - 2026-12-11
 

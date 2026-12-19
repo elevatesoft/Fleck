@@ -4,22 +4,9 @@
     {
       "version": "1.15.1",
       "date": "2026-12-19",
-      "title": "Typing, note switching, Settings, and scrolling do less work",
-      "intro": "Typing, undo, and redo no longer redraw the whole Notes window on every keystroke. Switching notes, closing Settings, showing the formatting toolbar, and scrolling a note full of tables and charts all skip work they used to repeat. The formatting toolbar also gains more text styles and commands.",
+      "title": "Speed and polish",
+      "intro": "Typing, undo, redo, switching notes, and scrolling do less work, and Settings opens, changes appearance, and closes with less delay. Saving a note is about twice as fast in a library of several hundred notes, your library loads faster, and backlinks build about four times faster in a large one. The formatting toolbar gains more text styles and commands and fits your window, and Liquid Glass now matches Solid outside the glass surfaces.",
       "sections": [
-        {
-          "heading": "",
-          "items": [
-            {
-              "type": "image",
-              "file": "ad3fe86c13ca04d9.jpg",
-              "alt": "Fleck 1.15.1 release artwork: a note comparing 1.15.0 and 1.15.1 median times for saving a recovery copy, loading the library, and building backlinks, above a short list of what's new",
-              "width": 1400,
-              "height": 1400,
-              "sha256": "ad3fe86c13ca04d948b18bead70396d8d8b3447df92a9a15c20a56b2756c1aff"
-            }
-          ]
-        },
         {
           "heading": "Changed",
           "items": [
@@ -31,27 +18,37 @@
             {
               "type": "text",
               "lead": "Switching notes.",
-              "text": "Clicking another note skips updates to shortcuts and editor commands that have not changed."
+              "text": "Clicking another note skips updates to shortcuts and editor commands that have not changed. Which notes are shared with agents is worked out once for all tabs, instead of once per tab."
             },
             {
               "type": "text",
-              "lead": "Closing Settings.",
-              "text": "Settings closes without the system close animation, and its sidebar changes along with the rest of the window when you switch between Solid and Liquid Glass, instead of fading in afterward."
+              "lead": "Search and the folder list.",
+              "text": "Searching your notes uses a rebuilt index, and the folder list redraws only when its own state changes. Agent Activity combines overlapping loads into one."
+            },
+            {
+              "type": "text",
+              "lead": "Library, saving, and the agent helper.",
+              "text": "Fleck reuses work it used to repeat when it loads your library, saves a changed note, rebuilds backlinks, and answers the helper that connects your agent apps. Recovery updates only the notes that changed, and still replaces the whole Recovery copy at once."
+            },
+            {
+              "type": "text",
+              "lead": "Settings.",
+              "text": "Settings is split into panes that Fleck keeps ready, and the Appearance pane is prepared once you pause after opening Settings. Settings search ranks its results from a prepared index. The Agents pane and the agent privacy sheet lay out from cached data. Appearance sliders move in one-percent steps. Changing Mode or Window appearance applies right away, without the picker's selection sliding first. Opening Settings no longer reads Agent Activity first, and Settings closes without the system close animation. Its sidebar changes along with the rest of the window when you switch between Solid and Liquid Glass."
+            },
+            {
+              "type": "text",
+              "lead": "Dropdowns.",
+              "text": "A long dropdown opens at the width of its button, 4 points below it, and scrolls inside the room that fits on screen, with the selected row in view."
             },
             {
               "type": "text",
               "lead": "Formatting toolbar.",
-              "text": "Fleck no longer builds buttons it already knows the width of just to measure the toolbar, which makes showing it lighter."
+              "text": "Fleck no longer builds buttons it already knows the width of just to measure the toolbar. When a control does not fit, the controls after it that do fit still appear, and More and Delete stay pinned at the trailing edge."
             },
             {
               "type": "text",
               "lead": "Tables and charts.",
               "text": "In a long note, tables and charts that sit well outside the visible area are paused and come back as you scroll to them. They are never paused while VoiceOver is on, while printing, or while you are editing them."
-            },
-            {
-              "type": "text",
-              "lead": "Library, saving, and the agent helper.",
-              "text": "Fleck reuses work it used to repeat when it loads your library, saves a changed note, rebuilds backlinks, and answers the helper that connects your agent apps. Recovery updates only the notes that changed."
             },
             {
               "type": "text",
@@ -61,12 +58,12 @@
             {
               "type": "text",
               "lead": "Liquid Glass.",
-              "text": "Notes and Settings use the same current layouts in Liquid Glass as in Solid, and restoring a note from Trash keeps your current note selected in both."
+              "text": "Notes and Settings use the same current layouts and foreground styling in Liquid Glass as in Solid, and restoring a note from Trash keeps your current note selected in both. In Liquid Glass, the Delete button and its overflow item no longer carry ⌘W, as in Solid."
             },
             {
               "type": "text",
-              "lead": "Dropdowns, backgrounds, and Activity.",
-              "text": "Dropdowns, the background image controls, and the Activity screen are polished. Backgrounds get a thumbnail, a crop editor, and choose and remove controls."
+              "lead": "Backgrounds and Activity.",
+              "text": "The background image controls and the Activity screen are polished. Backgrounds get a thumbnail, a crop editor, and choose and remove controls."
             },
             {
               "type": "text",
@@ -86,7 +83,7 @@
             {
               "type": "text",
               "lead": "Toolbar styles and commands.",
-              "text": "The formatting toolbar adds headings 4–6, title styles, inline code, sort lines, and insert commands, plus Word Count and Outline. More and Delete stay pinned at the trailing edge, and the toolbar shows the largest set of controls that fits the window."
+              "text": "The formatting toolbar adds headings 4–6, title styles, inline code, sort lines, and insert commands, plus Word Count and Outline."
             },
             {
               "type": "text",
@@ -94,11 +91,43 @@
               "text": "Each is a split button: the main half reapplies your last color and the chevron opens a shared palette with recent colors, a custom color picker, and Pick from screen."
             }
           ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Text checks in optimized builds.",
+              "text": "Eleven places that tested characters, indices, or set membership passed a built-in function straight to another function. Swift 6.4 can compile that form incorrectly in optimized builds. Fleck now writes each one as an explicit closure, so those checks behave the same in every build. We found no visible failure from the old form, and behavior is otherwise unchanged. The affected checks cover digit detection in dictation cleanup, line breaks in dictation section insertion, shell argument quoting, Settings number entry, Settings search, note table and chart columns, folder access changes, image paste, and the local writing corpus."
+            }
+          ]
+        },
+        {
+          "heading": "Known limits",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "In Liquid Glass, typing and scrolling median times matched Solid in our Release measurements, but the slowest cases moved both ways: in 10 of 16 measured cases the 99th percentile rose (by roughly 50–90% for dark-mode keystrokes and scrolling) and in 6 it fell. The result is inconclusive, not a demonstrated regression, and the harness measured editor and layout work, not on-screen blur or graphics cost."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Selecting a note tab starts its motion after the tab is laid out, so the first visible change on selection can take a little longer than in 1.15.0 (about 37 ms before and 46–59 ms after, measured on a pre-release build) while the tab motion is smoother."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "At narrow window widths, a toolbar control that does not fit can leave gaps in the Tab and VoiceOver order of the visible controls. More keeps toolbar order. We have not yet done a VoiceOver pass at a narrow width."
+            }
+          ]
         }
       ],
       "technicalDetails": [
         "The workspace announces typing edits 400 ms after your last edit, before every save, and at most 10 s into continuous typing. Agent and MCP reads always see the current text.",
-        "Off-screen table and chart hosts are hidden while more than half a viewport outside the editor and revealed synchronously during scrolling."
+        "Off-screen table and chart hosts are hidden while more than half a viewport outside the editor and revealed synchronously during scrolling.",
+        "Recovery updates clone the live Recovery folder, replace the changed files, and swap the whole folder in atomically. Files Fleck wrote itself are re-verified against recorded size, device, inode, modification time, and change time before their hashes are reused, for up to five minutes; any mismatch, a new writer, or a file with another hard link hashes the file in full.",
+        "Measured on one Mac mini (Apple silicon, release builds, a synthetic 420-note library, 120 saves per cell, interleaved with 1.15.0): one-note save median 96 ms → 47 ms (99th percentile 163 → 61 ms), library load median 20.8 ms → 12.1 ms, and backlinks in a 2,000-note library, cold, 114.7 ms → 27.7 ms. These are library-operation timings, not what you see on screen."
       ],
       "compareURL": null,
       "isPrerelease": false
