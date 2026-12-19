@@ -2043,7 +2043,7 @@
             let title = titles[index] ?? note.displayTitle
             let titleWidth = NoteTabCompression.titleWidth(tabWidth: width, pinned: note.isPinned)
             let measurer = index == selectedIndex ? medium : regular
-            return TabSlot(note: note, shared: appState.isSharedWithAnyActiveProfile(note.id), width: width, title: title,
+            return TabSlot(note: note, shared: shared[index], width: width, title: title,
               fittedTitle: measurer.tailTruncated(title, to: titleWidth))
           }
           HStack(spacing: NoteTabCompression.spacing) {
