@@ -6128,7 +6128,7 @@
           if !menuRow {
             shape.strokeBorder(
               colors.map { accent in
-                SettingsPaperStyle.usesMonochromeInk(theme)
+                SettingsPaperStyle.usesMonochromeInk(theme) || theme.increasedContrast
                   ? DictionaryPaper.primaryEdge(theme) : Color(nsColor: accent.fill)
               } ?? (theme.increasedContrast ? DictionaryPaper.primaryEdge(theme) : DictionaryPaper.edge(theme))
             )
