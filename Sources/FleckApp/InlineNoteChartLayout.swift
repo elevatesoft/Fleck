@@ -361,22 +361,30 @@
         let manager = textView.layoutManager
       else { return }
       let origin = textView.textContainerOrigin
+      let cullContext = textView.enclosingScrollView.flatMap(InlineHostCulling.Context.init)
       pendingPlots = []
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.anchor < (textView.textStorage?.length ?? 0)
-        else { entry.host?.isHidden = true; continue }
+        else { entry.host?.isLaidOut = false; entry.host?.isHidden = true; continue }
         let glyph = manager.glyphIndexForCharacter(at: entry.anchor)
-        guard glyph < manager.numberOfGlyphs else { host.isHidden = true; continue }
+        guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else { host.isHidden = true; continue }
+        guard fragment.height >= entry.height + 8 else {
+          host.isLaidOut = false
+          host.isHidden = true
+          continue
+        }
         let frame = NSRect(
           x: textView.frame.minX + origin.x,
           y: textView.frame.minY + origin.y + fragment.minY + 4,
           width: entry.width, height: entry.height
         )
         if host.frame != frame { host.frame = frame }
-        host.isHidden = false
+        host.isLaidOut = true
+        host.isHidden = cullContext.map {
+          InlineHostCulling.isCulled(host, frame: frame, context: $0)
+        } ?? false
         if !entry.viewport.isMaterialized { pendingPlots.append(entry) }
       }
       watchViewport(in: textView.enclosingScrollView?.contentView)
@@ -407,6 +415,7 @@
     }
 
     @objc private func viewportDidScroll(_ notification: Notification) {
+      InlineHostCulling.update(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
       materializeNearbyPlots()
     }
 
@@ -436,7 +445,12 @@
       visible.insetBy(dx: 0, dy: -visible.height * 1.5)
     }
 
+    func revealHostsForOutput() {
+      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
+    }
+
     private func materializeAllPlots() {
+      revealHostsForOutput()
       pendingPlots.removeAll()
       for entry in entries.values {
         entry.host?.materializePlot()
@@ -466,7 +480,10 @@
   }
 
   @MainActor
-  private final class InlineNoteChartHostingView: NSHostingView<InlineNoteChartCard> {
+  private final class InlineNoteChartHostingView: NSHostingView<InlineNoteChartCard>,
+    InlineCullableHost
+  {
+    var isLaidOut = false
     var onPrint: (() -> Void)?
 
     func materializePlot() {

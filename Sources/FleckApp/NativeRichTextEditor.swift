@@ -1169,11 +1169,13 @@
     override var isOpaque: Bool { drawsCanvasBackground }
 
     override func beginDocument() {
+      inlineCharts.materializePlotsForOutput()
       revealInlineHostsForOutput()
       super.beginDocument()
     }
 
     override func dataWithPDF(inside rect: NSRect) -> Data {
+      inlineCharts.materializePlotsForOutput()
       revealInlineHostsForOutput()
       return super.dataWithPDF(inside: rect)
     }
@@ -1208,16 +1210,6 @@
 
     override func updateLayer() {
       updateCanvasColor()
-    }
-
-    override func beginDocument() {
-      inlineCharts.materializePlotsForOutput()
-      super.beginDocument()
-    }
-
-    override func dataWithPDF(inside rect: NSRect) -> Data {
-      inlineCharts.materializePlotsForOutput()
-      return super.dataWithPDF(inside: rect)
     }
 
     override func viewDidChangeEffectiveAppearance() {
