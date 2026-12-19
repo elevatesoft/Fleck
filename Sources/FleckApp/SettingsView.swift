@@ -4284,7 +4284,7 @@
             showsHistoryClearConfirmation = true
           }
           if usesPaperPane {
-            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 105))
+            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 105, labelFont: dictationActionFont))
           } else {
             clear
           }
@@ -6127,7 +6127,10 @@
           }
           if !menuRow {
             shape.strokeBorder(
-              primary || theme.increasedContrast ? DictionaryPaper.primaryEdge(theme) : DictionaryPaper.edge(theme)
+              colors.map { accent in
+                SettingsPaperStyle.usesMonochromeInk(theme) || theme.increasedContrast
+                  ? DictionaryPaper.primaryEdge(theme) : Color(nsColor: accent.fill)
+              } ?? (theme.increasedContrast ? DictionaryPaper.primaryEdge(theme) : DictionaryPaper.edge(theme))
             )
             .allowsHitTesting(false)
           }
