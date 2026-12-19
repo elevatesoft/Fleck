@@ -51,10 +51,12 @@ public actor BacklinkIndexer {
     let links: [NoteLink]
   }
 
-  private struct SourceMetadata {
-    let displayTitle: String
+  private struct Source {
+    let title: String
     let folderID: UUID?
     let modifiedAt: Date
+    let body: String
+    let links: [NoteLink]
   }
 
   private struct Group {
@@ -70,28 +72,20 @@ public actor BacklinkIndexer {
   public func build(liveNotes: [Note]) async -> BacklinkIndex {
     guard !Task.isCancelled else { return lastCompletedIndex }
 
-    let liveIDs = Set(liveNotes.map(\.id))
-    cache = cache.filter { liveIDs.contains($0.key) }
-    let sortedNotes = liveNotes.sorted {
-      $0.id.uuidString.lowercased() < $1.id.uuidString.lowercased()
+    let liveIDs = Set(liveNotes.lazy.map(\.id))
+    if cache.keys.contains(where: { !liveIDs.contains($0) }) {
+      cache = cache.filter { liveIDs.contains($0.key) }
     }
-    var metadataBySourceID: [UUID: SourceMetadata] = [:]
-    var bodyBySourceID: [UUID: String] = [:]
+    var sourcesByID: [UUID: Source] = [:]
     var groupsByTarget: [UUID: [UUID: Group]] = [:]
 
-    for (index, note) in sortedNotes.enumerated() {
+    for (index, note) in liveNotes.enumerated() {
       if index.isMultiple(of: 64) {
         guard !Task.isCancelled else { return lastCompletedIndex }
         await Task.yield()
         guard !Task.isCancelled else { return lastCompletedIndex }
       }
 
-      metadataBySourceID[note.id] = SourceMetadata(
-        displayTitle: note.displayTitle,
-        folderID: note.folderID,
-        modifiedAt: note.modifiedAt
-      )
-      bodyBySourceID[note.id] = note.body
       let links: [NoteLink]
       if let cached = cache[note.id], cached.revision == note.revision, cached.body == note.body {
         links = cached.links
@@ -100,18 +94,16 @@ public actor BacklinkIndexer {
         cache[note.id] = CachedSource(revision: note.revision, body: note.body, links: links)
       }
 
+      if !links.isEmpty || sourcesByID[note.id] != nil {
+        sourcesByID[note.id] = Source(
+          title: note.displayTitle, folderID: note.folderID,
+          modifiedAt: note.modifiedAt, body: note.body, links: links
+        )
+      }
       for link in links where link.targetNoteID != note.id {
-        if var sourceGroups = groupsByTarget[link.targetNoteID],
-          var group = sourceGroups[note.id]
-        {
-          group.referenceCount += 1
-          sourceGroups[note.id] = group
-          groupsByTarget[link.targetNoteID] = sourceGroups
-        } else {
-          var sourceGroups = groupsByTarget[link.targetNoteID] ?? [:]
-          sourceGroups[note.id] = Group(firstLink: link, referenceCount: 1)
-          groupsByTarget[link.targetNoteID] = sourceGroups
-        }
+        groupsByTarget[link.targetNoteID, default: [:]][
+          note.id, default: Group(firstLink: link, referenceCount: 0)
+        ].referenceCount += 1
       }
     }
 
@@ -121,25 +113,26 @@ public actor BacklinkIndexer {
     for (targetID, sourceGroups) in groupsByTarget {
       guard !Task.isCancelled else { return lastCompletedIndex }
       let sources = sourceGroups.compactMap { sourceID, group -> BacklinkSource? in
-        guard let metadata = metadataBySourceID[sourceID] else { return nil }
+        guard let source = sourcesByID[sourceID] else { return nil }
         return BacklinkSource(
           sourceNoteID: sourceID,
-          sourceDisplayTitle: metadata.displayTitle,
-          sourceFolderID: metadata.folderID,
+          sourceDisplayTitle: source.title,
+          sourceFolderID: source.folderID,
           targetNoteID: targetID,
           excerpt: NoteLinkParser.excerpt(
             around: group.firstLink.range,
-            in: bodyBySourceID[sourceID] ?? "",
-            limit: 160
+            in: source.body,
+            limit: 160,
+            parsedLinks: source.links
           ),
           referenceCount: group.referenceCount,
-          sourceModifiedAt: metadata.modifiedAt
+          sourceModifiedAt: source.modifiedAt
         )
       }.sorted { lhs, rhs in
         if lhs.sourceModifiedAt != rhs.sourceModifiedAt {
           return lhs.sourceModifiedAt > rhs.sourceModifiedAt
         }
-        return lhs.sourceNoteID.uuidString.lowercased() < rhs.sourceNoteID.uuidString.lowercased()
+        return lhs.sourceNoteID < rhs.sourceNoteID
       }
       incomingByTarget[targetID] = sources
     }
