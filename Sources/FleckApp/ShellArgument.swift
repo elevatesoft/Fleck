@@ -6,7 +6,7 @@
       let safe = CharacterSet.alphanumerics.union(
         CharacterSet(charactersIn: "_@%+=:,./-")
       )
-      if value.unicodeScalars.allSatisfy(safe.contains) {
+      if value.unicodeScalars.allSatisfy({ safe.contains($0) }) {
         return value
       }
       return "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"

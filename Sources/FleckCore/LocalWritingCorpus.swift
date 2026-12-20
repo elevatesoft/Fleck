@@ -765,7 +765,7 @@ public struct LocalWritingCorpusPayload: Equatable, Sendable {
           throw LocalWritingCorpusError.invalidRouting
         }
       case .ambiguous(let acceptableKeys):
-        guard acceptableKeys.allSatisfy(keys.contains),
+        guard acceptableKeys.allSatisfy({ keys.contains($0) }),
           !acceptableKeys.contains(workspace.payload.inboxFixtureKey)
         else { throw LocalWritingCorpusError.invalidRouting }
       case .inbox:

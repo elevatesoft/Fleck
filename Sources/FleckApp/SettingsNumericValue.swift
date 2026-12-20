@@ -104,7 +104,7 @@
       let parts = text.components(separatedBy: locale.decimalSeparator ?? ".")
       guard (1...2).contains(parts.count),
         parts.contains(where: { !$0.isEmpty }),
-        parts.allSatisfy({ $0.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains) }),
+        parts.allSatisfy({ $0.unicodeScalars.allSatisfy({ CharacterSet.decimalDigits.contains($0) }) }),
         let displayed = try? Double(text, format: .number.locale(locale)),
         displayed.isFinite
       else { return nil }

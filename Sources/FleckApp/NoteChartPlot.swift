@@ -5,7 +5,48 @@
 
   /// Draws a table-backed chart. Chrome stays in theme neutrals so the plotted
   /// data is the only emphasized element; Signal adds one warm accent.
+  @MainActor
+  final class InlineNoteChartViewport: ObservableObject {
+    @Published private(set) var isMaterialized = false
+
+    @discardableResult
+    func materialize() -> Bool {
+      guard !isMaterialized else { return false }
+      isMaterialized = true
+      return true
+    }
+  }
+
+  private enum InlineNoteChartViewportKey: EnvironmentKey {
+    static let defaultValue: InlineNoteChartViewport? = nil
+  }
+
+  extension EnvironmentValues {
+    var inlineNoteChartViewport: InlineNoteChartViewport? {
+      get { self[InlineNoteChartViewportKey.self] }
+      set { self[InlineNoteChartViewportKey.self] = newValue }
+    }
+  }
+
+  private struct ViewportChartPlot<Plot: View>: View {
+    @ObservedObject var viewport: InlineNoteChartViewport
+    let height: CGFloat
+    @ViewBuilder let plot: () -> Plot
+
+    var body: some View {
+      if viewport.isMaterialized {
+        plot()
+      } else {
+        Color.clear
+          .frame(height: height)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+    }
+  }
+
   struct NoteChartPlot: View, Equatable {
+    @Environment(\.inlineNoteChartViewport) private var viewport
     @Environment(\.fleckThemeSnapshot) private var theme
     let model: Model
     var height: CGFloat = 200
@@ -224,14 +265,23 @@
 
     var body: some View {
       Group {
-        if model.spec.kind == .donut {
-          donut
+        if let viewport {
+          ViewportChartPlot(viewport: viewport, height: height) { plot }
         } else {
-          cartesian
+          plot
         }
       }
       .accessibilityElement(children: .contain)
       .accessibilityLabel(NoteChartPlot.summary(spec: model.spec, data: model.data))
+    }
+
+    @ViewBuilder
+    private var plot: some View {
+      if model.spec.kind == .donut {
+        donut
+      } else {
+        cartesian
+      }
     }
 
     private var yValues: [Double] {

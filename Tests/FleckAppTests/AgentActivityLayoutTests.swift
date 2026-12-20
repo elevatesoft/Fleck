@@ -66,8 +66,9 @@
       #expect(fixture.state.agentActivity.count == 1)
       #expect(hosted.activityFrame == hosted.host.bounds)
 
-      try fixture.activityStore.clearVisibleActivity()
-      fixture.state.refreshAgentActivity()
+      fixture.state.clearAgentActivity()
+      #expect(fixture.state.agentActivity.isEmpty)
+      await fixture.state.waitForAgentActivityRefresh()
       await settle(hosted.host)
 
       #expect(fixture.state.agentActivity.isEmpty)
@@ -120,8 +121,8 @@
             .appendingPathComponent("\(prefix)-\(name).png")
         )
         if populated {
-          try fixture.activityStore.clearVisibleActivity()
-          fixture.state.refreshAgentActivity()
+          fixture.state.clearAgentActivity()
+          await fixture.state.waitForAgentActivityRefresh()
           await settle(hosted.host)
           let cleared = usesNotesChrome ? "\(name)-after-clear" : "transitioned-empty"
           try capture(
@@ -144,6 +145,7 @@
         agentActivityStore: activityStore
       )
       await state.waitUntilInitialLoad()
+      await state.waitForAgentActivityRefresh()
       if populated, let note = state.workspace.notes.first {
         let transaction = PreparedAgentTransaction(
           changeID: UUID(),
@@ -175,8 +177,9 @@
           )
         )
         state.refreshAgentActivity()
+        await state.waitForAgentActivityRefresh()
       }
-      return ActivityFixture(root: root, state: state, activityStore: activityStore)
+      return ActivityFixture(root: root, state: state)
     }
 
     @MainActor
@@ -281,7 +284,6 @@
   private struct ActivityFixture {
     let root: URL
     let state: AppState
-    let activityStore: AgentActivityStore
 
     func remove() {
       try? FileManager.default.removeItem(at: root)

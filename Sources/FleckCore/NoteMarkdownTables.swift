@@ -305,6 +305,90 @@ public struct NoteMarkdownTable: Equatable, Sendable {
         return output.utf16.count <= Limits.outputUTF16 ? output : nil
     }
 
+    package static func rebaseBlocks(
+        _ blocks: [Block], from previous: String, to current: String,
+        oldEdit: NSRange, newEdit: NSRange
+    ) -> [Block]? {
+        let oldText = previous as NSString
+        let newText = current as NSString
+        guard oldEdit.location == newEdit.location,
+              oldText.length <= Limits.documentUTF16, newText.length <= Limits.documentUTF16
+        else { return nil }
+        if NSMaxRange(oldEdit) == oldText.length, NSMaxRange(newEdit) == newText.length,
+           let start = separatedPlainTail(in: oldText, containing: oldEdit.location),
+           start == separatedPlainTail(in: newText, containing: newEdit.location),
+           (max(oldText.length, newText.length) <= Limits.lines ||
+            start < min(oldText.length, newText.length)) {
+            return blocks
+        }
+        guard let oldLine = inertLine(in: oldText, containing: oldEdit),
+              let newLine = inertLine(in: newText, containing: newEdit),
+              oldLine.start == newLine.start,
+              isTopLevel(oldLine.text) == isTopLevel(newLine.text),
+              isInterrupt(oldLine.text) == isInterrupt(newLine.text),
+              oldText.length - NSMaxRange(oldEdit) == newText.length - NSMaxRange(newEdit)
+        else { return nil }
+        let delta = newEdit.length - oldEdit.length
+        func moved(_ range: NSRange) -> NSRange? {
+            if NSMaxRange(range) <= oldEdit.location { return range }
+            guard range.location >= NSMaxRange(oldEdit) else { return nil }
+            return NSRange(location: range.location + delta, length: range.length)
+        }
+        var shifted: [Block] = []
+        shifted.reserveCapacity(blocks.count)
+        for block in blocks {
+            guard let sourceRange = moved(block.sourceRange) else { return nil }
+            var chartRange: NSRange?
+            if let range = block.chartRange {
+                guard let updated = moved(range) else { return nil }
+                chartRange = updated
+            }
+            shifted.append(Block(
+                table: block.table, sourceRange: sourceRange, lineEnding: block.lineEnding,
+                chart: block.chart, chartRange: chartRange))
+        }
+        return shifted
+    }
+
+    private static func separatedPlainTail(in source: NSString, containing location: Int) -> Int? {
+        let end = source.length
+        var start = end
+        while start > 0 {
+            let value = source.character(at: start - 1)
+            if value == 0x0A { break }
+            guard end - start < Limits.lineUTF16, isInertASCII(value) else { return nil }
+            start -= 1
+        }
+        guard location >= start, start >= 2,
+              source.character(at: start - 1) == 0x0A, source.character(at: start - 2) == 0x0A
+        else { return nil }
+        return start
+    }
+
+    private static func isInertASCII(_ value: UInt16) -> Bool {
+        switch value {
+        case 0x3C, 0x3E, 0x60, 0x7C, 0x7E: return false
+        case 0x20...0x7E: return true
+        default: return false
+        }
+    }
+
+    private static func inertLine(
+        in source: NSString, containing range: NSRange
+    ) -> (start: Int, text: String)? {
+        guard range.location >= 0, range.location < source.length,
+              range.length >= 0, range.length <= source.length - range.location
+        else { return nil }
+        var start = 0
+        var end = 0
+        source.getLineStart(&start, end: nil, contentsEnd: &end,
+                            for: NSRange(location: range.location, length: 0))
+        guard NSMaxRange(range) <= end, end - start <= Limits.lineUTF16 else { return nil }
+        let text = source.substring(with: NSRange(location: start, length: end - start))
+        guard !isBlank(text), text.utf8.allSatisfy({ isInertASCII(UInt16($0)) }) else { return nil }
+        return (start, text)
+    }
+
     public static func blocks(in markdown: String) -> [Block] {
         guard markdown.utf16.count <= Limits.documentUTF16 else { return [] }
         let allLines = lines(in: markdown)

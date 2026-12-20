@@ -278,6 +278,23 @@ import Testing
     ])
 }
 
+@Test(arguments: [true, false])
+@MainActor
+func appleSpeechLiveFeedbackOptOutKeepsFinalTranscript(liveFeedbackEnabled: Bool) async throws {
+  let session = DiagnosticSessionProbe(cancelsOnStart: false)
+  let capture = AppleSpeechCapture(
+    requestPermission: { .granted },
+    makeSession: { session },
+    liveFeedbackEnabled: liveFeedbackEnabled
+  )
+
+  try await capture.start(provisional: { _ in }, level: { _ in })
+  let callbacks = try #require(await session.feedbackCallbacks)
+  #expect(callbacks.provisional == liveFeedbackEnabled)
+  #expect(callbacks.level == liveFeedbackEnabled)
+  #expect(try await capture.finish() == "private transcript never enters the trace")
+}
+
 @Test @MainActor func appleSpeechDiagnosticsSeparateCancelledRetryAndExcludeTranscript()
   async throws
 {
@@ -727,8 +744,8 @@ private actor GatedReservationDiagnosticSession: AppleSpeechDiagnosticSession {
   }
 
   func start(
-    provisional: @escaping @MainActor @Sendable (String) -> Void,
-    level: @escaping @MainActor @Sendable (Float) -> Void
+    provisional: (@MainActor @Sendable (String) -> Void)?,
+    level: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
     _ = try await readiness.reserveAndVerify(
       locale: Locale(identifier: "en-US"),
@@ -790,6 +807,7 @@ private actor DiagnosticSessionProbe: AppleSpeechDiagnosticSession {
   private let releaseGate: DiagnosticReleaseGate?
   private var diagnostics: AppleSpeechDiagnostics?
   private(set) var configurationCount = 0
+  private(set) var feedbackCallbacks: (provisional: Bool, level: Bool)?
 
   var supportsOnDeviceRecognition: Bool { true }
 
@@ -809,9 +827,10 @@ private actor DiagnosticSessionProbe: AppleSpeechDiagnosticSession {
   }
 
   func start(
-    provisional: @escaping @MainActor @Sendable (String) -> Void,
-    level: @escaping @MainActor @Sendable (Float) -> Void
+    provisional: (@MainActor @Sendable (String) -> Void)?,
+    level: (@MainActor @Sendable (Float) -> Void)?
   ) async throws {
+    feedbackCallbacks = (provisional != nil, level != nil)
     diagnostics?.record(.analyzerStart, .begin)
     await startGate?.wait()
     if cancelsOnStart {

@@ -15,6 +15,7 @@
 
       var block: NoteMarkdownTable.Block
       var marker: NSRange
+      let viewport = InlineNoteChartViewport()
       var width: CGFloat = 0
       var height: CGFloat = 0
       var host: InlineNoteChartHostingView?
@@ -34,32 +35,9 @@
       }
     }
 
-    private struct SourceChange {
-      let prefix: Int
-      let previousSuffix: Int
-      let currentSuffix: Int
+    private typealias SourceChange = InlineNoteDataIndex.SourceChange
 
-      init(previous: String, current: String) {
-        let old = previous.utf16
-        let new = current.utf16
-        let oldCount = old.count
-        let newCount = new.count
-        prefix = zip(old, new).prefix(while: { $0 == $1 }).count
-        let sharedSuffix = zip(old.reversed(), new.reversed())
-          .prefix(min(oldCount, newCount) - prefix).prefix(while: { $0 == $1 }).count
-        previousSuffix = oldCount - sharedSuffix
-        currentSuffix = newCount - sharedSuffix
-      }
-
-      func previousStart(of range: NSRange) -> Int? {
-        if NSMaxRange(range) <= prefix { return range.location }
-        if range.location >= currentSuffix {
-          return previousSuffix + range.location - currentSuffix
-        }
-        return nil
-      }
-    }
-
+    let dataIndex = InlineNoteDataIndex()
     private weak var document: NativeEditorDocumentView?
     private weak var commands: EditorCommands?
     private var currentNote: (() -> Note?)?
@@ -68,6 +46,11 @@
     private var appearance: FleckChromeAppearance?
     private var isEnabled = true
     private var entries: [Int: Entry] = [:]
+    private var hiddenCharacters = IndexSet()
+    private var directDisplaySource: String?
+    private var pendingPlots: [Entry] = []
+    private weak var observedClipView: NSClipView?
+    private var voiceOverObservation: NSKeyValueObservation?
 
     init(document: NativeEditorDocumentView) {
       self.document = document
@@ -80,8 +63,25 @@
       }
     }
 
-    var hasHiddenCharacters: Bool {
-      entries.values.contains { $0.hiddenMarker != nil }
+    var hasHiddenCharacters: Bool { !hiddenCharacters.isEmpty }
+
+    var materializedPlotCount: Int {
+      entries.values.lazy.filter { $0.viewport.isMaterialized }.count
+    }
+
+    var visiblePlotsAreMaterialized: Bool {
+      guard let visible = document?.enclosingScrollView?.documentVisibleRect else { return true }
+      return entries.values.allSatisfy { entry in
+        guard let host = entry.host, !host.isHidden, visible.intersects(host.frame) else { return true }
+        return entry.viewport.isMaterialized
+      }
+    }
+
+    func materializePlotsForOutput() {
+      materializeAllPlots()
+      for entry in entries.values {
+        entry.host?.layoutSubtreeIfNeeded()
+      }
     }
 
     var hiddenMarkerRanges: [NSRange] {
@@ -89,10 +89,7 @@
     }
 
     func hidesCharacter(at location: Int) -> Bool {
-      entries.values.contains {
-        guard let marker = $0.hiddenMarker else { return false }
-        return NSLocationInRange(location, marker)
-      }
+      hiddenCharacters.contains(location)
     }
 
     func hiddenMarker(touching location: Int) -> NSRange? {
@@ -112,12 +109,20 @@
     }
 
     @objc private func trackStorageEdit(_ notification: Notification) {
-      guard !entries.isEmpty, let storage = notification.object as? NSTextStorage,
+      guard !entries.isEmpty, let textView = document?.textView,
+        let storage = notification.object as? NSTextStorage,
         storage.editedMask.contains(.editedCharacters), storage.editedRange.location != NSNotFound
       else { return }
       let edited = storage.editedRange
       let delta = storage.changeInLength
       let previousLength = edited.length - delta
+      let directSource = directDisplaySource
+      directDisplaySource = nil
+      let canTranslate = textView.trackedInlineChartHeights == nil && directSource != nil
+        && commands?.isFocusedDictationActive != true
+        && entries.values.contains { $0.anchor > edited.location }
+        && entries.values.allSatisfy { $0.hiddenMarker == $0.marker }
+        && InlineNoteSourceShift.isPlainWordCharacterShift(in: storage, from: directSource)
       for entry in entries.values {
         guard let marker = entry.hiddenMarker else { continue }
         if previousLength < 0 {
@@ -129,6 +134,23 @@
             && (storage.string as NSString).substring(with: marker) == entry.markerText
           if !unchanged { entry.hiddenMarker = nil }
         }
+      }
+      refreshHiddenCharacters()
+      textView.trackedInlineChartHeights = nil
+      if canTranslate && entries.values.allSatisfy({ $0.hiddenMarker != nil }) {
+        var heights: [Int: CGFloat] = [:]
+        for entry in entries.values where entry.height > 0 {
+          if let anchor = entry.hiddenMarker?.location { heights[anchor] = entry.height + 8 }
+        }
+        textView.trackedInlineChartHeights = heights
+      }
+    }
+
+    private func refreshHiddenCharacters() {
+      hiddenCharacters = IndexSet()
+      for entry in entries.values {
+        guard let marker = entry.hiddenMarker, marker.length > 0 else { continue }
+        hiddenCharacters.insert(integersIn: marker.location..<NSMaxRange(marker))
       }
     }
 
@@ -149,7 +171,7 @@
       }
       let chartSource = isVisible && source.contains("fleck-table-chart") ? source : nil
       if chartSource == nil && self.source == nil { return false }
-      if !remap, let chartSource, self.source?.utf8.elementsEqual(chartSource.utf8) == true,
+      if !remap, let chartSource, let source = self.source, inlineSourceBytesMatch(source, chartSource),
         entries.values.allSatisfy({ $0.hiddenMarker == $0.marker && $0.host != nil })
       {
         return presentationChanged && !entries.isEmpty
@@ -157,9 +179,9 @@
       let previousSource = self.source
       let change: SourceChange?
       if let previousSource, let chartSource,
-        !previousSource.utf8.elementsEqual(chartSource.utf8)
+        !inlineSourceBytesMatch(previousSource, chartSource)
       {
-        change = SourceChange(previous: previousSource, current: chartSource)
+        change = dataIndex.change(from: previousSource, to: chartSource)
       } else {
         change = nil
       }
@@ -169,6 +191,7 @@
 
     func focusedDictationStateChanged() {
       guard source != nil, let textView = document?.textView else { return }
+      textView.trackedInlineChartHeights = nil
       if commands?.isFocusedDictationActive == true {
         for entry in entries.values {
           entry.host?.removeFromSuperview()
@@ -186,18 +209,22 @@
 
     private func reconcileEntries(change: SourceChange?) -> Bool {
       guard let textView = document?.textView, let storage = textView.textStorage else { return false }
+      let trackedHeights = textView.trackedInlineChartHeights
+      textView.trackedInlineChartHeights = nil
+      directDisplaySource = nil
       if source != nil, commands?.isFocusedDictationActive == true { return false }
       let oldEntries = Array(entries.values)
       var next: [Int: Entry] = [:]
       var shifted = false
       if let chartSource = source, commands != nil {
         let displayString = storage.string
-        let sourceIsDisplay = displayString.utf8.elementsEqual(chartSource.utf8)
+        let sourceIsDisplay = inlineSourceBytesMatch(displayString, chartSource)
+        if sourceIsDisplay { directDisplaySource = chartSource }
         let raw = chartSource as NSString
         let display = displayString as NSString
         let matchesSource = sourceIsDisplay
-          || InlineNoteImageProjection.expanded(storage).string.utf8.elementsEqual(chartSource.utf8)
-        let blocks = matchesSource ? NoteMarkdownTable.blocks(in: chartSource) : []
+          || inlineSourceBytesMatch(InlineNoteImageProjection.expanded(storage).string, chartSource)
+        let blocks = matchesSource ? dataIndex.blocks(in: chartSource) : []
         for block in blocks {
           guard let sourceMarker = block.chartRange else { continue }
           let marker = sourceIsDisplay ? sourceMarker
@@ -210,14 +237,23 @@
           let markerText = display.substring(with: marker)
           if let entry = reuseEntry(for: block, marker: marker, oldEntries: oldEntries, change: change) {
             let previousAnchor = entry.anchor
+            let trackedHeightMatches = trackedHeights.map {
+              $0[marker.location] == (entry.height > 0 ? entry.height + 8 : nil)
+            } ?? false
             if previousAnchor != marker.location {
-              textView.inlineChartHeights.removeValue(forKey: previousAnchor)
-              if entry.height > 0 {
-                textView.inlineChartHeights[marker.location] = entry.height + 8
+              let translated = trackedHeightMatches && entry.hiddenMarker == marker
+                && entry.markerText == markerText
+                && entry.block.table == block.table && entry.block.chart == block.chart
+              if !translated {
+                textView.inlineChartHeights.removeValue(forKey: previousAnchor)
+                invalidate(at: previousAnchor)
+                invalidate(at: marker.location)
               }
-              invalidate(at: previousAnchor)
-              invalidate(at: marker.location)
               shifted = true
+            } else if entry.hiddenMarker != marker
+              || (trackedHeights != nil && !trackedHeightMatches)
+            {
+              invalidate(at: marker.location)
             }
             if entry.block.table != block.table || entry.block.chart != block.chart {
               entry.prepared = NoteChartPanel.Prepared(table: block.table, spec: block.chart)
@@ -235,10 +271,17 @@
       let removed = oldEntries.filter { next[$0.anchor] !== $0 }
       let added = next.values.filter { entry in !oldEntries.contains { $0 === entry } }
       entries = next
+      refreshHiddenCharacters()
       for entry in removed {
         entry.host?.removeFromSuperview()
-        textView.inlineChartHeights.removeValue(forKey: entry.anchor)
-        invalidate(at: entry.hiddenMarker?.location ?? entry.anchor)
+        let location = entry.hiddenMarker?.location ?? entry.anchor
+        if trackedHeights != nil, location != entry.anchor { invalidate(at: entry.anchor) }
+        invalidate(at: location)
+      }
+      if shifted || !removed.isEmpty || trackedHeights != nil {
+        var heights: [Int: CGFloat] = [:]
+        for entry in entries.values where entry.height > 0 { heights[entry.anchor] = entry.height + 8 }
+        textView.inlineChartHeights = heights
       }
       return !added.isEmpty || !removed.isEmpty || shifted || entries.values.contains { $0.host == nil }
     }
@@ -261,7 +304,9 @@
       guard commands?.isFocusedDictationActive != true, width > 0, let document, let theme, let appearance
       else { return }
       let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
+      let requiresAllPlots = NSWorkspace.shared.isVoiceOverEnabled || NSPrintOperation.current != nil
       for entry in entries.values {
+        if requiresAllPlots { entry.viewport.materialize() }
         let content = Entry.Content(prepared: entry.prepared, spec: entry.block.chart, width: width)
         let isNew = entry.host == nil
         let widthChanged = entry.width != width
@@ -271,7 +316,7 @@
         let table = entry.block.table
         let root = InlineNoteChartCard(
           table: table, prepared: entry.prepared, spec: entry.block.chart, width: width,
-          theme: theme, chrome: chrome, isEnabled: isEnabled,
+          theme: theme, chrome: chrome, isEnabled: isEnabled, viewport: entry.viewport,
           currentTable: { [weak entry] in entry?.block.table ?? table },
           onEdit: { [weak self, weak entry] action in
             guard let self, let entry, self.entries[entry.anchor] === entry,
@@ -299,6 +344,7 @@
           host.rootView = root
         } else {
           let host = InlineNoteChartHostingView(rootView: root)
+          host.onPrint = { [weak self] in self?.materializeAllPlots() }
           host.setAccessibilityIdentifier("FleckInlineNoteChart")
           entry.host = host
           document.addSubview(host, positioned: .above, relativeTo: document.textView)
@@ -316,6 +362,7 @@
       else { return }
       let origin = textView.textContainerOrigin
       let cullContext = textView.enclosingScrollView.flatMap(InlineHostCulling.Context.init)
+      pendingPlots = []
       for entry in entries.values {
         guard let host = entry.host, entry.height > 0,
           entry.anchor < (textView.textStorage?.length ?? 0)
@@ -323,7 +370,11 @@
         let glyph = manager.glyphIndexForCharacter(at: entry.anchor)
         guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else { host.isLaidOut = false; host.isHidden = true; continue }
+        guard fragment.height >= entry.height + 8 else {
+          host.isLaidOut = false
+          host.isHidden = true
+          continue
+        }
         let frame = NSRect(
           x: textView.frame.minX + origin.x,
           y: textView.frame.minY + origin.y + fragment.minY + 4,
@@ -331,41 +382,79 @@
         )
         if host.frame != frame { host.frame = frame }
         host.isLaidOut = true
-        host.isHidden = cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false
+        host.isHidden = cullContext.map {
+          InlineHostCulling.isCulled(host, frame: frame, context: $0)
+        } ?? false
+        if !entry.viewport.isMaterialized { pendingPlots.append(entry) }
       }
       watchViewport(in: textView.enclosingScrollView?.contentView)
+      materializeNearbyPlots()
     }
 
-    private weak var observedClipView: NSClipView?
-    private var voiceOverObservation: NSKeyValueObservation?
-
     private func watchViewport(in clipView: NSClipView?) {
-      if voiceOverObservation == nil {
-        voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.new]) {
-          [weak self] _, change in
-          guard change.newValue == true else { return }
-          Task { @MainActor in self?.revealHostsForOutput() }
-        }
-      }
-      guard observedClipView !== clipView, let clipView else { return }
+      guard observedClipView !== clipView else { return }
       if let observedClipView {
         NotificationCenter.default.removeObserver(
-          self, name: NSView.boundsDidChangeNotification, object: observedClipView)
+          self, name: NSView.boundsDidChangeNotification, object: observedClipView
+        )
       }
       observedClipView = clipView
+      guard let clipView else { return }
       clipView.postsBoundsChangedNotifications = true
       NotificationCenter.default.addObserver(
         self, selector: #selector(viewportDidScroll(_:)),
         name: NSView.boundsDidChangeNotification, object: clipView
       )
+      if voiceOverObservation == nil {
+        voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.new]) {
+          [weak self] _, change in
+          guard change.newValue == true else { return }
+          Task { @MainActor in self?.materializeAllPlots() }
+        }
+      }
     }
 
     @objc private func viewportDidScroll(_ notification: Notification) {
       InlineHostCulling.update(entries.values.compactMap(\.host), in: document?.enclosingScrollView)
+      materializeNearbyPlots()
+    }
+
+    private func materializeNearbyPlots() {
+      guard !pendingPlots.isEmpty else { return }
+      guard let scrollView = document?.enclosingScrollView,
+        !NSWorkspace.shared.isVoiceOverEnabled, NSPrintOperation.current == nil
+      else {
+        materializeAllPlots()
+        return
+      }
+      let visible = scrollView.documentVisibleRect
+      guard !visible.isEmpty else { return }
+      let approaching = Self.prefetchFrame(for: visible)
+      var eligible: [InlineNoteChartHostingView] = []
+      pendingPlots.removeAll { entry in
+        guard let host = entry.host, entries[entry.anchor] === entry else { return true }
+        if entry.viewport.isMaterialized { return true }
+        guard approaching.intersects(host.frame) else { return false }
+        eligible.append(host)
+        return true
+      }
+      for host in eligible { host.materializePlot() }
+    }
+
+    static func prefetchFrame(for visible: NSRect) -> NSRect {
+      visible.insetBy(dx: 0, dy: -visible.height * 1.5)
     }
 
     func revealHostsForOutput() {
       InlineHostCulling.revealAll(entries.values.compactMap(\.host))
+    }
+
+    private func materializeAllPlots() {
+      revealHostsForOutput()
+      pendingPlots.removeAll()
+      for entry in entries.values {
+        entry.host?.materializePlot()
+      }
     }
 
     @discardableResult
@@ -391,8 +480,45 @@
   }
 
   @MainActor
-  private final class InlineNoteChartHostingView: NSHostingView<InlineNoteChartCard>, InlineCullableHost {
+  private final class InlineNoteChartHostingView: NSHostingView<InlineNoteChartCard>,
+    InlineCullableHost
+  {
     var isLaidOut = false
+    var onPrint: (() -> Void)?
+
+    func materializePlot() {
+      guard rootView.viewport.materialize() else { return }
+      needsLayout = true
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+      if !rootView.viewport.isMaterialized {
+        materializePlot()
+        layoutSubtreeIfNeeded()
+      }
+      return super.accessibilityChildren()
+    }
+
+    override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
+      if !rootView.viewport.isMaterialized {
+        materializePlot()
+        layoutSubtreeIfNeeded()
+      }
+      return super.accessibilityChildrenInNavigationOrder()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+      materializePlot()
+      return super.becomeFirstResponder()
+    }
+
+    override func viewWillDraw() {
+      if NSPrintOperation.current != nil {
+        onPrint?()
+        layoutSubtreeIfNeeded()
+      }
+      super.viewWillDraw()
+    }
   }
 
   @MainActor
@@ -411,6 +537,7 @@
     let theme: FleckThemeSnapshot
     let chrome: NotesSolidChrome
     let isEnabled: Bool
+    let viewport: InlineNoteChartViewport
     let currentTable: () -> NoteMarkdownTable
     let onEdit: (EditorNoteDataTarget.Action) -> Edit?
     let onHeight: (CGFloat) -> Void
@@ -435,6 +562,7 @@
       .disabled(!isEnabled)
       .environment(\.fleckThemeSnapshot, theme)
       .environment(\.colorScheme, theme.colorScheme)
+      .environment(\.inlineNoteChartViewport, viewport)
       .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
       .notesAnchoredPanel(
         isPresented: Binding(get: { edit != nil }, set: { if !$0 { edit = nil } }),

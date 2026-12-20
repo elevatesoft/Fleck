@@ -95,23 +95,28 @@
           for: NSRange(location: location, length: 0)
         )
         location = max(NSMaxRange(paragraphRange), location + 1)
-        guard paragraphRange.length > 0, !isListParagraph(paragraphRange) else { continue }
-        guard !text.substring(with: paragraphRange).contains("\t") else { continue }
+        guard paragraphRange.length > 0 else { continue }
         guard
-          let preset = matchingPreset(
+          let (preset, existing, font) = matchingPreset(
             in: storage,
             paragraphRange: paragraphRange,
             candidates: candidates
           )
         else { continue }
-        if restyle(
-          storage,
-          paragraphRange: paragraphRange,
-          preset: preset,
-          tabInterval: tabInterval
-        ) {
-          migrated += 1
+        let fontMatches = EditorTypography.fontsVisuallyMatch(font, preset.font)
+        let metricsMatch = preset.metrics.matches(existing, tolerance: tolerance)
+          && abs(existing.defaultTabInterval - tabInterval) < tolerance
+        guard !(fontMatches && metricsMatch), !isListParagraph(paragraphRange),
+          text.range(of: "\t", options: .literal, range: paragraphRange).location == NSNotFound
+        else { continue }
+        if !fontMatches {
+          storage.addAttribute(.font, value: preset.font, range: paragraphRange)
         }
+        let paragraph = (existing.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        preset.metrics.apply(to: paragraph)
+        paragraph.defaultTabInterval = tabInterval
+        storage.addAttribute(.paragraphStyle, value: paragraph, range: paragraphRange)
+        migrated += 1
       }
       storage.endEditing()
       return migrated
@@ -121,7 +126,7 @@
       in storage: NSTextStorage,
       paragraphRange: NSRange,
       candidates: [Candidate]
-    ) -> Preset? {
+    ) -> (Preset, NSParagraphStyle, NSFont)? {
       var fontRange = NSRange()
       var styleRange = NSRange()
       guard
@@ -136,50 +141,15 @@
           effectiveRange: &styleRange
         ) as? NSParagraphStyle,
         covers(fontRange, paragraphRange),
-        covers(styleRange, paragraphRange),
-        hasDefaultGeometry(paragraph)
+        covers(styleRange, paragraphRange)
       else { return nil }
       var match: Preset?
       for candidate in candidates where candidate.matches(runFont: font, paragraph: paragraph) {
         if let match, match.style != candidate.target.style { return nil }
         match = candidate.target
       }
-      return match
-    }
-
-    private static func restyle(
-      _ storage: NSTextStorage,
-      paragraphRange: NSRange,
-      preset: Preset,
-      tabInterval: CGFloat
-    ) -> Bool {
-      let existing = storage.attribute(
-        .paragraphStyle,
-        at: paragraphRange.location,
-        effectiveRange: nil
-      ) as? NSParagraphStyle
-      let existingFont = storage.attribute(
-        .font,
-        at: paragraphRange.location,
-        effectiveRange: nil
-      ) as? NSFont
-      let metricsMatch = existing.map {
-        preset.metrics.matches($0, tolerance: tolerance)
-          && abs($0.defaultTabInterval - tabInterval) < tolerance
-      } ?? false
-      let fontMatches = existingFont.map {
-        EditorTypography.fontsVisuallyMatch($0, preset.font)
-      } ?? false
-      guard !(metricsMatch && fontMatches) else { return false }
-      if !fontMatches {
-        storage.addAttribute(.font, value: preset.font, range: paragraphRange)
-      }
-      let paragraph =
-        ((existing?.mutableCopy()) as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-      preset.metrics.apply(to: paragraph)
-      paragraph.defaultTabInterval = tabInterval
-      storage.addAttribute(.paragraphStyle, value: paragraph, range: paragraphRange)
-      return true
+      guard let match, hasDefaultGeometry(paragraph) else { return nil }
+      return (match, paragraph, font)
     }
 
     private static func covers(_ range: NSRange, _ paragraphRange: NSRange) -> Bool {

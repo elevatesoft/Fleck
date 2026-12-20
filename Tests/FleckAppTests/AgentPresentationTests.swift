@@ -403,6 +403,7 @@ struct AgentPresentationTests {
       agentActivityStore: activityStore
     )
     await state.waitUntilInitialLoad()
+    await state.waitForAgentActivityRefresh()
     #expect(!state.preferences.showAgentUpdateBanners)
     #expect(state.agentActivity.count == 1)
 
@@ -448,6 +449,7 @@ struct AgentPresentationTests {
 
     let relaunched = AppState(store: LocalStore(rootURL: root))
     await relaunched.waitUntilInitialLoad()
+    await relaunched.waitForAgentActivityRefresh()
     #expect(!relaunched.preferences.showAgentUpdateBanners)
     #expect(relaunched.agentActivity.count == 1)
     let afterRelaunch = feedback(
@@ -874,6 +876,7 @@ struct AgentPresentationTests {
     let unopened = try #require(transactions.last)
     let state = AppState(store: store, agentActivityStore: activityStore)
     await state.waitUntilInitialLoad()
+    await state.waitForAgentActivityRefresh()
     let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
     let (window, host) = await hostedWindow(
       rootView: NotesPanel(dictationRuntime: runtime, sizing: .container)
@@ -948,6 +951,7 @@ struct AgentPresentationTests {
         inbox.contentView, label: "Open Agent Activity"
       ))
       _ = history.perform(NSSelectorFromString("accessibilityPerformPress"))
+      await state.waitForAgentActivityRefresh()
       await settleAgentActivityHost(host)
       #expect(window.sheets.isEmpty)
       #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") != nil)
@@ -977,6 +981,7 @@ struct AgentPresentationTests {
 
     try await click("Clear Activity")
     try await click("Clear Activity")
+    await state.waitForAgentActivityRefresh()
     #expect(state.agentActivity.isEmpty)
     #expect(activityStore.inboxReadIDs().isEmpty)
     for entry in transactions {

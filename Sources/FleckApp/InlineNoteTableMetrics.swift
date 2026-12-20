@@ -20,6 +20,13 @@
       case .body(let row, _): return row
       }
     }
+
+    var accessibilityIdentifier: String {
+      switch self {
+      case .header(let column): return "FleckInlineTable.header.\(column)"
+      case .body(let row, let column): return "FleckInlineTable.body.\(row).\(column)"
+      }
+    }
   }
 
   enum InlineNoteTableLayoutMetrics {
@@ -60,48 +67,108 @@
   struct InlineNoteTableMetrics: Equatable {
     let columnWidths: [CGFloat]
     let numericColumns: [Bool]
-
-    var tableWidth: CGFloat { columnWidths.reduce(0, +) }
+    let tableWidth: CGFloat
 
     init(table: NoteMarkdownTable, availableWidth: CGFloat) {
-      let metrics = InlineNoteTableLayoutMetrics.self
-      var widths: [CGFloat] = table.headers.indices.map { column in
-        let header = table.headers.indices.contains(column) ? table.headers[column] : ""
-        let values = table.rows.compactMap { row in
-          row.indices.contains(column) ? row[column] : nil
+      self = Intrinsic(table: table).fit(availableWidth)
+    }
+
+    private init(columnWidths: [CGFloat], numericColumns: [Bool]) {
+      self.columnWidths = columnWidths
+      self.numericColumns = numericColumns
+      tableWidth = columnWidths.reduce(0, +)
+    }
+
+    struct Cache {
+      private let measureText: (String, NSFont) -> CGFloat
+      private var measurement: Measurement?
+
+      init(measureText: @escaping (String, NSFont) -> CGFloat = InlineNoteTableLayoutMetrics.textWidth) {
+        self.measureText = measureText
+      }
+
+      private struct Measurement {
+        let table: NoteMarkdownTable
+        let intrinsic: Intrinsic
+        var fittedWidth: CGFloat
+        var fittedMetrics: InlineNoteTableMetrics
+      }
+
+      mutating func resolve(
+        base: NoteMarkdownTable, draft: NoteMarkdownTable?, availableWidth: CGFloat
+      ) -> InlineNoteTableMetrics {
+        let table = draft.flatMap { $0.headers.count != base.headers.count ? $0 : nil } ?? base
+        if var previous = measurement, previous.table == table {
+          if previous.fittedWidth != availableWidth {
+            previous.fittedWidth = availableWidth
+            previous.fittedMetrics = previous.intrinsic.fit(availableWidth)
+            measurement = previous
+          }
+          return previous.fittedMetrics
         }
-        let font = column == 0 ? metrics.leadingColumnFont : metrics.bodyFont
-        let measured = ([header].map { metrics.textWidth($0, font: metrics.headerFont) }
-          + values.map { metrics.textWidth($0, font: font) }).max() ?? 0
-        return min(
-          max(measured + metrics.cellPadding * 2, metrics.minimumColumnWidth),
-          metrics.maximumColumnWidth
+        let intrinsic = Intrinsic(table: table, measureText: measureText)
+        let fitted = intrinsic.fit(availableWidth)
+        measurement = Measurement(
+          table: table, intrinsic: intrinsic, fittedWidth: availableWidth, fittedMetrics: fitted
         )
+        return fitted
       }
-      numericColumns = table.headers.indices.map { column in
-        guard table.alignments.indices.contains(column), table.alignments[column] == .none else {
-          return false
+    }
+
+    private struct Intrinsic {
+      let columnWidths: [CGFloat]
+      let numericColumns: [Bool]
+
+      init(
+        table: NoteMarkdownTable,
+        measureText: (String, NSFont) -> CGFloat = InlineNoteTableLayoutMetrics.textWidth
+      ) {
+        let metrics = InlineNoteTableLayoutMetrics.self
+        let headerFont = metrics.headerFont
+        let leadingFont = metrics.leadingColumnFont
+        let bodyFont = metrics.bodyFont
+        columnWidths = table.headers.indices.map { column in
+          let header = table.headers[column]
+          let font = column == 0 ? leadingFont : bodyFont
+          let measured = table.rows.reduce(measureText(header, headerFont)) { width, row in
+            guard row.indices.contains(column) else { return width }
+            return max(width, measureText(row[column], font))
+          }
+          return min(
+            max(measured + metrics.cellPadding * 2, metrics.minimumColumnWidth),
+            metrics.maximumColumnWidth
+          )
         }
-        let values = table.rows.compactMap { row in
-          row.indices.contains(column) ? row[column].trimmingCharacters(in: .whitespaces) : nil
-        }.filter { !$0.isEmpty }
-        return !values.isEmpty && values.allSatisfy(InlineNoteTableMetrics.isNumeric)
-      }
-      var excess = widths.reduce(0, +) - availableWidth
-      while excess > 0 {
-        let shrinkable = widths.indices.filter { widths[$0] > metrics.minimumColumnWidth }
-        guard !shrinkable.isEmpty else { break }
-        let share = excess / CGFloat(shrinkable.count)
-        var removed: CGFloat = 0
-        for column in shrinkable {
-          let cut = min(share, widths[column] - metrics.minimumColumnWidth)
-          widths[column] -= cut
-          removed += cut
+        numericColumns = table.headers.indices.map { column in
+          guard table.alignments.indices.contains(column), table.alignments[column] == .none else {
+            return false
+          }
+          let values = table.rows.compactMap { row in
+            row.indices.contains(column) ? row[column].trimmingCharacters(in: .whitespaces) : nil
+          }.filter { !$0.isEmpty }
+          return !values.isEmpty && values.allSatisfy(InlineNoteTableMetrics.isNumeric)
         }
-        guard removed > 0.25 else { break }
-        excess -= removed
       }
-      columnWidths = widths
+
+      func fit(_ availableWidth: CGFloat) -> InlineNoteTableMetrics {
+        let minimum = InlineNoteTableLayoutMetrics.minimumColumnWidth
+        var widths = columnWidths
+        var excess = widths.reduce(0, +) - availableWidth
+        while excess > 0 {
+          let shrinkable = widths.indices.filter { widths[$0] > minimum }
+          guard !shrinkable.isEmpty else { break }
+          let share = excess / CGFloat(shrinkable.count)
+          var removed: CGFloat = 0
+          for column in shrinkable {
+            let cut = min(share, widths[column] - minimum)
+            widths[column] -= cut
+            removed += cut
+          }
+          guard removed > 0.25 else { break }
+          excess -= removed
+        }
+        return InlineNoteTableMetrics(columnWidths: widths, numericColumns: numericColumns)
+      }
     }
 
     func alignment(for column: Int) -> NoteMarkdownTable.Alignment {

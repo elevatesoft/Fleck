@@ -1319,3 +1319,31 @@ import Testing
     Issue.record("A long-tail candidate must not drop its recipient and date")
   }
 }
+
+@Test func faithfulValidatorClassifiesDigitsAsNumbersAndPlainWordsAsText() {
+  let validator = FaithfulCleanupValidator()
+  #expect(
+    validator.validate(
+      candidate: "deploy build6 to production",
+      against: .init(baseline: "deploy build5 to production", protectedForms: [], replacements: 0)
+    ) == .rejected(.numberMeaningChanged)
+  )
+  #expect(
+    validator.validate(
+      candidate: "set foo_2 now",
+      against: .init(baseline: "set foo_1 now", protectedForms: [], replacements: 0)
+    ) == .rejected(.numberMeaningChanged)
+  )
+  #expect(
+    validator.validate(
+      candidate: "version 1.2.4 ships",
+      against: .init(baseline: "version 1.2.3 ships", protectedForms: [], replacements: 0)
+    ) == .rejected(.numberMeaningChanged)
+  )
+  #expect(
+    validator.validate(
+      candidate: "please, send the report.",
+      against: .init(baseline: "please, um, send the report.", protectedForms: [], replacements: 0)
+    ) == .accepted(text: "please, send the report.", operations: [.deleteFiller("um")])
+  )
+}
