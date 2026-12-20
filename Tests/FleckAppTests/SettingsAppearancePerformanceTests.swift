@@ -75,5 +75,6 @@ func settingsRoutesEditingAndAppearanceThroughThePaneHost() throws {
   let settings = try String(
     contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"), encoding: .utf8)
   #expect(settings.contains("selectedSection == .editing || selectedSection == .appearance"))
-  #expect(settings.contains("SettingsPaneHost(section: selectedSection, prewarm:"))
+  #expect(settings.contains("SettingsPaneHost(section: selectedSection)"))
+  #expect(!settings.contains("prewarm"))
 }

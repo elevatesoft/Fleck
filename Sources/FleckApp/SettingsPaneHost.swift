@@ -6,7 +6,6 @@ import SwiftUI
     @Environment(\.self) private var environment
 
     let section: SettingsSection
-    let prewarm: [SettingsSection]
     let pane: (SettingsSection) -> Pane
 
     func makeNSView(context: Context) -> Container {
@@ -16,7 +15,7 @@ import SwiftUI
     func updateNSView(_ view: Container, context: Context) {
       let environment = self.environment
       let pane = self.pane
-      view.show(section, prewarm: prewarm) { section in
+      view.show(section) { section in
         AnyView(pane(section).environment(\.self, environment))
       }
     }
@@ -30,29 +29,15 @@ import SwiftUI
       private var hosts: [SettingsSection: NSHostingView<AnyView>] = [:]
       private var mostRecent: [SettingsSection] = []
       private var active: SettingsSection?
-      private var prewarmTask: Task<Void, Never>?
-      private var attemptedPrewarm = false
-
-      private static var requiredIdleSeconds: CFTimeInterval { 0.75 }
-      private static var maximumIdleChecks: Int { 40 }
-
-      private static func userHasBeenIdle(for seconds: CFTimeInterval) -> Bool {
-        let anyInput = CGEventType(rawValue: ~0)!
-        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) >= seconds
-      }
 
       func show(
-        _ section: SettingsSection, prewarm: [SettingsSection],
-        makeRoot: @escaping (SettingsSection) -> AnyView
+        _ section: SettingsSection, makeRoot: @escaping (SettingsSection) -> AnyView
       ) {
         if active == section, let host = hosts[section] {
           host.rootView = makeRoot(section)
-          if !attemptedPrewarm { schedulePrewarm(prewarm, makeRoot: makeRoot) }
           return
         }
 
-        prewarmTask?.cancel()
-        prewarmTask = nil
         if let active, let host = hosts[active] {
           if let window, let responder = window.firstResponder,
             (responder as? NSView)?.isDescendant(of: host) == true
@@ -75,12 +60,9 @@ import SwiftUI
         active = section
         markRecent(section)
         addSubview(host)
-        if !attemptedPrewarm { schedulePrewarm(prewarm, makeRoot: makeRoot) }
       }
 
       func clear() {
-        prewarmTask?.cancel()
-        prewarmTask = nil
         hosts.removeAll()
         subviews.forEach { $0.removeFromSuperview() }
       }
@@ -101,38 +83,6 @@ import SwiftUI
         mostRecent.append(section)
         if mostRecent.count > 2 {
           hosts.removeValue(forKey: mostRecent.removeFirst())
-        }
-      }
-
-      private func schedulePrewarm(
-        _ sections: [SettingsSection], makeRoot: @escaping (SettingsSection) -> AnyView
-      ) {
-        guard prewarmTask == nil, !sections.isEmpty else { return }
-        prewarmTask = Task(priority: .background) { @MainActor [weak self] in
-          try? await Task.sleep(for: .seconds(1))
-          var idleChecks = 0
-          while !Task.isCancelled, !Self.userHasBeenIdle(for: Self.requiredIdleSeconds), idleChecks < Self.maximumIdleChecks {
-            idleChecks += 1
-            try? await Task.sleep(for: .milliseconds(250))
-          }
-          guard let self, !Task.isCancelled, window?.isVisible == true, !bounds.isEmpty,
-            Self.userHasBeenIdle(for: Self.requiredIdleSeconds)
-          else {
-            self?.prewarmTask = nil
-            return
-          }
-          attemptedPrewarm = true
-          for section in sections where hosts[section] == nil {
-            let host = makeHost(for: section, root: makeRoot(section))
-            _ = host.fittingSize
-            host.layoutSubtreeIfNeeded()
-            if let active {
-              markRecent(section)
-              markRecent(active)
-            }
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-          }
         }
       }
 

@@ -2585,7 +2585,7 @@
               .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             #endif
           } else if selectedSection == .editing || selectedSection == .appearance {
-            SettingsPaneHost(section: selectedSection, prewarm: searchRequest == nil ? [.appearance] : []) { section in
+            SettingsPaneHost(section: selectedSection) { section in
               settingsDetail(section).environmentObject(appState)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
