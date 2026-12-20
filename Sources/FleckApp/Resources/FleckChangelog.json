@@ -5,8 +5,21 @@
       "version": "1.15.1",
       "date": "2026-12-19",
       "title": "Speed and polish",
-      "intro": "Typing, undo, redo, switching notes, and scrolling do less work, and Settings opens, changes appearance, and closes with less delay. Saving a note is about twice as fast in a library of several hundred notes, your library loads faster, and backlinks build about four times faster in a large one. The formatting toolbar gains more text styles and commands and fits your window, and Liquid Glass now matches Solid outside the glass surfaces.",
+      "intro": "Typing, undo, redo, switching notes, and scrolling do less work, and Settings opens and closes with less delay. Saving a note is about twice as fast in a library of several hundred notes, your library loads faster, and backlinks build about four times faster in a large one. The formatting toolbar gains more text styles and commands and fits your window, and Liquid Glass now matches Solid outside the glass surfaces.",
       "sections": [
+        {
+          "heading": "",
+          "items": [
+            {
+              "type": "image",
+              "file": "e67d1fb9136f1a9b.jpg",
+              "alt": "Fleck 1.15.1 release card: saves about 96 ms to 47 ms (about 2× faster), library load 20.8 ms to 12.1 ms (about 40% faster), backlinks across 2,000 notes 115 ms to 28 ms (about 4× faster), plus a list of what's new.",
+              "width": 1400,
+              "height": 1400,
+              "sha256": "e67d1fb9136f1a9b0d69264de2d139d027b60ad5c0cd5339577a3678a855a8fe"
+            }
+          ]
+        },
         {
           "heading": "Changed",
           "items": [
