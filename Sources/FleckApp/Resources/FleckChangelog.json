@@ -33,7 +33,7 @@
             {
               "type": "text",
               "lead": "Settings.",
-              "text": "Settings is split into panes that Fleck keeps ready, and the Appearance pane is prepared once you pause after opening Settings. Settings search ranks its results from a prepared index. The Agents pane and the agent privacy sheet lay out from cached data. Appearance sliders move in one-percent steps. Changing Mode or Window appearance applies right away, without the picker's selection sliding first. Opening Settings no longer reads Agent Activity first, and Settings closes without the system close animation. Its sidebar changes along with the rest of the window when you switch between Solid and Liquid Glass."
+              "text": "Settings is split into panes that Fleck keeps ready, so switching panes redraws less. Settings search ranks its results from a prepared index. The Agents pane and the agent privacy sheet lay out from cached data. Appearance sliders move in one-percent steps. Changing Mode or Window appearance applies right away, without the picker's selection sliding first. Opening Settings no longer reads Agent Activity first, and Settings closes without the system close animation. Its sidebar changes along with the rest of the window when you switch between Solid and Liquid Glass."
             },
             {
               "type": "text",
