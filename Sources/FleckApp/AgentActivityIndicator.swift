@@ -152,7 +152,8 @@
             .overlay(alignment: .topTrailing) {
               if presentation.state == .working {
                 Circle()
-                  .fill(Color(nsColor: NSColor(hex: "#E5E9ED")!))
+                  .fill(theme.appearance == .light
+                    ? theme.color(.textPrimary) : Color(nsColor: NSColor(hex: "#E5E9ED")!))
                   .frame(width: 5, height: 5)
                   .padding(2)
                   .accessibilityHidden(true)

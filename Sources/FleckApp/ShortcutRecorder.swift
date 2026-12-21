@@ -232,11 +232,16 @@
         let isRecorder = kind == .recorder
         let highContrast = theme.increasedContrast || contrast == .increased
         let shape = RoundedRectangle(cornerRadius: 5)
-        let fill = Color(nsColor: NSColor(hex: isRecorder ? "#343434" : "#3A3A3A")!)
-        let edge = Color(nsColor: NSColor(hex: isRecorder ? "#575757" : "#505050")!)
+        let isLight = theme.appearance == .light
+        let fill = isLight ? theme.color(.raised)
+          : Color(nsColor: NSColor(hex: isRecorder ? "#343434" : "#3A3A3A")!)
+        let edge = isLight ? theme.color(.border)
+          : Color(nsColor: NSColor(hex: isRecorder ? "#575757" : "#505050")!)
+        let ink = isLight ? theme.color(.textPrimary) : Color(nsColor: NSColor(hex: "#ECECEA")!)
+        let feedback = isLight ? theme.color(.textPrimary) : Color.white
         return configuration.label
           .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)))
-          .foregroundStyle(Color(nsColor: NSColor(hex: "#ECECEA")!))
+          .foregroundStyle(ink)
           .padding(.horizontal, 10)
           .padding(.vertical, 4)
           .frame(width: isRecorder ? SettingsPaperStyle.scaled(122, for: typeSize) : nil)
@@ -246,13 +251,14 @@
               .fill(fill)
               .overlay {
                 if isHovered || configuration.isPressed {
-                  shape.fill(.white.opacity(configuration.isPressed ? 0.12 : 0.06))
+                  shape.fill(feedback.opacity(configuration.isPressed ? 0.12 : 0.06))
                 }
               }
           }
           .overlay {
             shape.strokeBorder(
-              isFocused ? Color.white.opacity(0.75) : isRecording ? Color.white.opacity(0.48)
+              isFocused ? (isLight ? theme.color(.focusRing) : Color.white.opacity(0.75))
+                : isRecording ? feedback.opacity(0.48)
                 : highContrast ? theme.color(.border) : edge,
               lineWidth: isFocused || highContrast ? 2 : 1
             )

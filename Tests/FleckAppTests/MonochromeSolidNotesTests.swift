@@ -2222,7 +2222,7 @@
       #expect([bell, backlinks, pin].map(\.size) == [18, 18, 18])
       #expect([bell, backlinks, pin].map(\.viewBox) == [20, 24, 24])
       #expect([bell, backlinks, pin].map(\.strokeWidth) == [1.3, 2, 2])
-      #expect([bell, backlinks, pin].map(\.ink) == ["#DCE2E6", "#C4C7CA", "#C4C7CA"])
+      #expect([bell, backlinks, pin].map(\.ink) == ["#C4C7CA", "#C4C7CA", "#C4C7CA"])
 
       // Measure the native Path, without starting the app or relying on a font.
       for (glyph, expected): (NotesPaperIcon.Glyph, CGRect) in [
