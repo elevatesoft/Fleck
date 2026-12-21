@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center">A native, local-first macOS notes workspace for quick capture, focused editing, on-device dictation, and explicitly granted local agent access.</p>
+<p align="center"><strong>Fleck — Mac notes for you and your AI agents</strong></p>
 
 <p align="center">
   <a href="#requirements"><img alt="macOS 14+ deployment target" src="https://img.shields.io/badge/macOS-14%2B-111827?logo=apple&amp;logoColor=white"></a>
@@ -30,7 +30,9 @@
 
 ---
 
-Fleck lives in your menu bar. Open it to jot a note, dictate from the Notes toolbar, or let an authorized local AI tool work with the notes you choose to share. Fleck stores readable Markdown on your Mac. Apple Speech recognition runs on-device. The stable app needs no Fleck account, cloud sync, separate model download, or browser runtime.
+[Fleck](https://tryfleck.app/) is a free, open-source Markdown notes workspace for Mac. Open it from the menu bar, organize local notes in tabs and folders, or dictate in English (US) with on-device Apple speech recognition. You can connect an external AI app over MCP and give it read or edit access to specific notes or folders. New profiles start with no note access. Ordinary note-taking needs no Fleck account, cloud sync, model download, or browser runtime.
+
+![Fleck for Mac in light mode showing a coastal survey checklist, four note tabs, folders and the formatting toolbar.](docs/images/fleck-mac-1-15-1-markdown-editor-monochrome-light.png)
 
 | | |
 | --- | --- |
@@ -96,9 +98,13 @@ for the current release gates.
 
 ## What is here
 
-![Fleck Notes design preview in Capy Dark showing folders, note tabs, the formatting toolbar, and a release checklist.](docs/images/fleck-workspace.jpg)
+| Menu bar panel | Backlinks |
+| --- | --- |
+| ![Fleck’s dark menu bar panel showing a field checklist and tabs for related notes.](docs/images/fleck-mac-1-15-1-menu-bar-panel-monochrome-dark.png) | ![Fleck lists two notes that link to the open coastal survey.](docs/images/fleck-mac-1-15-1-backlinks-monochrome-light.png) |
+| **Tables and charts** | **Agent privacy** |
+| ![A table of monthly heron sightings and its bar chart in Fleck’s GitHub dark theme.](docs/images/fleck-mac-1-15-1-table-and-chart-github-dark.png) | ![Agent privacy settings for excluding specific notes and folders from all agents.](docs/images/fleck-mac-1-15-1-agent-privacy-monochrome-light.png) |
 
-Fleck Notes design preview, rendered from Paper.
+These screenshots show [Fleck 1.15.1, Build 522](https://github.com/elevatesoft/Fleck/releases/tag/v1.15.1) with sample notes. [See all screenshots and download the original PNGs](https://tryfleck.app/media/).
 
 The stable app contains:
 
