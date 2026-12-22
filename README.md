@@ -101,8 +101,8 @@ for the current release gates.
 | Menu bar panel | Backlinks |
 | --- | --- |
 | ![Fleck’s dark menu bar panel showing a field checklist and tabs for related notes.](docs/images/fleck-mac-1-15-1-menu-bar-panel-monochrome-dark.png) | ![Fleck lists two notes that link to the open coastal survey.](docs/images/fleck-mac-1-15-1-backlinks-monochrome-light.png) |
-| **Tables and charts** | **Agent privacy** |
-| ![A table of monthly heron sightings and its bar chart in Fleck’s GitHub dark theme.](docs/images/fleck-mac-1-15-1-table-and-chart-github-dark.png) | ![Agent privacy settings for excluding specific notes and folders from all agents.](docs/images/fleck-mac-1-15-1-agent-privacy-monochrome-light.png) |
+| **Tables and charts** | **Per-agent access** |
+| ![A table of monthly heron sightings and its bar chart in Fleck’s GitHub dark theme.](docs/images/fleck-mac-1-15-1-table-and-chart-github-dark.png) | ![Edit Capabilities for one connected agent, with Off, Read, and Read & Write for individual notes and access to future notes in a folder.](docs/images/fleck-mac-1-15-1-agent-access-monochrome-light.png) |
 
 These screenshots show [Fleck 1.15.1, Build 522](https://github.com/elevatesoft/Fleck/releases/tag/v1.15.1) with sample notes. [See all screenshots and download the original PNGs](https://tryfleck.app/media/).
 
