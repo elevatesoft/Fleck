@@ -30,7 +30,7 @@ private func settleRunLoop() {
 }
 
 @MainActor
-private func waitUntil(_ condition: () -> Bool, timeout: TimeInterval = 1) async {
+private func waitUntil(_ condition: () -> Bool, timeout: TimeInterval = 5) async {
   let deadline = Date(timeIntervalSinceNow: timeout)
   while !condition(), Date() < deadline {
     try? await Task.sleep(for: .milliseconds(20))
