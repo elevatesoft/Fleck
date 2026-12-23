@@ -1396,11 +1396,12 @@
         Text(title)
           .font(paperFont(12, weight: .medium))
           .foregroundStyle(palette.linkText)
-          .frame(minHeight: 22)
+          .padding(.horizontal, 10)
+          .frame(minHeight: 28)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 4))
+      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6))
       .accessibilityLabel(title)
     }
 
