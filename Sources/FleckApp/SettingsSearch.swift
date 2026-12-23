@@ -625,7 +625,7 @@
       if let icon = stationaryIcon {
         let x = rightToLeft
           ? cellFrame.maxX - Self.iconInset - icon.size.width : cellFrame.minX + Self.iconInset
-        icon.draw(in: NSRect(x: x, y: floor(cellFrame.midY - icon.size.height / 2),
+        icon.draw(in: NSRect(x: x, y: cellFrame.midY - icon.size.height / 2,
           width: icon.size.width, height: icon.size.height),
           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
       }
@@ -756,14 +756,10 @@
         .foregroundColor: NSColor.clear,
         .font: font
       ])
-      let icon = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))?
-        .withSymbolConfiguration(.init(paletteColors: [secondaryInk]))
+      let iconSize = cell.searchButtonCell?.image?.size ?? NSSize(width: 15, height: 15)
       cell.silenceSearchButton()
-      if let icon, let nativeSize = cell.searchButtonCell?.image?.size {
-        icon.size = nativeSize
-        cell.stationaryIcon = icon
-      }
+      cell.stationaryIcon = SettingsPaperGlyph.image(
+        .search, size: iconSize.width, color: secondaryInk)
       field.needsDisplay = true
     }
 

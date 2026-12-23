@@ -1,9 +1,25 @@
 #if os(macOS)
+  import AppKit
   import SwiftUI
 
   enum SettingsPaperGlyph: View {
     case search, general, appearance, shortcuts, dictation, models, vocabulary, agents, about
     case sidebar, back, forward, folder
+
+    static func image(_ glyph: SettingsPaperGlyph, size: CGFloat, color: NSColor) -> NSImage {
+      NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
+        let scale = size / 24
+        var transform = CGAffineTransform(scaleX: scale, y: scale)
+        guard let scaled = glyph.outline.cgPath.copy(using: &transform) else { return false }
+        let path = NSBezierPath(cgPath: scaled)
+        path.lineWidth = 2 * scale
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        color.setStroke()
+        path.stroke()
+        return true
+      }
+    }
 
     var body: some View {
       let size: CGFloat = switch self {
