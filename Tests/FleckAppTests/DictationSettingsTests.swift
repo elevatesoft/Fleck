@@ -867,7 +867,7 @@ func SettingsAppearanceFontRowKeepsSizeValueBesideTheFontPicker() async throws {
   let pickerFrame = try #require(settingsAccessibilityFrame(picker))
   let sizeFrame = try #require(settingsAccessibilityFrame(size))
   let gap = sizeFrame.minX - pickerFrame.maxX
-  #expect(gap >= 0 && gap <= 12, "Interface font size sits \(gap) pt from the font picker")
+  #expect(gap >= 8 && gap <= 14, "Interface font size sits \(gap) pt from the font picker")
   #expect(
     sizeFrame.width < 80,
     "Interface font size hugs its value instead of stretching to the row edge (\(sizeFrame.width) pt)"

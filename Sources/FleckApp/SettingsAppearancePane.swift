@@ -560,7 +560,7 @@
         preservesLayout: true
       ) {
         let chrome = NotesSolidChrome(theme: theme, appearance: .solid)
-        HStack(spacing: 6) {
+        HStack(spacing: 10) {
           Button {
             uiFontPickerIsSearching = false
             isUIFontPickerPresented = true
