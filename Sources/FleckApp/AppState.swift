@@ -101,9 +101,21 @@
           agentBannerPresentation = nil
         }
         if preferences.theme != oldValue.theme {
-          applyApplicationAppearance()
+          let reduceMotion = AppMotion.isReduced(
+            system: reduceMotionProvider(),
+            app: preferences.reduceMotionInFleck
+          )
+          FleckAppearanceTransition.crossfade(reduceMotion: reduceMotion) {
+            self.applyApplicationAppearance()
+          }
         } else if preferences.colorTheme != oldValue.colorTheme {
           refreshThemeSnapshot()
+        } else if preferences.chromeAppearance != oldValue.chromeAppearance {
+          let reduceMotion = AppMotion.isReduced(
+            system: reduceMotionProvider(),
+            app: preferences.reduceMotionInFleck
+          )
+          FleckAppearanceTransition.crossfade(reduceMotion: reduceMotion)
         }
         if preferences != oldValue {
           persistenceGeneration += 1
@@ -182,6 +194,7 @@
     private let store: LocalStore
     private let notesGlassBackgroundStore: NotesGlassBackgroundStore
     private let usageAnalytics: UsageAnalytics?
+    private let reduceMotionProvider: @MainActor () -> Bool
     let inlineNoteImageStore: InlineNoteImageStore
     private let noteFileReferenceStore: NoteFileReferenceStore?
     private let snapshotWriter: LocalStoreSnapshotWriter
@@ -305,9 +318,13 @@
       automaticallyPreparesAgentConnector: Bool = false,
       openAgentInstallPrompt: (@MainActor (AgentInstallClient, URL) async -> Bool)? = nil,
       startupMigrationError: FleckProductMigrationError? = nil,
-      usageAnalytics: UsageAnalytics? = nil
+      usageAnalytics: UsageAnalytics? = nil,
+      reduceMotionProvider: @escaping @MainActor () -> Bool = {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      }
     ) {
       self.usageAnalytics = usageAnalytics
+      self.reduceMotionProvider = reduceMotionProvider
       let appSupport = FileManager.default.urls(
         for: .applicationSupportDirectory,
         in: .userDomainMask

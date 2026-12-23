@@ -464,12 +464,8 @@
           detail: "Set the width of the menu bar notes panel.",
           preservesLayout: true
         ) {
-          HStack(spacing: 6) {
-            SettingsNumericValue(label: "Width", value: preferenceBinding(\.panelWidth),
-              range: menuPanelWidthRange)
-            Stepper("Width", value: preferenceBinding(\.panelWidth), in: menuPanelWidthRange, step: 20)
-              .labelsHidden()
-          }
+          SettingsNumericValue(label: "Width", value: preferenceBinding(\.panelWidth),
+            range: menuPanelWidthRange)
         }
         .settingsSearchAnchor(.appearanceWidth, request: searchRequest)
         SettingsPaperRowSeparator(preservesLayout: true)
@@ -478,12 +474,8 @@
           detail: "Set the height of the menu bar notes panel.",
           preservesLayout: true
         ) {
-          HStack(spacing: 6) {
-            SettingsNumericValue(label: "Height", value: preferenceBinding(\.panelHeight),
-              range: menuPanelHeightRange)
-            Stepper("Height", value: preferenceBinding(\.panelHeight), in: menuPanelHeightRange, step: 20)
-              .labelsHidden()
-          }
+          SettingsNumericValue(label: "Height", value: preferenceBinding(\.panelHeight),
+            range: menuPanelHeightRange)
         }
         .settingsSearchAnchor(.appearanceHeight, request: searchRequest)
       }
@@ -503,8 +495,7 @@
     private var appearanceModePicker: some View {
       SettingsPaperSegmentPicker(
         title: "Mode", selection: preferenceBinding(\.theme),
-        options: AppTheme.allCases.map { ($0, $0.rawValue.capitalized, 60) },
-        animatesSelection: false
+        options: AppTheme.allCases.map { ($0, $0.rawValue.capitalized, 60) }
       )
       .background(SettingsSearchProbe(identifier: "settings-appearance-mode-picker"))
     }
@@ -569,7 +560,7 @@
         preservesLayout: true
       ) {
         let chrome = NotesSolidChrome(theme: theme, appearance: .solid)
-        HStack(spacing: 6) {
+        HStack(spacing: 10) {
           Button {
             uiFontPickerIsSearching = false
             isUIFontPickerPresented = true
@@ -620,7 +611,7 @@
             ))
           }
           SettingsNumericValue(label: "Interface font size", value: preferenceBinding(\.uiFontSize),
-            range: AppPreferences.uiFontSizeRange)
+            range: AppPreferences.uiFontSizeRange, hugsContent: true)
         }
       }
     }
@@ -808,8 +799,7 @@
     private var appearanceChromePicker: some View {
       SettingsPaperSegmentPicker(
         title: "Window appearance", selection: preferenceBinding(\.chromeAppearance),
-        options: [(.solid, "Solid", 60), (.glass, "Liquid Glass", 96)],
-        animatesSelection: false
+        options: [(.solid, "Solid", 60), (.glass, "Liquid Glass", 96)]
       )
     }
 
