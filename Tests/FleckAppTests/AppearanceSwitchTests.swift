@@ -185,7 +185,8 @@ struct AppearanceSwitchTests {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let state = AppState(
       store: LocalStore(rootURL: root),
-      saveOperation: { _, _, _, _ in .committed }
+      saveOperation: { _, _, _, _ in .committed },
+      reduceMotionProvider: { false }
     )
     await state.waitUntilInitialLoad()
     state.preferences.theme = .light
