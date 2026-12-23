@@ -805,6 +805,192 @@ private struct SettingsColorThemeCatalogFixture: View {
   }
 }
 
+@Test func AppearanceMenuSizeRowsUseEditableValuesWithoutSteppers() throws {
+  let repository = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let appearance = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsAppearancePane.swift"),
+    encoding: .utf8
+  )
+  #expect(!appearance.contains("Stepper("))
+  #expect(!appearance.contains("animatesSelection: false"))
+  #expect(appearance.contains("hugsContent: true"))
+}
+
+@Test @MainActor
+func SettingsAppearanceFontRowKeepsSizeValueBesideTheFontPicker() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+  let state = fixture.appState
+  await state.waitUntilInitialLoad()
+  state.updatePreferences {
+    $0.colorTheme = .monochrome
+    $0.theme = .dark
+    $0.chromeAppearance = .solid
+  }
+  let host = NSHostingView(rootView: SettingsColorThemeCatalogFixture(
+    state: state, runtime: fixture.runtime
+  ))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
+    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
+  )
+  window.contentView = host
+  window.orderFrontRegardless()
+  defer {
+    window.orderOut(nil)
+    window.contentView = nil
+  }
+  await settleSettingsHost(host)
+  fixture.runtime.requestSettings(.appearance)
+  await settleSettingsHost(host)
+
+  let modePicker = try #require(settingsSearchProbe("settings-appearance-mode-picker", in: host))
+  let scroll = try #require(settingsScrollViewAncestor(of: modePicker))
+  let clip = scroll.contentView
+  if let document = scroll.documentView {
+    let bottom = max(0, document.frame.height - clip.bounds.height)
+    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: document.isFlipped ? bottom : 0))
+    scroll.reflectScrolledClipView(clip)
+  }
+  await settleSettingsHost(host)
+
+  let picker = try #require(
+    settingsAccessibilityElements(in: host, identifier: "settings-interface-font-picker").first
+  )
+  let size = try #require(
+    settingsAccessibilityElements(
+      in: host, identifier: "Interface font size", attribute: "accessibilityLabel"
+    ).first
+  )
+  let pickerFrame = try #require(settingsAccessibilityFrame(picker))
+  let sizeFrame = try #require(settingsAccessibilityFrame(size))
+  let gap = sizeFrame.minX - pickerFrame.maxX
+  #expect(gap >= 0 && gap <= 12, "Interface font size sits \(gap) pt from the font picker")
+  #expect(
+    sizeFrame.width < 80,
+    "Interface font size hugs its value instead of stretching to the row edge (\(sizeFrame.width) pt)"
+  )
+  #expect(
+    settingsAccessibilityElements(
+      in: host, identifier: "Width", attribute: "accessibilityLabel"
+    ).count == 1
+  )
+  #expect(
+    settingsAccessibilityElements(
+      in: host, identifier: "Height", attribute: "accessibilityLabel"
+    ).count == 1
+  )
+}
+
+@MainActor
+private final class SettingsNumericValueProbe: ObservableObject {
+  @Published var value: Double = 865
+}
+
+private struct SettingsNumericValueFixture: View {
+  @ObservedObject var probe: SettingsNumericValueProbe
+
+  var body: some View {
+    SettingsNumericValue(
+      label: "Width",
+      value: Binding(get: { probe.value }, set: { probe.value = $0 }),
+      range: 380...1000
+    )
+    .padding(24)
+    .frame(width: 240, height: 80)
+  }
+}
+
+@Test @MainActor
+func SettingsNumericValueCommitsAndExitsWhenClickingOutside() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let application = NSApplication.shared
+  let previousActivationPolicy = application.activationPolicy()
+  if previousActivationPolicy != .regular {
+    #expect(application.setActivationPolicy(.regular))
+  }
+  defer { _ = application.setActivationPolicy(previousActivationPolicy) }
+
+  let probe = SettingsNumericValueProbe()
+  let host = NSHostingView(rootView: SettingsNumericValueFixture(probe: probe))
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 240, height: 80),
+    styleMask: [.titled],
+    backing: .buffered,
+    defer: false
+  )
+  window.contentView = host
+  NSApp.activate(ignoringOtherApps: true)
+  window.makeKeyAndOrderFront(nil)
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+  }
+  await settleSettingsHost(host)
+  try #require(await waitForSettingsAppKitState { window.isKeyWindow })
+
+  func textField(in view: NSView) -> NSTextField? {
+    if let field = view as? NSTextField { return field }
+    for subview in view.subviews {
+      if let field = textField(in: subview) { return field }
+    }
+    return nil
+  }
+
+  func beginEditing() async throws -> NSTextView {
+    let element = try #require(
+      settingsAccessibilityElements(
+        in: host, identifier: "Width", attribute: "accessibilityLabel"
+      ).first
+    )
+    let frame = try #require(settingsAccessibilityFrame(element))
+    let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+    try postSettingsClick(at: point, in: window)
+    try #require(await waitForSettingsAppKitState { textField(in: host) != nil })
+    let field = try #require(textField(in: host))
+    if field.currentEditor() == nil {
+      window.makeFirstResponder(field)
+    }
+    try #require(await waitForSettingsAppKitState {
+      (window.firstResponder as? NSTextView)?.isFieldEditor == true
+    })
+    return try #require(window.firstResponder as? NSTextView)
+  }
+
+  func replaceText(_ text: String, in editor: NSTextView) async {
+    editor.selectAll(nil)
+    editor.insertText(text, replacementRange: editor.selectedRange())
+    await settleSettingsHost(host)
+  }
+
+  let outsidePoint = NSPoint(x: 8, y: 8)
+
+  let firstEditor = try await beginEditing()
+  let fieldFrame = firstEditor.convert(firstEditor.bounds, to: nil)
+  try postSettingsClick(at: NSPoint(x: fieldFrame.midX, y: fieldFrame.midY), in: window)
+  await settleSettingsHost(host)
+  #expect(window.firstResponder === firstEditor)
+
+  await replaceText("900", in: firstEditor)
+  try postSettingsClick(at: outsidePoint, in: window)
+  try #require(await waitForSettingsAppKitState {
+    probe.value == 900 && window.firstResponder !== firstEditor
+  })
+  #expect(probe.value == 900)
+  #expect(window.firstResponder !== firstEditor)
+
+  let secondEditor = try await beginEditing()
+  await replaceText("50", in: secondEditor)
+  try postSettingsClick(at: outsidePoint, in: window)
+  try #require(await waitForSettingsAppKitState {
+    window.firstResponder !== secondEditor
+  })
+  #expect(probe.value == 900)
+}
+
 @Test @MainActor
 func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async throws {
   let previousAccessibility = enableSettingsAccessibility()

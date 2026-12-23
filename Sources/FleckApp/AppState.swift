@@ -101,9 +101,21 @@
           agentBannerPresentation = nil
         }
         if preferences.theme != oldValue.theme {
-          applyApplicationAppearance()
+          let reduceMotion = AppMotion.isReduced(
+            system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            app: preferences.reduceMotionInFleck
+          )
+          FleckAppearanceTransition.crossfade(reduceMotion: reduceMotion) {
+            self.applyApplicationAppearance()
+          }
         } else if preferences.colorTheme != oldValue.colorTheme {
           refreshThemeSnapshot()
+        } else if preferences.chromeAppearance != oldValue.chromeAppearance {
+          let reduceMotion = AppMotion.isReduced(
+            system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            app: preferences.reduceMotionInFleck
+          )
+          FleckAppearanceTransition.crossfade(reduceMotion: reduceMotion)
         }
         if preferences != oldValue {
           persistenceGeneration += 1

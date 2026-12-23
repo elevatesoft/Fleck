@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import SwiftUI
 
   struct SettingsNumericValue: View {
@@ -7,6 +8,7 @@
     let range: ClosedRange<Double>
     var percent = false
     var wholePercent = false
+    var hugsContent = false
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.fleckUIFont) private var uiFont
@@ -16,8 +18,22 @@
     @State private var isInvalid = false
 
     var body: some View {
-      editableValue
+      sizedValue
         .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)).monospacedDigit())
+        .background(NumericFieldOutsideClickMonitor(isActive: isEditing) {
+          finishEditing(commit: true)
+        })
+    }
+
+    @ViewBuilder
+    private var sizedValue: some View {
+      if hugsContent {
+        editableValue.frame(minHeight: 22)
+      } else {
+        editableValue
+          .frame(width: uiFont.pointSize(SettingsPaperStyle.scaled(percent ? 50 : 68, for: typeSize)))
+          .frame(minHeight: 22)
+      }
     }
 
     private var editableValue: some View {
@@ -36,8 +52,10 @@
                   .focusEffectDisabled()
                   .onAppear { isFocused = true }
                   .onSubmit { submit() }
-                  .onExitCommand { cancel() }
-                  .onChange(of: isFocused) { _, focused in if !focused { cancel() } }
+                  .onExitCommand { finishEditing(commit: false) }
+                  .onChange(of: isFocused) { _, focused in
+                    if !focused { finishEditing(commit: true) }
+                  }
                   .onChange(of: draft) { isInvalid = false }
                   .multilineTextAlignment(.trailing)
                   .foregroundStyle(isInvalid ? Color.red : Color.primary)
@@ -48,13 +66,14 @@
               .fixedSize()
             suffixText
           }
+          .frame(minWidth: hugsContent ? displayWidth : nil)
         } else {
           Button {
             draft = number(value)
             isEditing = true
           } label: {
             HStack(spacing: 0) {
-              Spacer(minLength: 0)
+              if !hugsContent { Spacer(minLength: 0) }
               Text(number(value))
               suffixText
             }
@@ -66,8 +85,13 @@
           .accessibilityHint("Edit the value.")
         }
       }
-      .frame(width: uiFont.pointSize(SettingsPaperStyle.scaled(percent ? 50 : 68, for: typeSize)))
-      .frame(minHeight: 22)
+    }
+
+    private var displayWidth: CGFloat {
+      let suffix = percent ? "%" : " pt"
+      return uiFont.textMetrics(
+        number(value) + suffix, size: SettingsPaperStyle.scaled(12, for: typeSize)
+      ).width + 2
     }
 
     private var suffixText: some View {
@@ -89,12 +113,21 @@
     }
 
     private func submit() {
-      guard let next = Self.parse(draft, range: range, percent: percent) else {
+      guard Self.parse(draft, range: range, percent: percent) != nil else {
         isInvalid = true
         return
       }
-      value = next
-      cancel()
+      finishEditing(commit: true)
+    }
+
+    private func finishEditing(commit: Bool) {
+      guard isEditing else { return }
+      if commit, let next = Self.parse(draft, range: range, percent: percent) {
+        value = next
+      }
+      isEditing = false
+      isInvalid = false
+      isFocused = false
     }
 
     static func parse(
@@ -111,10 +144,94 @@
       let value = displayed / (percent ? 100 : 1)
       return range.contains(value) ? value : nil
     }
+  }
 
-    private func cancel() {
-      isEditing = false
-      isInvalid = false
+  @MainActor
+  private struct NumericFieldOutsideClickMonitor: NSViewRepresentable {
+    let isActive: Bool
+    let onOutsideClick: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+      let view = MonitorView()
+      view.onOutsideClick = onOutsideClick
+      view.isActive = isActive
+      return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+      view.onOutsideClick = onOutsideClick
+      view.isActive = isActive
+    }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+      view.stop()
+    }
+
+    @MainActor
+    final class MonitorView: NSView {
+      var isActive = false {
+        didSet { if isActive != oldValue { updateMonitor() } }
+      }
+      var onOutsideClick: (() -> Void)?
+      private var monitor: Any?
+      private var resignObserver: NSObjectProtocol?
+
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMonitor()
+      }
+
+      func stop() {
+        if let monitor {
+          NSEvent.removeMonitor(monitor)
+          self.monitor = nil
+        }
+        if let resignObserver {
+          NotificationCenter.default.removeObserver(resignObserver)
+          self.resignObserver = nil
+        }
+      }
+
+      private func updateMonitor() {
+        guard isActive, window != nil else {
+          stop()
+          return
+        }
+        if monitor == nil {
+          monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+          ) { [weak self] event in
+            MainActor.assumeIsolated {
+              self?.handleMouseDown(event)
+            }
+            return event
+          }
+        }
+        if resignObserver == nil, let window {
+          resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+          ) { [weak self] _ in
+            MainActor.assumeIsolated {
+              self?.onOutsideClick?()
+            }
+          }
+        }
+      }
+
+      private func handleMouseDown(_ event: NSEvent) {
+        guard isActive, let window, event.window === window else { return }
+        if convert(bounds, to: nil).contains(event.locationInWindow) { return }
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+          let field = editor.delegate as? NSTextField, field.currentEditor() === editor,
+          field.convert(field.bounds, to: nil).contains(event.locationInWindow)
+        {
+          return
+        }
+        onOutsideClick?()
+        window.makeFirstResponder(nil)
+      }
     }
   }
 #endif
