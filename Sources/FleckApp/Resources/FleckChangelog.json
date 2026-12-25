@@ -2,6 +2,57 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "2.0.0-beta.19",
+      "date": "2026-12-20",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Icons:",
+              "text": "Toolbar and Settings icons use one gray, a step closer to the text color, in every theme. The font size, font, and line spacing controls and the color-button chevrons no longer render brighter than other icons, and the Monochrome Dark bell uses the same gray."
+            },
+            {
+              "type": "text",
+              "lead": "Icons:",
+              "text": "Custom glyph strokes round up to whole pixels so lines render sharp instead of soft."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Light mode:",
+              "text": "Shortcut recorder and Remove buttons in Settings follow the theme instead of drawing dark."
+            },
+            {
+              "type": "text",
+              "lead": "Light mode:",
+              "text": "Settings group borders, row dividers, and the sidebar seam in Fleck Monochrome use the soft outline the other Light themes use. Increase Contrast keeps the strong border."
+            },
+            {
+              "type": "text",
+              "lead": "Light mode:",
+              "text": "Save, storage, and dictation permission banners follow the theme; their focus rings and Increase Contrast borders stay visible."
+            },
+            {
+              "type": "text",
+              "lead": "Light mode:",
+              "text": "The Activity bell's working dot is visible on the light toolbar."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "1.15.1",
       "date": "2026-12-19",
       "title": "Speed and polish",

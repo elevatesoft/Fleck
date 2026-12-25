@@ -160,10 +160,7 @@
 
     private func ink(_ chrome: NotesSolidChrome) -> Color {
       guard chrome.isActive else { return .primary }
-      if chrome.paint != nil {
-        return theme.color(theme.increasedContrast ? .textPrimary : .textSecondary)
-      }
-      return Color(nsColor: NSColor(hex: theme.increasedContrast ? "#F2F2F0" : "#C4C7CA")!)
+      return NotesPaperIcon.ink(theme: theme, appearance: .solid)
     }
   }
 
@@ -227,10 +224,7 @@
 
     static func ink(_ chrome: NotesSolidChrome, theme: FleckThemeSnapshot) -> Color {
       guard chrome.isActive else { return .primary }
-      if chrome.paint != nil {
-        return theme.color(theme.increasedContrast ? .textPrimary : .textSecondary)
-      }
-      return Color(nsColor: NSColor(hex: theme.increasedContrast ? "#F2F2F0" : "#C4C7CA")!)
+      return NotesPaperIcon.ink(theme: theme, appearance: .solid)
     }
   }
 

@@ -8606,6 +8606,7 @@
             .accessibilityRepresentation { Image(systemName: systemImage) }
         } else {
           Image(systemName: systemImage)
+            .foregroundStyle(isActive ? theme.color(.textPrimary) : NotesPaperIcon.ink(theme: theme, appearance: appearance))
         }
       }
       .frame(width: 28, height: NotesSolidChrome(theme: theme, appearance: appearance).isActive ? 28 : 26)
@@ -8634,6 +8635,7 @@
           .font(.system(size: 8, weight: .semibold))
           .accessibilityHidden(true)
       }
+      .foregroundStyle(NotesPaperIcon.ink(theme: theme, appearance: appearance))
       .padding(.horizontal, solid ? 5 : 0)
       .contentShape(Rectangle())
       .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), isAllowed: solid, opacity: 0.10)

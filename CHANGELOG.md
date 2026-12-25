@@ -4,6 +4,32 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [2.0.0-beta.19] - 2026-12-20
+
+Toolbar icons are clearer and consistent, and Light mode no longer shows dark
+controls or heavy borders.
+
+### Changed
+
+- **Icons:** Toolbar and Settings icons use one gray, a step closer to the
+  text color, in every theme. The font size, font, and line spacing controls
+  and the color-button chevrons no longer render brighter than other icons,
+  and the Monochrome Dark bell uses the same gray.
+- **Icons:** Custom glyph strokes round up to whole pixels so lines render
+  sharp instead of soft.
+
+### Fixed
+
+- **Light mode:** Shortcut recorder and Remove buttons in Settings follow the
+  theme instead of drawing dark.
+- **Light mode:** Settings group borders, row dividers, and the sidebar seam
+  in Fleck Monochrome use the soft outline the other Light themes use.
+  Increase Contrast keeps the strong border.
+- **Light mode:** Save, storage, and dictation permission banners follow the
+  theme; their focus rings and Increase Contrast borders stay visible.
+- **Light mode:** The Activity bell's working dot is visible on the light
+  toolbar.
+
 ## [1.15.1] - 2026-12-19
 
 Typing, note switching, Settings, saving, and scrolling do less work, and the

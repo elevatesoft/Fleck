@@ -9,8 +9,7 @@
     static func snapshot(_ base: FleckThemeSnapshot, preferences: AppPreferences) -> FleckThemeSnapshot {
       var theme = base
       theme.notesSolidTheme = preferences.notesSolidTheme
-      guard !isMonochrome(theme),
-        let paint = NotesSolidPaint.resolve(
+      guard let paint = NotesSolidPaint.resolve(
           family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue,
           appearance: theme.appearance
         )
@@ -129,7 +128,8 @@
       color(Color(nsColor: NSColor(hex: "#C7C7C2")!), fallback: .textPrimary, theme: theme)
     }
     static func glyph(_ theme: FleckThemeSnapshot) -> Color {
-      color(Color(nsColor: NSColor(hex: "#C4C7CA")!), fallback: .textSecondary, theme: theme)
+      guard !usesMonochromeInk(theme) else { return Color(nsColor: NSColor(hex: "#C4C7CA")!) }
+      return theme.increasedContrast ? theme.color(.textSecondary) : NotesPaperIcon.glyphInk(theme)
     }
     static func groupLabel(_ theme: FleckThemeSnapshot) -> Color {
       color(Color(nsColor: NSColor(hex: "#A5A5A2")!), fallback: .caption, theme: theme)

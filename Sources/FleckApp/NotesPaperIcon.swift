@@ -30,7 +30,7 @@
 
       var viewBox: CGFloat { self == .bell ? 20 : 24 }
       var strokeWidth: CGFloat { self == .bell ? 1.3 : 2 }
-      var ink: String { self == .bell ? "#DCE2E6" : "#C4C7CA" }
+      var ink: String { "#C4C7CA" }
 
       var outline: Path {
         var path = Path()
@@ -487,6 +487,22 @@
     var highlightInk: Color? = nil
     var drawSize: CGFloat? = nil
 
+    static func ink(theme: FleckThemeSnapshot, appearance: FleckChromeAppearance) -> Color {
+      guard NotesSolidChrome(theme: theme, appearance: appearance).paint != nil else {
+        return Color(nsColor: NSColor(hex: theme.increasedContrast ? "#F2F2F0" : Glyph.bold.ink)!)
+      }
+      return theme.increasedContrast ? theme.color(.textPrimary) : glyphInk(theme)
+    }
+
+    static func glyphInk(_ theme: FleckThemeSnapshot) -> Color {
+      let secondary = theme.nsColor(.textSecondary)
+      return Color(nsColor: secondary.blended(withFraction: 0.35, of: theme.nsColor(.textPrimary)) ?? secondary)
+    }
+
+    static func crispLineWidth(_ width: CGFloat) -> CGFloat {
+      (width * 2).rounded(.up) / 2
+    }
+
     var body: some View {
       let size = drawSize ?? glyph.size
       let scale = size / glyph.viewBox
@@ -494,11 +510,9 @@
       let outline = glyph.outline.applying(transform)
       let paint = NotesSolidChrome(theme: theme, appearance: appearance).paint
       let referenceInk = Color(nsColor: NSColor(hex: "#F2F2F0")!)
-      let ink = paint == nil
-        ? theme.increasedContrast ? referenceInk : Color(nsColor: NSColor(hex: glyph.ink)!)
-        : theme.color(theme.increasedContrast ? .textPrimary : .textSecondary)
+      let ink = Self.ink(theme: theme, appearance: appearance)
       let stroke = StrokeStyle(
-        lineWidth: glyph.strokeWidth * scale,
+        lineWidth: Self.crispLineWidth(glyph.strokeWidth * scale),
         lineCap: glyph == .bell ? .butt : .round,
         lineJoin: glyph == .bell ? .miter : .round
       )
