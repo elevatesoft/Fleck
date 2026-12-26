@@ -122,7 +122,7 @@
         && commands?.isFocusedDictationActive != true
         && entries.values.contains { $0.anchor > edited.location }
         && entries.values.allSatisfy { $0.hiddenMarker == $0.marker }
-        && InlineNoteSourceShift.isPlainWordCharacterShift(in: storage, from: directSource)
+        && InlineNoteSourceShift.isPlainLineShift(in: storage, from: directSource)
       for entry in entries.values {
         guard let marker = entry.hiddenMarker else { continue }
         if previousLength < 0 {

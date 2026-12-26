@@ -113,7 +113,7 @@
         && commands?.isFocusedDictationActive != true
         && entries.values.contains { $0.range.location > edited.location }
         && entries.values.allSatisfy { $0.trackedRange == $0.range }
-        && InlineNoteSourceShift.isPlainWordCharacterShift(in: storage, from: directSource)
+        && InlineNoteSourceShift.isPlainLineShift(in: storage, from: directSource)
       let inserted = (storage.string as NSString).substring(
         with: NSIntersectionRange(edited, NSRange(location: 0, length: (storage.string as NSString).length)))
       let keepsTablesIntact =
