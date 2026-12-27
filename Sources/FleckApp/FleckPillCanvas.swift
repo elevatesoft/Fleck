@@ -1009,13 +1009,20 @@ private enum FleckPillPainter {
             let x = usesPaperGlint ? paper.centerX : 76 + 72 * frame.glint
             let y = usesPaperGlint ? colors.paperProcessingGlintY : 26.4
             let radius = usesPaperGlint ? 3 * paper.sigma : 7
-            let stops: [(Double, Color)] = usesPaperGlint ? [
-              (0.0, signalColor.opacity(0.96)), (1.0 / 3, signalColor.opacity(0.58)),
-              (2.0 / 3, signalColor.opacity(0.13)), (1.0, signalColor.opacity(0.01)),
-            ] : [
-              (0.0, signalColor), (0.17, signalColor.opacity(0.95)),
-              (0.45, signalColor.opacity(0.36)), (1.0, signalColor.opacity(0)),
-            ]
+            let stops: [(Double, Color)]
+            if usesPaperGlint {
+              let oneThird: Double = 1.0 / 3
+              let twoThirds: Double = 2.0 / 3
+              stops = [
+                (0.0, signalColor.opacity(0.96)), (oneThird, signalColor.opacity(0.58)),
+                (twoThirds, signalColor.opacity(0.13)), (1.0, signalColor.opacity(0.01)),
+              ]
+            } else {
+              stops = [
+                (0.0, signalColor), (0.17, signalColor.opacity(0.95)),
+                (0.45, signalColor.opacity(0.36)), (1.0, signalColor.opacity(0)),
+              ]
+            }
             let gradientMatrix = radialMatrix(center: point(x, y), radiusX: radius, radiusY: 2.4, angle: 0, outer: matrix)
             if haloVisible {
               drawBlurred(in: glint, transform: matrix, radius: 1.2, opacity: 0.4) { bloom in

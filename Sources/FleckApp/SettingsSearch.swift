@@ -1068,7 +1068,7 @@
       let fill = !referenceInk ? theme.color(.selectionFill)
         : fromIconRail ? SettingsPaperStyle.selected(theme) : darkSolid
         ? Color(nsColor: NSColor(hex: "#D4D7DA")!) : accentPresentation.selectionColor
-      return Button {
+      let resultButton = Button {
         onActivate(result)
       } label: {
         HStack(spacing: 8) {
@@ -1107,6 +1107,7 @@
           }
         }
       }
+      return resultButton
       .buttonStyle(.plain)
       .padding(.leading, fromIconRail ? 10 : darkSolid ? 8 : 28)
       .padding(.trailing, fromIconRail ? 15 : darkSolid ? 8 : 28)

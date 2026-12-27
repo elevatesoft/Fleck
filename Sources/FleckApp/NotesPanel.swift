@@ -6519,7 +6519,7 @@
     ) -> some View {
       let isFontSizeFocused = focusedFontSizeField == field
       let handlesEscape = solidChrome.isActive && (isFontSizeFocused || overflowDraft != nil)
-      return TextField(
+      let sizeField = TextField(
         "Size",
         text: Binding(
           get: {
@@ -6550,6 +6550,7 @@
         ),
         prompt: Text(commands.isFontSizeMixed ? "Mixed" : "Size")
       )
+      return sizeField
         .textFieldStyle(.plain)
         .fleckEditableTextPointer()
         .focusEffectDisabled()
