@@ -121,13 +121,13 @@ private func makeFakeFixture(
 
   let appScript = scripts.appendingPathComponent("build-parakeet-test-app.sh")
   try fileManager.copyItem(
-    at: sourceRoot.appendingPathComponent("Scripts/build-parakeet-test-app.sh"),
+    at: sourceRoot.appendingPathComponent("Scripts/build-parakeet-test-app.sh").resolvingSymlinksInPath(),
     to: appScript
   )
   try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: appScript.path)
   let identityTool = scripts.appendingPathComponent("fleck-build-identity.py")
   try fileManager.copyItem(
-    at: sourceRoot.appendingPathComponent("Scripts/fleck-build-identity.py"),
+    at: sourceRoot.appendingPathComponent("Scripts/fleck-build-identity.py").resolvingSymlinksInPath(),
     to: identityTool
   )
   try fileManager.setAttributes(
@@ -136,7 +136,7 @@ private func makeFakeFixture(
   )
   let changelogTool = scripts.appendingPathComponent("generate-changelog-resource.py")
   try fileManager.copyItem(
-    at: sourceRoot.appendingPathComponent("Scripts/generate-changelog-resource.py"),
+    at: sourceRoot.appendingPathComponent("Scripts/generate-changelog-resource.py").resolvingSymlinksInPath(),
     to: changelogTool
   )
   try fileManager.createDirectory(

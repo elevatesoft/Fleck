@@ -10,6 +10,7 @@ struct UnappliedContainsReferenceSourceTests {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .appendingPathComponent("Sources")
+      .resolvingSymlinksInPath()
     var isDirectory: ObjCBool = false
     #expect(FileManager.default.fileExists(atPath: sources.path, isDirectory: &isDirectory) && isDirectory.boolValue)
     let enumerator = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))

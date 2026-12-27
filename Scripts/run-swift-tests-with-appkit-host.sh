@@ -183,6 +183,7 @@ readonly host_environment_names=(
   AGENT_ACTIVITY_CAPTURE_DIR FLECK_AGENT_ACTIVITY_CAPTURE_DIR
   FLECK_AGENT_ACTIVITY_CAPTURE_PREFIX FLECK_CONTROL_FOCUS_CAPTURE_DIR
   FLECK_DICTATION_BANNER_CAPTURE_DIR FLECK_DICTIONARY_SETTINGS_CAPTURE_DIR
+  FLECK_DICTIONARY_SETTINGS_FAILURE_DIR
   FLECK_EDITOR_EVIDENCE_DIR FLECK_ENHANCED_CANDIDATE
   FLECK_ERROR_V3_CAPTURE_DIRECTORY
   FLECK_PERF_BASELINE_RECEIPT FLECK_PERF_BUILD_SYSTEM FLECK_PERF_CONFIGURATION FLECK_PERF_RUN
@@ -352,10 +353,22 @@ watch_host() {
   local started_seconds="$SECONDS"
   local next_report="$SECONDS"
   local pid rss output_bytes memory_free_percent swap_used_mib
+  local stream_host_log=0 line partial_line=''
   trap '' HUP INT TERM
+  if [[ "${GITHUB_ACTIONS:-}" = true && "$mode" = run ]] &&
+    exec 4< "$active_host_log_path"; then
+    stream_host_log=1
+  fi
   while (( SECONDS - started_seconds < host_watchdog_seconds )); do
     [[ -e "$active_completion_path" ]] && return 0
     /bin/kill -0 "$open_pid" 2>/dev/null || return 0
+    if (( stream_host_log )); then
+      while IFS= read -r line <&4; do
+        printf 'AppKit live: %s%s\n' "$partial_line" "$line" >&3 || true
+        partial_line=''
+      done
+      partial_line+="$line"
+    fi
     if [[ "${GITHUB_ACTIONS:-}" = true && "$mode" = run ]] &&
       (( SECONDS >= next_report )); then
       rss=unavailable

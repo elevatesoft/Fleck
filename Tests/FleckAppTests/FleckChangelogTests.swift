@@ -81,7 +81,10 @@ private func fixtureData(
 
 @Test func bundledChangelogDecodesRealReleaseNotes() throws {
   let catalog = try #require(FleckChangelog.load(contentsOf: changelogResourceURL))
-  #expect(catalog.stableReleases.map(\.version) == ["1.15.1", "1.15.0", "1.13.3", "1.13.2", "1.13.1", "1.13.0"])
+  let stableVersions = catalog.stableReleases.map(\.version)
+  #expect(stableVersions.suffix(5) == ["1.15.0", "1.13.3", "1.13.2", "1.13.1", "1.13.0"])
+  #expect(Set(stableVersions).count == stableVersions.count)
+  #expect(stableVersions == stableVersions.sorted { $0.compare($1, options: .numeric) == .orderedDescending })
   #expect(catalog.previewReleases.contains { $0.version == "1.1.2-beta.2" })
 
   let release = try #require(catalog.release(version: "1.13.1"))
@@ -138,10 +141,11 @@ private func fixtureData(
 
 @Test func changelogSelectsTheInstalledVersionWhenPresent() throws {
   let catalog = try #require(FleckChangelog.load(contentsOf: changelogResourceURL))
+  let newest = try #require(catalog.stableReleases.first)
   #expect(catalog.initialRelease(installedVersion: "1.13.1")?.version == "1.13.1")
   #expect(catalog.initialRelease(installedVersion: "1.1.2-beta.2")?.version == "1.1.2-beta.2")
-  #expect(catalog.initialRelease(installedVersion: "9.9.9")?.version == "1.15.1")
-  #expect(catalog.initialRelease(installedVersion: nil)?.version == "1.15.1")
+  #expect(catalog.initialRelease(installedVersion: "9.9.9") == newest)
+  #expect(catalog.initialRelease(installedVersion: nil) == newest)
 }
 
 @Test func changelogRejectsInvalidPayloads() throws {

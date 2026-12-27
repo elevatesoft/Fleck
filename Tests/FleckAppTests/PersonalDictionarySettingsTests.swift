@@ -1821,9 +1821,17 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
     try await hover(NSPoint(x: plainRow.midX, y: plainRow.midY))
     _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-hover-\(appearance)")
     #expect(abs(try row(plain).height - plainRow.height) < 0.5, "Row height changes on hover")
-    let copy = personalDictionaryHostFrame(
-      fromScreenFrame: try personalDictionarySettingsAccessibilityFrame(copyID, in: host), in: host
-    )
+    let copyFrame: CGRect
+    do {
+      copyFrame = try personalDictionarySettingsAccessibilityFrame(copyID, in: host)
+    } catch {
+      recordPersonalDictionaryFailure(
+        in: host, name: "hover-copy-\(appearance)",
+        detail: "copyID=\(copyID) pointerInHost=\(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)) rowInHost=\(plainRow)"
+      )
+      throw error
+    }
+    let copy = personalDictionaryHostFrame(fromScreenFrame: copyFrame, in: host)
     let edit = try personalDictionaryProbeFrame(
       "settings-vocabulary-edit-frame-\(plain.id.uuidString)", in: host
     )
@@ -2073,7 +2081,14 @@ func personalDictionaryToolbarKeepsInlineSearchSortMenuAndKeyboardDismissal() as
     for _ in 0..<40 where window.childWindows?.isEmpty != false {
       try await Task.sleep(for: .milliseconds(50))
     }
-    let sortPanel = try #require(window.childWindows?.first as? NSPanel)
+    let openedSortPanel = window.childWindows?.first as? NSPanel
+    if openedSortPanel == nil {
+      recordPersonalDictionaryFailure(
+        in: host, name: "sort-panel-\(layout.name)",
+        detail: "sortFrame=\(sortFrameBeforeFirstClick) visibleFrame=\(visibleFrame) childCount=\(window.childWindows?.count ?? 0)"
+      )
+    }
+    let sortPanel = try #require(openedSortPanel)
     #expect(window.childWindows?.count == 1)
     #expect(sortPanel.isKeyWindow)
     #expect(sortPanel.frame.height >= 60)
@@ -3188,11 +3203,7 @@ private func personalDictionaryAccessibilityElement(
 
   if predicate(element) { return element }
 
-  let childrenSelector = NSSelectorFromString("accessibilityChildren")
-  let children = element.responds(to: childrenSelector)
-    ? element.perform(childrenSelector)?.takeUnretainedValue() as? [Any]
-    : nil
-  for child in children ?? [] {
+  for child in personalDictionaryAccessibilityChildren(element) {
     if let match = personalDictionaryAccessibilityElement(
       matching: predicate,
       in: child,
@@ -3203,6 +3214,13 @@ private func personalDictionaryAccessibilityElement(
     }
   }
   return nil
+}
+
+@MainActor
+private func personalDictionaryAccessibilityChildren(_ element: NSObject) -> [Any] {
+  let selector = NSSelectorFromString("accessibilityChildren")
+  guard element.responds(to: selector) else { return [] }
+  return element.perform(selector)?.takeUnretainedValue() as? [Any] ?? []
 }
 
 @MainActor
@@ -3347,9 +3365,52 @@ private func movePersonalDictionaryPointer(
 }
 
 @MainActor
+private func recordPersonalDictionaryFailure(in host: NSView, name: String, detail: String) {
+  guard let path = ProcessInfo.processInfo.environment["FLECK_DICTIONARY_SETTINGS_FAILURE_DIR"],
+    !path.isEmpty
+  else { return }
+
+  let directory = URL(fileURLWithPath: path, isDirectory: true)
+  let window = host.window
+  var lines = [
+    detail,
+    "appActive=\(NSApp.isActive) keyWindow=\(window?.isKeyWindow ?? false) firstResponder=\(window?.firstResponder is NSTextView ? "text view" : "other")",
+    "windowFrame=\(window?.frame ?? .zero) hostBounds=\(host.bounds) visibleFrame=\(window?.screen?.visibleFrame ?? .zero)",
+  ]
+  var visited = Set<ObjectIdentifier>()
+  func append(_ element: NSObject, depth: Int) {
+    guard depth < 48, visited.count < 256,
+      visited.insert(ObjectIdentifier(element)).inserted
+    else { return }
+    let role = personalDictionaryAccessibilityString(element, attribute: "accessibilityRole") ?? "-"
+    let identifier = personalDictionaryAccessibilityString(element, attribute: "accessibilityIdentifier") ?? "-"
+    lines.append("\(String(repeating: " ", count: depth))\(role) \(identifier.prefix(160))")
+    for child in personalDictionaryAccessibilityChildren(element) {
+      if let child = child as? NSObject { append(child, depth: depth + 1) }
+    }
+  }
+  append(host, depth: 0)
+  do {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try lines.joined(separator: "\n").write(
+      to: directory.appendingPathComponent("\(name)-ax.txt"), atomically: true, encoding: .utf8
+    )
+  } catch {
+    print("Failed to write Vocabulary accessibility diagnostics for \(name)")
+  }
+  do {
+    _ = try capturePersonalDictionaryHost(host, name: name, directory: directory)
+  } catch {
+    print("Failed to write Vocabulary host capture for \(name)")
+  }
+}
+
+@MainActor
 private func capturePersonalDictionaryHost(
   _ host: NSView,
-  name: String
+  name: String,
+  directory: URL? = ProcessInfo.processInfo.environment["FLECK_DICTIONARY_SETTINGS_CAPTURE_DIR"]
+    .map { URL(fileURLWithPath: $0, isDirectory: true) }
 ) throws -> NSBitmapImageRep {
   host.layoutSubtreeIfNeeded()
   host.displayIfNeeded()
@@ -3372,17 +3433,14 @@ private func capturePersonalDictionaryHost(
   image.size = host.bounds.size
   host.cacheDisplay(in: host.bounds, to: image)
 
-  if let directory = ProcessInfo.processInfo.environment[
-    "FLECK_DICTIONARY_SETTINGS_CAPTURE_DIR"
-  ] {
-    let captureDirectory = URL(fileURLWithPath: directory, isDirectory: true)
+  if let directory {
     try FileManager.default.createDirectory(
-      at: captureDirectory,
+      at: directory,
       withIntermediateDirectories: true
     )
     let data = try #require(image.representation(using: .png, properties: [:]))
     try data.write(
-      to: captureDirectory.appendingPathComponent("\(name).png"),
+      to: directory.appendingPathComponent("\(name).png"),
       options: .atomic
     )
   }

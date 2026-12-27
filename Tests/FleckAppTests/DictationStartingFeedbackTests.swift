@@ -61,8 +61,8 @@
       )
       if let startingText {
         #expect(
-          try hasBrightPixel(in: startingText, hostedBy: host),
-          "Expected painted Starting text at the bottom dock"
+          try hasContrastingText(in: startingText, hostedBy: host),
+          "Expected painted Starting text to contrast with the pill at \(dock)"
         )
       }
       #expect(
@@ -79,7 +79,7 @@
   }
 
   @MainActor
-  private func hasBrightPixel(
+  private func hasContrastingText(
     in startingText: NSView,
     hostedBy host: NSView
   ) throws -> Bool {
@@ -93,12 +93,19 @@
     let minimumY = max(0, Int(floor(frame.minY * scaleY)))
     let maximumY = min(imageRep.pixelsHigh, Int(ceil(frame.maxY * scaleY)))
 
-    for y in minimumY..<maximumY {
-      for x in minimumX..<maximumX {
-        guard let color = imageRep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+    guard minimumX < maximumX, minimumY + 2 < maximumY else { return false }
+    for x in minimumX..<maximumX {
+      guard let top = imageRep.colorAt(x: x, y: minimumY),
+        let bottom = imageRep.colorAt(x: x, y: maximumY - 1),
+        top.alphaComponent > 0, bottom.alphaComponent > 0
+      else { continue }
+      for y in (minimumY + 1)..<(maximumY - 1) {
+        guard let color = imageRep.colorAt(x: x, y: y), color.alphaComponent > 0 else {
           continue
         }
-        if min(color.redComponent, color.greenComponent, color.blueComponent) > 0.6 {
+        if FleckColorContrast.contrastRatio(color, against: top) >= 4.5,
+          FleckColorContrast.contrastRatio(color, against: bottom) >= 4.5
+        {
           return true
         }
       }

@@ -325,12 +325,16 @@ import FleckFiling
       }
 
       Window("Changelog", id: FleckChangelogWindow.identifier) {
+        let baseTheme = appState.themeSnapshot
+        let theme = appState.preferences.notesSolidTheme == nil
+          ? baseTheme
+          : SettingsPaperStyle.snapshot(baseTheme, preferences: appState.preferences)
         FleckChangelogWindowView(
           chromeAppearance: appState.preferences.chromeAppearance,
           glassStyle: appState.preferences.monochromeGlassStyle,
           panelOpacity: appState.preferences.panelOpacity
         )
-          .fleckTheme(appState)
+          .fleckTheme(appState, snapshot: theme)
           .focusEffectDisabled()
       }
       .defaultSize(width: 760, height: 820)
