@@ -217,6 +217,8 @@ final class WarmGemmaTransport: GemmaCleanupTransport, @unchecked Sendable {
   private let readySnapshot = OSAllocatedUnfairLock(initialState: false)
   private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical])
   private var process: Process?
+  private var processExit: DispatchSemaphore?
+  private var retiringProcess: Process?
   private var input: FileHandle?
   private var ready = false
   private var active: WarmGemmaSession?
@@ -280,6 +282,10 @@ final class WarmGemmaTransport: GemmaCleanupTransport, @unchecked Sendable {
 
   @discardableResult
   private func launchProcess() -> Bool {
+    if let retiringProcess {
+      guard hasExited(retiringProcess) else { return false }
+      self.retiringProcess = nil
+    }
     do {
       let (child, stdin, stdout, _) = try transport.configuredProcess()
       child.qualityOfService =
@@ -288,9 +294,12 @@ final class WarmGemmaTransport: GemmaCleanupTransport, @unchecked Sendable {
       child.standardError = FileHandle.nullDevice
       let writer = stdin.fileHandleForWriting
       guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { return false }
+      let exit = DispatchSemaphore(value: 0)
+      child.terminationHandler = { _ in exit.signal() }
       launchedAt = .now
       try child.run()
       process = child
+      processExit = exit
       input = writer
       scheduleExpiry()
       let reader = stdout.fileHandleForReading
@@ -478,13 +487,17 @@ final class WarmGemmaTransport: GemmaCleanupTransport, @unchecked Sendable {
 
   private func stop(preservingPendingCleanup: Bool = false) {
     expiry?.cancel()
+    readySnapshot.withLock { $0 = false }
     if let process, process.isRunning {
       kill(process.processIdentifier, SIGKILL)
-      process.waitUntilExit()
+      if processExit?.wait(timeout: .now() + .seconds(2)) != .success, !hasExited(process) {
+        retiringProcess = process
+      }
     }
     try? input?.close()
     input = nil
     process = nil
+    processExit = nil
     ready = false
     active?.fail()
     clearActive()
@@ -498,6 +511,10 @@ final class WarmGemmaTransport: GemmaCleanupTransport, @unchecked Sendable {
       pending = nil
       preserved.session.fail()
     }
+  }
+
+  private func hasExited(_ child: Process) -> Bool {
+    !child.isRunning || (kill(child.processIdentifier, 0) == -1 && errno == ESRCH)
   }
 }
 

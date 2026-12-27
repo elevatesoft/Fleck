@@ -1793,8 +1793,9 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
     await viewModel.load()
 
     let (window, host) = await hostedPersonalDictionarySettingsSection(
-      viewModel: viewModel, size: NSSize(width: 360, height: 700),
-      dynamicTypeSize: .large, appearance: appearance, reduceMotion: true, centersWindow: true
+      viewModel: viewModel, size: NSSize(width: 360, height: 440),
+      dynamicTypeSize: .large, appearance: appearance, reduceMotion: true,
+      centersWindow: true, pinsViewport: true
     )
     defer {
       window.contentView = nil
@@ -1819,6 +1820,7 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
     let copyID = "settings-vocabulary-entry-copy-\(plain.id.uuidString)"
     #expect(personalDictionarySettingsAccessibilityElement(withAccessibilityIdentifier: copyID, in: host) == nil)
     try await hover(NSPoint(x: plainRow.midX, y: plainRow.midY))
+    #expect(plainRow.contains(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)))
     _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-hover-\(appearance)")
     #expect(abs(try row(plain).height - plainRow.height) < 0.5, "Row height changes on hover")
     let copyFrame: CGRect
@@ -1940,7 +1942,7 @@ func personalDictionaryToolbarKeepsInlineSearchSortMenuAndKeyboardDismissal() as
       dynamicTypeSize: layout.dynamicTypeSize,
       appearance: layout.appearance,
       reduceMotion: layout.reduceMotion,
-      centersWindow: true
+      centersWindow: true, pinsViewport: true
     )
     defer {
       window.contentView = nil
@@ -2066,7 +2068,17 @@ func personalDictionaryToolbarKeepsInlineSearchSortMenuAndKeyboardDismissal() as
     let sortFrameBeforeFirstClick = try personalDictionarySettingsAccessibilityFrame(
       "settings-search-target-vocabulary-sort", in: host
     )
-    #expect(sortFrameBeforeFirstClick.minY - visibleFrame.minY > 12)
+    let minimumMenuHeight = max(60, SettingsDropdownMetrics.stackMinimumHeight(
+      count: 1, typeSize: layout.dynamicTypeSize
+    ))
+    let roomBelowSort = sortFrameBeforeFirstClick.minY - visibleFrame.minY
+    if roomBelowSort < 12 + minimumMenuHeight {
+      recordPersonalDictionaryFailure(
+        in: host, name: "sort-panel-\(layout.name)",
+        detail: "sortFrame=\(sortFrameBeforeFirstClick) visibleFrame=\(visibleFrame) requiredBelow=\(12 + minimumMenuHeight)"
+      )
+    }
+    try #require(roomBelowSort >= 12 + minimumMenuHeight)
     #expect(sortFrameBeforeFirstClick.maxY <= visibleFrame.maxY)
     #expect(
       sortFrameBeforeFirstClick.minX >= visibleFrame.minX
@@ -3051,7 +3063,8 @@ private func hostedPersonalDictionarySettingsSection(
   appearance: FleckThemeAppearance = .light,
   reduceMotion: Bool = false,
   centersWindow: Bool = false,
-  initialHoveredID: UUID? = nil
+  initialHoveredID: UUID? = nil,
+  pinsViewport: Bool = false
 ) async -> (NSWindow, NSHostingView<AnyView>) {
   NSApplication.shared.accessibilitySetValue(
     true,
@@ -3080,9 +3093,18 @@ private func hostedPersonalDictionarySettingsSection(
     .background(theme.color(.window))
   )
   let host = NSHostingView(rootView: rootView)
+  let style: NSWindow.StyleMask = [.titled]
+  var contentSize = size
+  if pinsViewport {
+    host.sizingOptions = []
+    if let visible = NSScreen.main?.visibleFrame, visible.height > 40 {
+      let available = NSWindow.contentRect(forFrameRect: visible.insetBy(dx: 0, dy: 20), styleMask: style)
+      contentSize.height = min(size.height, available.height)
+    }
+  }
   let window = NSWindow(
-    contentRect: NSRect(origin: .zero, size: size),
-    styleMask: [.titled],
+    contentRect: NSRect(origin: .zero, size: contentSize),
+    styleMask: style,
     backing: .buffered,
     defer: false
   )

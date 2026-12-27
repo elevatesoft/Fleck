@@ -97,12 +97,16 @@ func settingsPrimaryButtonLabelsStayLegible(
   #expect(pinnedNotesRoot.contains(".fleckTheme(appState)"))
   #expect(settingsRoot.contains(".fleckTheme(appState, snapshot: SettingsPaperStyle.snapshot("))
   #expect(settingsRoot.contains("appState.themeSnapshot, preferences: appState.preferences"))
-  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 3)
+  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 2)
   let changelogRoot = try #require(
     appSource.components(separatedBy: "Window(\"Changelog\"").dropFirst().first?
       .components(separatedBy: ".defaultSize").first
   )
-  #expect(changelogRoot.contains(".fleckTheme(appState)"))
+  #expect(changelogRoot.contains("let baseTheme = appState.themeSnapshot"))
+  #expect(changelogRoot.contains("appState.preferences.notesSolidTheme == nil"))
+  #expect(changelogRoot.contains("? baseTheme"))
+  #expect(changelogRoot.contains(": SettingsPaperStyle.snapshot(baseTheme, preferences: appState.preferences)"))
+  #expect(changelogRoot.contains(".fleckTheme(appState, snapshot: theme)"))
   #expect(!appSource.contains("Window(\"Models\""))
   #expect(!appSource.contains("ModelLibraryLayout.windowIdentifier"))
   let capsuleFactory = try #require(

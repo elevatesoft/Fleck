@@ -200,6 +200,34 @@ func warmGemmaCancelDrainsTheRunningRequestAndKeepsTheHelperForTheNextOne() asyn
 }
 
 @Test
+func warmGemmaRepeatedCancellationAndShutdownReapsEveryHelper() async throws {
+  for iteration in 0..<256 {
+    let completes = iteration.isMultiple(of: 2)
+    let fixture = try GemmaHelperFixture(mode: completes ? "normal" : "stall")
+    let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+    let first = try warm.start(GemmaProcessTestRequest.make(requestID: "cleanup-a"))
+    var firstEvents = first.events.makeAsyncIterator()
+    try #require(wireKind(try await next(&firstEvents)) == "started")
+    let pid = try fixture.pid()
+    first.requestCancellation()
+
+    if completes {
+      let second = try warm.start(GemmaProcessTestRequest.make(requestID: "cleanup-b"))
+      var secondEvents = second.events.makeAsyncIterator()
+      try #require(wireKind(try await next(&secondEvents)) == "started")
+      try #require(wireKind(try await next(&secondEvents)) == "completed")
+      let secondPID = try fixture.pid()
+      try #require(secondPID == pid, "Unexpected helper replacement at iteration \(iteration)")
+    }
+
+    await warm.shutdown()
+    let stillAlive = try fixture.processIsAlive()
+    try #require(!stillAlive, "Helper still alive after shutdown at iteration \(iteration)")
+    try #require(!warm.isReadyWithoutBlocking)
+  }
+}
+
+@Test
 func cancellingAPendingWarmRequestDropsOnlyThatRequestAndLeavesTheLoadingHelper() async throws {
   let fixture = try GemmaHelperFixture(mode: "slow-ready")
   let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))

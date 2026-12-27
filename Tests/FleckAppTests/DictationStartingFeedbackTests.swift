@@ -40,12 +40,20 @@
       ) == 0
     )
 
+    let solidFallback = FleckThemeSnapshot.resolve(
+      colorTheme: .monochrome, mode: .system, systemAppearance: .light,
+      reduceTransparency: true, increasedContrast: false
+    )
     for dock in DictationCapsuleDock.allCases {
       let panel = DictationCapsulePanel()
-      let controller = DictationCapsuleController(panel: panel, markLoader: { nil })
+      let controller = DictationCapsuleController(
+        panel: panel, theme: solidFallback, markLoader: { nil }
+      )
+      defer { controller.dismiss() }
       controller.presentIdle(dock: dock, onOpenFleck: {}, onDockChanged: { _ in })
       controller.render(.arming)
       #expect(controller.presentationModel.voiceOverLabel == "Starting dictation")
+      #expect(!controller.presentationModel.colors.usesLiquidGlass)
       #expect(!controller.fleckPillModel.usesFixedHost)
       #expect(panel.frame.size == DictationCapsuleController.startingSize)
       let host = try #require(panel.contentView)
@@ -69,7 +77,6 @@
         !descendants.contains { $0.identifier?.rawValue == "fleck-rail-waveform" },
         "Starting must not show a waveform at the bottom dock"
       )
-      controller.dismiss()
     }
   }
 
@@ -88,10 +95,12 @@
     host.cacheDisplay(in: host.bounds, to: imageRep)
     let scaleX = CGFloat(imageRep.pixelsWide) / host.bounds.width
     let scaleY = CGFloat(imageRep.pixelsHigh) / host.bounds.height
-    let minimumX = max(0, Int(floor(frame.minX * scaleX)))
-    let maximumX = min(imageRep.pixelsWide, Int(ceil(frame.maxX * scaleX)))
-    let minimumY = max(0, Int(floor(frame.minY * scaleY)))
-    let maximumY = min(imageRep.pixelsHigh, Int(ceil(frame.maxY * scaleY)))
+    let x = frame.minX - host.bounds.minX
+    let y = host.isFlipped ? frame.minY - host.bounds.minY : host.bounds.maxY - frame.maxY
+    let minimumX = max(0, Int(floor(x * scaleX)))
+    let maximumX = min(imageRep.pixelsWide, Int(ceil((x + frame.width) * scaleX)))
+    let minimumY = max(0, Int(floor(y * scaleY)))
+    let maximumY = min(imageRep.pixelsHigh, Int(ceil((y + frame.height) * scaleY)))
 
     guard minimumX < maximumX, minimumY + 2 < maximumY else { return false }
     for x in minimumX..<maximumX {
