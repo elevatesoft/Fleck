@@ -34,7 +34,17 @@ fi
   exit 2
 }
 
-temp_parent="$(mktemp -d "${TMPDIR:-/tmp}/fleck-nonempty-enhanced-tests.XXXXXX")"
+if [[ "${FLECK_CI_PARALLEL_TRIAL:-}" = 1 && "${FLECK_CI_SHARD_GRAPH:-}" = enhanced &&
+  "${FLECK_CI_SWIFT_CAS:-}" = 1 && "${GITHUB_ACTIONS:-}" = true ]]; then
+  if [[ "${RUNNER_TEMP:-}" != /* || ! -d "$RUNNER_TEMP" || -L "$RUNNER_TEMP" ]]; then
+    printf '%s\n' 'error: missing or unsafe runner temporary directory' >&2
+    exit 2
+  fi
+  temp_parent="$RUNNER_TEMP/fleck-enhanced-trial"
+  /bin/mkdir -m 700 "$temp_parent"
+else
+  temp_parent="$(mktemp -d "${TMPDIR:-/tmp}/fleck-nonempty-enhanced-tests.XXXXXX")"
+fi
 readonly temp_parent
 readonly scratch="$temp_parent/build"
 readonly root_lock="$repo_root/Package.resolved"

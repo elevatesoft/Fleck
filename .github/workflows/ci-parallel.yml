@@ -1,0 +1,268 @@
+name: CI Parallel Trial
+
+on:
+  pull_request:
+    types: [opened]
+    branches: [release-2.0.0]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parallel-trial-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  FLECK_CI_PARALLEL_TRIAL: "1"
+  FLECK_BUILD_IDENTITY_MODE: ci-unverified
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  detect-changes:
+    if: >-
+      ${{ github.event_name == 'pull_request' && github.event.action == 'opened' &&
+          github.repository_id == '1310071245' && github.event.repository.visibility == 'public' &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          github.event.pull_request.head.ref == 'capy/ci-parallel-pilot-14a07c253d' &&
+          github.event.pull_request.draft == true &&
+          github.event.pull_request.base.ref == 'release-2.0.0' &&
+          github.event.pull_request.base.sha == '14a07c253dfc91661c804ba744c8b6c9651a897b' &&
+          github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      route: ${{ steps.detect.outputs.route }}
+      source_commit: ${{ steps.detect.outputs.source_commit }}
+      source_tree: ${{ steps.detect.outputs.source_tree }}
+      product_version: ${{ steps.detect.outputs.product_version }}
+    steps:
+      - name: Check out exact trial source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify exact pull request changes
+        id: detect
+        run: >-
+          python3 -B Scripts/ci-docs-path.py classify
+          --repository .
+          --event-name "$GITHUB_EVENT_NAME"
+          --event-file "$GITHUB_EVENT_PATH"
+          --source-commit "$GITHUB_SHA"
+          --output "$GITHUB_OUTPUT"
+      - name: Check routing, partition and proof contracts
+        if: ${{ steps.detect.outputs.route == 'full' }}
+        run: |
+          python3 -B Scripts/check-ci-contract.py .
+          python3 -B -m unittest discover -s Tests/Scripts -p 'test_ci*.py'
+          python3 -B -m unittest discover -s Tests/Scripts -p test_appkit_preflight.py
+          python3 -B -m unittest discover -s Tests/Scripts -p 'test_parallel*.py'
+
+  swift-shards:
+    name: ${{ matrix.graph }} Swift tests (${{ matrix.index }})
+    needs: detect-changes
+    if: >-
+      ${{ !cancelled() && github.run_attempt == '1' &&
+          needs.detect-changes.result == 'success' && needs.detect-changes.outputs.route == 'full' }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        graph: [ordinary, repeat, enhanced]
+        index: [0, 1, 2, 3, 4]
+    env:
+      DETECTED_COMMIT: ${{ needs.detect-changes.outputs.source_commit }}
+      DETECTED_TREE: ${{ needs.detect-changes.outputs.source_tree }}
+      DETECTED_VERSION: ${{ needs.detect-changes.outputs.product_version }}
+      FLECK_TEST_APPKIT_WATCHDOG_SECONDS: ${{ matrix.graph == 'enhanced' && '4800' || '1800' }}
+    steps:
+      - name: Keep the runner display awake for AppKit tests
+        run: |
+          sudo -n pmset -a displaysleep 0 sleep 0
+          pmset -g | grep -E '^ (displaysleep|sleep) '
+      - name: Check out exact trial source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact workflow source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$DETECTED_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$DETECTED_TREE"
+          test "$(cat VERSION)" = "$DETECTED_VERSION"
+          test -z "$(git status --porcelain)"
+      - name: Report macOS toolchain and verify ripgrep
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          swift --version
+          if ! command -v rg >/dev/null 2>&1; then
+            brew install ripgrep
+          fi
+          rg --version
+      - name: Verify Enhanced Local candidate pin
+        if: ${{ matrix.graph == 'enhanced' }}
+        run: Scripts/test-enhanced-candidate-pin.sh
+      - name: Run one shard of the full graph
+        env:
+          FLECK_NATIVE_CAPTURE_QA: "0"
+          FLECK_TEST_APPKIT_PREFLIGHT_SELECTOR: '^FleckAppTests\.(doubleClick.*|tripleClick.*|shiftClickExtends.*|clickInsideLinkLabel.*|deletingAWholeSelectedLink.*|movingTheCaretNeverChangesAMarker.*)$'
+          FLECK_CI_SWIFT_CAS: "0"
+          FLECK_CI_SHARD_GRAPH: ${{ matrix.graph }}
+          FLECK_CI_SHARD_INDEX: ${{ matrix.index }}
+          FLECK_CI_SHARD_RECEIPT: ${{ runner.temp }}/fleck-shard-${{ matrix.graph }}-${{ matrix.index }}.json
+          FLECK_DICTIONARY_SETTINGS_FAILURE_DIR: ${{ runner.temp }}/fleck-vocabulary-failures
+        run: |
+          unset FLECK_ENHANCED_CANDIDATE
+          if [[ "$FLECK_CI_SHARD_GRAPH" == enhanced ]]; then
+            Scripts/run-nonempty-enhanced-tests.sh '^.+$'
+          else
+            Scripts/run-nonempty-swift-tests.sh '^.+$'
+          fi
+          git diff --exit-code -- Package.resolved
+      - name: Verify Enhanced lock preservation and release rejection
+        if: ${{ matrix.graph == 'enhanced' && matrix.index == 0 }}
+        run: |
+          Scripts/test-enhanced-candidate-lock-preservation.sh
+          git diff --exit-code -- Package.resolved
+          Scripts/check-candidate-release-rejected.sh
+          git diff --exit-code -- Package.resolved
+      - name: Verify shard source remained pinned
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$DETECTED_TREE"
+          test "$(cat VERSION)" = "$DETECTED_VERSION"
+          test -z "$(git status --porcelain)"
+      - name: Upload synthetic Enhanced Vocabulary test failures
+        if: ${{ failure() && matrix.graph == 'enhanced' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: parallel-vocabulary-failures-${{ github.run_attempt }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/fleck-vocabulary-failures/
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Declare native capture boundary
+        if: ${{ always() }}
+        run: |
+          printf '%s\n\n' '## Native screenshot capture boundary' \
+            'Strict native screenshot/pixel capture: NOT RUN in hosted CI (FLECK_NATIVE_CAPTURE_QA=0).' \
+            'Separate native QA must provide PNGs and a console status receipt.' |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload shard receipt
+        if: ${{ success() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: parallel-shard-${{ github.run_attempt }}-${{ matrix.graph }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/fleck-shard-${{ matrix.graph }}-${{ matrix.index }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-checks:
+    name: macOS ${{ matrix.lane }} checks
+    needs: detect-changes
+    if: >-
+      ${{ !cancelled() && github.run_attempt == '1' &&
+          needs.detect-changes.result == 'success' && needs.detect-changes.outputs.route == 'full' }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [package, bundle, tooling]
+    env:
+      DETECTED_COMMIT: ${{ needs.detect-changes.outputs.source_commit }}
+      DETECTED_TREE: ${{ needs.detect-changes.outputs.source_tree }}
+      DETECTED_VERSION: ${{ needs.detect-changes.outputs.product_version }}
+      LANE: ${{ matrix.lane }}
+      FLECK_TEST_APPKIT_WATCHDOG_SECONDS: "1800"
+    steps:
+      - name: Keep the runner display awake for AppKit fixtures
+        run: |
+          sudo -n pmset -a displaysleep 0 sleep 0
+          pmset -g | grep -E '^ (displaysleep|sleep) '
+      - name: Check out exact trial source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact workflow source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$DETECTED_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$DETECTED_TREE"
+          test "$(cat VERSION)" = "$DETECTED_VERSION"
+          test -z "$(git status --porcelain)"
+      - name: Report macOS toolchain and verify ripgrep
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          swift --version
+          if ! command -v rg >/dev/null 2>&1; then
+            brew install ripgrep
+          fi
+          rg --version
+      - name: Run standalone macOS lane
+        run: Scripts/ci-parallel-checks.sh "$LANE"
+      - name: Exercise native validation script fixtures
+        if: ${{ matrix.lane == 'tooling' }}
+        run: python3 -B -m unittest discover -s Tests/Scripts -p test_parallel_bundle.py
+      - name: Verify lane source remained pinned
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$DETECTED_TREE"
+          test "$(cat VERSION)" = "$DETECTED_VERSION"
+          test -z "$(git status --porcelain)"
+
+  parallel-proof:
+    name: Verify full parallel trial
+    needs: [detect-changes, swift-shards, macos-checks]
+    if: >-
+      ${{ always() && github.event_name == 'pull_request' && github.event.action == 'opened' &&
+          github.repository_id == '1310071245' && github.event.repository.visibility == 'public' &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          github.event.pull_request.head.ref == 'capy/ci-parallel-pilot-14a07c253d' &&
+          github.event.pull_request.draft == true &&
+          github.event.pull_request.base.ref == 'release-2.0.0' &&
+          github.event.pull_request.base.sha == '14a07c253dfc91661c804ba744c8b6c9651a897b' &&
+          github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DETECT_RESULT: ${{ needs.detect-changes.result }}
+      ROUTE: ${{ needs.detect-changes.outputs.route }}
+      SHARDS_RESULT: ${{ needs.swift-shards.result }}
+      CHECKS_RESULT: ${{ needs.macos-checks.result }}
+    steps:
+      - name: Require successful full proof lanes
+        run: |
+          test "$DETECT_RESULT" = success
+          test "$ROUTE" = full
+          test "$SHARDS_RESULT" = success
+          test "$CHECKS_RESULT" = success
+      - name: Check out exact trial source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download current-attempt shard receipts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: parallel-shard-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/fleck-parallel-receipts
+          merge-multiple: false
+      - name: Verify complete shard evidence
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          python3 -B Scripts/ci-shards.py verify --dir "$RUNNER_TEMP/fleck-parallel-receipts"

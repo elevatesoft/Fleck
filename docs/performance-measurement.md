@@ -166,13 +166,48 @@ rejected instead of falling back to a rebuild.
 
 ## CI coverage
 
-`macos-build` runs the tooling's mocked contract tests:
+For full CI, `detect-changes` checks the workflow contract, runner selection,
+and AppKit preflight fixtures before requesting macOS runners. `macos-build`
+still runs the tooling's contract tests:
 
 - `python3 -B -m unittest discover -s Tests/Scripts -p test_validate_perf_prebuilt.py`
 - `Tests/Scripts/prebuilt-perf-wrapper.test.sh`
+- `python3 -B -m unittest discover -s Tests/Scripts -p test_appkit_preflight.py`
 - `Scripts/test-nonempty-swift-test-runners.sh`
 
-These use isolated fixtures and, for the runner tests, `swift`, `swiftc` and
-`xcrun` shims prepended to `PATH`. They check the runner and validator contracts
-without invoking a real compiler, test host, sampler or network resource. They
-prove the tooling's behaviour, not any performance result.
+Most of these tests use isolated fixtures and toolchain shims. The full runner
+contract also compiles and exercises the real AppKit host on macOS. Passing
+these checks proves tooling behavior, not a performance result.
+
+## Parallel CI trial
+
+`CI Parallel Trial` does not replace the required `CI` workflow. It is one cold
+pilot: attempt 1 of the draft pull request opening from
+`capy/ci-parallel-pilot-14a07c253d` to `release-2.0.0` at
+`14a07c253dfc91661c804ba744c8b6c9651a897b`, with both branches in the public
+`elevatesoft/fleck` repository (ID `1310071245`). The full trial requests
+**18 standard macOS jobs**. The normal PR workflow targets `main`, so it
+does not run on this draft against the release branch.
+Pushes to the PR, manual dispatches and reruns do not start another trial.
+
+Each of the ordinary, independent repeat and Enhanced graphs gets five jobs.
+Each job builds its own test bundle and lists its tests. The planner assigns
+the longest measured tests first, estimating the remaining tests at 0.15 s
+each. Its 24 weights are rounded mean seconds from the ordinary and Enhanced
+graphs of [CI run 52055693475](https://github.com/elevatesoft/fleck/actions/runs/52055693475).
+They affect scheduling only. New tests enter the partition automatically.
+Shard zero runs Backlinks separately. Each job also runs the editor preflight,
+then runs exact, bounded batches serially in fresh AppKit hosts.
+
+The Linux proof rejects failed or non-full change detection and requires all
+shards plus the package, independent bundle validation and tooling jobs. It
+checks the commit, run, attempt, inventory and completed batches in each
+receipt. Shard receipts and synthetic Enhanced Vocabulary failure artifacts
+are retained for one day. Strict native capture still needs separate QA evidence.
+
+Swift compiler caching is disabled; the pilot neither restores nor saves CAS
+objects and provides no warm-cache evidence. Measure each workflow from creation
+through its last job, including queue time, all verification jobs and the
+trial's final proof. Record build time, the slowest shard and package duration.
+One pilot is not evidence for switching the required workflow or declaring a
+performance target met.
