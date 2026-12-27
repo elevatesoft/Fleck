@@ -4,7 +4,7 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
-## [2.0.0] - 2026-12-26
+## [2.0.0] - 2026-12-27
 
 ### Talk instead of type
 - Hold your talk key in any app, speak, and let go. What you said is saved to your notes.

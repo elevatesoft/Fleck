@@ -5,8 +5,8 @@ to an edit, and how dictation and the Agent Connector stay inside their
 limits. For the short version, see the [README](../README.md). For the system
 boundaries, see [Architecture](../ARCHITECTURE.md).
 
-This page describes Fleck 2.0.0. The download is the **full edition**. A plain
-source build uses the Apple Speech-only graph described
+This page describes Fleck 2.0.0. Release packaging uses the **full edition**.
+A plain source build uses the Apple Speech-only graph described
 [below](#the-full-edition-and-its-models).
 
 ## Three everyday flows
@@ -16,8 +16,9 @@ applies the change and saves it.
 
 1. **Write.** Click the menu-bar icon (or open the pinned window) and type. The
    editor is a real macOS text view with native selection, input methods,
-   spelling, undo, and VoiceOver support. Edits go to `AppState`, which hands
-   them to `LocalStore` to save.
+   spelling, and VoiceOver support. Undo and Redo act on the open note's
+   editor history, not the window's history. Edits go to `AppState`, which
+   hands them to `LocalStore` to save.
 2. **Dictate.** Hold the talk key in any app, or click the microphone in a note.
    Speech becomes text on the Mac. With the cursor in a Fleck note, the text
    goes there. Otherwise Fleck files it in the note it belongs to, or in Inbox.
@@ -88,7 +89,7 @@ flowchart TB
   end
 
   Store[("LocalStore<br/>Application Support")]
-  Speech["Apple on-device speech<br/>and optional cleanup"]
+  Speech["On-device speech: Apple or Parakeet<br/>and optional cleanup"]
   Client["Local MCP client or CLI"]
   Bridge["fleck-agent"]
 

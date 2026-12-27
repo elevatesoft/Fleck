@@ -40,8 +40,8 @@ Click the menu bar icon and write the thing down, or hold a key and say it. Flec
 Dictation is optional and works in English (US).
 
 - **Hold a key, in any app.** Pick a talk key, hold it, speak and let go. A small pill shows while Fleck listens. Double-tap the key to go hands-free.
-- **It lands in the right place.** With your cursor in a Fleck note, the words go there. Otherwise Fleck files them in the note they belong to, or in Inbox when it isn't sure.
-- **Improve wording.** Fleck fixes grammar and drops filler words after you dictate. You can turn it off.
+- **Filing.** With your cursor in a Fleck note, the words go there. Otherwise Fleck looks for a matching note and uses Inbox when it isn't sure.
+- **Improve wording.** An optional local model can fix grammar and remove filler words after you dictate. If its rewrite isn't used, Fleck keeps the text it already saved.
 - **Vocabulary.** Teach Fleck the names and terms it should spell your way.
 - **Dictation History.** Fleck keeps your text for 30 days. If a recording couldn't be transcribed, you can export it while Fleck is open.
 
@@ -73,7 +73,7 @@ All of this runs on your Mac. During setup you can download NVIDIA's Parakeet vo
 - **Import and export.** Bring in text or Markdown. Export as text, Markdown or RTF.
 
 <p align="center">
-  <img src="docs/images/fleck-backlinks-dark.jpg" width="820" alt="The Webhook retries note with a list open over it, titled Linked from 2, showing the notes Release 2.4 and On-call notes.">
+  <img src="docs/images/fleck-backlinks-dark.jpg" width="820" alt="The Backlinks panel in Capy Dark, showing four sample notes that link to Webhook retries.">
 </p>
 
 ### Work with your AI apps

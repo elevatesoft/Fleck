@@ -3,7 +3,7 @@
   "releases": [
     {
       "version": "2.0.0",
-      "date": "2026-12-26",
+      "date": "2026-12-27",
       "title": "Hold a key and talk",
       "intro": "Hold your talk key in any app, say something, and Fleck adds it to your notes. Speech turns into text on your Mac, with a voice model you can download during a new first-run setup.",
       "sections": [
@@ -73,7 +73,7 @@
             {
               "type": "text",
               "lead": "Anonymous usage reports.",
-              "text": "Reports are now on by default in the released app. A notice in the Notes window says so the first time. If you turned reporting off before, it stays off."
+              "text": "In 2.0.0, reports are on by default. A notice in the Notes window says so the first time. If you turned reporting off before, it stays off."
             }
           ]
         },
