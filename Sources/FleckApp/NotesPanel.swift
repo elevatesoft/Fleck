@@ -1332,7 +1332,6 @@
             controller: noteLinkPickerController,
             notes: appState.workspace.notes,
             foldersByID: folderNamesByID,
-            accent: theme.color(.accent),
             currentNoteIDs: { Set(appState.workspace.notes.map(\.id)) },
             currentSource: {
               guard let source = visibleSelectedNote else { return nil }
@@ -1525,6 +1524,7 @@
           },
           onOpenDestination: openHistoryDestination
         )
+        .environment(\.fleckThemeSnapshot, notesBaseTheme)
       }
       #endif
       .onAppear { UsageAnalytics.shared.record(.notesViewed) }
@@ -2743,7 +2743,7 @@
     }
 
     static func fileReferenceUndoManager(commands: EditorCommands) -> UndoManager? {
-      commands.activeUndoManager
+      commands.textView?.undoManager
     }
 
     private var isBlockingOverlayPresented: Bool {

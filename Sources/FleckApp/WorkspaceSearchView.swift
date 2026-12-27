@@ -152,6 +152,7 @@
     private var scheduledInput: (query: String, notes: WorkspaceSearchInput)?
     private var searchTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
+    private var didMoveSearchHighlight = false
     @Published private var resultGeneration: UInt64?
     private(set) var resultsQuery: String?
     private(set) var resultSnippets: [UUID: String] = [:]
@@ -239,6 +240,7 @@
       results = []
       category = NotesPanelCategory.allID
       highlightedRowID = nil
+      didMoveSearchHighlight = false
       expandedRowID = nil
       resultGeneration = nil
       resultsQuery = nil
@@ -365,6 +367,7 @@
         resultsQuery = nil
         results = []
         highlightedRowID = nil
+        didMoveSearchHighlight = false
         if let searchIndex {
           searchTask = Task {
             _ = await searchIndex.search(query: "", in: notes)
@@ -440,7 +443,7 @@
       guard resultsAreCurrent, !results.isEmpty else { return }
       let rows = results.map(\.noteID.uuidString)
       guard let highlightedRowID, rows.contains(highlightedRowID) else {
-        self.highlightedRowID = direction == .up ? rows.last : rows.first
+        if let target = direction == .up ? rows.last : rows.first { highlight(row: target) }
         return
       }
       moveHighlight(direction, in: rows)
@@ -451,7 +454,8 @@
         let current = selection(in: rows),
         let index = rows.firstIndex(of: current)
       else { return }
-      highlightedRowID = rows[direction == .up ? max(0, index - 1) : min(rows.count - 1, index + 1)]
+      let target = rows[direction == .up ? max(0, index - 1) : min(rows.count - 1, index + 1)]
+      if target != current { highlight(row: target) }
     }
 
     func selection(in rows: [String]) -> String? {
@@ -464,8 +468,20 @@
     }
 
     func highlight(row id: String) {
+      if kind == .search {
+        guard !isUpdatingResults else { return }
+        didMoveSearchHighlight = true
+      }
       guard highlightedRowID != id else { return }
       highlightedRowID = id
+    }
+
+    func reconcileSearchHighlight(in rows: [String]) {
+      guard kind == .search, resultsAreCurrent, didMoveSearchHighlight,
+        let highlightedRowID, !rows.contains(highlightedRowID)
+      else { return }
+      didMoveSearchHighlight = false
+      self.highlightedRowID = rows.first
     }
 
     func isHighlighted(_ noteID: UUID) -> Bool {
@@ -476,6 +492,7 @@
       guard category != id else { return }
       category = id
       highlightedRowID = nil
+      didMoveSearchHighlight = false
       expandedRowID = nil
     }
 
@@ -597,17 +614,16 @@
 
     private func apply(_ results: [WorkspaceSearchResult], generation: UInt64, query: String) {
       let results = Array(results.prefix(50))
-      let previousHighlight = highlightedNoteID
       resultsQuery = query
       resultGeneration = generation
       self.results = results
-      if let previousHighlight,
-        results.contains(where: { $0.noteID == previousHighlight })
+      if didMoveSearchHighlight,
+        highlightedNoteID.map({ id in results.contains { $0.noteID == id } }) ?? (highlightedRowID != nil)
       {
-        highlightedRowID = previousHighlight.uuidString
-      } else {
-        highlightedRowID = results.first?.noteID.uuidString
+        return
       }
+      didMoveSearchHighlight = false
+      highlightedRowID = results.first?.noteID.uuidString
     }
 
     private func cancelSearch() {
@@ -879,31 +895,16 @@
   }
 
   struct NotesQueryPanelChrome: ViewModifier {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    let solid: NotesSolidChrome
-    let cornerRadius: CGFloat
-    var idleOutline: Color?
-
-    private static let surface = Color(nsColor: NSColor(hex: "#202123")!)
-    private static let outline = Color(nsColor: NSColor(hex: "#3F4042")!)
-    static let linkSelection = Color(nsColor: NSColor(hex: "#383B3D")!)
+    let palette: NotesPanelPalette
 
     func body(content: Content) -> some View {
-      let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+      let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
       return content
-        .background(solid.isActive && solid.paint == nil ? Self.surface : theme.color(.card), in: shape)
+        .background { shape.fill(palette.surface).shadow(color: palette.shadow, radius: 18, y: 8) }
         .overlay {
-          Group {
-            if let idleOutline {
-              shape.strokeBorder(solid.increasedContrast ? theme.color(.border) : idleOutline)
-            } else if solid.isActive {
-              shape.strokeBorder(solid.increasedContrast ? solid.outline : solid.paint?.outline ?? Self.outline)
-            } else {
-              shape.strokeBorder(.quaternary)
-            }
-          }
-          .accessibilityHidden(true)
-          .allowsHitTesting(false)
+          shape.strokeBorder(palette.outline)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
         }
     }
 
@@ -1121,7 +1122,8 @@
         folders: folders,
         shortcuts: shortcuts
       )
-      let selectedID = controller.selection(in: content.rowIDs)
+      let rowIDs = content.rowIDs
+      let selectedID = controller.selection(in: rowIDs)
       content.hints = WorkspaceSearchPanelModel.hints(
         for: content, query: controller.query, selectedID: selectedID
       )
@@ -1147,6 +1149,12 @@
         initial: true
       ) { old, new in
         controller.refresh(in: new.input.notes, recordsUsage: old.query != new.query)
+      }
+      .onChange(of: rowIDs) { _, rows in
+        controller.reconcileSearchHighlight(in: rows)
+      }
+      .onChange(of: controller.resultsAreCurrent) { _, current in
+        if current { controller.reconcileSearchHighlight(in: rowIDs) }
       }
     }
 

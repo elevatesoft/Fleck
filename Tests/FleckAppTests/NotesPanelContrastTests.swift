@@ -83,12 +83,11 @@ private func painted(_ theme: FleckThemeSnapshot) -> FleckThemeSnapshot {
 private func expectThemeHues(
   _ palette: NotesPanelPalette, theme: FleckThemeSnapshot, name: String
 ) {
-  let usesDesignColors = NotesPanelPalette.usesDesignColors(theme)
   let theme = painted(theme)
   let selectionFill = components(
     FleckColorContrast.composite(theme.nsColor(.selectionFill), over: theme.nsColor(.window))
   )
-  if selectionFill.chroma >= 8.0 / 255, !usesDesignColors {
+  if selectionFill.chroma >= 8.0 / 255 {
     let page = components(NSColor(palette.pageSelection))
     #expect(
       hueDistance(page.hue, selectionFill.hue) <= 10 && page.chroma >= selectionFill.chroma * 0.5,

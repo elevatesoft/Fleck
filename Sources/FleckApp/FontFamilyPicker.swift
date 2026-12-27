@@ -521,19 +521,22 @@
 
     func applyPaint(_ chrome: NotesSolidChrome) {
       let fill: NSColor
+      let caretInk: NSColor
       if let paint = chrome.paint {
         fill = NSColor(paint.fontSearchSurface)
         idleOutline = NSColor(chrome.popoverOutline).cgColor
-        focusOutline = FleckColorContrast.accessibleForeground(
-          NSColor(paint.fontSearchBorder), against: fill,
+        caretInk = FleckColorContrast.accessibleForeground(
+          NSColor(paint.focusInk), against: fill,
           minimumContrast: chrome.increasedContrast ? 4.5 : 3
-        ).cgColor
+        )
+        focusOutline = caretInk.cgColor
       } else {
         fill = NSColor(hex: "#1D1F21")!
         idleOutline = NSColor(hex: chrome.increasedContrast ? "#888D92" : "#66686E")!.cgColor
         focusOutline = NSColor(hex: chrome.increasedContrast ? "#D4D7DA" : "#8D919A")!.cgColor
+        caretInk = .white
       }
-      (cell as? CompactFontSearchCell)?.usesWhiteCaret = chrome.paint == nil
+      (cell as? CompactFontSearchCell)?.caretInk = caretInk
       layer?.backgroundColor = fill.cgColor
       let isFocused = currentEditor() != nil && window?.firstResponder === currentEditor()
       layer?.borderColor = isFocused ? focusOutline : idleOutline
@@ -554,18 +557,20 @@
   }
 
   private final class CompactFontSearchCell: NSSearchFieldCell {
-    var usesWhiteCaret = true
+    var caretInk: NSColor = .white {
+      didSet { activeEditor?.insertionPointColor = caretInk }
+    }
     private weak var activeEditor: NSTextView?
     private var originalCaretColor: NSColor?
 
     override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
       let text = super.setUpFieldEditorAttributes(textObj)
-      if usesWhiteCaret, let editor = text as? NSTextView {
+      if let editor = text as? NSTextView {
         if activeEditor !== editor {
           activeEditor = editor
           originalCaretColor = editor.insertionPointColor
         }
-        editor.insertionPointColor = .white
+        editor.insertionPointColor = caretInk
       }
       return text
     }

@@ -105,7 +105,40 @@
     init(theme: FleckThemeSnapshot) {
       func hex(_ value: String) -> Color { Color(nsColor: NSColor(hex: value)!) }
       let strong = theme.increasedContrast
-      if theme.appearance == .dark {
+      if !SettingsPaperStyle.isMonochrome(theme) {
+        let button = SettingsPaperStyle.primaryButtonColors(theme, highlighted: false, pressed: false)
+        window = theme.color(.window)
+        stage = theme.color(.sidebar)
+        ink = theme.color(.textPrimary)
+        subtitle = theme.color(.textSecondary)
+        body = theme.color(.textSecondary)
+        detail = theme.color(.textSecondary)
+        skip = theme.color(.textSecondary)
+        icon = theme.color(.textPrimary)
+        separator = theme.color(.border)
+        primary = Color(nsColor: button.fill)
+        primaryInk = Color(nsColor: button.ink)
+        secondary = theme.color(.raised)
+        secondaryEdge = theme.color(.border)
+        panel = theme.color(.card)
+        panelEdge = theme.color(.border)
+        key = theme.color(.raised)
+        keyPressed = theme.color(.selectionFill)
+        keyEdge = theme.color(.border)
+        keyPressedEdge = theme.color(.focusRing)
+        deckTop = theme.color(.raised)
+        deckBottom = theme.color(.sidebar)
+        deckEdge = theme.color(.border)
+        capTop = theme.color(.card)
+        capBottom = theme.color(.raised)
+        capEdge = theme.color(.border)
+        capHighlight = .white.opacity(theme.appearance == .dark ? 0.07 : 0.3)
+        legend = theme.color(.textPrimary)
+        menuBarInk = theme.color(.textPrimary).opacity(0.93)
+        menuBarSelection = theme.color(.selectionFill)
+        shadow = .black.opacity(theme.appearance == .dark ? 0.45 : 0.10)
+        contactShadow = .black.opacity(theme.appearance == .dark ? 0.35 : 0.08)
+      } else if theme.appearance == .dark {
         window = hex("#18191A")
         stage = hex("#222426")
         ink = hex("#F2F2F0")
@@ -298,6 +331,7 @@
     static let stepDuration = 0.28
 
     var body: some View {
+      let theme = SettingsPaperStyle.snapshot(self.theme, preferences: appState.preferences)
       let palette = OnboardingPalette(theme: theme)
       GeometryReader { geometry in
         let layout = OnboardingLayout(size: geometry.size)
@@ -345,6 +379,8 @@
         idealHeight: OnboardingWindowPresenter.defaultSize.height,
         maxHeight: .infinity
       )
+      .environment(\.fleckThemeSnapshot, theme)
+      .tint(theme.color(.accent))
       .ignoresSafeArea()
       .modifier(OnboardingTitlebar())
       .background(FleckWindowTheme())

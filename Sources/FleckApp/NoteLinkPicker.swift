@@ -445,7 +445,6 @@
     @ObservedObject var controller: NoteLinkPickerController
     let notes: [Note]
     let foldersByID: [UUID: String]
-    let accent: Color
     let currentNoteIDs: () -> Set<UUID>
     let currentSource: () -> (UUID, UInt64)?
     let onChoose: (UUID, NSRange) -> Void
@@ -466,6 +465,7 @@
     var body: some View {
       let solid = NotesSolidChrome(theme: theme, appearance: appearance)
       let compact = solid.isActive
+      let palette = NotesPanelPalette.current(theme)
       ZStack(alignment: .top) {
         Color.clear
           .contentShape(Rectangle())
@@ -475,7 +475,7 @@
           HStack(spacing: 8) {
             Image(systemName: "link")
               .font(compact ? .system(size: 12) : nil)
-              .foregroundStyle(.secondary)
+              .foregroundStyle(palette.fieldFocus)
               .accessibilityHidden(true)
             TextField("Link to note", text: $controller.query)
               .font(compact ? .system(size: 14) : nil)
@@ -483,11 +483,14 @@
               .fleckEditableTextPointer()
               .focusEffectDisabled()
               .focused($isQueryFocused)
-              .fleckNeutralControlOutline(
-                isFocused: isQueryFocused,
-                cornerRadius: 6,
-                idleOpacity: 0.22
-              )
+              .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                  .strokeBorder(
+                    isQueryFocused ? palette.fieldFocus : palette.fieldOutline,
+                    lineWidth: isQueryFocused ? (theme.increasedContrast ? 2 : 1.5) : 1
+                  )
+                  .allowsHitTesting(false)
+              }
               .accessibilityLabel("Link to note")
               .onKeyPress(.upArrow) {
                 controller.moveHighlight(.up)
@@ -517,6 +520,7 @@
             } label: {
               Image(systemName: "xmark")
                 .font(compact ? .system(size: 10, weight: .medium) : nil)
+                .foregroundStyle(palette.secondary)
                 .frame(minWidth: compact ? 16 : nil, minHeight: compact ? 24 : nil)
             }
             .buttonStyle(FleckQuietButtonStyle())
@@ -530,7 +534,7 @@
               : controller.resultCountAccessibilityValue
           )
             .font(compact ? .system(size: 11) : .caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondary)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Note link result count")
             .accessibilityValue(controller.resultCountAccessibilityValue)
@@ -540,7 +544,7 @@
               controller.hasQuery ? "No matching notes" : "No other notes"
             )
             .font(compact ? .system(size: 14) : .callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondary)
             .padding(.vertical, 8)
             .opacity(controller.isUpdatingResults ? 0 : 1)
             .accessibilityHidden(controller.isUpdatingResults)
@@ -570,23 +574,24 @@
                       VStack(alignment: .leading, spacing: 2) {
                         Text(result.displayTitle)
                           .font(compact ? .system(size: 14, weight: .medium) : .body.weight(.semibold))
+                          .foregroundStyle(selected ? palette.selectedPrimary : palette.primary)
                           .lineLimit(1)
                         if compact {
                           Text([folderName, snippet.isEmpty ? nil : snippet].compactMap { $0 }
                             .joined(separator: " · "))
                             .font(.system(size: 11))
-                            .foregroundStyle(theme.color(.caption))
+                            .foregroundStyle(selected ? palette.selectedCaption : palette.caption)
                             .lineLimit(2)
                         } else {
                           HStack(spacing: 5) {
                             if let folderName {
                               Text(folderName)
                                 .font(.caption2)
-                                .foregroundStyle(accent)
+                                .foregroundStyle(selected ? palette.selectedSecondary : palette.secondary)
                             }
                             Text(snippet)
                               .font(.caption)
-                              .foregroundStyle(.secondary)
+                              .foregroundStyle(selected ? palette.selectedCaption : palette.caption)
                               .lineLimit(2)
                           }
                         }
@@ -597,10 +602,7 @@
                       .frame(minHeight: compact ? 50 : nil, alignment: .leading)
                       .background {
                         if selected {
-                          RoundedRectangle(cornerRadius: 6).fill(
-                            compact ? solid.paint?.selectionFill ?? NotesQueryPanelChrome.linkSelection
-                              : accent.opacity(0.14)
-                          )
+                          RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.selection)
                         }
                       }
                       .contentShape(Rectangle())
@@ -629,8 +631,9 @@
         }
         .padding(12)
         .frame(maxWidth: 560, alignment: .leading)
-        .modifier(NotesQueryPanelChrome(solid: solid, cornerRadius: 12))
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        .modifier(NotesQueryPanelChrome(palette: palette))
+        .foregroundStyle(palette.primary)
+        .tint(palette.fieldFocus)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       .padding(.horizontal, 20)

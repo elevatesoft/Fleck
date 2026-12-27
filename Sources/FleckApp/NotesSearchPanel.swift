@@ -55,11 +55,6 @@
     let fieldOutline: Color
     let fieldFocus: Color
 
-    static func usesDesignColors(_ theme: FleckThemeSnapshot) -> Bool {
-      (theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue) == "capy"
-        && theme.appearance == .dark && !theme.increasedContrast
-    }
-
     @MainActor private static var cached: (theme: FleckThemeSnapshot, palette: Self)?
 
     @MainActor
@@ -70,27 +65,7 @@
       return palette
     }
 
-    static func resolve(_ theme: FleckThemeSnapshot) -> Self {
-      let hex = NotesSolidPaint.color
-      if usesDesignColors(theme) {
-        return Self(
-          surface: hex("#161616"), outline: hex("#FFFFFF1F"), separator: hex("#FFFFFF14"),
-          selection: hex("#262626"), pageSelection: hex("#262626"), primary: hex("#F2F2F2"), selectedPrimary: hex("#F2F2F2"),
-          rowTitle: hex("#E0E0E0"), secondary: hex("#A8A8A8"), caption: hex("#8C8C8C"),
-          selectedSecondary: hex("#A8A8A8"), selectedCaption: hex("#8C8C8C"),
-          keyFill: hex("#FFFFFF14"), buttonFill: hex("#FFFFFF1A"),
-          warning: hex("#E3B75F"), selectedWarning: hex("#E3B75F"),
-          removed: hex("#F09A94"), removedFill: hex("#F0726A1A"),
-          added: hex("#8FD6A8"), addedFill: hex("#5FCB861A"),
-          scrim: hex("#00000099"), shadow: hex("#000000A6"),
-          editorSurface: hex("#1C1C1C"), fieldSurface: hex("#0B0B0B"),
-          fieldOutline: hex("#FFFFFF24"), fieldFocus: hex("#7699FB")
-        )
-      }
-      return derived(from: theme)
-    }
-
-    private static func derived(from snapshot: FleckThemeSnapshot) -> Self {
+    static func resolve(_ snapshot: FleckThemeSnapshot) -> Self {
       let paint = NotesSolidPaint.resolve(
         family: snapshot.notesSolidTheme?.rawValue ?? snapshot.colorTheme.rawValue,
         appearance: snapshot.appearance
@@ -429,6 +404,9 @@
   struct NotesSearchPanel: View {
     static let width: CGFloat = 560
     static let topInset: CGFloat = 56
+    private static let cornerRadius: CGFloat = 10
+    private static let compactWidth: CGFloat = 400
+    private static let activityWidth: CGFloat = 440
 
     @Environment(\.fleckThemeSnapshot) private var theme
     @ObservedObject var controller: WorkspaceSearchController
@@ -445,9 +423,17 @@
     @State private var resultsHeight: CGFloat?
     @State private var pointerLocation = NSEvent.mouseLocation
 
+    private var compact: Bool { controller.kind == .backlinks || controller.kind == .activity }
+    private var contentInset: CGFloat { compact ? 14 : 18 }
+
     var body: some View {
       let palette = NotesPanelPalette.current(theme)
       let selectedID = controller.selection(in: content.rowIDs)
+      let width = switch controller.kind {
+      case .activity: Self.activityWidth
+      case .backlinks: Self.compactWidth
+      case .search, .trash: Self.width
+      }
       GeometryReader { geometry in
         ZStack(alignment: .top) {
           palette.scrim
@@ -455,7 +441,7 @@
             .onTapGesture { onDismiss() }
             .accessibilityHidden(true)
           panel(palette, selectedID: selectedID)
-            .frame(width: max(0, min(Self.width, geometry.size.width - 32)))
+            .frame(width: max(0, min(width, geometry.size.width - 32)))
             .frame(maxHeight: max(0, geometry.size.height - Self.topInset - 16), alignment: .top)
             .padding(.top, Self.topInset)
         }
@@ -470,12 +456,12 @@
     }
 
     private func panel(_ palette: NotesPanelPalette, selectedID: String?) -> some View {
-      let shape = RoundedRectangle(cornerRadius: 12, style: .circular)
+      let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
       return VStack(spacing: 0) {
         header(palette, selectedID: selectedID)
         if let empty = content.empty {
           message(empty, palette: palette)
-            .padding(EdgeInsets(top: 18, leading: 45, bottom: 22, trailing: 18))
+            .padding(EdgeInsets(top: 12, leading: contentInset, bottom: 14, trailing: contentInset))
           errorLine(palette)
         } else {
           if !content.categories.isEmpty { categoryRow(palette) }
@@ -487,13 +473,15 @@
       .background(palette.surface)
       .clipShape(shape)
       .overlay {
-        RoundedRectangle(cornerRadius: 13, style: .circular)
-          .strokeBorder(palette.outline, lineWidth: 1)
-          .padding(-1)
+        shape.strokeBorder(palette.outline, lineWidth: 1)
           .allowsHitTesting(false)
           .accessibilityHidden(true)
       }
-      .background { shape.fill(palette.surface).shadow(color: palette.shadow, radius: 32, y: 24) }
+      .background {
+        shape.fill(palette.surface).shadow(
+          color: palette.shadow, radius: compact ? 20 : 32, y: compact ? 12 : 24
+        )
+      }
       .contentShape(shape)
       .onTapGesture {}
       .accessibilityElement(children: .contain)
@@ -503,7 +491,7 @@
 
     private func header(_ palette: NotesPanelPalette, selectedID: String?) -> some View {
       HStack(spacing: 11) {
-        NotesPanelGlyph(icon: content.icon, size: 16, ink: palette.secondary)
+        NotesPanelGlyph(icon: content.icon, size: 16, ink: palette.fieldFocus)
         if content.empty == nil, let field = content.field {
           NotesPanelQueryField(
             text: $controller.query,
@@ -545,8 +533,8 @@
           return .handled
         }
       }
-      .padding(.horizontal, 18)
-      .frame(height: 50)
+      .padding(.horizontal, contentInset)
+      .frame(height: compact ? 38 : 50)
       .overlay(alignment: .bottom) { separator(palette) }
     }
 
@@ -572,7 +560,7 @@
               .padding(.horizontal, 10)
               .frame(height: 26)
               .background {
-                if selected { RoundedRectangle(cornerRadius: 6, style: .circular).fill(palette.selection) }
+                if selected { RoundedRectangle(cornerRadius: 5, style: .continuous).fill(palette.selection) }
               }
               .contentShape(Rectangle())
           }
@@ -606,7 +594,7 @@
           LazyVStack(alignment: .leading, spacing: 0) {
             if let noResults = content.noResults {
               message(noResults, palette: palette)
-                .padding(EdgeInsets(top: 14, leading: 37, bottom: 12, trailing: 10))
+                .padding(EdgeInsets(top: 10, leading: contentInset - 8, bottom: 10, trailing: contentInset - 8))
             }
             ForEach(content.sections) { section in
               if let title = section.title {
@@ -680,7 +668,7 @@
       }
       .background {
         if selected || row.change != nil {
-          RoundedRectangle(cornerRadius: 7, style: .circular).fill(palette.selection)
+          RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.selection)
         }
       }
       .onContinuousHover { phase in
@@ -798,7 +786,7 @@
     ) -> some View {
       Button(action: action) {
         panelButtonLabel(title, palette: palette)
-          .background(palette.buttonFill, in: RoundedRectangle(cornerRadius: 6, style: .circular))
+          .background(palette.buttonFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -839,7 +827,7 @@
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .circular))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .textSelection(.enabled)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Changes")
@@ -924,7 +912,7 @@
           .foregroundStyle(palette.removed)
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 18)
+          .padding(.horizontal, contentInset)
           .padding(.vertical, 8)
           .accessibilityIdentifier(error.identifier)
       }
@@ -1007,7 +995,7 @@
         .offset(y: key == "↵" ? 1 : 0)
         .padding(.horizontal, 5)
         .frame(minWidth: 18, minHeight: 18, maxHeight: 18)
-        .background(palette.keyFill, in: RoundedRectangle(cornerRadius: 4, style: .circular))
+        .background(palette.keyFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
   }
 

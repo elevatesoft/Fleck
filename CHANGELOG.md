@@ -16,6 +16,8 @@ add a changelog entry.
 ### A new start, and a fresh look
 - New setup screens walk you through your first note, the voice model, permissions, your talk key and connecting an AI app.
 - Search, Activity, Trash, Vocabulary and Models have new designs.
+- Smaller panels, onboarding, Dictation History and the font picker follow the selected theme.
+- Command-Z undoes edits in the note on screen, not elsewhere in the window.
 
 ### Anonymous usage reports are on by default
 - Fleck now shares purely anonymous, basic usage counts and speed unless you turned reporting off before. Turn it off in Settings → General → Privacy.

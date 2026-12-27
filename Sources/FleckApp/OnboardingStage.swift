@@ -80,7 +80,13 @@
         }
       }
       .task(id: step == .welcome) {
-        if step == .welcome { await sample.load(theme: appState.preferences.theme) }
+        if step == .welcome {
+          await sample.load(
+            theme: appState.preferences.theme,
+            colorTheme: appState.preferences.colorTheme,
+            notesSolidTheme: appState.preferences.notesSolidTheme
+          )
+        }
       }
     }
 
@@ -172,10 +178,12 @@
       try? FileManager.default.removeItem(at: rootURL)
     }
 
-    func load(theme: AppTheme) async {
+    func load(theme: AppTheme, colorTheme: FleckColorTheme, notesSolidTheme: FleckNotesSolidTheme?) async {
       guard appState == nil, let workspace = try? Self.workspace() else { return }
       var preferences = AppPreferences()
       preferences.theme = theme
+      preferences.colorTheme = colorTheme
+      preferences.notesSolidTheme = notesSolidTheme
       let store = LocalStore(rootURL: rootURL)
       try? await store.save(workspace: workspace, preferences: preferences)
       let state = AppState(store: store)

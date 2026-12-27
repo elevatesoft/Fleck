@@ -567,29 +567,36 @@
 
     private var paperClearConfirmation: some View {
       let shape = RoundedRectangle(cornerRadius: 12)
+      let theme = notesChrome?.paint?.applyToSettings(self.theme) ?? self.theme
+      func paint(_ dark: String, _ role: FleckThemeColor) -> Color {
+        SettingsPaperStyle.color(paperInk(dark), fallback: role, theme: theme)
+      }
+      let destructiveFill = SettingsPaperStyle.usesMonochromeInk(theme)
+        ? NSColor(hex: "#B93946")! : theme.nsColor(.error)
+      let destructiveInk = FleckColorContrast.accessibleForeground(.white, against: destructiveFill)
       return VStack(spacing: 0) {
         VStack(alignment: .leading, spacing: 22) {
           Text(confirmationTitle)
             .font(.system(size: 17, weight: .medium))
             .tracking(0.3)
-            .foregroundStyle(paperInk("#ECEEF1"))
+            .foregroundStyle(paint("#ECEEF1", .textPrimary))
             .accessibilityAddTraits(.isHeader)
           Text("This removes all local transcript records.\nThis cannot be undone.")
             .font(.system(size: 14))
             .lineSpacing(3)
-            .foregroundStyle(paperInk("#C3C8D0"))
+            .foregroundStyle(paint("#C3C8D0", .textSecondary))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, 24)
         .padding(.top, 23)
 
-        Rectangle().fill(paperInk("#464A52")).frame(height: 1).accessibilityHidden(true)
+        Rectangle().fill(paint("#464A52", .border)).frame(height: 1).accessibilityHidden(true)
 
         HStack(spacing: 12) {
           Button(role: .cancel, action: model.cancelConfirmation) { paperActionLabel("Cancel") }
             .buttonStyle(NotesSolidActionStyle(
-              width: 164, height: 32, ink: paperInk("#ECEEF1"),
-              surface: paperInk("#35383E"), outline: paperInk("#464A51")
+              width: 164, height: 32, ink: paint("#ECEEF1", .textPrimary),
+              surface: paint("#35383E", .raised), outline: paint("#464A51", .border)
             ))
             .focused($headerFocus, equals: .cancelClear)
             .fleckNeutralControlOutline(isFocused: headerFocus == .cancelClear, cornerRadius: 6)
@@ -600,8 +607,8 @@
             paperActionLabel("Clear History")
           }
           .buttonStyle(NotesSolidActionStyle(
-            width: 164, height: 32, ink: .white,
-            surface: paperInk("#B93946"), outline: paperInk("#D15560")
+            width: 164, height: 32, ink: Color(nsColor: destructiveInk),
+            surface: Color(nsColor: destructiveFill), outline: paint("#D15560", .error)
           ))
           .focused($headerFocus, equals: .confirmClear)
           .fleckNeutralControlOutline(isFocused: headerFocus == .confirmClear, cornerRadius: 6)
@@ -609,16 +616,17 @@
         .frame(maxWidth: .infinity)
         .padding(.top, 18)
         .frame(height: 70, alignment: .top)
-        .background(paperInk("#25282C"))
+        .background(paint("#25282C", .sidebar))
       }
       .frame(width: 388, height: 196)
-      .background(paperInk("#292C31"))
+      .background(paint("#292C31", .card))
       .clipShape(shape)
       .overlay {
-        shape.strokeBorder(paperInk("#53575F"), lineWidth: 1)
+        shape.strokeBorder(paint("#53575F", .border), lineWidth: 1)
           .allowsHitTesting(false)
       }
       .shadow(color: .black.opacity(119.0 / 255), radius: 20, y: 14)
+      .environment(\.fleckThemeSnapshot, theme)
       .accessibilityElement(children: .contain)
     }
 

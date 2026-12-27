@@ -29,16 +29,9 @@
 
     private static func derived(from theme: FleckThemeSnapshot) -> Self {
       let shared = NotesPanelPalette.resolve(theme)
-      let accent: Color
-      let accentInk: Color
-      if NotesPanelPalette.usesDesignColors(theme) {
-        accent = NotesSolidPaint.color("#3E63D3")
-        accentInk = NotesSolidPaint.color("#FFFFFF")
-      } else {
-        let primary = SettingsPaperStyle.primaryButtonColors(theme, highlighted: false, pressed: false)
-        accent = Color(nsColor: primary.fill)
-        accentInk = Color(nsColor: primary.ink)
-      }
+      let primary = SettingsPaperStyle.primaryButtonColors(theme, highlighted: false, pressed: false)
+      let accent = Color(nsColor: primary.fill)
+      let accentInk = Color(nsColor: primary.ink)
       let edged = SettingsPaperStyle.usesMonochromeInk(theme) || theme.increasedContrast
       let accentEdge = edged
         ? SettingsPaperStyle.color(

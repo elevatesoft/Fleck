@@ -338,23 +338,32 @@
       (textView as? ListAwareTextView)?.toggleAutomaticList(family)
     }
 
-    var activeUndoManager: UndoManager? {
-      if let firstResponder = textView?.window?.firstResponder,
-        let undoManager = firstResponder.undoManager
-      {
-        return undoManager
+    var activeUndoManager: UndoManager? { activeUndoManager(forRedo: false) }
+
+    private func activeUndoManager(forRedo: Bool) -> UndoManager? {
+      let responder = textView?.window?.firstResponder
+      guard let document = textView?.superview as? NativeEditorDocumentView else {
+        return responder?.undoManager ?? textView?.undoManager ?? textView?.window?.undoManager
       }
-      return textView?.undoManager ?? textView?.window?.undoManager
+      let noteUndoManager = textView?.undoManager
+      if let view = responder as? NSView, view.isDescendant(of: document),
+        let focused = view.undoManager,
+        focused !== noteUndoManager, focused !== document.window?.undoManager,
+        noteUndoManager == nil || (forRedo ? focused.canRedo : focused.canUndo)
+      {
+        return focused
+      }
+      return noteUndoManager
     }
 
     func undo() {
       guard canPerformEditorHistoryCommand else { return }
-      activeUndoManager?.undo()
+      activeUndoManager(forRedo: false)?.undo()
     }
 
     func redo() {
       guard canPerformEditorHistoryCommand else { return }
-      activeUndoManager?.redo()
+      activeUndoManager(forRedo: true)?.redo()
     }
 
     @discardableResult
@@ -1039,6 +1048,9 @@
         super.draw(dirtyRect)
       }
     }
+
+    var history: UndoManager?
+    override var undoManager: UndoManager? { history ?? super.undoManager }
 
     override func insertNewlineIgnoringFieldEditor(_ sender: Any?) {}
 
@@ -1983,6 +1995,7 @@
       titleField.setAccessibilityLabel("Note title")
       titleField.setAccessibilityElement(isEnabled)
       titleField.delegate = context.coordinator
+      titleCell.titleFieldEditor.history = context.coordinator.history
 
       let textView = ListAwareTextView(frame: .zero)
       textView.delegate = context.coordinator
@@ -2042,9 +2055,6 @@
       scrollView.noteID = noteID
       context.coordinator.scrollView = scrollView
       context.coordinator.attachedCommands = commands
-      if let undoManager = textView.undoManager {
-        context.coordinator.undoManager = undoManager
-      }
       if isVisible {
         commands.configureBodyDefaults(family: fontFamily, size: fontSize)
         commands.textView = textView
@@ -2073,12 +2083,12 @@
       if textView.layoutManager?.delegate === textView {
         textView.layoutManager?.delegate = nil
       }
-      let undoManager = textView.undoManager ?? coordinator.undoManager
+      coordinator.history.removeAllActions()
+      let undoManager = textView.undoManager
       undoManager?.removeAllActions(withTarget: textView)
       if let storage = textView.textStorage {
         undoManager?.removeAllActions(withTarget: storage)
       }
-      coordinator.undoManager = nil
       coordinator.scrollView = nil
       if commands.textView === textView {
         commands.textView = nil
@@ -2104,9 +2114,6 @@
       coordinator.scrollView = scrollView
       let currentInputs = presentationInputs(for: scrollView.contentView.bounds.size)
       let commandsChanged = coordinator.attachedCommands !== commands
-      if let undoManager = textView.undoManager {
-        coordinator.undoManager = undoManager
-      }
       let reloadedContent = applyExternalContentIfNeeded(
         to: textView,
         coordinator: coordinator
@@ -2699,7 +2706,7 @@
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
       var parent: NativeRichTextEditor
-      weak var undoManager: UndoManager?
+      let history = UndoManager()
       fileprivate weak var scrollView: NativeEditorScrollView?
       var presentationInputs: NativeRichTextEditor.PresentationInputs?
       weak var attachedCommands: EditorCommands?
@@ -2750,6 +2757,8 @@
         )
       }
 
+      func undoManager(for view: NSTextView) -> UndoManager? { history }
+
       func textDidChange(_ notification: Notification) {
         guard !isApplyingExternalContent, let textView = notification.object as? NSTextView else {
           return
@@ -2764,9 +2773,6 @@
           )
         }
 
-        if let undoManager = textView.undoManager {
-          self.undoManager = undoManager
-        }
         if let linkTextView = textView as? ListAwareTextView,
           linkTextView.deferHistoryPublication(for: self)
         {

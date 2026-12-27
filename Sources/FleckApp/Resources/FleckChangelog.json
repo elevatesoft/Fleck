@@ -82,6 +82,16 @@
           "items": [
             {
               "type": "text",
+              "lead": "Undo and Redo.",
+              "text": "Command-Z and Shift-Command-Z stay with the note on screen instead of using the window's history."
+            },
+            {
+              "type": "text",
+              "lead": "Themes.",
+              "text": "Smaller Notes panels, onboarding, Dictation History and the font picker use the selected theme for controls and text."
+            },
+            {
+              "type": "text",
               "lead": "Recovery.",
               "text": "An interrupted save keeps a complete recovery copy."
             },
