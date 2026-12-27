@@ -1479,3 +1479,21 @@ func reorderDestinationCommitsAndResetsSynchronouslyAtNativeEnd() throws {
   #expect(layer.animationKeys()?.isEmpty != false)
   #expect(layer.transform.m41 == 0)
 }
+
+@Test @MainActor func tabSelectionBackdropStaysBehindLabelsWhenAddedLast() throws {
+  let strip = FluidTabDestinationView(rootView: AnyView(EmptyView()))
+  strip.wantsLayer = true
+  let label = NSView()
+  let host = NSView()
+  let region = NSView()
+  for view in [label, host, region] { view.wantsLayer = true }
+  host.addSubview(region)
+  strip.addSubview(label)
+  strip.addSubview(host)
+
+  strip.dropRegion = region
+
+  let hostLayer = try #require(host.layer)
+  let labelLayer = try #require(label.layer)
+  #expect(hostLayer.zPosition < labelLayer.zPosition)
+}

@@ -1,6 +1,7 @@
 #if os(macOS)
   import CoreGraphics
   import FleckCore
+  import IOKit.hidsystem
 
   enum ModifierKeyTransition: Equatable, Sendable {
     case pressed(DictationModifierKey)
@@ -22,6 +23,11 @@
     func start() throws
     func stop()
     func requestAccess() -> Bool
+    func resynchronizePhysicalState()
+  }
+
+  extension ModifierKeyMonitoring {
+    func resynchronizePhysicalState() {}
   }
 
   @MainActor
@@ -45,8 +51,9 @@
         isSynchronized = !isDown
       }
 
-      mutating func receiveFlagChange() -> ModifierKeyTransition? {
-        isDown.toggle()
+      mutating func receiveFlagChange(observedDown: Bool) -> ModifierKeyTransition? {
+        guard observedDown != isDown else { return nil }
+        isDown = observedDown
         if !isSynchronized {
           if !isDown { isSynchronized = true }
           return nil
@@ -138,18 +145,32 @@
     }
 
     private func synchronizePhysicalState() {
-      for index in keyStates.indices {
-        let modifier = keyStates[index].modifier
-        keyStates[index].synchronize(
-          isDown: CGEventSource.keyState(
-            .combinedSessionState,
-            key: CGKeyCode(Self.virtualKey(for: modifier))
-          )
+      Self.synchronize(&keyStates) { modifier in
+        CGEventSource.keyState(
+          .combinedSessionState,
+          key: CGKeyCode(Self.virtualKey(for: modifier))
         )
       }
     }
 
-    private func receive(type: CGEventType, keyCode: UInt32?) {
+    static func synchronize(
+      _ states: inout [KeyState],
+      isDown: @MainActor (DictationModifierKey) -> Bool
+    ) {
+      for index in states.indices {
+        states[index].synchronize(isDown: isDown(states[index].modifier))
+      }
+    }
+
+    /// Re-reads the physical modifier state when no flag change reached the tap
+    /// for a key-up, which happens when the Mac sleeps during a hold. Without
+    /// this, the next real press decodes as the lost release.
+    func resynchronizePhysicalState() {
+      guard tap != nil else { return }
+      synchronizePhysicalState()
+    }
+
+    private func receive(type: CGEventType, keyCode: UInt32?, flags: CGEventFlags) {
       if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
         recoverDisabledTap()
         return
@@ -159,7 +180,11 @@
         let keyCode,
         let modifier = Self.modifier(forVirtualKey: keyCode),
         let index = keyStates.firstIndex(where: { $0.modifier == modifier }),
-        let transition = keyStates[index].receiveFlagChange()
+        let transition = keyStates[index].receiveFlagChange(
+          observedDown: Self.isDown(modifier, flags: flags) {
+            CGEventSource.keyState(.hidSystemState, key: CGKeyCode(keyCode))
+          }
+        )
       else { return }
       transitionHandler?(transition)
     }
@@ -218,6 +243,34 @@
       }
     }
 
+    nonisolated static func isDown(
+      _ modifier: DictationModifierKey,
+      flags: CGEventFlags,
+      physicalKeyIsDown: () -> Bool = { false }
+    ) -> Bool {
+      let masks: (selected: UInt64, opposite: UInt64, aggregate: CGEventFlags)
+      switch modifier {
+      case .function: return flags.contains(.maskSecondaryFn)
+      case .leftCommand:
+        masks = (UInt64(NX_DEVICELCMDKEYMASK), UInt64(NX_DEVICERCMDKEYMASK), .maskCommand)
+      case .rightCommand:
+        masks = (UInt64(NX_DEVICERCMDKEYMASK), UInt64(NX_DEVICELCMDKEYMASK), .maskCommand)
+      case .leftOption:
+        masks = (UInt64(NX_DEVICELALTKEYMASK), UInt64(NX_DEVICERALTKEYMASK), .maskAlternate)
+      case .rightOption:
+        masks = (UInt64(NX_DEVICERALTKEYMASK), UInt64(NX_DEVICELALTKEYMASK), .maskAlternate)
+      case .leftControl:
+        masks = (UInt64(NX_DEVICELCTLKEYMASK), UInt64(NX_DEVICERCTLKEYMASK), .maskControl)
+      case .rightControl:
+        masks = (UInt64(NX_DEVICERCTLKEYMASK), UInt64(NX_DEVICELCTLKEYMASK), .maskControl)
+      }
+      guard flags.contains(masks.aggregate) else { return false }
+      if flags.rawValue & (masks.selected | masks.opposite) != 0 {
+        return flags.rawValue & masks.selected != 0
+      }
+      return physicalKeyIsDown()
+    }
+
     private static func virtualKey(for modifier: DictationModifierKey) -> UInt32 {
       switch modifier {
       case .function: 0x3F
@@ -237,10 +290,11 @@
         .takeUnretainedValue()
       let keyCode =
         type == .flagsChanged
-        ? UInt32(event.getIntegerValueField(.keyboardEventKeycode))
+        ? UInt32(exactly: event.getIntegerValueField(.keyboardEventKeycode))
         : nil
+      let flags = type == .flagsChanged ? event.flags : []
       MainActor.assumeIsolated {
-        monitor.receive(type: type, keyCode: keyCode)
+        monitor.receive(type: type, keyCode: keyCode, flags: flags)
       }
       return Unmanaged.passUnretained(event)
     }

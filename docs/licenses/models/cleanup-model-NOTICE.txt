@@ -1,0 +1,17 @@
+Fleck Cleanup model and helper
+
+Fleck downloads mlx-community/Qwen3-1.7B-4bit, revision
+3b1b1768f8f8cf8351c712464f906e86c2b8269e, a 4-bit MLX conversion of
+Qwen/Qwen3-1.7B, and applies the adapter in
+Contents/Resources/CleanupModelSource.
+
+Qwen3-1.7B is Copyright 2024 Alibaba Cloud, licensed under the Apache License,
+Version 2.0 (LICENSE-Apache-2.0.txt in this folder).
+
+Modified by Fleck: the adapter changes the model's output weights when it is
+loaded. Neither the model nor the adapter is covered by Fleck's MPL-2.0
+license. They are provided without warranties. Alibaba Cloud and the MLX
+Community do not endorse Fleck.
+
+The cleanup helper in Contents/SharedSupport links third-party libraries. Their
+license and notice files are in this folder.

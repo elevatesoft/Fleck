@@ -16,7 +16,7 @@ import Testing
     let history = try region(
       in: source,
       from: "struct AgentActivityView: View {",
-      to: "private func solidHeader("
+      to: "struct AgentActivityInboxView: View {"
     )
     #expect(history.contains(".task { appState.refreshAgentActivity() }"))
 
@@ -28,19 +28,26 @@ import Testing
     #expect(inbox.contains(".task {"))
     #expect(inbox.contains("appState.refreshAgentActivity()"))
     #expect(inbox.contains("readIDs = appState.agentActivityStore.inboxReadIDs()"))
+
+    let panel = try region(
+      in: try self.source(named: "ActivityPanelView.swift"),
+      from: "struct ActivityPanelView: View {",
+      to: "private func handle("
+    )
+    #expect(panel.contains(".task {"))
+    #expect(panel.contains("appState.refreshAgentActivity()"))
+    #expect(panel.contains("readIDs = appState.agentActivityStore.inboxReadIDs()"))
   }
 
-  @Test func agentSettingsButtonRefreshesBeforePresentingActivity() throws {
+  @Test func agentSettingsButtonPresentsTheInboxThatRefreshesItself() throws {
     let source = try source(named: "AgentSettingsView.swift")
     let button = try region(
       in: source,
       from: "private func agentActivityButton() -> some View {",
       to: "private func paperManageFooter("
     )
-
-    let refresh = try #require(button.range(of: "appState.refreshAgentActivity()"))
-    let present = try #require(button.range(of: "showsAgentActivity = true"))
-    #expect(refresh.lowerBound < present.lowerBound)
+    #expect(button.contains("showsAgentActivity = true"))
+    #expect(!button.contains("refreshAgentActivity"))
   }
 
   private func region(in source: String, from start: String, to end: String) throws -> Substring {

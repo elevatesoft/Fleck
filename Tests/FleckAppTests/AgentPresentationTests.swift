@@ -733,23 +733,26 @@ struct AgentPresentationTests {
     #expect(AgentActivityClearPresentation.requiresConfirmation)
   }
 
-  @Test func activityNoteFilterUsesLiveNoteIDsAndDistinguishesNoMatches() {
+  @Test @MainActor func activitySearchFiltersByNoteTitleAndKeepsRecordsForDeletedNotes() {
     let test = Note(title: "Test")
-    let another = Note(title: "Test")
-    let noChanges = Note(title: "No changes")
-    let notes = [test, another, noChanges]
+    let another = Note(title: "Another")
     let records = [makeRecord(note: test), makeRecord(note: another)]
+    let ids = records.map(\.changeID.uuidString)
+    func content(_ query: String, notes: [Note]) -> NotesPanelContent {
+      ActivityPanelView.content(
+        records: records, notes: notes, query: query, category: NotesPanelCategory.allID,
+        expandedID: nil, readIDs: [], now: Date(timeIntervalSince1970: 200),
+        calendar: Calendar(identifier: .gregorian), locale: Locale(identifier: "en_US")
+      )
+    }
 
-    #expect(AgentActivityNoteFilter(notes: notes, selectedNoteID: nil).records(from: records)
-      == records)
-    #expect(AgentActivityNoteFilter(notes: notes, selectedNoteID: test.id).records(from: records)
-      == [records[0]])
-    let empty = AgentActivityNoteFilter(notes: notes, selectedNoteID: noChanges.id)
-    #expect(empty.selectedNote == noChanges)
-    #expect(empty.records(from: records).isEmpty)
-    let deleted = AgentActivityNoteFilter(notes: [another, noChanges], selectedNoteID: test.id)
-    #expect(deleted.selectedNote == nil)
-    #expect(deleted.records(from: records) == records)
+    #expect(content("", notes: [test, another]).rowIDs == ids)
+    #expect(content("test", notes: [test, another]).rowIDs == [ids[0]])
+    let empty = content("No changes", notes: [test, another])
+    #expect(empty.rowIDs.isEmpty)
+    #expect(empty.noResults == NotesPanelMessage(title: "No changes match “No changes”"))
+    #expect(content("", notes: [another]).rowIDs == ids)
+    #expect(content("Test", notes: [another]).rowIDs == [ids[0]])
   }
 
   @Test @MainActor
@@ -818,7 +821,7 @@ struct AgentPresentationTests {
   }
 
   @Test @MainActor
-  func darkSolidNotesInboxOpensExactRecordAndRoutesToHistoryClear() async throws {
+  func darkSolidNotesActivityOpensExactRecordThenClearsAfterNativeConfirmation() async throws {
     let previousAXEnhancedUserInterface = enableAgentPresentationAccessibility()
     defer { restoreAgentPresentationAccessibility(previousAXEnhancedUserInterface) }
     let root = FileManager.default.temporaryDirectory
@@ -878,10 +881,13 @@ struct AgentPresentationTests {
     await state.waitUntilInitialLoad()
     await state.waitForAgentActivityRefresh()
     let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+    let searchController = WorkspaceSearchController()
     let (window, host) = await hostedWindow(
-      rootView: NotesPanel(dictationRuntime: runtime, sizing: .container)
-        .environmentObject(state)
-        .fleckTheme(state),
+      rootView: NotesPanel(
+        dictationRuntime: runtime, sizing: .container, searchController: searchController
+      )
+      .environmentObject(state)
+      .fleckTheme(state),
       size: NSSize(width: 686, height: 436)
     )
     defer {
@@ -889,98 +895,87 @@ struct AgentPresentationTests {
       window.orderOut(nil)
     }
 
-    func openInbox() async throws -> NSWindow {
-      let previouslyVisible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+    func openActivity() async throws {
       let bell = try #require(
         agentActivityAccessibilityElement(host, identifier: "agent-activity-indicator")
       )
       try clickAgentActivityElement(bell, in: window)
       for _ in 0..<80 {
-        let candidates = [window] + NSApp.windows.filter {
-          $0.isVisible && !previouslyVisible.contains(ObjectIdentifier($0))
-        }
-        if let opened = candidates.first(where: {
-          agentActivityAccessibilityElement($0.contentView, identifier: "notes-activity-inbox")
-            != nil
-        }) {
-          return opened
+        if agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") != nil {
+          return
         }
         try await Task.sleep(for: .milliseconds(25))
       }
-      Issue.record("Notes bell did not present an Activity Inbox")
+      Issue.record(
+        "Notes bell did not present the Activity panel (presented: \(searchController.isPresented), key: \(window.isKeyWindow), active: \(NSApp.isActive))"
+      )
       throw CocoaError(.featureUnsupported)
     }
 
-    func click(_ label: String) async throws {
-      let control = try #require(agentActivityAccessibilityElement(host, label: label))
-      try clickAgentActivityElement(control, in: window)
-      await settleAgentActivityHost(host)
-    }
-
-    var inbox = try await openInbox()
-    #expect(activityStore.inboxReadIDs().isEmpty)
-    #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") == nil)
-    let inboxRow = try #require(agentActivityAccessibilityElement(
-      inbox.contentView, identifier: "notes-activity-inbox-row-\(transaction.changeID.uuidString)"
-    ))
-    #expect(inboxRow.value(forKey: "accessibilityValue") as? String == "Unread")
-    _ = inboxRow.perform(NSSelectorFromString("accessibilityPerformPress"))
-    let inboxContent = try #require(inbox.contentView)
-    await settleAgentActivityHost(inboxContent)
-    #expect(agentActivityAccessibilityElement(inboxContent, label: "Copy Details") != nil)
-    #expect(AgentActivityStore(rootURL: root).inboxReadIDs() == [transaction.changeID])
-    let back = try #require(agentActivityAccessibilityElement(inboxContent, label: "Back"))
-    _ = back.perform(NSSelectorFromString("accessibilityPerformPress"))
-    await settleAgentActivityHost(inboxContent)
-    let readRow = try #require(agentActivityAccessibilityElement(
-      inboxContent, identifier: "notes-activity-inbox-row-\(transaction.changeID.uuidString)"
-    ))
-    let unreadRow = try #require(agentActivityAccessibilityElement(
-      inboxContent, identifier: "notes-activity-inbox-row-\(unopened.changeID.uuidString)"
-    ))
-    #expect(readRow.value(forKey: "accessibilityValue") as? String == "Read")
-    #expect(unreadRow.value(forKey: "accessibilityValue") as? String == "Unread")
-    #expect(agentActivityAccessibilityElement(inboxContent, label: "Close Activity Inbox") == nil)
-    inbox.cancelOperation(nil)
-    await settleAgentActivityHost(host)
-    #expect(!inbox.isVisible)
-
-    func openHistoryFromInbox() async throws {
-      inbox = try await openInbox()
-      let history = try #require(agentActivityAccessibilityElement(
-        inbox.contentView, label: "Open Agent Activity"
+    func row(_ record: PreparedAgentTransaction) throws -> NSObject {
+      try #require(agentActivityAccessibilityElement(
+        host, identifier: "notes-activity-inbox-row-\(record.changeID.uuidString)"
       ))
-      _ = history.perform(NSSelectorFromString("accessibilityPerformPress"))
-      await state.waitForAgentActivityRefresh()
-      await settleAgentActivityHost(host)
-      #expect(window.sheets.isEmpty)
-      #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") != nil)
     }
 
-    try await openHistoryFromInbox()
-    #expect(state.agentActivity.map(\.changeID) == transactions.map(\.changeID))
-    #expect(agentActivityAccessibilityElement(host, identifier: "notes-agent-activity-note-filter")
-      != nil)
-    #expect(agentActivityAccessibilityElement(host, label: "Copy Details") != nil)
-    try await click("Open Note")
-    #expect(state.workspace.selectedNoteID == changedNote.id)
-    #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") == nil)
+    func press(_ label: String, in root: NSView) async throws {
+      let control = try #require(agentActivityAccessibilityElement(root, label: label))
+      _ = control.perform(NSSelectorFromString("accessibilityPerformPress"))
+      await settleAgentActivityHost(host)
+    }
 
-    try await openHistoryFromInbox()
-    try await click("Clear Activity")
-    let confirmation = "notes-agent-activity-clear-confirmation"
-    #expect(agentActivityAccessibilityElement(host, identifier: confirmation) != nil)
-    #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") == nil)
-    #expect(activityStore.record(id: transaction.changeID) != nil)
+    func clearConfirmation() async throws -> NSView {
+      try await press("Clear all", in: host)
+      for _ in 0..<80 where window.attachedSheet == nil {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      return try #require(window.attachedSheet?.contentView)
+    }
+
+    func waitForSheetToClose() async throws {
+      for _ in 0..<80 where window.attachedSheet != nil {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      #expect(window.attachedSheet == nil)
+      await settleAgentActivityHost(host)
+    }
+
+    try await openActivity()
+    #expect(window.sheets.isEmpty)
+    #expect(activityStore.inboxReadIDs().isEmpty)
+    #expect(try row(transaction).value(forKey: "accessibilityValue") as? String == "Unread")
+    #expect(agentActivityAccessibilityElement(host, label: "Open Note") == nil)
+    _ = try row(transaction).perform(NSSelectorFromString("accessibilityPerformPress"))
+    await settleAgentActivityHost(host)
+    #expect(AgentActivityStore(rootURL: root).inboxReadIDs() == [transaction.changeID])
+    #expect(agentActivityAccessibilityElement(host, label: "Open Note") != nil)
+    #expect(try row(transaction).value(forKey: "accessibilityValue") as? String == "Read")
+    #expect(try row(unopened).value(forKey: "accessibilityValue") as? String == "Unread")
+    #expect(state.agentActivity.map(\.changeID) == transactions.map(\.changeID))
 
     sendEscape(to: window)
     await settleAgentActivityHost(host)
-    #expect(agentActivityAccessibilityElement(host, identifier: confirmation) == nil)
-    #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") != nil)
+    #expect(agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") == nil)
+
+    try await openActivity()
+    #expect(agentActivityAccessibilityElement(host, label: "Open Note") == nil)
+    _ = try row(transaction).perform(NSSelectorFromString("accessibilityPerformPress"))
+    await settleAgentActivityHost(host)
+    try await press("Open Note", in: host)
+    #expect(state.workspace.selectedNoteID == changedNote.id)
+    #expect(agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") == nil)
+
+    try await openActivity()
+    var sheet = try await clearConfirmation()
+    #expect(activityStore.record(id: transaction.changeID) != nil)
+    try await press("Cancel", in: sheet)
+    try await waitForSheetToClose()
+    #expect(agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") != nil)
     #expect(activityStore.record(id: transaction.changeID) != nil)
 
-    try await click("Clear Activity")
-    try await click("Clear Activity")
+    sheet = try await clearConfirmation()
+    try await press("Clear Activity", in: sheet)
+    try await waitForSheetToClose()
     await state.waitForAgentActivityRefresh()
     #expect(state.agentActivity.isEmpty)
     #expect(activityStore.inboxReadIDs().isEmpty)
@@ -990,8 +985,8 @@ struct AgentPresentationTests {
         == entry.changeID)
     }
     #expect(state.selectedNote?.body == changedNote.body)
-    try await click("Close Agent Activity")
-    #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") == nil)
+    try await press("Close activity", in: host)
+    #expect(agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") == nil)
     #expect(window.isVisible)
     await runtime.shutdown()
   }
@@ -1042,11 +1037,11 @@ struct AgentPresentationTests {
       try await openActivity()
 
       #expect(window.sheets.isEmpty)
-      #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") != nil)
+      #expect(agentActivityAccessibilityElement(host, label: "Close activity") != nil)
       #expect(agentActivityAccessibilityElement(host, label: note.title) == nil)
 
       let done = try #require(
-        agentActivityAccessibilityElement(host, label: "Close Agent Activity")
+        agentActivityAccessibilityElement(host, label: "Close activity")
       )
       try clickAgentActivityElement(done, in: window)
       await settleAgentActivityHost(host)
@@ -1054,16 +1049,16 @@ struct AgentPresentationTests {
       #expect(window.sheets.isEmpty)
       #expect(window.isVisible)
       #expect(window.frame == initialFrame)
-      #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") == nil)
+      #expect(agentActivityAccessibilityElement(host, label: "Close activity") == nil)
       #expect(state.workspace == initialWorkspace)
       #expect(state.agentActivity.count == initialActivityCount)
 
       try await openActivity()
-      #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") != nil)
+      #expect(agentActivityAccessibilityElement(host, label: "Close activity") != nil)
 
       sendEscape(to: window)
       await settleAgentActivityHost(host)
-      #expect(agentActivityAccessibilityElement(host, label: "Close Agent Activity") == nil)
+      #expect(agentActivityAccessibilityElement(host, label: "Close activity") == nil)
       #expect(window.isVisible)
       #expect(window.frame == initialFrame)
       #expect(state.workspace == initialWorkspace)
@@ -1295,7 +1290,7 @@ private func sendEscape(to window: NSWindow) {
     isARepeat: false,
     keyCode: 53
   ) else { return }
-  _ = window.performKeyEquivalent(with: event)
+  if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
 }
 
 @MainActor

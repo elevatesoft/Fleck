@@ -35,6 +35,79 @@ import Testing
   #expect(!encoded.contains("title"))
 }
 
+@Test func filingReviewMovePreservesOriginalCommitAndOnlyRebasesTheDestinationRevision() throws {
+  let prior = filingCommit(noteIDs: [UUID(), UUID(), UUID()])
+  let committed = DictationFilingCommit(
+    captureID: prior.captureID, inputDigest: prior.inputDigest, insertions: prior.insertions,
+    review: .init(textLength: 4, textDigest: DictationFilingLedger.digest("text"))
+  )
+  let originalLedger = DictationFilingLedger(commits: [committed])
+  let destination = committed.insertions[1]
+  let movedInsertion = DictationFilingInsertion(
+    noteID: destination.noteID, noteRevision: destination.noteRevision + 1,
+    location: 8, length: 6, digest: DictationFilingLedger.digest("\n\ntext")
+  )
+  let moved = try #require(committed.movingReview(to: movedInsertion))
+  let movedLedger = DictationFilingLedger(commits: [moved])
+  #expect(movedLedger.preserves(originalLedger))
+  #expect(!originalLedger.preserves(movedLedger))
+  #expect(moved.insertions == [
+    movedInsertion,
+    .init(
+      noteID: destination.noteID, noteRevision: movedInsertion.noteRevision,
+      location: destination.location, length: destination.length, digest: destination.digest
+    ),
+    committed.insertions[2],
+  ])
+  #expect(moved.movingReview(to: movedInsertion) == nil)
+  let data = try movedLedger.canonicalData()
+  #expect(try JSONDecoder().decode(DictationFilingLedger.self, from: data) == movedLedger)
+  let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+  let originalJSON = try #require(
+    JSONSerialization.jsonObject(with: originalLedger.canonicalData()) as? [String: Any]
+  )
+  let first = try #require((json["commits"] as? [[String: Any]])?.first)
+  let originalFirst = try #require((originalJSON["commits"] as? [[String: Any]])?.first)
+  let storedOriginal = try #require(first["insertions"] as? NSArray)
+  #expect(storedOriginal == originalFirst["insertions"] as? NSArray)
+  #expect(!String(decoding: data, as: UTF8.self).contains("synthetic capture text"))
+
+  let reapplied = DictationFilingCommit(
+    captureID: prior.captureID, inputDigest: prior.inputDigest, insertions: moved.insertions,
+    review: committed.review
+  )
+  #expect(!DictationFilingLedger(commits: [reapplied]).preserves(originalLedger))
+  let rewrittenMove = try #require(committed.movingReview(to: .init(
+    noteID: UUID(), noteRevision: 1, location: 0, length: 4,
+    digest: DictationFilingLedger.digest("text")
+  )))
+  #expect(!DictationFilingLedger(commits: [rewrittenMove]).preserves(movedLedger))
+  var undone = moved
+  undone.state = .undone
+  #expect(DictationFilingLedger(commits: [undone]).preserves(movedLedger))
+  #expect(!movedLedger.preserves(DictationFilingLedger(commits: [undone])))
+}
+
+@Test func filingLedgerRejectsMovesToTheOriginalInboxOrAcrossStaleDestinationRanges() throws {
+  let prior = filingCommit(noteIDs: [UUID(), UUID()])
+  let reviewed = DictationFilingCommit(
+    captureID: prior.captureID, inputDigest: prior.inputDigest, insertions: prior.insertions,
+    review: .init(textLength: 4, textDigest: DictationFilingLedger.digest("text"))
+  )
+  let destination = reviewed.insertions[1]
+  for (noteID, revision, location) in [
+    (reviewed.insertions[0].noteID, UInt64(2), 8),
+    (destination.noteID, destination.noteRevision, 8),
+    (destination.noteID, destination.noteRevision + 1, 2),
+  ] {
+    let moved = try #require(reviewed.movingReview(to: .init(
+      noteID: noteID, noteRevision: revision, location: location,
+      length: 4, digest: DictationFilingLedger.digest("text")
+    )))
+    #expect(!DictationFilingLedger(commits: [moved]).isValid)
+  }
+}
+
 @Test func filingSnapshotPartialWriteRecoversAllNotesAndLedgerTogetherThenRetries() throws {
   let root = filingStoreRoot()
   defer { try? FileManager.default.removeItem(at: root) }

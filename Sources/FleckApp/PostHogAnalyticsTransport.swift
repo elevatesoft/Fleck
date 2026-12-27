@@ -37,11 +37,34 @@ struct PostHogAnalyticsTransport: Sendable {
       case saved, failed
     }
 
+    enum EditingMilestone: String, Hashable, Codable, Sendable {
+      case firstEdit = "first_edit_within_24h"
+      case repeatEdit = "repeat_edit_days_2_to_7"
+    }
+
     enum Metric: String, Sendable {
       case activeSession = "active_session"
       case searchLatency = "search_latency"
       case dictationFinalization = "dictation_finalization"
       case noteSaveLatency = "note_save_latency"
+      case appLaunch = "app_launch"
+      case mainThreadHang = "main_thread_hang"
+    }
+
+    enum InstallAge: String, Sendable {
+      case firstDay = "day_0"
+      case firstWeek = "days_1_7"
+      case firstMonth = "days_8_30"
+      case older = "days_31_plus"
+
+      init(days: Int) {
+        self = switch days {
+        case ...0: .firstDay
+        case 1...7: .firstWeek
+        case 8...30: .firstMonth
+        default: .older
+        }
+      }
     }
 
     enum Bucket: Hashable, Sendable {
@@ -52,9 +75,10 @@ struct PostHogAnalyticsTransport: Sendable {
     case feature(Feature, count: Int)
     case dictationFailure(FailureCategory, count: Int)
     case performance(Metric, buckets: [Bucket])
-    case activeInstall(date: String)
+    case activeInstall(date: String, installAge: InstallAge)
     case newOptInInstall(date: String)
     case editingInstall(date: String)
+    case editingMilestone(EditingMilestone, cohortDate: String)
     case dictationAttemptStarted(count: Int)
     case dictationOutcome(DictationOutcome, count: Int)
     case noteSaveOutcome(NoteSaveOutcome, count: Int)
@@ -89,6 +113,11 @@ struct PostHogAnalyticsTransport: Sendable {
     self.makeSession = makeSession
   }
 
+  static func reportedAppVersion(shortVersion: String?, channel: String?) -> String? {
+    guard let shortVersion else { return nil }
+    return channel == "qa" ? shortVersion + "-qa" : shortVersion
+  }
+
   func request(date: String, events: [Event]) -> URLRequest? {
     guard !events.isEmpty else { return nil }
     let batch = events.flatMap { event -> [Report] in
@@ -101,12 +130,14 @@ struct PostHogAnalyticsTransport: Sendable {
         return Dictionary(grouping: buckets, by: { $0 }).map { bucket, samples in
           report("fleck_\(metric.rawValue)", date: date, count: samples.count, bucket: bucket)
         }
-      case .activeInstall(let day):
-        return [report("fleck_active_install", date: day, count: 1)]
+      case .activeInstall(let day, let installAge):
+        return [report("fleck_active_install", date: day, count: 1, installAge: installAge)]
       case .newOptInInstall(let day):
         return [report("fleck_new_opt_in_install", date: day, count: 1)]
       case .editingInstall(let day):
         return [report("fleck_editing_install", date: day, count: 1)]
+      case .editingMilestone(let milestone, let day):
+        return [report("fleck_\(milestone.rawValue)", date: day, count: 1)]
       case .dictationAttemptStarted(let count):
         return [report("fleck_dictation_attempt_started", date: date, count: count)]
       case .dictationOutcome(let outcome, let count):
@@ -127,8 +158,9 @@ struct PostHogAnalyticsTransport: Sendable {
     return request
   }
 
-  func send(date: String, events: [Event]) async {
-    guard !Task.isCancelled, let request = request(date: date, events: events) else { return }
+  @discardableResult
+  func send(date: String, events: [Event]) async -> Bool {
+    guard !Task.isCancelled, let request = request(date: date, events: events) else { return false }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpCookieAcceptPolicy = .never
@@ -140,13 +172,17 @@ struct PostHogAnalyticsTransport: Sendable {
 
     let session = makeSession(configuration, RedirectBlocker())
     defer { session.invalidateAndCancel() }
-    guard !Task.isCancelled else { return }
-    _ = try? await session.data(for: request)
+    guard !Task.isCancelled,
+      let (_, response) = try? await session.data(for: request),
+      let status = (response as? HTTPURLResponse)?.statusCode
+    else { return false }
+    return (200..<300).contains(status)
   }
 
   private func report(
     _ name: String, date: String, count: Int, bucket: Event.Bucket? = nil,
-    failureCategory: Event.FailureCategory? = nil, outcome: String? = nil
+    failureCategory: Event.FailureCategory? = nil, outcome: String? = nil,
+    installAge: Event.InstallAge? = nil
   ) -> Report {
     var lowerBound: Double?
     var upperBound: Double?
@@ -166,7 +202,8 @@ struct PostHogAnalyticsTransport: Sendable {
         lowerBoundSeconds: lowerBound,
         upperBoundSeconds: upperBound,
         failureCategory: failureCategory?.rawValue,
-        outcome: outcome
+        outcome: outcome,
+        installAge: installAge?.rawValue
       )
     )
   }
@@ -196,6 +233,7 @@ struct PostHogAnalyticsTransport: Sendable {
     let upperBoundSeconds: Double?
     let failureCategory: String?
     let outcome: String?
+    let installAge: String?
     let processPersonProfile = false
     let disableGeoIP = true
 
@@ -208,6 +246,7 @@ struct PostHogAnalyticsTransport: Sendable {
       case upperBoundSeconds = "upper_bound_seconds"
       case failureCategory = "failure_category"
       case outcome
+      case installAge = "install_age"
       case processPersonProfile = "$process_person_profile"
       case disableGeoIP = "$geoip_disable"
     }

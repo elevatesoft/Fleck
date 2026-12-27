@@ -3,6 +3,8 @@ import FleckCore
 
 enum StreamingDictationProcessorError: Error, Equatable {
   case noSpeech
+  case finalizationTimedOut
+  case incompleteTranscript
   case captureContextMismatch
   case recognitionContextMismatch
   case recognitionContextRejected
@@ -126,10 +128,13 @@ final class StreamingDictationProcessor: DictationProcessing {
     DictationProcessingConfiguration
   ) async throws -> DictationRecognitionContextAcknowledgement
 
+  typealias DictionarySnapshot = @MainActor () async throws -> PersonalDictionaryPublishedSnapshot
+
   private let makeSource: SourceFactory
+  private let dictionarySnapshot: DictionarySnapshot?
   private let recognitionContextAcknowledgement: RecognitionContextAcknowledger?
   private let dictionaryResolver: any TranscriptDictionaryResolving
-  private let cleaner: IncrementalTranscriptCleaner
+  private let cleaner: any IncrementalDictationCleaning
   private let runtime: LocalDictationRuntime?
   private let clock: DictationClock
   private let budget: DictationProcessingBudget
@@ -143,8 +148,9 @@ final class StreamingDictationProcessor: DictationProcessing {
     makeSource: @escaping SourceFactory,
     recognitionContextAcknowledgement: RecognitionContextAcknowledger? = nil,
     dictionaryResolver: any TranscriptDictionaryResolving,
-    cleaner: IncrementalTranscriptCleaner,
+    cleaner: any IncrementalDictationCleaning,
     runtime: LocalDictationRuntime?,
+    dictionarySnapshot: DictionarySnapshot? = nil,
     clock: DictationClock = .live,
     budget: DictationProcessingBudget = .production,
     finalizationStartGate: (@MainActor @Sendable () async -> Void)? = nil,
@@ -152,6 +158,7 @@ final class StreamingDictationProcessor: DictationProcessing {
     onCancellationDrained: (@MainActor @Sendable () -> Void)? = nil
   ) {
     self.makeSource = makeSource
+    self.dictionarySnapshot = dictionarySnapshot
     self.recognitionContextAcknowledgement = recognitionContextAcknowledgement
     self.dictionaryResolver = dictionaryResolver
     self.cleaner = cleaner
@@ -162,6 +169,8 @@ final class StreamingDictationProcessor: DictationProcessing {
     self.onCancellationInvalidated = onCancellationInvalidated
     self.onCancellationDrained = onCancellationDrained
   }
+
+  var preparesDictionaryDuringCapture: Bool { dictionarySnapshot != nil }
 
   func prepare(for intent: DictationPreparationIntent) async {
     await runtime?.prepare(for: intent)
@@ -211,7 +220,7 @@ final class StreamingDictationProcessor: DictationProcessing {
     measurements.record(.processorStarted, at: clock.now())
     latestStartupCaptureID = configuration.captureID
     latestStartupMeasurements = measurements.snapshot
-    if requiresCaptureContext, configuration.captureContext == nil {
+    if requiresCaptureContext, configuration.captureContext == nil, dictionarySnapshot == nil {
       measurements.record(outcome: .failed)
       measurements.record(failure: .processingFailure)
       updateStartupMeasurements(measurements.snapshot, captureID: configuration.captureID)
@@ -226,10 +235,14 @@ final class StreamingDictationProcessor: DictationProcessing {
       updateStartupMeasurements(measurements.snapshot, captureID: configuration.captureID)
       throw error
     }
+    let pinnedDictionary = configuration.captureContext == nil
+      ? dictionarySnapshot.map { CaptureDictionary(configuration: configuration, load: $0) }
+      : nil
     let source: any StreamingSpeechSource
     do {
       source = try await makeSource(configuration)
     } catch {
+      pinnedDictionary?.cancel()
       measurements.record(outcome: error is CancellationError ? .cancelled : .failed)
       if !(error is CancellationError) {
         measurements.record(failure: sourceStartupFailure(for: error))
@@ -269,6 +282,7 @@ final class StreamingDictationProcessor: DictationProcessing {
         callbackBuffer: callbackBuffer,
         measurements: measurements,
         captureContext: configuration.captureContext,
+        pinnedDictionary: pinnedDictionary,
         recognitionContextAcknowledgement: acknowledgement,
         dictionaryResolver: dictionaryResolver,
         cleaner: cleaner,
@@ -280,6 +294,7 @@ final class StreamingDictationProcessor: DictationProcessing {
         onCancellationDrained: onCancellationDrained
       )
     } catch {
+      pinnedDictionary?.cancel()
       measurements.overlay(source.runtimeMeasurements)
       measurements.record(outcome: error is CancellationError ? .cancelled : .failed)
       if !(error is CancellationError) {
@@ -367,11 +382,13 @@ fileprivate final class StreamingDictationCallbackBuffer {
 @MainActor
 final class StreamingDictationSession: DictationProcessingSession {
   private let source: any StreamingSpeechSource
+  private let engine: DictationSpeechEngine
   private let measurements: ProcessorMeasurementRecorder
   private let captureContext: LocalWritingCaptureContext?
+  private let pinnedDictionary: CaptureDictionary?
   private let recognitionContextAcknowledgement: DictationRecognitionContextAcknowledgement?
   private let dictionaryResolver: any TranscriptDictionaryResolving
-  private let cleaner: IncrementalTranscriptCleaner
+  private let cleaner: any IncrementalDictationCleaning
   private let runtime: LocalDictationRuntime?
   private let clock: DictationClock
   private let budget: DictationProcessingBudget
@@ -381,11 +398,25 @@ final class StreamingDictationSession: DictationProcessingSession {
   private let updateStream: AsyncThrowingStream<DictationTextUpdate, Error>
   private let continuation: AsyncThrowingStream<DictationTextUpdate, Error>.Continuation
   private var transcriptState = StreamingTranscriptState()
+  private var latestMeaningfulHypothesis: String?
   private var finalizationTask: Task<DictationProcessingResult, Error>?
   private var cancellationTask: Task<Void, Never>?
   private var isCancelled = false
   private var isTerminal = false
   private var terminalSourceFailure: Error?
+  private var failureDraft: String?
+  private var recognitionRetry: DictationRecognitionRetry?
+
+  var recoverableTranscript: String? {
+    guard !isCancelled else { return nil }
+    return failureDraft ?? source.recoverableTranscript ?? latestMeaningfulHypothesis
+  }
+
+  func takeRecognitionRetry() -> DictationRecognitionRetry? {
+    guard !isCancelled else { return nil }
+    defer { recognitionRetry = nil }
+    return recognitionRetry ?? source.takeRecognitionRetry()
+  }
   private enum SourceTerminalization: Equatable {
     case open
     case finished
@@ -400,9 +431,10 @@ final class StreamingDictationSession: DictationProcessingSession {
     callbackBuffer: StreamingDictationCallbackBuffer,
     measurements: ProcessorMeasurementRecorder,
     captureContext: LocalWritingCaptureContext?,
+    pinnedDictionary: CaptureDictionary?,
     recognitionContextAcknowledgement: DictationRecognitionContextAcknowledgement?,
     dictionaryResolver: any TranscriptDictionaryResolving,
-    cleaner: IncrementalTranscriptCleaner,
+    cleaner: any IncrementalDictationCleaning,
     runtime: LocalDictationRuntime?,
     clock: DictationClock,
     budget: DictationProcessingBudget,
@@ -410,10 +442,11 @@ final class StreamingDictationSession: DictationProcessingSession {
     onCancellationInvalidated: (@MainActor @Sendable () -> Void)? = nil,
     onCancellationDrained: (@MainActor @Sendable () -> Void)? = nil
   ) {
-    _ = configuration
+    self.engine = configuration.engine
     self.source = source
     self.measurements = measurements
     self.captureContext = captureContext
+    self.pinnedDictionary = pinnedDictionary
     self.recognitionContextAcknowledgement = recognitionContextAcknowledgement
     self.dictionaryResolver = dictionaryResolver
     self.cleaner = cleaner
@@ -505,6 +538,10 @@ final class StreamingDictationSession: DictationProcessingSession {
     measurements.record(.cancellationRequested, at: clock.now())
     measurements.record(outcome: .cancelled)
     isCancelled = true
+    failureDraft = nil
+    recognitionRetry?.audio.discard()
+    recognitionRetry = nil
+    latestMeaningfulHypothesis = nil
     generation &+= 1
     continuation.finish()
     onCancellationInvalidated?()
@@ -528,7 +565,8 @@ final class StreamingDictationSession: DictationProcessingSession {
       fullText: text
     ) else { return }
     guard !isCancelled, !isTerminal else { return }
-    if update.displayText.contains(where: { !$0.isWhitespace }) {
+    if text.contains(where: { !$0.isWhitespace }) {
+      latestMeaningfulHypothesis = text
       measurements.record(.firstMeaningfulPartial, at: receivedAt)
     }
     continuation.yield(update)
@@ -543,6 +581,7 @@ final class StreamingDictationSession: DictationProcessingSession {
 
   private func completeCancellation() async {
     finalizationTask?.cancel()
+    pinnedDictionary?.cancel()
     if sourceTerminalization == .open {
       sourceTerminalization = .cancelled
       // Apple Speech may suspend finish() on its session continuation. The
@@ -600,9 +639,17 @@ final class StreamingDictationSession: DictationProcessingSession {
     try Task.checkCancellation()
     try throwIfSourceFailed()
 
+    let recognitionStart = measurements.snapshot.sourceStartRequestedAt ?? deadline.stopInstant
+    let activeSpeechDuration = stopOrigin.storedAudioDuration
+      ?? recognitionStart.duration(to: deadline.stopInstant)
+    let recognitionTimeout = budget.recognitionTimeout(engine: engine, captureDuration: activeSpeechDuration)
     let rawText: String?
+    let preparationDelay: Duration
     do {
-      let returnedText = try await source.finish(stopOrigin: stopOrigin)
+      preparationDelay = try await source.prepareToFinish()
+      let returnedText = try await runWithinDictationDeadline(after: recognitionTimeout) { [source] in
+        try await source.finish(stopOrigin: stopOrigin)
+      }
       try Task.checkCancellation()
       try throwIfSourceFailed()
       measurements.overlay(source.runtimeMeasurements)
@@ -611,7 +658,22 @@ final class StreamingDictationSession: DictationProcessingSession {
       if sourceTerminalization == .open {
         sourceTerminalization = .finished
       }
+    } catch DictationDeadlineExceeded.expired {
+      failureDraft = source.recoverableTranscript ?? latestMeaningfulHypothesis
+      if failureDraft == nil { recognitionRetry = source.takeRecognitionRetry() }
+      if sourceTerminalization == .open {
+        sourceTerminalization = .cancelled
+        _ = try? await runWithinDictationDeadline(after: .milliseconds(250)) { [source] in
+          await source.cancel()
+        }
+      }
+      measurements.record(failure: .sourceFailure)
+      throw StreamingDictationProcessorError.finalizationTimedOut
     } catch {
+      if !isCancelled, !(error is CancellationError) {
+        failureDraft = source.recoverableTranscript ?? latestMeaningfulHypothesis
+        if failureDraft == nil { recognitionRetry = source.takeRecognitionRetry() }
+      }
       if sourceTerminalization == .open {
         if terminalSourceFailure == nil {
           sourceTerminalization = .finished
@@ -631,6 +693,12 @@ final class StreamingDictationSession: DictationProcessingSession {
       throw StreamingDictationProcessorError.noSpeech
     }
 
+    let captureContext = captureContext ?? pinnedDictionary?.context
+    pinnedDictionary?.cancel()
+    if pinnedDictionary != nil, captureContext == nil {
+      measurements.record(.dictionaryCompleted, at: clock.now())
+      return rawRecoveryResult(rawText, vocabularyUnavailable: true)
+    }
     let resolution: PersonalDictionaryResolution
     do {
       if let captureContext {
@@ -649,7 +717,7 @@ final class StreamingDictationSession: DictationProcessingSession {
     } catch {
       try Task.checkCancellation()
       measurements.record(.dictionaryCompleted, at: clock.now())
-      return rawRecoveryResult(rawText)
+      return rawRecoveryResult(rawText, vocabularyUnavailable: true)
     }
     try Task.checkCancellation()
     measurements.record(.dictionaryCompleted, at: clock.now())
@@ -658,7 +726,8 @@ final class StreamingDictationSession: DictationProcessingSession {
       baseline: resolution.baseline,
       protectedForms: resolution.protectedForms,
       replacements: resolution.replacements,
-      deadline: deadline.cleanupDeadline
+      deadline: deadline.cleanupDeadline.advanced(by: preparationDelay + source.fallbackRecognitionDuration),
+      releasedAt: deadline.stopInstant
     )
     let decision = try await cleaner.clean(request)
     try Task.checkCancellation()
@@ -676,7 +745,8 @@ final class StreamingDictationSession: DictationProcessingSession {
         captureContext: captureContext,
         recognitionContextAcknowledgement: recognitionContextAcknowledgement,
         protectedDictionaryForms: resolution.protectedForms,
-        appliedDictionaryEntryIDs: resolution.appliedEntryIDs
+        appliedDictionaryEntryIDs: resolution.appliedEntryIDs,
+        vocabularySwaps: resolution.vocabularySwaps
       )
     case .baseline:
       return DictationProcessingResult(
@@ -689,7 +759,8 @@ final class StreamingDictationSession: DictationProcessingSession {
         captureContext: captureContext,
         recognitionContextAcknowledgement: recognitionContextAcknowledgement,
         protectedDictionaryForms: resolution.protectedForms,
-        appliedDictionaryEntryIDs: resolution.appliedEntryIDs
+        appliedDictionaryEntryIDs: resolution.appliedEntryIDs,
+        vocabularySwaps: resolution.vocabularySwaps
       )
     case .serviceFallback:
       return DictationProcessingResult(
@@ -703,12 +774,16 @@ final class StreamingDictationSession: DictationProcessingSession {
         captureContext: captureContext,
         recognitionContextAcknowledgement: recognitionContextAcknowledgement,
         protectedDictionaryForms: resolution.protectedForms,
-        appliedDictionaryEntryIDs: resolution.appliedEntryIDs
+        appliedDictionaryEntryIDs: resolution.appliedEntryIDs,
+        vocabularySwaps: resolution.vocabularySwaps
       )
     }
   }
 
-  private func rawRecoveryResult(_ rawText: String) -> DictationProcessingResult {
+  private func rawRecoveryResult(
+    _ rawText: String,
+    vocabularyUnavailable: Bool
+  ) -> DictationProcessingResult {
     DictationProcessingResult(
       rawTranscript: rawText,
       dictionaryBaseline: nil,
@@ -717,7 +792,8 @@ final class StreamingDictationSession: DictationProcessingSession {
       cleanupOutcome: .usedRaw,
       measurements: runtimeMeasurements,
       captureContext: captureContext,
-      recognitionContextAcknowledgement: recognitionContextAcknowledgement
+      recognitionContextAcknowledgement: recognitionContextAcknowledgement,
+      vocabularyUnavailable: vocabularyUnavailable
     )
   }
 
@@ -732,9 +808,40 @@ final class StreamingDictationSession: DictationProcessingSession {
   }
 
   private func markTerminal() {
+    pinnedDictionary?.cancel()
     guard !isTerminal else { return }
     isTerminal = true
+    latestMeaningfulHypothesis = nil
     generation &+= 1
     continuation.finish()
+  }
+}
+
+@MainActor
+private final class CaptureDictionary {
+  private(set) var context: LocalWritingCaptureContext?
+  private var task: Task<Void, Never>?
+
+  init(
+    configuration: DictationProcessingConfiguration,
+    load: @escaping StreamingDictationProcessor.DictionarySnapshot
+  ) {
+    task = Task { @MainActor [weak self] in
+      guard !Task.isCancelled, let published = try? await load(), !Task.isCancelled else {
+        return
+      }
+      self?.context = try? LocalWritingCaptureContext(
+        captureID: configuration.captureID,
+        generation: configuration.captureGeneration,
+        localeIdentifier: published.compiled.localeIdentifier,
+        speechEngine: configuration.engine,
+        publishedSnapshot: published
+      )
+    }
+  }
+
+  func cancel() {
+    task?.cancel()
+    task = nil
   }
 }

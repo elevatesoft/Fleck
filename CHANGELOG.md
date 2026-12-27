@@ -4,6 +4,22 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [2.0.0] - 2026-12-26
+
+### Talk instead of type
+- Hold your talk key in any app, speak, and let go. What you said is saved to your notes.
+- You can download NVIDIA's Parakeet voice model, which runs on your Mac. Without it, Fleck uses Apple's on-device speech recognition.
+- With the voice model, Fleck also downloads a cleanup model of about 1 GB that improves the wording on your Mac. You can turn it off in Settings → Dictation.
+- Fleck can file a dictation in the note it belongs to. If it isn't sure, the words go to Inbox.
+- Fleck gets a few more saved multi-word names right.
+
+### A new start, and a fresh look
+- New setup screens walk you through your first note, the voice model, permissions, your talk key and connecting an AI app.
+- Search, Activity, Trash, Vocabulary and Models have new designs.
+
+### Anonymous usage reports are on by default
+- Fleck now shares purely anonymous, basic usage counts and speed unless you turned reporting off before. Turn it off in Settings → General → Privacy.
+
 ## [1.15.1] - 2026-12-19
 
 Typing, note switching, Settings, saving, and scrolling do less work, and the

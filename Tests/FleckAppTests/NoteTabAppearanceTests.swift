@@ -113,7 +113,7 @@ private func noteTabImageContainsInk(
   )
   let panelStart = try #require(source.range(of: "  struct NotesPanel: View"))
   let panel = source[panelStart.lowerBound...]
-  let bodyStart = try #require(panel.range(of: "    var body: some View {\n      ZStack {"))
+  let bodyStart = try #require(panel.range(of: "    var body: some View {\n      let content = ZStack {"))
   let bodyEnd = try #require(
     panel.range(of: "\n    private var pinnedNavigationChrome", range: bodyStart.upperBound..<panel.endIndex)
   )

@@ -40,6 +40,7 @@ struct FleckPillArtworkFrame: Equatable, Sendable {
   var signalOpacity: Double
   var glint: Double
   var glintOpacity: Double
+  var level: Double? = nil
 }
 
 struct FleckPillSignalGeometry: Equatable, Sendable {
@@ -53,15 +54,25 @@ struct FleckPillSignalGeometry: Equatable, Sendable {
 
 enum FleckPillMotion {
   static let wavePhaseRate = 2.7
-  static let liveWavePhaseRate = 6.075
+  static let liveWavePhaseRate = 13.5
+  static let liveWaveAmplitude = 0.6
+  static let liveWaveFootprint = 1.1
+  static let liveLevelAttack = 0.03
+  static let liveLevelRelease = 0.075
+  static let liveResponseExponent = 1.8
+  static let liveGlintPeriod = 13.0 / 12.0
+  static let liveGlintFade = 0.16 / liveGlintPeriod
+  static let liveGlintRest = 1.0
+  static let liveGlintCycle = liveGlintPeriod + liveGlintRest
+  static let liveGlintRange = (76.0...148.0)
 
   static func signalGeometry(_ frame: FleckPillArtworkFrame) -> FleckPillSignalGeometry {
-    let energy = FleckPillGeometry.clamp(frame.energy)
+    let energy = frame.level.map(liveResponse) ?? FleckPillGeometry.clamp(frame.energy)
     let activation = FleckPillGeometry.clamp(frame.activationMix)
     let processing = FleckPillGeometry.clamp(frame.processingMix)
-    let listening = FleckPillGeometry.waveSamples(energy: energy, phase: frame.phase)
+    let listening = live(FleckPillGeometry.waveSamples(energy: energy, phase: frame.phase))
     let opening = activation > 0
-      ? FleckPillGeometry.waveSamples(energy: 0.22, pose: .activating)
+      ? live(FleckPillGeometry.waveSamples(energy: 0.22, pose: .activating))
       : nil
     var points: [FleckPillPoint]
     if activation == 0 {
@@ -85,8 +96,8 @@ enum FleckPillMotion {
         )
       }
     }
-    let width = FleckPillGeometry.mix(0.52 + 1.38 * energy, 0.6, activation)
-    let spread = FleckPillGeometry.mix(1 + 2.1 * energy, 0.9, activation)
+    let width = FleckPillGeometry.mix(0.5 + 0.75 * energy, 0.55, activation)
+    let spread = FleckPillGeometry.mix(0.9 + 1.2 * energy, 0.8, activation)
     let line = processing == 1
       ? FleckPillVectorPath(commands: [
         .move(FleckPillPoint(x: 76, y: 26.4)),
@@ -107,18 +118,36 @@ enum FleckPillMotion {
     )
   }
 
+  static func liveResponse(_ level: Double) -> Double {
+    1 - pow(1 - FleckPillGeometry.clamp(level), liveResponseExponent)
+  }
+
+  private static func live(_ points: [FleckPillPoint]) -> [FleckPillPoint] {
+    points.map {
+      FleckPillPoint(
+        x: 112 + ($0.x - 112) * liveWaveFootprint,
+        y: 26.4 + ($0.y - 26.4) * liveWaveAmplitude
+      )
+    }
+  }
+
 #if DEBUG
   static func signalGeometry(_ frame: FleckPillMotionFrame) -> FleckPillSignalGeometry {
     signalGeometry(frame.artworkFrame)
   }
 #endif
 
+  static func processingGlintRailGeometry(progress: Double) -> (centerX: Double, sigma: Double) {
+    let length = 72.0
+    let travel = FleckPillGeometry.clamp(progress)
+    return (76 + length * (71.0 / 320 + (201.0 / 320) * travel), length * (9.2 / 320))
+  }
+
   static func processingGlint(at elapsed: TimeInterval) -> (position: Double, opacity: Double) {
-    let local = max(elapsed - 0.28, 0).truncatingRemainder(dividingBy: 1.1)
-    return (
-      FleckPillGeometry.clamp(local / 0.86),
-      ramp(local, from: 0, to: 0.09) * (1 - ramp(local, from: 0.77, to: 0.86))
-    )
+    let local = max(elapsed - FleckPillLivePresentationModel.flattenDuration, 0).truncatingRemainder(dividingBy: liveGlintCycle)
+    guard local < liveGlintPeriod else { return (1, 0) }
+    let progress = local / liveGlintPeriod
+    return (progress, ramp(min(progress, 1 - progress), from: 0, to: liveGlintFade))
   }
 
   private static func ramp(_ value: Double, from start: Double, to end: Double) -> Double {

@@ -4,6 +4,8 @@
   import SwiftUI
   import FleckAgentProtocol
   import FleckCore
+import FleckFiling
+  import os
 
   struct FleckStartupContext {
     let applicationSupportURL: URL
@@ -91,6 +93,7 @@
 
   @main
   struct FleckApp: App {
+    @NSApplicationDelegateAdaptor(FleckAppDelegate.self) private var appDelegate
     @StateObject private var appState: AppState
     @StateObject private var updateController: AppUpdateController
     #if FLECK_APPLE_DICTATION_ONLY
@@ -114,11 +117,18 @@
         for: .applicationSupportDirectory,
         in: .userDomainMask
       )[0]
-      let startup = FleckStartupContext(
-        outcome: FleckProductMigration(
-          applicationSupportParent: applicationSupportParent
-        ).prepare()
-      )
+      let replaySupport: URL?
+      #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+        replaySupport = DebugDictationAudioReplay.configureForLaunch()?.supportURL
+      #else
+        replaySupport = nil
+      #endif
+      let startup = replaySupport.map { FleckStartupContext(outcome: .freshInstall($0)) }
+        ?? FleckStartupContext(
+          outcome: FleckProductMigration(
+            applicationSupportParent: applicationSupportParent
+          ).prepare()
+        )
       let appSupport = startup.applicationSupportURL
       let agentProfileStore = AgentProfileStore(
         profilesURL: appSupport
@@ -151,7 +161,7 @@
         agentCapabilityStore: agentCapabilityStore,
         agentCapabilityAuthority: agentCapabilityAuthority,
         agentEventMonitoringRuntime: agentEventMonitoringRuntime,
-        automaticallyPreparesAgentConnector: true,
+        automaticallyPreparesAgentConnector: replaySupport == nil,
         startupMigrationError: startup.migrationError
       )
       let agentService = AgentCommandService(
@@ -185,13 +195,20 @@
       )
       let onboarding = OnboardingCoordinator(
         appState: appState,
-        dictationRuntime: dictationRuntime,
-        accessActions: FleckAccessActionsFactory.make()
+        dictationRuntime: dictationRuntime
       )
       _dictationRuntime = StateObject(wrappedValue: dictationRuntime)
       _onboarding = StateObject(wrappedValue: onboarding)
       #endif
       _ = UsageAnalytics.shared
+      let installDate = try? appSupport.resourceValues(forKeys: [.creationDateKey]).creationDate
+      let processStart = UsageAnalytics.processStartDate()
+      DispatchQueue.main.async {
+        UsageAnalytics.shared.noteAppLaunch(
+          installedAt: installDate,
+          launchDuration: processStart.map { .seconds(Date().timeIntervalSince($0)) }
+        )
+      }
     }
 
     var body: some Scene {
@@ -227,6 +244,14 @@
             }
           }
           .accessibilityLabel("Fleck")
+          #if !FLECK_APPLE_DICTATION_ONLY
+          .modifier(OnboardingLaunch(onboarding: onboarding))
+          #endif
+          #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+          .task {
+            await DebugDictationAudioReplay.active?.drive(runtime: dictationRuntime, appState: appState)
+          }
+          #endif
         }
       }
       .menuBarExtraStyle(.window)
@@ -245,7 +270,7 @@
           .environmentObject(appState)
           .environment(\.appUpdateController, updateController)
           .fleckTheme(appState)
-          .background(FloatingWindowConfigurator())
+          .background(FloatingWindowConfigurator(isFloating: pinnedWindowFloats))
           .focusEffectDisabled()
       }
       .windowResizability(.contentSize)
@@ -257,6 +282,15 @@
           }
           .keyboardShortcut("r", modifiers: [.command, .shift])
           .disabled(!dictationRuntime.recoveryCommand.isEnabled)
+          if let chooser = dictationRuntime.inboxChooser {
+            Menu(chooser.menuTitle) {
+              DictationChooserItems(chooser: chooser) { presentedChooser, noteID in
+                Task {
+                  await dictationRuntime.chooseInboxDestination(presentedChooser, noteID: noteID)
+                }
+              }
+            }
+          }
         }
         #endif
         CommandMenu("Editor") {
@@ -301,6 +335,14 @@
       }
       .defaultSize(width: 760, height: 820)
       .windowResizability(.contentMinSize)
+    }
+
+    private var pinnedWindowFloats: Bool {
+      #if FLECK_APPLE_DICTATION_ONLY
+        true
+      #else
+        onboarding.gateState != .required
+      #endif
     }
 
     private var settingsRuntime: SettingsNavigationRuntime {
@@ -349,10 +391,15 @@
       let modelManager: EnhancedModelManager
       let installer: any AdmittedModelInstalling
       let adaptiveInference: AdaptiveEnhancedSpeechInference
+      let vocabularyCheck: VocabularyAudioCheck
 
       private let monitor: DictationResourcePressureMonitor
       private let activationInferenceFactory: @MainActor () -> any EnhancedSpeechInferring
       private let verifiedLoadState: @MainActor () -> EnhancedModelVerifiedLoadState
+      private let specializationLedger: ParakeetSpecializationLedger
+      private let unloadCleanup: @MainActor @Sendable (String) async -> Void
+      private var preparationSubscription: AnyCancellable?
+      let replayModelReady: PendingDictationReadySignal
 
       init(
         applicationSupportURL: URL,
@@ -365,17 +412,38 @@
         sleeper: @escaping @MainActor (Duration) async throws -> Void = { duration in
           try await Task.sleep(for: duration)
         },
-        verifiedLoadState: (@MainActor () -> EnhancedModelVerifiedLoadState)? = nil
+        verifiedLoadState: (@MainActor () -> EnhancedModelVerifiedLoadState)? = nil,
+        systemMemoryPressure: (@MainActor () -> DictationMemoryPressure?)? = nil,
+        unloadCleanup: @escaping @MainActor @Sendable (String) async -> Void = {
+          await DictationCleanupModel.shared?.unload(cause: $0)
+        }
       ) {
-        let monitor = DictationResourcePressureMonitor(snapshot: snapshot)
+        let monitor = systemMemoryPressure.map {
+          DictationResourcePressureMonitor(snapshot: snapshot, systemMemoryPressure: $0)
+        } ?? DictationResourcePressureMonitor(snapshot: snapshot)
+        self.unloadCleanup = unloadCleanup
+        let replayModelReady = PendingDictationReadySignal()
+        self.replayModelReady = replayModelReady
+        let specializationLedger = ParakeetSpecializationLedger(
+          applicationSupportURL: applicationSupportURL
+        )
+        let vocabularyStore = PersonalDictionaryStore(rootURL: applicationSupportURL)
+        let vocabularyCheck = VocabularyAudioCheck(terms: {
+          guard let published = try? await vocabularyStore.snapshotForCapture() else { return [] }
+          return VocabularyAudioPick.terms(from: published.snapshot.entries)
+        })
         let adaptiveInference = AdaptiveEnhancedSpeechInference(
-          inference: inference ?? FluidEnhancedSpeechInference(),
+          inference: inference ?? FluidEnhancedSpeechInference(vocabularyCheck: vocabularyCheck),
           profile: profile,
           policy: DictationRuntimePolicy.policy(
             memoryBytes: profile.installedMemoryBytes
           ),
           snapshot: { monitor.currentSnapshot() },
-          sleeper: sleeper
+          sleeper: sleeper,
+          loadCompleted: { repositoryURL, duration in
+            specializationLedger.recordSuccessfulLoad(of: repositoryURL, duration: duration)
+          },
+          pendingReplayStateChanged: { replayModelReady.notify() }
         )
         let activationInferenceFactory: @MainActor () -> any EnhancedSpeechInferring = {
           adaptiveInference
@@ -384,17 +452,30 @@
           applicationSupportURL: applicationSupportURL,
           modelMutationWillBegin: { await adaptiveInference.forceCold() },
           makeInference: activationInferenceFactory,
-          pendingDictationModelID: pendingDictationModelID
+          pendingDictationModelID: pendingDictationModelID,
+          refreshRunsStartupAndCalibration: false,
+          companion: FilingModelFetcher.shared
         )
         let modelManager = activation.manager
         self.modelManager = modelManager
         self.installer = activation.installer
         self.adaptiveInference = adaptiveInference
+        self.vocabularyCheck = vocabularyCheck
         self.monitor = monitor
+        self.specializationLedger = specializationLedger
         self.activationInferenceFactory = activationInferenceFactory
         self.verifiedLoadState = verifiedLoadState ?? { [weak modelManager] in
           modelManager?.verifiedLoadState ?? .unavailable
         }
+      }
+
+      static func appleReplayIsViable(
+        speechAuthorized: Bool,
+        sampleCount: Int,
+        sampleRate: Int,
+        recognizerReady: @MainActor () -> Bool
+      ) -> Bool {
+        speechAuthorized && sampleCount <= 60 * sampleRate && recognizerReady()
       }
 
       func makeActivationInferenceForTesting() -> any EnhancedSpeechInferring {
@@ -410,23 +491,56 @@
         makeAudio: (@MainActor (
           EnhancedAudioConfiguration
         ) throws -> any EnhancedAudioCapturing)? = nil,
-        recommendStandard: @escaping @MainActor () -> Void = {}
+        recommendStandard: @escaping @MainActor () -> Void = {},
+        isStoredRecording: Bool = false,
+        defersColdRecording: Bool = false,
+        windowPolicy: EnhancedAudioWindowPolicy = .default,
+        appleRecognizerReady: @escaping @MainActor () -> Bool = {
+          LegacyAppleSpeechSession.canReplayOnDevice()
+        }
       ) -> EnhancedSpeechCapture {
         let modelManager = modelManager
         let adaptiveInference = adaptiveInference
         let verifiedLoadState = verifiedLoadState
+        let canReplayWithApple: @MainActor (Int, Int) -> Bool = { sampleCount, rate in
+          Self.appleReplayIsViable(
+            speechAuthorized: permissions.currentSpeechStatus == .authorized,
+            sampleCount: sampleCount,
+            sampleRate: rate,
+            recognizerReady: appleRecognizerReady
+          )
+        }
+        let replayWithApple: @MainActor ([Float], Int) async throws -> String? = { samples, rate in
+          guard canReplayWithApple(samples.count, rate) else {
+            return nil
+          }
+          #if DEBUG
+          DebugDictationAudioReplay.active?.recordAppleFallback()
+          #endif
+          let result = try await LegacyAppleSpeechSession.replayAuthorized(samples, sampleRate: rate)
+          #if DEBUG
+          DebugDictationAudioReplay.active?.recordAppleFallback(recognizedText: result.map {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          })
+          #endif
+          return result
+        }
         if let makeAudio {
           return EnhancedSpeechCapture(
             verifiedLoadState: verifiedLoadState,
             requestPermission: { engine in
-              await permissions.requestAccess(
+              if isStoredRecording { return .granted }
+              return await permissions.requestAccess(
                 for: engine,
                 after: .toolbarMicrophone
               )
             },
             microphoneUID: microphoneUID,
             microphoneSelectionChanged: microphoneSelectionChanged,
-            makeInference: { adaptiveInference },
+            makeInference: {
+              if isStoredRecording { return adaptiveInference.residentReplayInference() }
+              return adaptiveInference
+            },
             makeAudio: makeAudio,
             markRepairRequired: { [weak modelManager] message, repositoryURL in
               modelManager?.markInferenceLoadFailure(
@@ -434,7 +548,11 @@
                 failedRepositoryURL: repositoryURL
               )
             },
-            recommendStandard: recommendStandard
+            recommendStandard: recommendStandard,
+            replayWithApple: replayWithApple,
+            canReplayWithApple: canReplayWithApple,
+            defersColdRecording: defersColdRecording,
+            windowPolicy: windowPolicy
           )
         }
         return EnhancedSpeechCapture(
@@ -443,21 +561,89 @@
           microphoneUID: microphoneUID,
           microphoneSelectionChanged: microphoneSelectionChanged,
           makeInference: { adaptiveInference },
-          recommendStandard: recommendStandard
+          recommendStandard: recommendStandard,
+          replayWithApple: replayWithApple,
+          canReplayWithApple: canReplayWithApple,
+          defersColdRecording: defersColdRecording,
+          windowPolicy: windowPolicy
         )
       }
 
-      func startResourceMonitoring() {
+      func startResourceMonitoring(
+        settings: AdmittedModelSettingsViewModel,
+        onSystemPower: (@MainActor @Sendable (DictationSystemPowerPhase) -> Void)? = nil,
+        onResourcesNormal: (@MainActor @Sendable () -> Void)? = nil
+      ) {
         let adaptiveInference = adaptiveInference
-        monitor.start(onForceCold: { await adaptiveInference.forceCold() })
+        let specializationLedger = specializationLedger
+        let modelManager = modelManager
+        let verifiedLoadState = verifiedLoadState
+        let warmUp: @MainActor @Sendable () -> Void = {
+          guard settings.presentation.allowsEnhancedPreference, modelManager.state == .ready,
+            case .ready(let repositoryURL) = verifiedLoadState()
+          else { return }
+          adaptiveInference.prepareInBackground(
+            from: repositoryURL,
+            specializeWithoutRetention: !specializationLedger.expectsSpecializedModel(
+              at: repositoryURL
+            )
+          )
+        }
+        let unloadCleanup = unloadCleanup
+        monitor.start(
+          onForceCold: { [weak self] in await self?.releaseForResources() },
+          onSystemPower: { phase in
+            if phase == .willSleep { Task { await unloadCleanup("sleep") } }
+            onSystemPower?(phase)
+          },
+          onResourcesNormal: onResourcesNormal
+        )
+        preparationSubscription = Publishers.CombineLatest(
+          settings.$presentation.map(\.allowsEnhancedPreference).removeDuplicates(),
+          modelManager.$state.map { $0 == .ready }.removeDuplicates()
+        )
+        .sink { _, _ in
+          Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            warmUp()
+          }
+        }
       }
 
+      var allowsCleanup: Bool { monitor.allowsCleanup }
+
+      var memoryDescription: String { monitor.memoryDescription }
+
       func stopResourceMonitoring() {
+        preparationSubscription?.cancel()
+        preparationSubscription = nil
         monitor.stop()
       }
 
-      func forceCold() async {
+      func preparePendingDictationModel() {
+        guard case .ready(let repositoryURL) = verifiedLoadState() else { return }
+        adaptiveInference.prepareForPendingReplay(from: repositoryURL)
+      }
+
+      func pendingDictationModelIsReady() -> Bool {
+        guard case .ready(let repositoryURL) = verifiedLoadState() else { return false }
+        return adaptiveInference.canReplayResidentModel(from: repositoryURL)
+      }
+
+      /// The voice model steps aside for any strain. Cleanup stays unless memory is critical, because
+      /// unloading it drops the dictation it is rewording.
+      func releaseForResources() async {
+        if allowsCleanup {
+          await adaptiveInference.forceCold()
+        } else {
+          await forceCold(cleanupCause: "memory-critical")
+        }
+      }
+
+      func forceCold(cleanupCause: String = "quit") async {
+        async let cleanup: Void = unloadCleanup(cleanupCause)
         await adaptiveInference.forceCold()
+        await cleanup
       }
     }
   #endif
@@ -509,6 +695,52 @@
     let actions: [DictationSystemSettingsAction]
   }
 
+  private struct DictationHistoryWindowContent: View {
+    struct NoteMembership: Equatable {
+      let count: Int
+      let firstID: UUID?
+    }
+
+    struct Appearance: Equatable {
+      var theme: FleckThemeSnapshot
+      let chrome: FleckChromeAppearance
+
+      init(theme: FleckThemeSnapshot, preferences: AppPreferences) {
+        self.theme = theme
+        self.theme.notesSolidTheme = preferences.notesSolidTheme
+        chrome = preferences.chromeAppearance
+      }
+    }
+
+    let history: DictationHistoryController
+    let appearanceUpdates: AnyPublisher<Appearance, Never>
+    let noteIDUpdates: AnyPublisher<Set<UUID>?, Never>
+    let inboxChooserUpdates: Published<DictationCapsuleChooser?>.Publisher
+    let onChooseInboxDestination: (DictationCapsuleChooser, UUID?) -> Void
+    let onDone: () -> Void
+    let onOpenDestination: (UUID) -> Void
+    @State var appearance: Appearance
+    @State var liveNoteIDs: Set<UUID>?
+    @State private var inboxChooser: DictationCapsuleChooser? = nil
+
+    var body: some View {
+      DictationHistoryView(
+        history: history,
+        notesChrome: NotesSolidChrome(theme: appearance.theme, appearance: appearance.chrome),
+        liveNoteIDs: liveNoteIDs,
+        inboxChooser: inboxChooser,
+        onChooseInboxDestination: onChooseInboxDestination,
+        onDone: onDone,
+        onOpenDestination: onOpenDestination
+      )
+      .environment(\.fleckThemeSnapshot, appearance.theme)
+      .environment(\.colorScheme, appearance.theme.colorScheme)
+      .onReceive(appearanceUpdates) { appearance = $0 }
+      .onReceive(noteIDUpdates) { liveNoteIDs = $0 }
+      .onReceive(inboxChooserUpdates) { inboxChooser = $0 }
+    }
+  }
+
   @MainActor
   final class DictationRuntime: ObservableObject {
     static let usesPeriodicObservation = false
@@ -522,7 +754,6 @@
     private enum CapsuleOwner: Equatable {
       case idle
       case dictation
-      case modelRepair
     }
 
     private enum CapsuleUpdate {
@@ -540,13 +771,18 @@
 
     let modelManager: DictationModelCapability
     let admittedModelSettingsViewModel: AdmittedModelSettingsViewModel
-    let cleanupAdmittedModelSettingsViewModel: AdmittedModelSettingsViewModel
+    let cleanupAdmittedModelSettingsViewModel: AdmittedModelSettingsViewModel?
     let engineProvider: any SpeechEngineProviding
     let coordinator: DictationCoordinator
     let shortcutController: GlobalHoldShortcut
+    private let systemEvents: any DictationSystemEventObserving
+    private let pendingDictations: PendingDictationQueue?
     var capsuleController: DictationCapsuleController {
       if let presentedCapsule { return presentedCapsule }
-      let controller = DictationCapsuleController(theme: appState?.themeSnapshot ?? .initial)
+      let controller = DictationCapsuleController(
+        theme: appState?.themeSnapshot ?? .initial,
+        requiresPaperArtwork: true
+      )
       presentedCapsule = controller
       configureCapsuleInteraction(controller)
       if capsuleDock != .bottom { controller.setDock(capsuleDock) }
@@ -557,9 +793,12 @@
     let personalDictionarySettingsViewModel: PersonalDictionarySettingsViewModel
 
     @Published private(set) var phase = DictationPhase.idle
+    let savedDestinations = PassthroughSubject<DictationDestination, Never>()
     @Published private(set) var modifierMonitorState = ModifierMonitorState.stopped
     @Published private(set) var isInputMonitoringNoticeDismissed = false
     @Published private(set) var availability: DictationAvailability
+    @Published private(set) var inboxChooser: DictationCapsuleChooser?
+    private var validInboxChooser: DictationCapsuleChooser?
     @Published private(set) var recoveryAction: DictationCapsuleAction?
     @Published private(set) var recoveryActionInFlight = false
     @Published private(set) var captureFailure: DictationCaptureFailurePresentation?
@@ -571,12 +810,10 @@
     private let permissionController: DictationPermissionController
     private let editorRegistry: DictationEditorRegistry
     private let availabilityProvider:
-      @MainActor (AdmittedModelSettingsPresentation) -> DictationAvailability
+      @MainActor (AdmittedModelSettingsPresentation?) -> DictationAvailability
     private let capsuleSleeper: @MainActor (Duration) async -> Void
     private let stopResourceMonitoring: @MainActor () -> Void
     private let forceEnhancedInferenceCold: @MainActor () async -> Void
-    private let disableCleanup: @MainActor () -> Void
-    private let drainCleanup: @MainActor () async -> Void
     private let escapeRegistrar: any EscapeHotKeyRegistering
     private let scheduleEscapeCancellation:
       @MainActor (@escaping @MainActor () async -> Void) -> Void
@@ -584,6 +821,9 @@
     private var needsModifierApplication = false
     private(set) var presentedCapsule: DictationCapsuleController?
     private var capsuleOwner: CapsuleOwner?
+    private static let pillLogger = Logger(subsystem: "com.harryjin.fleck", category: "pill")
+    private static let tracesPillTriggers = ProcessInfo.processInfo.environment["FLECK_PILL_TRIGGER_TRACE"] == "1"
+    @Published private(set) var parkedPillHeld = false
     private var capsuleDock = DictationCapsuleDock.bottom
     private var appliedCapsuleEnabled: Bool?
     private var capsuleReturnTask: Task<Void, Never>?
@@ -602,8 +842,10 @@
     private var historyWindowController: NSWindowController?
     private var terminationObserver: ObserverToken?
     private var activationObserver: ObserverToken?
+    private var inboxMenuObservers: [ObserverToken] = []
+    private var trackingMenus: Set<ObjectIdentifier> = []
+    private var replayWakePendingAfterInboxChoice = false
     private var cleanupPresentationSubscription: AnyCancellable?
-    private var repairActivitySubscription: AnyCancellable?
     private var themeSnapshotSubscription: AnyCancellable?
     #if CLEAN_DICTATION_ENHANCED_CANDIDATE
       private var captureEngine: DictationSpeechEngine?
@@ -636,24 +878,96 @@
       )
       let historyStore = DictationHistoryStore(rootURL: applicationSupportURL)
       let historyController = DictationHistoryController(store: historyStore)
-      let permissionController = DictationPermissionController()
+      let pendingDictations = PendingDictationQueue(
+        store: PendingDictationStore(rootURL: applicationSupportURL),
+        isFiled: { [weak appState] id in
+          appState?.workspace.dictationFilingLedger.commits.contains {
+            $0.captureID == id
+          } ?? false
+        },
+        canReplay: {
+          #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+            return modelManager.state == .ready
+              && admittedModelSettingsViewModel.presentation.allowsEnhancedPreference
+              && enhancedComposition.pendingDictationModelIsReady()
+          #else
+            return false
+          #endif
+        },
+        prepare: { [weak appState] in
+          await appState?.waitUntilInitialLoad()
+        },
+        requestModelLoad: {
+          #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+            enhancedComposition.preparePendingDictationModel()
+          #endif
+        },
+        canRequestModelLoad: {
+          #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+            return modelManager.state == .ready
+              && admittedModelSettingsViewModel.presentation.allowsEnhancedPreference
+          #else
+            return false
+          #endif
+        },
+        publish: { [weak historyController] entries in
+          historyController?.setPendingDictations(entries)
+        }
+      )
+      historyController.configurePendingRecordings(
+        recording: { [weak pendingDictations] id in await pendingDictations?.recording(for: id) },
+        rawRecording: { [weak pendingDictations] id in await pendingDictations?.rawRecording(for: id) },
+        discard: { [weak pendingDictations] id in await pendingDictations?.discard(id) ?? false },
+        discardAll: { [weak pendingDictations] in await pendingDictations?.discardAll() }
+      )
+      #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+        let debugReplay = DebugDictationAudioReplay.active
+        let permissionController = debugReplay?.permissions ?? DictationPermissionController()
+        let selectedModifierMonitor = debugReplay.map { $0.monitor as any ModifierKeyMonitoring }
+          ?? modifierMonitor
+        let selectedEscapeRegistrar = debugReplay.map { $0.escapeRegistrar as any EscapeHotKeyRegistering }
+          ?? EscapeHotKeyRegistrar()
+      #else
+        let permissionController = DictationPermissionController()
+        let selectedModifierMonitor = modifierMonitor
+        let selectedEscapeRegistrar = EscapeHotKeyRegistrar()
+      #endif
       let editorRegistry = DictationEditorRegistry()
+      appState.isDictationInUse = { [weak editorRegistry] in editorRegistry?.isInUse($1, ofNote: $0) ?? false }
+      appState.willRewordDictation = { [weak editorRegistry] in editorRegistry?.rewordsNextEdit(ofNote: $0) }
 
       #if CLEAN_DICTATION_ENHANCED_CANDIDATE
         let makeEnhancedCapture: @MainActor () -> (any SpeechEngine)? = { [weak appState] in
-          enhancedComposition.makeEnhancedCapture(
+          var makeAudio: (@MainActor (EnhancedAudioConfiguration) throws -> any EnhancedAudioCapturing)?
+          #if DEBUG
+            if let debugReplay {
+              makeAudio = { _ in debugReplay.makeAudio(engine: .enhancedLocal) }
+            } else {
+              makeAudio = nil
+            }
+          #else
+            makeAudio = nil
+          #endif
+          let storedSamples = pendingDictations.takeReplaySamples()
+          if let samples = storedSamples {
+            makeAudio = { _ in StoredDictationAudio(samples: samples) }
+          }
+          let capture = enhancedComposition.makeEnhancedCapture(
             permissions: permissionController,
             microphoneUID: appState?.preferences.dictationMicrophoneUID,
             microphoneSelectionChanged: { [weak appState] selection in
               guard case .fallbackToAutomatic = selection else { return }
               appState?.updatePreferences { $0.dictationMicrophoneUID = nil }
             },
-            recommendStandard: { [weak appState] in
-              appState?.updatePreferences {
-                $0.dictationSpeechEngine = .standard
-              }
-            }
+            makeAudio: makeAudio,
+            isStoredRecording: storedSamples != nil,
+            defersColdRecording: storedSamples == nil,
+            windowPolicy: ProcessInfo.processInfo.environment["FLECK_DICTATION_VERIFIED_WINDOWS"] == "1"
+              ? .verifiedOverlapWindows
+              : .default
           )
+          capture.isUsingStoredAudio = storedSamples != nil
+          return capture
         }
       #else
         let makeEnhancedCapture: @MainActor () -> (any SpeechEngine)? = { nil }
@@ -670,46 +984,72 @@
         },
         makeEnhancedCapture: makeEnhancedCapture
       )
-      let languageModel = FoundationModelDictation()
-      let foundationCleanupGenerator = FoundationModelCleanupGenerator(dictation: languageModel)
       #if CLEAN_DICTATION_ENHANCED_CANDIDATE
-        let cleanupComposition = GemmaCleanupCandidateComposition(
-          applicationSupportURL: applicationSupportURL,
-          pendingCleanupModelID: appState.preferences.pendingCleanupModelID,
-          foundationIsAvailable: {
-            DictationAvailability.currentFoundationModelAvailability == .available
-          },
-          foundationGenerator: foundationCleanupGenerator,
-          foundationRouter: languageModel,
-          prepareForGeneration: {
-            await enhancedComposition.forceCold()
-          }
-        )
-        let cleanupAdmittedModelSettingsViewModel = cleanupComposition.settingsViewModel
-        let cleanupGenerator = cleanupComposition.cleanupGenerator
-        let destinationRouter: any DestinationRouting = cleanupComposition.destinationRouter
+        let filingEngine: (any FilingDeciding)? = FilingModelFetcher.shared?.engine
+          ?? ContentFilingService.bundledModels.map(FilingEngine.init(directory:))
       #else
-        let cleanupAdmittedModelSettingsViewModel = AdmittedModelSettingsViewModel(
-          installer: BuiltInAdmittedModelInstaller(),
-          context: .cleanup(fallbackLabel: "Faithful Local Fallback")
-        )
-        let cleanupGenerator = foundationCleanupGenerator
-        let destinationRouter: any DestinationRouting = languageModel
+        let filingEngine: (any FilingDeciding)? = ContentFilingService.bundledModels.map(FilingEngine.init(directory:))
       #endif
-      let incrementalCleaner = IncrementalTranscriptCleaner(
-        generator: cleanupGenerator,
-        clock: .live
+      let contentFiling = ContentFilingService(
+        engine: filingEngine,
+        locked: { [weak appState] in await MainActor.run { appState?.lockedNoteIDs ?? [] } }
       )
+      appState.libraryDidChange = { [weak appState] in
+        contentFiling.libraryChanged { await MainActor.run { appState?.filingCandidates() ?? [] } }
+      }
+      appState.libraryDidChange?()
+      let destinationRouter: any DestinationRouting = TopicAwareDictationRouter(adjudicator: nil)
+        .filing(contentFiling)
+      let boundedCleaner = BoundedDictationCleanup(clock: .live)
+      let captureCleaner: any IncrementalDictationCleaning
+      #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+        if debugReplay?.bypassCleanup == true { captureCleaner = DebugDictationAudioReplay.RawOnly() }
+        else { captureCleaner = boundedCleaner }
+      #else
+        captureCleaner = boundedCleaner
+      #endif
+      let titledResolver = PersonalDictionaryTranscriptResolver().withNoteTitles {
+        [weak appState] in
+        await MainActor.run { appState?.workspace.notes.map(\.displayTitle) ?? [] }
+      }
+      #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+        let dictionaryResolver = titledResolver.withAudioDecision {
+          [check = enhancedComposition.vocabularyCheck] text in await check.decision(for: text)
+        }
+      #else
+        let dictionaryResolver = titledResolver
+      #endif
       let processing = StreamingDictationProcessor(
         makeSource: { configuration in
           let engine = try await engineProvider.engineForCapture(
             preferred: configuration.engine
           )
-          return AppleSpeechStreamingAdapter(engine: engine)
+          #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+            if let capture = engine as? EnhancedSpeechCapture, !capture.isUsingStoredAudio {
+              capture.requiresCheckpoint = { [weak pendingDictations] in
+                pendingDictations?.requiresCheckpoint == true
+              }
+              pendingDictations.checkpointActiveRecording = { [weak capture] in
+                await capture?.checkpointForQuit()
+              }
+              capture.checkpointColdRecording = { [weak pendingDictations] recording in
+                await pendingDictations?.checkpoint(
+                  recording,
+                  id: configuration.captureID,
+                  automaticallyFiles: configuration.mode == .smartCapture
+                ) ?? false
+              }
+            }
+          #endif
+          return AppleSpeechStreamingAdapter(
+            engine: engine,
+            holdAuthorization: configuration.holdAuthorization
+          )
         },
-        dictionaryResolver: PersonalDictionaryTranscriptResolver(),
-        cleaner: incrementalCleaner,
-        runtime: nil
+        dictionaryResolver: dictionaryResolver,
+        cleaner: captureCleaner,
+        runtime: nil,
+        dictionarySnapshot: { try await personalDictionaryStore.snapshotForCapture() }
       )
       let coordinator = DictationCoordinator(
         engineProvider: engineProvider,
@@ -725,36 +1065,48 @@
             enhancedRuntimeHealthy: enhancedRuntimeHealthy
           )
         },
-        cleaner: languageModel,
+        cleaner: boundedCleaner,
         router: destinationRouter,
         saver: appState,
         historyController: historyController,
+        offersInboxReview: false,
         historyEnabled: { [weak appState] in
           appState?.preferences.dictationHistoryEnabled ?? true
         },
-        processing: processing,
-        captureContextProvider: { captureID, generation, engine in
-          // Replaces the live `try await personalDictionaryStore.snapshot().entries`
-          // seam: one published snapshot now stays pinned for the whole capture.
-          let published = try await personalDictionaryStore.publishedSnapshot()
-          return try LocalWritingCaptureContext(
-            captureID: captureID,
-            generation: generation,
-            localeIdentifier: published.compiled.localeIdentifier,
-            speechEngine: engine,
-            publishedSnapshot: published
-          )
-        }
+        processing: processing
       )
-      if let diagnosticExporter = DictationDiagnosticExporter.configured(
+      coordinator.setPendingDictationQueue(pendingDictations)
+      coordinator.onFilingUndone = { contentFiling.recordUndo(of: $1, captureID: $0) }
+      pendingDictations.replayer = coordinator
+      #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+        enhancedComposition.replayModelReady.handler = { [weak pendingDictations, weak coordinator] in
+          guard let pendingDictations, pendingDictations.hasPending,
+            coordinator?.replayingPendingDictationID == nil
+          else { return }
+          Task { @MainActor in await pendingDictations.drain() }
+        }
+      #endif
+      let diagnosticExporter = DictationDiagnosticExporter.configured(
         environment: ProcessInfo.processInfo.environment
-      ) {
+      )
+      if let diagnosticExporter {
         coordinator.setDiagnosticObserver { observation in
           diagnosticExporter.submit(observation)
         }
       }
+      #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+      if let debugReplay {
+        coordinator.setDiagnosticObserver { observation in
+          diagnosticExporter?.submit(observation)
+          debugReplay.record(observation)
+        }
+      }
+      #endif
       let shortcutController = GlobalHoldShortcut(
         handler: coordinator,
+        capturePreference: { [weak appState] in
+          appState?.preferences.dictationCapturePreference ?? .automatic
+        },
         editorProvider: { [weak editorRegistry] in
           editorRegistry?.focusedEditor()
         },
@@ -763,23 +1115,26 @@
             DictationDestination(noteID: $0.id, title: $0.displayTitle)
           }
         },
-        monitor: modifierMonitor,
+        monitor: selectedModifierMonitor,
+        escapeRegistrar: selectedEscapeRegistrar,
         onRegistrationError: { [weak appState] error in
           appState?.saveError = "Dictation shortcut: \(Self.shortcutMessage(error))"
         }
       )
       let startupAssessment: @MainActor () async -> Void = {
         await admittedModelSettingsViewModel.refresh()
-        #if CLEAN_DICTATION_ENHANCED_CANDIDATE
-          await cleanupComposition.refresh()
-        #else
-          await cleanupAdmittedModelSettingsViewModel.refresh()
-        #endif
       }
 
       #if CLEAN_DICTATION_ENHANCED_CANDIDATE
         let startResourceMonitoring: @MainActor () -> Void = {
-          enhancedComposition.startResourceMonitoring()
+          enhancedComposition.startResourceMonitoring(
+            settings: admittedModelSettingsViewModel,
+            onResourcesNormal: { [weak pendingDictations] in
+              guard let pendingDictations, pendingDictations.hasPending else { return }
+              pendingDictations.resetReplayFailures()
+              Task { @MainActor in await pendingDictations.drain() }
+            }
+          )
         }
         let stopResourceMonitoring: @MainActor () -> Void = {
           enhancedComposition.stopResourceMonitoring()
@@ -787,32 +1142,10 @@
         let forceEnhancedInferenceCold: @MainActor () async -> Void = {
           await enhancedComposition.forceCold()
         }
-        let cleanupModelReady: @MainActor (AdmittedModelSettingsPresentation) -> Bool = {
-          cleanupComposition.isGemmaReady(for: $0)
-        }
-        let localRoutingModelReady: @MainActor (
-          AdmittedModelSettingsPresentation
-        ) -> Bool = {
-          cleanupComposition.isLocalRoutingReady(for: $0)
-        }
-        let disableCleanup: @MainActor () -> Void = {
-          cleanupComposition.disable()
-        }
-        let drainCleanup: @MainActor () async -> Void = {
-          await cleanupComposition.shutdown()
-        }
       #else
         let startResourceMonitoring: @MainActor () -> Void = {}
         let stopResourceMonitoring: @MainActor () -> Void = {}
         let forceEnhancedInferenceCold: @MainActor () async -> Void = {}
-        let cleanupModelReady: @MainActor (AdmittedModelSettingsPresentation) -> Bool = { _ in
-          false
-        }
-        let localRoutingModelReady: @MainActor (
-          AdmittedModelSettingsPresentation
-        ) -> Bool = { _ in false }
-        let disableCleanup: @MainActor () -> Void = {}
-        let drainCleanup: @MainActor () async -> Void = {}
       #endif
 
       self.init(
@@ -826,17 +1159,46 @@
         editorRegistry: editorRegistry,
         startupAssessment: startupAssessment,
         admittedModelSettingsViewModel: admittedModelSettingsViewModel,
-        cleanupAdmittedModelSettingsViewModel: cleanupAdmittedModelSettingsViewModel,
         personalDictionaryStore: personalDictionaryStore,
         personalDictionarySettingsViewModel: personalDictionarySettingsViewModel,
         startResourceMonitoring: startResourceMonitoring,
         stopResourceMonitoring: stopResourceMonitoring,
         forceEnhancedInferenceCold: forceEnhancedInferenceCold,
-        cleanupModelReady: cleanupModelReady,
-        localRoutingModelReady: localRoutingModelReady,
-        disableCleanup: disableCleanup,
-        drainCleanup: drainCleanup
+        pendingDictations: pendingDictations
       )
+      #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+        FilingModelFetcher.shared?.start(
+          voice: modelManager.$state.map { $0 == .ready },
+          isDictationBusy: { [weak coordinator] in
+            switch coordinator?.phase {
+            case .arming, .listening, .finalizing, .cleaning, .routing: true
+            default: false
+            }
+          },
+          onChange: { [weak appState] in appState?.libraryDidChange?() }
+        )
+        if let cleanup = DictationCleanupModel.shared {
+          FilingModelFetcher.shared?.onRemove = { await cleanup.remove() }
+          coordinator.noteCleanTimeout = ModelNoteCleaner.budget + .seconds(1)
+          Task { @MainActor [weak appState, weak coordinator] in
+            await appState?.waitUntilInitialLoad()
+            guard let appState else { return }
+            cleanup.start(
+              choice: appState.preferences.improvesDictationWording,
+              voice: modelManager.$state.map { $0 == .ready },
+              isDictationBusy: { [weak coordinator] in
+                switch coordinator?.phase {
+                case .arming, .listening, .finalizing, .cleaning, .routing: true
+                default: false
+                }
+              },
+              mayLoad: { enhancedComposition.allowsCleanup },
+              memory: { enhancedComposition.memoryDescription },
+              setCleaner: { [weak coordinator] in coordinator?.setNoteCleaner($0) }
+            )
+          }
+        }
+      #endif
     }
 
     init(
@@ -872,10 +1234,12 @@
       localRoutingModelReady: @escaping @MainActor (
         AdmittedModelSettingsPresentation
       ) -> Bool = { _ in false },
-      disableCleanup: @escaping @MainActor () -> Void = {},
-      drainCleanup: @escaping @MainActor () async -> Void = {}
+      systemEvents: any DictationSystemEventObserving = SystemDictationEventObserver(),
+      pendingDictations: PendingDictationQueue? = nil
     ) {
       self.appState = appState
+      self.systemEvents = systemEvents
+      self.pendingDictations = pendingDictations
       self.modelManager = modelManager
       self.historyController = historyController
       self.permissionController = permissionController
@@ -891,30 +1255,35 @@
       let resolvedPersonalDictionaryStore = personalDictionaryStore
         ?? PersonalDictionaryStore(rootURL: AgentBridgeEndpoint.applicationSupportURL())
       self.personalDictionaryStore = resolvedPersonalDictionaryStore
+      appState.vocabularyLearning = VocabularyLearningMonitor(learner: VocabularyEditLearner(
+        store: resolvedPersonalDictionaryStore,
+        isKnownWord: VocabularyEditLearner.systemWordList()
+      ))
       self.personalDictionarySettingsViewModel = personalDictionarySettingsViewModel
         ?? PersonalDictionarySettingsViewModel(store: resolvedPersonalDictionaryStore)
       self.admittedModelSettingsViewModel = admittedModelSettingsViewModel
         ?? AdmittedModelSettingsViewModel(installer: makeAdmittedModelInstaller())
       self.cleanupAdmittedModelSettingsViewModel = cleanupAdmittedModelSettingsViewModel
-        ?? AdmittedModelSettingsViewModel(
-          installer: BuiltInAdmittedModelInstaller(),
-          context: .cleanup(fallbackLabel: "Faithful Local Fallback")
-        )
       self.capsuleSleeper = capsuleSleeper
       self.scheduleEscapeCancellation = scheduleEscapeCancellation
       self.stopResourceMonitoring = stopResourceMonitoring
       self.forceEnhancedInferenceCold = forceEnhancedInferenceCold
-      self.disableCleanup = disableCleanup
-      self.drainCleanup = drainCleanup
       let settingsViewModel = self.admittedModelSettingsViewModel
       let resolvedAvailabilityProvider: @MainActor (
-        AdmittedModelSettingsPresentation
+        AdmittedModelSettingsPresentation?
       ) -> DictationAvailability
       if let availabilityProvider {
         resolvedAvailabilityProvider = { _ in availabilityProvider() }
       } else {
         resolvedAvailabilityProvider = { cleanupPresentation in
-          DictationAvailability.current(
+          guard let cleanupPresentation else {
+            return DictationAvailability.current(
+              permissions: permissionController,
+              enhancedModelReady: settingsViewModel.presentation.allowsEnhancedPreference,
+              usesCleanupRules: true
+            )
+          }
+          return DictationAvailability.current(
             permissions: permissionController,
             enhancedModelReady: settingsViewModel.presentation.allowsEnhancedPreference,
             cleanupModelReady: cleanupModelReady(cleanupPresentation),
@@ -924,7 +1293,7 @@
       }
       self.availabilityProvider = resolvedAvailabilityProvider
       availability = resolvedAvailabilityProvider(
-        self.cleanupAdmittedModelSettingsViewModel.presentation
+        self.cleanupAdmittedModelSettingsViewModel?.presentation
       )
       phase = coordinator.phase
       modifierMonitorState = shortcutController.monitorState
@@ -932,22 +1301,26 @@
         self?.receiveEscapeHotKey()
       }
 
-      cleanupPresentationSubscription = self.cleanupAdmittedModelSettingsViewModel
+      cleanupPresentationSubscription = cleanupAdmittedModelSettingsViewModel?
         .$presentation
       .sink { [weak self] presentation in
         self?.refreshAvailability(cleanupPresentation: presentation)
       }
-      repairActivitySubscription = self.admittedModelSettingsViewModel
-        .$isRepairOperationActive
-        .sink { [weak self] isActive in
-          self?.receiveRepairActivity(isActive)
-        }
       themeSnapshotSubscription = appState.$themeSnapshot.sink { [weak self] snapshot in
         self?.presentedCapsule?.updateTheme(snapshot)
       }
 
       coordinator.setEventObserver { [weak self] event in
         self?.receive(event)
+      }
+      pendingDictations?.onWaitingWorkChanged = { [weak self] isWaiting in
+        self?.parkedWorkChanged(isWaiting: isWaiting)
+      }
+      if coordinator.canProvideInboxAdvice {
+        coordinator.setInboxAdviceObserver { [weak self] in
+          self?.synchronizeDictationRecovery()
+        }
+        observeInboxMenuTracking()
       }
       coordinator.setLevelObserver { [weak self] level in
         guard
@@ -975,6 +1348,12 @@
         self?.receiveOwnership(ownership)
       }
       if let capsuleController { configureCapsuleInteraction(capsuleController) }
+      FleckAppDelegate.unsavedDictation = { [weak self] in
+        guard let self, self.coordinator.unfinishedCaptureID != nil,
+          self.coordinator.replayingPendingDictationID == nil
+        else { return nil }
+        return { await self.saveDictationBeforeQuit() }
+      }
       terminationObserver = ObserverToken(
         NotificationCenter.default.addObserver(
           forName: NSApplication.willTerminateNotification,
@@ -1003,14 +1382,33 @@
         guard !Task.isCancelled else { return }
         self?.refreshAvailability()
         self?.synchronizePreferences()
+        await self?.pendingDictations?.drain()
       }
       initialLoadSynchronizationTask = Task { @MainActor [weak self, weak appState] in
         await appState?.waitUntilInitialLoad()
         guard !Task.isCancelled, let self, let appState else { return }
         self.applyLoadedPreferences(appState.preferences)
+        await self.pendingDictations?.drain()
       }
       synchronizePreferences()
       startResourceMonitoring()
+      systemEvents.start { [weak self] _ in
+        Task { @MainActor [weak self] in
+          await self?.finishUnownedCaptureAfterSystemInterruption()
+        }
+      }
+    }
+
+    private func finishUnownedCaptureAfterSystemInterruption() async {
+      guard shortcutController.activeOwnership == nil,
+        coordinator.replayingPendingDictationID == nil
+      else { return }
+      switch coordinator.phase {
+      case .arming, .listening:
+        await coordinator.finish()
+      case .idle, .finalizing, .cleaning, .routing, .saved, .failed:
+        return
+      }
     }
 
     private func configureCapsuleInteraction(_ controller: DictationCapsuleController) {
@@ -1035,6 +1433,7 @@
         },
         onOpenHistory: { [weak self] in
           self?.openDictationHistory()
+          self?.showIdleCapsule(ifOwnedBy: .dictation)
         },
         onOpenSettings: { [weak self] in
           self?.requestSettings(.dictation)
@@ -1142,7 +1541,9 @@
     }
 
     func toggle() async {
-      guard !recoveryActionInFlight, !coordinator.recoveryOperationInFlight else {
+      guard !recoveryActionInFlight, !coordinator.recoveryOperationInFlight,
+        coordinator.replayingPendingDictationID == nil
+      else {
         return
       }
       switch coordinator.phase {
@@ -1191,6 +1592,8 @@
       switch capsule.currentContext.status {
       case .idle:
         _ = shortcutController.startPointerHandsFree()
+      case .finalizing where parkedPillHeld && coordinator.canConfigureShortcut:
+        _ = shortcutController.startPointerHandsFree()
       case .arming, .listening:
         guard capsule.currentContext.isHandsFree else { return }
         Task { @MainActor [weak self] in
@@ -1205,6 +1608,7 @@
 
     private func dismissVisibleCapsule() {
       guard capsuleOwner != nil else { return }
+      coordinator.discardRecognitionRetry()
       showIdleCapsule(ifOwnedBy: capsuleOwner)
     }
 
@@ -1301,17 +1705,38 @@
       await retryModifierMonitoring()
     }
 
+    func setCapsulePresentedInline(_ isInline: Bool) {
+      if presentedCapsule == nil {
+        guard isInline else { return }
+        objectWillChange.send()
+      }
+      capsuleController.setPresentedInline(isInline)
+    }
+
     func applicationDidBecomeActive() {
       synchronizePreferences()
       guard let status = currentCapsuleStatus, case .failed = status,
         capsuleOwner == .dictation
       else { return }
       if let captureFailure, let presentedCapsule {
+        let previous = presentedCapsule.currentContext
+        if previous.sessionID == nil {
+          if availability.standardAvailable {
+            self.captureFailure = nil
+            phase = coordinator.phase
+            showIdleCapsule(ifOwnedBy: .dictation)
+          } else {
+            publishPreflightFailure(
+              message: availability.standardFailureCopy ?? captureFailure.message,
+              actions: availability.openSystemSettings
+            )
+          }
+          return
+        }
         self.captureFailure = .init(
           message: captureFailure.message,
           actions: availability.openSystemSettings
         )
-        let previous = presentedCapsule.currentContext
         let context = DictationCapsuleContext(
           status: status,
           sessionID: previous.sessionID,
@@ -1366,8 +1791,24 @@
     }
 
     func openSystemSettings(_ action: DictationSystemSettingsAction) {
+#if DEBUG
+      if let systemSettingsURLOpenerForTesting {
+        _ = systemSettingsURLOpenerForTesting(action.url)
+        return
+      }
+#endif
       NSWorkspace.shared.open(action.url)
     }
+
+#if DEBUG
+    private var systemSettingsURLOpenerForTesting: (@MainActor (URL) -> Bool)?
+
+    func installSystemSettingsURLOpenerForTesting(
+      _ opener: @escaping @MainActor (URL) -> Bool
+    ) {
+      systemSettingsURLOpenerForTesting = opener
+    }
+#endif
 
     func requestPermissionsAfterShortcutSetup() async {
       _ = await permissionController.requestAccess(
@@ -1375,6 +1816,23 @@
         after: .shortcutSetupCompleted
       )
       refreshAvailability()
+    }
+
+    /// Returns once the capture is saved, or its audio is on disk for the next launch.
+    func saveDictationBeforeQuit() async {
+      guard let id = coordinator.unfinishedCaptureID else { return }
+      pendingDictations?.requiresCheckpoint = true
+      if !shortcutController.finishActiveDictation() {
+        Task { await coordinator.finish() }
+      }
+      Task { await pendingDictations?.checkpointActiveRecording?() }
+      // Note dictation is never replayed, so wait for its text; the audio on disk is the fallback.
+      let audioIsEnough = !coordinator.isCapturingIntoNote
+      while coordinator.unfinishedCaptureID == id,
+        !(audioIsEnough && pendingDictations?.isSafeOnDisk(id) == true)
+      {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
     }
 
     func shutdown() async {
@@ -1394,7 +1852,10 @@
       cleanupPresentationSubscription?.cancel()
       cleanupPresentationSubscription = nil
       coordinator.setEventObserver(nil)
+      pendingDictations?.stop()
+      coordinator.setInboxAdviceObserver(nil)
       coordinator.setLevelObserver(nil)
+      systemEvents.stop()
       if let terminationObserver {
         NotificationCenter.default.removeObserver(terminationObserver.value)
         self.terminationObserver = nil
@@ -1403,16 +1864,20 @@
         NotificationCenter.default.removeObserver(activationObserver.value)
         self.activationObserver = nil
       }
+      for observer in inboxMenuObservers {
+        NotificationCenter.default.removeObserver(observer.value)
+      }
+      inboxMenuObservers.removeAll()
+      trackingMenus.removeAll()
+      coordinator.setInboxReviewPresented(false)
+      replayWakePendingAfterInboxChoice = false
       let coordinator = coordinator
       let shortcutController = shortcutController
       let forceEnhancedInferenceCold = forceEnhancedInferenceCold
       stopResourceMonitoring()
-      disableCleanup()
-      let drainCleanup = drainCleanup
       let task = Task { @MainActor [weak self] in
-        await coordinator.cancel()
+        await coordinator.cancelForShutdown()
         await coordinator.waitForTerminal()
-        await drainCleanup()
         await shortcutController.uninstall()
         await startupAssessmentTask?.value
         await initialLoadSynchronizationTask?.value
@@ -1426,6 +1891,7 @@
 
     private func synchronizePreferences(applyModifier: Bool = true) {
       guard let appState else { return }
+      coordinator.discardLocalCorrectionsIfHistoryDisabled()
       refreshAvailability()
       if !CleanDictationFeatures.enhancedLocalCandidateEnabled,
         appState.preferences.dictationSpeechEngine != .standard
@@ -1463,11 +1929,44 @@
     }
 
     private func receive(_ event: DictationCoordinatorEvent) {
-      updateEscapeRegistration(for: event)
+      #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+      let eventInstant = ContinuousClock.now
+      defer {
+        DebugDictationAudioReplay.active?.record(event, window: presentedCapsule?.panel.windowNumber, at: eventInstant)
+      }
+      #endif
+      let isReplay = coordinator.replayingPendingDictationID.map { $0 == event.context?.sessionID } == true
+      if isReplay, let id = event.context?.sessionID {
+        guard event.terminal != nil else { return }
+        if pendingDictations?.wasRecordedThisRun(id) == false {
+          synchronizeDictationRecovery()
+          synchronizeAfter(event)
+          return
+        }
+      }
+      #if DEBUG
+      if let frameLog = FleckPillFrameLog.shared,
+        lastCoordinatorEvent?.phase != event.phase
+          || lastCoordinatorEvent?.context?.pipelineStage != event.context?.pipelineStage
+          || (lastCoordinatorEvent?.terminal == nil) != (event.terminal == nil)
+      {
+        frameLog.mark(
+          "coordinator \(String(String(describing: event.phase).prefix { $0 != "(" }))"
+            + " stage=\(event.context.map { String(describing: $0.pipelineStage) } ?? "-")"
+            + " terminal=\(event.terminal == nil ? 0 : 1)"
+        )
+      }
+      #endif
+      if !isReplay { updateEscapeRegistration(for: event) }
       lastCoordinatorEvent = event
       activeOwnership = shortcutController.activeOwnership
-      phase = event.phase
-      recoveryAction = capsuleAction(for: coordinator.recoveryAction)
+      if phase != event.phase { phase = event.phase }
+      if case .saved(_, _, let destination?) = event.terminal {
+        savedDestinations.send(destination)
+      } else if case .saved(let destination) = event.phase {
+        savedDestinations.send(destination)
+      }
+      synchronizeDictationRecovery()
       #if CLEAN_DICTATION_ENHANCED_CANDIDATE
         switch event.phase {
         case .arming:
@@ -1489,8 +1988,74 @@
           captureReachedListening = false
         }
       #endif
-      presentCapsuleUpdate(.coordinator(event))
+      if keepsFinishingPillForParkedWork(after: event) {
+        parkedPillHeld = true
+      } else {
+        presentCapsuleUpdate(.coordinator(event))
+      }
       synchronizeAfter(event)
+      drainPendingDictations(after: event)
+    }
+
+    private var parkedWorkShouldHoldPill: Bool {
+      pendingDictations?.hasWaitingWork == true && coordinator.canConfigureShortcut
+    }
+
+    private func keepsFinishingPillForParkedWork(after event: DictationCoordinatorEvent) -> Bool {
+      switch event.terminal {
+      case .saved?, .cancelled?:
+        break
+      default:
+        return false
+      }
+      return capsuleOwner == .dictation && currentCapsuleStatus == .finalizing
+        && parkedWorkShouldHoldPill
+    }
+
+    private func parkedWorkChanged(isWaiting: Bool) {
+      if isWaiting {
+        guard capsuleOwner == nil || capsuleOwner == .idle, parkedWorkShouldHoldPill else { return }
+        presentParkedProcessing()
+      } else if parkedPillHeld {
+        showIdleCapsule(ifOwnedBy: .dictation)
+      }
+    }
+
+    private func presentParkedProcessing() {
+      guard appState?.hasFinishedInitialLoad == true,
+        appState?.preferences.dictationCapsuleEnabled == true
+      else { return }
+      if parkedPillHeld, capsuleOwner == .dictation, currentCapsuleStatus == .finalizing { return }
+      let sessionID = UUID()
+      let event = DictationCoordinatorEvent(
+        phase: .finalizing,
+        terminal: nil,
+        context: DictationCoordinatorContext(
+          sessionID: sessionID,
+          mode: .smartCapture,
+          pipelineStage: .capture,
+          cleanupOutcome: nil,
+          failureStage: nil
+        )
+      )
+      showCapsule(
+        Self.capsuleContext(for: event, ownership: nil),
+        owner: .dictation,
+        action: nil,
+        coordinatorEvent: event
+      )
+      parkedPillHeld = true
+    }
+
+    private func drainPendingDictations(after event: DictationCoordinatorEvent) {
+      guard event.terminal != nil, let pendingDictations, pendingDictations.hasPending,
+        coordinator.replayingPendingDictationID == nil
+      else { return }
+      let shortcutController = shortcutController
+      Task { @MainActor in
+        await shortcutController.waitForTerminalObservation()
+        await pendingDictations.drain()
+      }
     }
 
     private func updateEscapeRegistration(for event: DictationCoordinatorEvent) {
@@ -1579,24 +2144,6 @@
       presentCapsuleUpdate(.coordinator(event))
     }
 
-    private func receiveRepairActivity(_ isActive: Bool) {
-      guard shutdownTask == nil else { return }
-      if isActive {
-        guard appState?.hasFinishedInitialLoad == true,
-          appState?.preferences.dictationCapsuleEnabled == true,
-          !hasLiveCapturePresentation,
-          capsuleOwner == nil || capsuleOwner == .idle
-        else { return }
-        showCapsule(.repairingModel, owner: .modelRepair)
-      } else if capsuleOwner == .modelRepair {
-        if hasLiveCapturePresentation {
-          replayLiveCapsuleOrIdle()
-        } else {
-          showIdleCapsule(ifOwnedBy: .modelRepair)
-        }
-      }
-    }
-
     private var hasLiveCapturePresentation: Bool {
       switch phase {
       case .arming, .listening, .finalizing, .cleaning, .routing:
@@ -1632,6 +2179,10 @@
     }
 
     private func renderCoordinatorCapsule(_ event: DictationCoordinatorEvent) {
+      if event.phase == .arming,
+        let id = event.context?.sessionID,
+        coordinator.isAwaitingModifierHold(id)
+      { return }
       let eventContext = Self.capsuleContext(
         for: event,
         ownership: activeOwnership
@@ -1682,30 +2233,38 @@
           showIdleCapsule()
         }
       } else {
-        showCapsule(
-          context,
-          owner: .dictation,
-          action: action,
-          coordinatorEvent: event
-        )
+        if case .failed(let message) = context.status {
+          showFailureCapsule(message, action: action, context: context, coordinatorEvent: event)
+        } else {
+          showCapsule(context, owner: .dictation, action: action, coordinatorEvent: event)
+        }
       }
     }
 
     private func capsuleFailureKind(
       for context: DictationCapsuleContext
     ) -> DictationCapsuleFailureKind? {
-      guard case .failed = context.status,
-        context.failureStage != .save,
-        context.failureKind != .save,
-        context.failureKind != .modelRepair
-      else { return context.failureKind }
-      if availability.openSystemSettings.contains(where: { $0.pane == .microphone }) {
-        return .microphoneAccess
+      guard case .failed(let message) = context.status else { return context.failureKind }
+      if context.failureStage == .capture, coordinator.recoveryAction == .copy,
+        capsuleErrorRecovery(for: context.sessionID).canCopyTranscript
+      {
+        return .save
       }
-      if availability.openSystemSettings.contains(where: { $0.pane == .speechRecognition }) {
-        return .speechRecognitionAccess
+      if let typedKind = context.failureKind, typedKind != .generic {
+        return typedKind
       }
-      return nil
+      let resolved = DictationCapsuleFailureKind.resolve(
+        message: message,
+        failureStage: context.failureStage,
+        permissionDenial: permissionDenialSource()
+      )
+      return resolved
+    }
+
+    private func permissionDenialSource() -> DictationPermissionDenialSource {
+      if !availability.microphonePermission.permitsRequestOrUse { return .microphone }
+      if !availability.speechPermission.permitsRequestOrUse { return .speechRecognition }
+      return .ambiguous
     }
 
     private func publishPreflightFailure(
@@ -1714,11 +2273,15 @@
     ) {
       phase = .failed(message)
       captureFailure = .init(message: message, actions: actions)
-      let failureKind = actions.contains(where: { $0.pane == .microphone })
-        ? DictationCapsuleFailureKind.microphoneAccess
-        : actions.contains(where: { $0.pane == .speechRecognition })
-          ? DictationCapsuleFailureKind.speechRecognitionAccess
-          : DictationCapsuleFailureKind.resolve(message: message, failureStage: nil)
+      let failureKind: DictationCapsuleFailureKind = if actions.contains(where: {
+        $0.pane == .microphone
+      }) {
+        .microphoneAccess
+      } else if actions.contains(where: { $0.pane == .speechRecognition }) {
+        .speechRecognitionAccess
+      } else {
+        .speechUnavailable
+      }
       presentCapsuleUpdate(.preflightFailure(message, failureKind))
     }
 
@@ -1734,15 +2297,32 @@
         failureStage: nil,
         failureKind: failureKind
       )
+      guard capsuleErrorRecovery(for: context.sessionID).showsVisibleError(
+        FleckErrorKind.resolve(context: context, action: action),
+        failureStage: context.failureStage
+      ) else {
+        closeFailureCapsule()
+        return
+      }
       showCapsule(
         context,
         owner: .dictation,
         action: action,
         coordinatorEvent: coordinatorEvent
       )
-      if action == nil, FleckErrorKind.resolve(context: context, action: action) == nil {
-        scheduleIdle(after: Self.failureCapsuleDuration, owner: .dictation)
-      }
+    }
+
+    private func capsuleErrorRecovery(for sessionID: UUID?) -> DictationErrorRecoveryAvailability {
+      DictationErrorRecoveryAvailability(
+        recoveryAction: coordinator.recoveryAction,
+        copyableTranscript: coordinator.copyableTranscript(forCapture: sessionID),
+        hasRecordingInHistory: sessionID.map { historyController.temporaryRecoveryRecord?.id == $0 } ?? false
+      )
+    }
+
+    private func closeFailureCapsule() {
+      guard capsuleOwner == .dictation else { return }
+      showIdleCapsule(ifOwnedBy: .dictation)
     }
 
     private func synchronizeAfter(_ event: DictationCoordinatorEvent) {
@@ -1908,37 +2488,6 @@
       }
     }
 
-    private func capsuleContext(
-      for status: DictationCapsuleStatus,
-      detailText: String? = nil,
-      compactDetailText: String? = nil
-    ) -> DictationCapsuleContext {
-      let currentContext = presentedCapsule?.currentContext ?? .init(status: .idle)
-      let cleanupOutcome: DictationCleanupOutcome?
-      if case .savedWithoutCleanup = status,
-        currentContext.cleanupFallbackProvenance == .serviceFallback
-      {
-        cleanupOutcome = .usedRaw
-      } else {
-        cleanupOutcome = currentContext.cleanupOutcome
-      }
-      return DictationCapsuleContext(
-        status: status,
-        detailText: detailText,
-        compactDetailText: compactDetailText,
-        sessionID: currentContext.sessionID,
-        trigger: currentContext.trigger,
-        mode: currentContext.mode,
-        isHandsFree: currentContext.isHandsFree,
-        pipelineStage: currentContext.pipelineStage,
-        cleanupOutcome: cleanupOutcome,
-        cleanupFallbackProvenance: currentContext.cleanupFallbackProvenance,
-        failureStage: currentContext.failureStage,
-        failureProvenance: currentContext.failureProvenance,
-        failureKind: currentContext.failureKind
-      )
-    }
-
     private static func shortcutMessage(
       _ error: GlobalHoldShortcut.RegistrationError
     ) -> String {
@@ -1978,33 +2527,24 @@
     }
 
     private func showCapsule(
-      _ status: DictationCapsuleStatus,
-      owner: CapsuleOwner,
-      action: DictationCapsuleAction? = nil,
-      coordinatorEvent: DictationCoordinatorEvent? = nil
-    ) {
-      showCapsule(
-        capsuleContext(for: status),
-        owner: owner,
-        action: action,
-        coordinatorEvent: coordinatorEvent
-      )
-    }
-
-    private func showCapsule(
       _ context: DictationCapsuleContext,
       owner: CapsuleOwner,
       action: DictationCapsuleAction? = nil,
-      coordinatorEvent: DictationCoordinatorEvent? = nil
+      chooser: DictationCapsuleChooser? = nil,
+      coordinatorEvent: DictationCoordinatorEvent? = nil,
+      source: StaticString = #function
     ) {
       guard appState?.hasFinishedInitialLoad == true else { return }
+      parkedPillHeld = false
       invalidateCapsuleReturn()
       capsuleOwner = owner
-      let displayContext = context.presentationContext(with: nil)
+      let displayContext = context.presentationContext(with: chooser)
       currentCapsuleStatus = displayContext.status
+      tracePillPresentation(displayContext.status, owner: owner, source: source)
       capsuleController.render(
         displayContext,
         action: action,
+        chooser: chooser,
         coordinatorEvent: coordinatorEvent,
         onAction: { [weak self] in
           Task { @MainActor [weak self] in
@@ -2014,20 +2554,22 @@
       )
     }
 
-    private func showIdleCapsule(ifOwnedBy owner: CapsuleOwner? = nil) {
+    private func showIdleCapsule(ifOwnedBy owner: CapsuleOwner? = nil, source: StaticString = #function) {
       guard owner == nil || capsuleOwner == owner else { return }
       guard appState?.hasFinishedInitialLoad == true else { return }
       guard appState?.preferences.dictationCapsuleEnabled == true else {
         dismissCapsule()
         return
       }
-      if owner != .modelRepair, admittedModelSettingsViewModel.isRepairOperationActive {
-        showCapsule(.repairingModel, owner: .modelRepair)
+      if parkedWorkShouldHoldPill {
+        presentParkedProcessing()
         return
       }
+      parkedPillHeld = false
       invalidateCapsuleReturn()
       capsuleOwner = .idle
       currentCapsuleStatus = .idle
+      tracePillPresentation(.idle, owner: .idle, source: source)
       capsuleController.presentIdle(
         dock: capsuleDock,
         accessibilityLabel: modifierShortcutPresentation.capsuleAccessibilityLabel,
@@ -2036,11 +2578,40 @@
       )
     }
 
+    private func tracePillPresentation(
+      _ status: DictationCapsuleStatus, owner: CapsuleOwner, source: StaticString
+    ) {
+      guard Self.tracesPillTriggers else { return }
+      let state = switch status {
+      case .idle: "idle"
+      case .arming: "arming"
+      case .listening: "listening"
+      case .finalizing: "finalizing"
+      case .cleaning: "cleaning"
+      case .routing: "routing"
+      case .saving: "saving"
+      case .saved, .savedWithoutCleanup: "saved"
+      case .noSpeech: "noSpeech"
+      case .repairingModel: "repairingModel"
+      case .routingFailure, .failed: "failed"
+      }
+      let trigger = activeOwnership.map { String(describing: $0.trigger) } ?? "none"
+      Self.pillLogger.debug(
+        "pill show state=\(state, privacy: .public) owner=\(String(describing: owner), privacy: .public) trigger=\(trigger, privacy: .public) source=\(source.description, privacy: .public) replay=\(self.coordinator.replayingPendingDictationID != nil, privacy: .public)"
+      )
+    }
+
     private func refreshIdleShortcutAccessibility() {
       presentedCapsule?.updateIdleAccessibilityLabel(
         modifierShortcutPresentation.capsuleAccessibilityLabel
       )
     }
+
+    #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+    func presentDebugReplayStandby() {
+      showIdleCapsule()
+    }
+    #endif
 
     private func scheduleIdle(
       after delay: Duration,
@@ -2093,11 +2664,11 @@
     private func replayLiveCapsuleOrIdle() {
       if hasLiveCapturePresentation {
         if let lastCoordinatorEvent, lastCoordinatorEvent.terminal == nil,
-          lastCoordinatorEvent.phase == phase
+          lastCoordinatorEvent.phase == phase, lastCoordinatorEvent.context != nil
         {
           renderCoordinatorCapsule(lastCoordinatorEvent)
-        } else {
-          renderCoordinatorCapsule(.init(phase: phase, terminal: nil))
+        } else if capsuleOwner != nil {
+          dismissCapsule()
         }
         return
       }
@@ -2133,10 +2704,13 @@
       let errorModel = capsuleController.errorPresentationModel
       guard let presentation = errorModel.presentation(forActionToken: token) else { return }
       switch presentation.kind {
-      case .microphone, .speechRecognition:
-        requestSettings(.dictation)
+      case .microphone:
+        openSystemSettings(.init(pane: .microphone))
         errorModel.finishTransientAction(token)
-      case .dictation, .noSpeech:
+      case .speechRecognition:
+        openSystemSettings(.init(pane: .speechRecognition))
+        errorModel.finishTransientAction(token)
+      case .dictation, .speechUnavailable, .transcription, .interrupted, .noSpeech:
         guard capsuleOwner == .dictation, hasRetryableCapsuleError,
           capsuleController.currentContext.sessionID == presentation.sessionID
         else {
@@ -2154,41 +2728,25 @@
           errorModel.finishTransientAction(token)
           return
         }
-        await toggle()
+        if let captureID = presentation.sessionID,
+          await coordinator.retryRecognition(captureID: captureID)
+        {
+          synchronizeDictationRecovery()
+        } else {
+          await toggle()
+        }
         errorModel.finishTransientAction(token)
-      case .insertion:
+      case .insertion, .save:
         guard capsuleOwner == .dictation,
           case .some(.failed) = currentCapsuleStatus,
           capsuleController.currentContext.sessionID == presentation.sessionID,
-          coordinator.recoveryAction == .copy,
-          let text = coordinator.copyableTranscript,
-          !text.isEmpty
+          let text = capsuleErrorRecovery(for: presentation.sessionID).textForCopy
         else {
           errorModel.finishCopy(token, succeeded: false)
           return
         }
         errorModel.finishCopy(token, succeeded: Self.writeCopyText(text))
-      case .usedOriginal, .attention:
-        guard let action = presentation.recoveryAction,
-          let sessionID = presentation.sessionID,
-          capsuleOwner == .dictation,
-          capsuleController.currentContext.sessionID == sessionID,
-          capsuleAction(for: coordinator.recoveryAction) == action
-        else {
-          errorModel.finishTransientAction(token)
-          return
-        }
-        if action == .copy {
-          guard let text = coordinator.copyableTranscript, !text.isEmpty else {
-            errorModel.finishCopy(token, succeeded: false)
-            return
-          }
-          errorModel.finishCopy(token, succeeded: Self.writeCopyText(text))
-          return
-        }
-        await performRecoveryAction()
-        errorModel.finishTransientAction(token)
-      case .repairing:
+      case .usedOriginal, .repairing, .attention:
         errorModel.finishTransientAction(token)
       }
     }
@@ -2200,6 +2758,99 @@
       }
     }
 
+    private func currentInboxDestinationChooser() -> DictationCapsuleChooser? {
+      coordinator.inboxDestinationMenuSnapshot().map {
+        DictationCapsuleChooser(
+          ambiguity: $0.ambiguity,
+          currentDestinationID: $0.currentDestinationID,
+          allowsKeepInInbox: $0.currentDestinationID == $0.inboxID
+        )
+      }
+    }
+
+    private func synchronizeDictationRecovery() {
+      let action = capsuleAction(for: coordinator.recoveryAction)
+      if recoveryAction != action { recoveryAction = action }
+      var chooser = currentInboxDestinationChooser()
+      chooser?.reviewPresentationID = validInboxChooser?.reviewPresentationID
+      if validInboxChooser != chooser {
+        chooser?.reviewPresentationID = UUID()
+        validInboxChooser = chooser
+      }
+      guard trackingMenus.isEmpty else { return }
+      if inboxChooser != validInboxChooser { inboxChooser = validInboxChooser }
+    }
+
+    private func observeInboxMenuTracking() {
+      inboxMenuObservers = [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification].map { name in
+        ObserverToken(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+          [weak self] notification in
+          guard let menu = notification.object as? NSMenu else { return }
+          let identity = ObjectIdentifier(menu)
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            if name == NSMenu.didBeginTrackingNotification {
+              self.trackingMenus.insert(identity)
+              self.coordinator.setInboxReviewPresented(true)
+            } else {
+              self.trackingMenus.remove(identity)
+              self.coordinator.setInboxReviewPresented(!self.trackingMenus.isEmpty)
+              self.synchronizeDictationRecovery()
+              self.wakeReplayAfterInboxChoiceIfReady()
+            }
+          }
+        })
+      }
+    }
+
+    func chooseInboxDestination(_ presentedChooser: DictationCapsuleChooser, noteID: UUID?) async {
+      let captureID = presentedChooser.captureID
+      guard let chooser = validInboxChooser, chooser.captureID == captureID,
+        let presentationID = presentedChooser.reviewPresentationID,
+        presentationID == chooser.reviewPresentationID,
+        noteID.map({ id in chooser.choices.contains { $0.id == id } }) ?? chooser.allowsKeepInInbox
+      else { return }
+      let result = await coordinator.chooseDestination(
+        captureID: captureID,
+        noteID: noteID
+      )
+      synchronizeDictationRecovery()
+      switch result {
+      case .failed(_, let message)?:
+        let freshChooser = currentInboxDestinationChooser()
+        if let freshChooser, freshChooser.captureID == captureID, !freshChooser.allowsKeepInInbox {
+          appState?.dictationHistoryRetryFailed(message, captureID: captureID)
+          return
+        }
+        appState?.saveError = message
+        if capsuleOwner == .dictation, case .routingFailure? = currentCapsuleStatus {
+          showIdleCapsule(ifOwnedBy: .dictation)
+        }
+      case .completed?:
+        appState?.dictationHistoryRetrySucceeded(captureID: captureID)
+        if case .routingFailure? = currentCapsuleStatus,
+          capsuleController.currentContext.sessionID == captureID
+        {
+          showIdleCapsule(ifOwnedBy: .dictation)
+        }
+        guard shutdownCount == 0 else { return }
+        replayWakePendingAfterInboxChoice = pendingDictations?.hasPending == true
+        wakeReplayAfterInboxChoiceIfReady()
+      case nil:
+        break
+      }
+    }
+
+    private func wakeReplayAfterInboxChoiceIfReady() {
+      guard shutdownCount == 0, replayWakePendingAfterInboxChoice, trackingMenus.isEmpty else { return }
+      replayWakePendingAfterInboxChoice = false
+      guard let pendingDictations, pendingDictations.hasPending else { return }
+      Task { @MainActor [weak self] in
+        guard self?.shutdownCount == 0 else { return }
+        await pendingDictations.drain()
+      }
+    }
+
     func performRecoveryAction() async {
       guard recoveryCommand.isEnabled else { return }
       invalidateCapsuleReturn()
@@ -2207,7 +2858,10 @@
       recoveryAction = nil
       defer {
         recoveryActionInFlight = false
-        recoveryAction = capsuleAction(for: coordinator.recoveryAction)
+        synchronizeDictationRecovery()
+        if let pendingDictations, pendingDictations.hasPending {
+          Task { @MainActor in await pendingDictations.drain() }
+        }
       }
       guard let result = await coordinator.performRecoveryAction() else { return }
       switch result {
@@ -2219,6 +2873,7 @@
         }
       case .openHistory:
         openDictationHistory()
+        showIdleCapsule(ifOwnedBy: .dictation)
       case .openDestination(let noteID):
         openDestination(noteID)
       }
@@ -2236,30 +2891,71 @@
       showIdleCapsule(ifOwnedBy: .dictation)
     }
 
-    private func openDictationHistory() {
-      if let historyWindowController {
+    func openDictationHistory() {
+      if let historyWindowController, historyWindowController.window?.isVisible == true {
         NSApp.activate(ignoringOtherApps: true)
         historyWindowController.showWindow(nil)
         historyWindowController.window?.makeKeyAndOrderFront(nil)
-        showIdleCapsule(ifOwnedBy: .dictation)
         return
       }
-      let view = DictationHistoryView(
+      let appearance = DictationHistoryWindowContent.Appearance(
+        theme: appState?.themeSnapshot ?? .initial,
+        preferences: appState?.preferences ?? AppPreferences()
+      )
+      let liveNoteIDs = appState.map { Set($0.workspace.notes.map(\.id)) }
+      let appearanceUpdates = appState.map { state in
+        state.$themeSnapshot
+          .combineLatest(state.$preferences)
+          .map { DictationHistoryWindowContent.Appearance(theme: $0.0, preferences: $0.1) }
+          .removeDuplicates()
+          .eraseToAnyPublisher()
+      } ?? Just(appearance).eraseToAnyPublisher()
+      let noteIDUpdates: AnyPublisher<Set<UUID>?, Never>
+      if let state = appState {
+        let membership = state.$workspace.map { (workspace: Workspace) in
+          DictationHistoryWindowContent.NoteMembership(
+            count: workspace.notes.count, firstID: workspace.notes.first?.id
+          )
+        }
+        let workspaceChanges: AnyPublisher<Void, Never> = membership.removeDuplicates()
+          .map { _ in () }.eraseToAnyPublisher()
+        let trashChanges: AnyPublisher<Void, Never> = state.$trashedNotes
+          .map { _ in () }.eraseToAnyPublisher()
+        let changed = workspaceChanges.merge(with: trashChanges).receive(on: DispatchQueue.main)
+        let ids = changed.map { [weak state] (_: Void) -> Set<UUID>? in
+          guard let state else { return nil }
+          return Set(state.workspace.notes.map(\.id))
+        }
+        noteIDUpdates = ids.removeDuplicates().eraseToAnyPublisher()
+      } else {
+        noteIDUpdates = Just(liveNoteIDs).eraseToAnyPublisher()
+      }
+      let view = DictationHistoryWindowContent(
         history: historyController,
+        appearanceUpdates: appearanceUpdates,
+        noteIDUpdates: noteIDUpdates,
+        inboxChooserUpdates: $inboxChooser,
+        onChooseInboxDestination: { [weak self] presentedChooser, noteID in
+          Task { @MainActor in
+            await self?.chooseInboxDestination(presentedChooser, noteID: noteID)
+          }
+        },
+        onDone: { [weak self] in self?.historyWindowController?.window?.performClose(nil) },
         onOpenDestination: { [weak self] noteID in
           self?.openDestination(noteID)
-        }
+        },
+        appearance: appearance,
+        liveNoteIDs: liveNoteIDs
       )
       .focusEffectDisabled()
       let window = NSWindow(contentViewController: NSHostingController(rootView: view))
       window.title = "Dictation History"
-      window.setContentSize(NSSize(width: 680, height: 480))
+      window.setContentSize(NSSize(width: 680, height: appearance.chrome == .solid ? 490 : 480))
       let controller = NSWindowController(window: window)
       historyWindowController = controller
       NSApp.activate(ignoringOtherApps: true)
       controller.showWindow(nil)
       window.makeKeyAndOrderFront(nil)
-      showIdleCapsule(ifOwnedBy: .dictation)
     }
 
     private func dismissCapsule(ifOwnedBy owner: CapsuleOwner? = nil) {
@@ -2274,7 +2970,7 @@
       cleanupPresentation: AdmittedModelSettingsPresentation? = nil
     ) {
       availability = availabilityProvider(
-        cleanupPresentation ?? cleanupAdmittedModelSettingsViewModel.presentation
+        cleanupPresentation ?? cleanupAdmittedModelSettingsViewModel?.presentation
       )
     }
 
@@ -2293,18 +2989,18 @@
       if let activationObserver {
         NotificationCenter.default.removeObserver(activationObserver.value)
       }
+      for observer in inboxMenuObservers {
+        NotificationCenter.default.removeObserver(observer.value)
+      }
       guard shutdownCount == 0 else { return }
       let coordinator = coordinator
       let shortcutController = shortcutController
       let capsuleController = presentedCapsule
       let stopResourceMonitoring = stopResourceMonitoring
       let forceEnhancedInferenceCold = forceEnhancedInferenceCold
-      let disableCleanup = disableCleanup
-      let drainCleanup = drainCleanup
       let escapeRegistrar = escapeRegistrar
       let appState = appState
       stopResourceMonitoring()
-      disableCleanup()
       Task { @MainActor in
         escapeRegistrar.eventHandler = nil
         do {
@@ -2315,7 +3011,6 @@
         }
         await coordinator.cancel()
         await coordinator.waitForTerminal()
-        await drainCleanup()
         await shortcutController.uninstall()
         await startupAssessmentTask?.value
         await initialLoadSynchronizationTask?.value
@@ -2370,6 +3065,11 @@
     func engineForCapture(preferred: DictationSpeechEngine) async throws -> any SpeechEngine {
       switch preferred {
       case .standard:
+        #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
+        if let replay = DebugDictationAudioReplay.active {
+          return try replay.makeAppleEngine()
+        }
+        #endif
         return AppleSpeechCapture(
           microphoneUID: microphoneUID(),
           permissions: permissionController,
@@ -2410,6 +3110,28 @@
       editors.removeAll { $0.value == nil || $0.value === editor }
     }
 
+    private func textViews(ofNote noteID: UUID) -> [NSTextView] {
+      editors.compactMap { editor in
+        guard let textView = (editor.value as? EditorCommands)?.textView,
+          (textView.enclosingScrollView as? NativeEditorScrollView)?.noteID == noteID
+        else { return nil }
+        return textView
+      }
+    }
+
+    func rewordsNextEdit(ofNote noteID: UUID) {
+      for case let textView as ListAwareTextView in textViews(ofNote: noteID) {
+        textView.rewordsNextExternalEdit = true
+      }
+    }
+
+    func isInUse(_ range: NSRange, ofNote noteID: UUID) -> Bool {
+      textViews(ofNote: noteID).contains { textView in
+        return (textView.delegate as? NativeRichTextEditor.Coordinator)?.hasPendingLocalEdit == true
+          || textView.isInUse(sourceRange: range)
+      }
+    }
+
     func focusedEditor() -> (any FocusedDictationEditing)? {
       editors.removeAll { $0.value == nil }
       return editors.compactMap(\.value).first { editor in
@@ -2422,6 +3144,20 @@
     }
   }
   #endif
+
+  extension NSTextView {
+    /// The cursor is among or right after these words, a selection touches them, or text is being composed.
+    func isInUse(sourceRange range: NSRange) -> Bool {
+      guard !hasMarkedText() else { return true }
+      let display = textStorage ?? NSTextStorage()
+      return selectedRanges.contains { value in
+        let selection = InlineNoteImageProjection.sourceRange(forDisplayRange: value.rangeValue, in: display)
+        return selection.length == 0
+          ? selection.location > range.location && selection.location <= NSMaxRange(range)
+          : NSIntersectionRange(selection, range).length > 0
+      }
+    }
+  }
 
   #if CLEAN_DICTATION_ENHANCED_CANDIDATE
     extension EnhancedModelVerifiedLoadState {
@@ -2513,6 +3249,8 @@
   }
 
   private struct FloatingWindowConfigurator: NSViewRepresentable {
+    let isFloating: Bool
+
     func makeNSView(context: Context) -> NSView {
       let view = NSView()
       configure(view)
@@ -2525,7 +3263,7 @@
 
     private func configure(_ view: NSView) {
       DispatchQueue.main.async {
-        view.window?.level = .floating
+        view.window?.level = isFloating ? .floating : .normal
         view.window?.hidesOnDeactivate = false
       }
     }

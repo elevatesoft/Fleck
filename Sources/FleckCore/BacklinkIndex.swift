@@ -119,11 +119,8 @@ public actor BacklinkIndexer {
           sourceDisplayTitle: source.title,
           sourceFolderID: source.folderID,
           targetNoteID: targetID,
-          excerpt: NoteLinkParser.excerpt(
-            around: group.firstLink.range,
-            in: source.body,
-            limit: 160,
-            parsedLinks: source.links
+          excerpt: NotePreview.text(
+            of: source.body, title: source.title, around: group.firstLink.labelRange.location
           ),
           referenceCount: group.referenceCount,
           sourceModifiedAt: source.modifiedAt

@@ -310,14 +310,20 @@
     @State private var renameDraft = ""
     @State private var renameError: String?
     @FocusState private var renameFieldFocused: Bool
+    private let showsConnectedProfiles: Bool
+    private let onExpand: @MainActor (SettingsSearchTarget) -> Void
     private let copyText: @MainActor (String) -> Bool
 
     init(
+      showsConnectedProfiles: Bool = true,
+      onExpand: @escaping @MainActor (SettingsSearchTarget) -> Void = { _ in },
       copyText: @escaping @MainActor (String) -> Bool = { value in
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(value, forType: .string)
       }
     ) {
+      self.showsConnectedProfiles = showsConnectedProfiles
+      self.onExpand = onExpand
       self.copyText = copyText
     }
 
@@ -327,15 +333,17 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 10) {
-        SettingsPageHeader(
-          section: .agents,
-          title: "Connect an AI app",
-          description:
-            "Fleck only shares the notes you choose. New profiles start with no note access.",
-          searchRequest: searchRequest,
-          titleColor: palette.primaryText,
-          descriptionColor: palette.secondaryText
-        )
+        if showsConnectedProfiles {
+          SettingsPageHeader(
+            section: .agents,
+            title: "Connect an AI app",
+            description:
+              "Fleck only shares the notes you choose. New profiles start with no note access.",
+            searchRequest: searchRequest,
+            titleColor: palette.primaryText,
+            descriptionColor: palette.secondaryText
+          )
+        }
         paperConnectionProviders
         agentCleanupFeedback
       }
@@ -376,8 +384,7 @@
         }
       }
       .sheet(isPresented: $showsAgentActivity) {
-        AgentActivityView(
-          notesChrome: nil,
+        AgentSettingsActivitySheet(
           onOpenNote: { noteID in
             showsAgentActivity = false
             appState.select(noteID)
@@ -387,7 +394,6 @@
         .environmentObject(appState)
         .environment(\.fleckThemeSnapshot, theme)
         .environment(\.fleckChromeAppearance, chromeAppearance)
-        .frame(minWidth: 520, minHeight: 420)
       }
       .environment(\.agentsConnectPalette, palette)
     }
@@ -453,7 +459,26 @@
     }
 
     private var paperConnectionProviders: some View {
-      VStack(alignment: .leading, spacing: 10) {
+      let hasConnectedProfiles = appState.agentProfiles.contains { !$0.isRevoked }
+      return VStack(alignment: .leading, spacing: 10) {
+        if showsConnectedProfiles {
+          Text("Connected profiles")
+            .font(paperFont(11, weight: .medium))
+            .foregroundStyle(palette.tertiaryText)
+            .accessibilityAddTraits(.isHeader)
+            .settingsSearchAnchor(.agentsConnectedProfiles, request: searchRequest)
+        }
+        if showsConnectedProfiles, !hasConnectedProfiles {
+          SettingsInlineEmptyState(
+            symbol: "sparkle",
+            title: "No agents connected",
+            detail: "Add one from Available integrations. New profiles start with no note access."
+          )
+          Text("Available integrations")
+            .font(paperFont(13, weight: .semibold))
+            .foregroundStyle(palette.tertiaryText)
+            .accessibilityAddTraits(.isHeader)
+        }
         paperProviderGroup("Open in app") {
           paperProviderSections(Self.installProviders)
         }
@@ -461,7 +486,6 @@
           paperProviderSections(Self.copyProviders)
         }
       }
-      .settingsSearchAnchor(.agentsConnectedProfiles, request: searchRequest)
     }
 
     private func paperProviderSections(_ providers: [Provider]) -> some View {
@@ -529,23 +553,23 @@
           disclosureTitle: disclosureTitle,
           isExpanded: isExpanded,
           accessibilityLabel: "\(disclosureTitle) \(provider.title)",
-          onToggle: { toggleProvider(row) }
+          onToggle: {
+            toggleProvider(row)
+            if !isExpanded { onExpand(provider.anchor) }
+          }
         )
         if isExpanded {
           Group {
             if showsSetupSteps(for: row, hasProfiles: !profiles.isEmpty) {
               paperSetupSteps(for: row)
-                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 16 : 60)
-                .padding(.trailing, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 16)
             } else {
               paperManagePanel(for: row, profiles: profiles)
-                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 16 : 60)
-                .padding(.trailing, 16)
                 .padding(.bottom, 14)
             }
           }
+          .agentDisclosureInsets(dynamicTypeSize)
           .transition(.opacity)
         }
       }
@@ -572,7 +596,7 @@
             .accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 1) {
             Text(title)
-              .font(paperFont(13, weight: .medium))
+              .font(paperFont(13))
               .foregroundStyle(palette.primaryText)
             detail
               .lineLimit(1)
@@ -679,10 +703,7 @@
       let relative = lastContact.formatted(
         .relative(presentation: .named, unitsStyle: .abbreviated)
       )
-      return Text("Connected")
-        .font(paperFont(11, weight: .medium))
-        .foregroundColor(palette.primaryText)
-        + Text(" · \(count == 1 ? "1 note" : "\(count) notes") · last request \(relative)")
+      return Text("Connected · \(count == 1 ? "1 note" : "\(count) notes") · last request \(relative)")
         .font(paperFont(11))
         .foregroundColor(palette.tertiaryText)
     }
@@ -1329,11 +1350,10 @@
 
     private func agentActivityButton() -> some View {
       Button("Agent Activity") {
-        appState.refreshAgentActivity()
         showsAgentActivity = true
       }
       .buttonStyle(AgentSettingsPaperButton())
-      .accessibilityHint("Opens Agent Activity for this Mac")
+      .accessibilityHint("Opens the Activity Inbox for this Mac")
     }
 
     private func paperManageFooter(
@@ -1346,7 +1366,7 @@
       return layout {
         addButton(for: row, selectForSetup: true, title: "Add another profile")
           .buttonStyle(AgentSettingsPaperButton())
-        Button("Copy setup again") {
+        Button("Show setup steps") {
           withAnimation(AppMotion(reduceMotion: reduceMotion).reveal) {
             _ = setupStepReveal.insert(row)
           }
@@ -1364,23 +1384,7 @@
     private func paperSetupStep<Content: View>(
       _ number: Int, title: String, @ViewBuilder content: () -> Content
     ) -> some View {
-      HStack(alignment: .top, spacing: 12) {
-        Text("\(number)")
-          .font(paperFont(11, weight: .semibold))
-          .foregroundStyle(palette.primaryText)
-          .frame(width: 20, height: 20)
-          .background(
-            RoundedRectangle(cornerRadius: 10).fill(palette.stepBadgeFill)
-          )
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 8) {
-          Text(title)
-            .font(paperFont(12, weight: .semibold))
-            .foregroundStyle(palette.primaryText)
-          content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
+      AgentSettingsSetupStep(number, title: title, content: content)
     }
 
     private func paperCaption(_ text: String) -> some View {
@@ -1457,14 +1461,20 @@
         performCopy(action, value: value, current: current)
       } label: {
         HStack(spacing: 5) {
-          if copied {
-            Image(systemName: "checkmark")
-              .font(.system(size: scaled(11), weight: .medium))
-          } else {
-            AgentPaperCopyIcon()
+          Group {
+            if copied {
+              Image(systemName: "checkmark")
+                .font(.system(size: scaled(11), weight: .medium))
+            } else {
+              AgentPaperCopyIcon()
+            }
           }
-          Text(copied ? "Copied" : "Copy")
-            .font(paperFont(11, weight: .medium))
+          .frame(width: scaled(12))
+          ZStack(alignment: .leading) {
+            Text("Copied").hidden()
+            Text(copied ? "Copied" : "Copy")
+          }
+          .font(paperFont(11, weight: .medium))
         }
         .foregroundStyle(palette.secondaryText)
         .padding(.horizontal, 7)
@@ -2050,6 +2060,27 @@
 
     private func paperFont(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
       uiFont.font(size: scaled(size), weight: weight)
+    }
+  }
+
+  struct AgentSettingsActivitySheet: View {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @State private var showsHistory = false
+    let onOpenNote: (UUID) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+      if showsHistory {
+        AgentActivityView(onOpenNote: onOpenNote, onDismiss: onDismiss)
+          .frame(minWidth: 520, minHeight: 420)
+      } else {
+        AgentActivityInboxView(
+          chrome: NotesSolidChrome(theme: theme, appearance: .solid),
+          onOpenHistory: { showsHistory = true },
+          onOpenNote: onOpenNote,
+          onDismiss: onDismiss
+        )
+      }
     }
   }
 

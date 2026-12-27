@@ -9,11 +9,10 @@
     static func snapshot(_ base: FleckThemeSnapshot, preferences: AppPreferences) -> FleckThemeSnapshot {
       var theme = base
       theme.notesSolidTheme = preferences.notesSolidTheme
-      guard !isMonochrome(theme),
-        let paint = NotesSolidPaint.resolve(
-          family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue,
-          appearance: theme.appearance
-        )
+      guard let paint = NotesSolidPaint.resolve(
+        family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue,
+        appearance: theme.appearance
+      )
       else { return theme }
       return paint.applyToSettings(theme)
     }
@@ -129,7 +128,8 @@
       color(Color(nsColor: NSColor(hex: "#C7C7C2")!), fallback: .textPrimary, theme: theme)
     }
     static func glyph(_ theme: FleckThemeSnapshot) -> Color {
-      color(Color(nsColor: NSColor(hex: "#C4C7CA")!), fallback: .textSecondary, theme: theme)
+      guard !usesMonochromeInk(theme) else { return Color(nsColor: NSColor(hex: "#C4C7CA")!) }
+      return theme.increasedContrast ? theme.color(.textSecondary) : NotesPaperIcon.glyphInk(theme)
     }
     static func groupLabel(_ theme: FleckThemeSnapshot) -> Color {
       color(Color(nsColor: NSColor(hex: "#A5A5A2")!), fallback: .caption, theme: theme)
@@ -262,8 +262,8 @@
       #else
       case .dictation: "Set up your microphone, shortcut, and history."
       #endif
-      case .models: "Optional local models for speech and text cleanup."
-      case .vocabulary: "Save spellings and corrections Fleck uses when you dictate."
+      case .models: "Optional on-device speech recognition models."
+      case .vocabulary: "Names and terms Fleck should spell your way."
       default: description
       }
     }
@@ -283,7 +283,7 @@
         "Configure voice capture, microphones, experience, and history."
         #endif
       case .models:
-        "Browse and manage optional local recognition and cleanup models."
+        "Browse and manage optional on-device speech recognition models."
       case .vocabulary:
         "Manage personal vocabulary and dictation corrections."
       case .agents:
@@ -927,15 +927,19 @@
     let title: String
     @Binding var selection: Value
     let options: [(value: Value, title: String, width: CGFloat)]
-    /// Off for pickers whose value drives a window-wide appearance change: the sliding
-    /// pill costs a full Settings re-layout per frame, which delays the new appearance.
+    /// Off for pickers that should switch without the sliding pill; the Mode and
+    /// Window appearance pickers slide while the window crossfade covers the change.
     var animatesSelection = true
+    /// The Models design: a white raised pill in Light and a medium-weight selected label.
+    var raisesSelection = false
 
     static func selectionAnimation(reduceMotion: Bool, animatesSelection: Bool) -> Animation? {
       reduceMotion || !animatesSelection ? nil : .easeInOut(duration: 0.2)
     }
 
     var body: some View {
+      let paper = raisesSelection && SettingsPaperStyle.isMonochrome(theme) && theme.appearance == .light
+      let hex = { (value: String) in Color(nsColor: NSColor(hex: value)!) }
       let track = RoundedRectangle(cornerRadius: 6)
       let highContrast = theme.increasedContrast || contrast == .increased
       let pointSize = SettingsPaperStyle.scaled(12, for: typeSize)
@@ -952,11 +956,16 @@
           let selected = selection == option.value
           Button { selection = option.value } label: {
             Text(option.title)
-              .font(uiFont.font(size: pointSize))
-              .foregroundStyle(SettingsPaperStyle.color(
-                selected ? SettingsPaperStyle.title(theme) : SettingsPaperStyle.section(theme),
-                fallback: selected ? .selectionText : .textSecondary, theme: theme
-              ))
+              .font(uiFont.font(size: pointSize, weight: raisesSelection && selected ? .medium : .regular))
+              .foregroundStyle(paper
+                ? hex(selected ? "#1D1D1F" : "#3C3C3A")
+                : SettingsPaperStyle.color(
+                  selected ? SettingsPaperStyle.title(theme) : SettingsPaperStyle.section(theme),
+                  fallback: selected ? .selectionText : .textSecondary, theme: theme
+                ))
+              .animation(
+                Self.selectionAnimation(reduceMotion: reduceMotion, animatesSelection: animatesSelection),
+                value: selected)
               .lineLimit(2)
               .multilineTextAlignment(.center)
               .frame(width: widths[index], height: height)
@@ -973,9 +982,10 @@
         if let selectedIndex {
           let offset = widths.prefix(selectedIndex).reduce(0, +) + CGFloat(selectedIndex)
           RoundedRectangle(cornerRadius: 4)
-            .fill(SettingsPaperStyle.color(
+            .fill(paper ? .white : SettingsPaperStyle.color(
               Color(nsColor: NSColor(hex: "#4A4A4A")!), fallback: .selectionFill, theme: theme
             ))
+            .shadow(color: .black.opacity(paper ? 0.1 : 0), radius: 1, y: 1)
             .frame(width: widths[selectedIndex], height: height)
             .offset(x: layoutDirection == .leftToRight ? offset : -offset)
             .animation(
@@ -986,11 +996,15 @@
       }
       .padding(.horizontal, 2)
       .padding(.vertical, 3)
-      .background(SettingsPaperStyle.color(SettingsPaperStyle.window(theme), fallback: .window, theme: theme), in: track)
+      .background(paper
+        ? hex("#EFEFED")
+        : SettingsPaperStyle.color(SettingsPaperStyle.window(theme), fallback: .window, theme: theme), in: track)
       .overlay {
-        track.strokeBorder(highContrast ? theme.color(.border) : SettingsPaperStyle.color(
-          Color(nsColor: NSColor(hex: "#484848")!), fallback: .border, theme: theme
-        ))
+        track.strokeBorder(highContrast ? theme.color(.border) : paper
+          ? hex("#D9D9D6")
+          : SettingsPaperStyle.color(
+            Color(nsColor: NSColor(hex: "#484848")!), fallback: .border, theme: theme
+          ))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
       }
@@ -1041,7 +1055,7 @@
     func updateNSView(_ view: NSView, context: Context) {}
   }
 
-  private struct SettingsPageHeaderProbe: NSViewRepresentable {
+  struct SettingsPageHeaderProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
       let view = NSView()
       view.setAccessibilityIdentifier("settings-page-header")
@@ -1388,7 +1402,8 @@
 
     @ViewBuilder
     var body: some View {
-      let description = description ?? (usesPaperLayout ? section.darkSolidDescription : nil)
+      let description = description
+        ?? (darkSolid || section == .appearance || section == .agents ? section.darkSolidDescription : nil)
       let titleStack = VStack(alignment: .leading, spacing: usesPaperLayout ? 6 : 4) {
         headerTitle
         if section != .editing || darkSolid {
@@ -1404,7 +1419,8 @@
             )
             .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: usesPaperLayout
-              ? SettingsPaperStyle.scaled(section == .about || usesPaperReferenceTypeface ? 18 : 16, for: typeSize)
+              ? SettingsPaperStyle.scaled(
+                section == .about || section == .models || usesPaperReferenceTypeface ? 18 : 16, for: typeSize)
               : nil, alignment: .leading)
         }
       }
@@ -1427,7 +1443,7 @@
     }
 
     private var usesPaperLayout: Bool {
-      darkSolid || section == .appearance || section == .agents
+      darkSolid || section == .appearance || section == .agents || section == .models
     }
 
     private var usesPaperReferenceTypeface: Bool {
@@ -1437,7 +1453,6 @@
 
     @ViewBuilder
     private var headerTitle: some View {
-      let title = darkSolid && section == .vocabulary ? section.title : title
       let titleText = Text(title ?? section.title)
       let font = section == .editing || usesPaperLayout
         ? uiFont.font(size: generalTitleSize, weight: .semibold)
@@ -1451,7 +1466,8 @@
               ? AnyShapeStyle(SettingsPaperStyle.title(theme))
               : AnyShapeStyle(.primary))
         )
-        .frame(minHeight: usesPaperLayout ? SettingsPaperStyle.scaled(25, for: typeSize) : nil,
+        .frame(minHeight: usesPaperLayout
+          ? SettingsPaperStyle.scaled(section == .models ? 27 : 25, for: typeSize) : nil,
           alignment: .leading)
         .background(SettingsPageHeaderProbe())
         .background(SettingsSearchProbe(identifier: "settings-page-\(section.rawValue.lowercased())"))
@@ -1504,6 +1520,7 @@
     private let detail: String
     private let preservesLayout: Bool
     private let detailLineLimit: Int?
+    private let titleContent: AnyView?
     private let accessory: Accessory
 
     init(
@@ -1511,12 +1528,14 @@
       detail: String,
       preservesLayout: Bool = false,
       detailLineLimit: Int? = nil,
+      titleContent: AnyView? = nil,
       @ViewBuilder accessory: () -> Accessory
     ) {
       self.title = title
       self.detail = detail
       self.preservesLayout = preservesLayout
       self.detailLineLimit = detailLineLimit
+      self.titleContent = titleContent
       self.accessory = accessory()
     }
 
@@ -1528,7 +1547,9 @@
         : AnyLayout(HStackLayout(alignment: usesPaperLayout ? .center : .top, spacing: 16))
       return layout {
         VStack(alignment: .leading, spacing: usesPaperLayout ? 4 : 3) {
-          Text(title)
+          Group {
+            if let titleContent { titleContent } else { Text(title) }
+          }
             .font(usesPaperLayout ? uiFont.font(size: titleSize) : uiFont.font(.body, weight: .semibold))
             .foregroundStyle(darkSolid ? AnyShapeStyle(SettingsPaperStyle.title(theme)) : AnyShapeStyle(.primary))
           if !detail.isEmpty {
@@ -1576,6 +1597,7 @@
     var style = SettingsToggleRowStyle.standard
     var preservesLayout = false
   var tint: Color? = nil
+    var info: SettingsRowInfo? = nil
 
     private var darkSolid: Bool {
       SettingsPaperStyle.applies(theme: theme, chromeAppearance: chromeAppearance)
@@ -1600,11 +1622,16 @@
     private var content: some View {
       HStack(alignment: darkSolid ? .center : .top, spacing: darkSolid ? 20 : 16) {
         VStack(alignment: .leading, spacing: 3) {
-          Text(title)
-            .font(uiFont.font(size: generalTitleSize, weight: darkSolid ? .medium : .regular))
-            .background(
-              SettingsTypographyProbe(identifier: "settings-general-title-\(title)")
-            )
+          HStack(spacing: 5) {
+            Text(title)
+              .font(uiFont.font(size: generalTitleSize, weight: darkSolid ? .medium : .regular))
+              .background(
+                SettingsTypographyProbe(identifier: "settings-general-title-\(title)")
+              )
+            if let info {
+              SettingsInfoButton(title: title, info: info)
+            }
+          }
           Text(detail)
             .font(uiFont.font(size: generalDetailSize))
             .foregroundStyle(darkSolid ? SettingsPaperStyle.secondary(theme) : theme.color(.textSecondary))
@@ -1636,7 +1663,7 @@
         .toggleStyle(.switch)
         .controlSize(.small)
         .accessibilityLabel(title)
-        .accessibilityHint(detail)
+        .accessibilityHint(info.map { "\(detail) \($0.spokenText)" } ?? detail)
         .accessibilityIdentifier(title)
     }
   }
@@ -2580,8 +2607,6 @@
             #else
             modelsBrowser
               .safeAreaPadding(.top, 26)
-              .frame(maxWidth: usesPaperPane
-                ? SettingsPaperStyle.paneWidth + 2 * SettingsPaperStyle.paneInset : .infinity)
               .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             #endif
           } else if selectedSection == .editing || selectedSection == .appearance {
@@ -2612,10 +2637,7 @@
         consecutiveBackSteps = 0
         commitSearchResults()
       }
-      .sheet(isPresented: $showsAgentPrivacy) {
-        AgentAccessSettingsView()
-          .environmentObject(appState)
-      }
+      .modifier(AgentPrivacyPresentation(isPresented: $showsAgentPrivacy))
       .task(priority: .background) {
         try? await Task.sleep(for: .milliseconds(700))
         guard !Task.isCancelled else { return }
@@ -2711,6 +2733,7 @@
             }
           }
           .environment(\.settingsSearchRequest, request)
+          .environment(\.settingsPageScroll, proxy)
           .frame(maxWidth: .infinity, alignment: .leading)
           .frame(maxWidth: SettingsPaperStyle.paneWidth)
           .padding(.horizontal, SettingsPaperStyle.paneInset)
@@ -2731,8 +2754,7 @@
             await Task.yield()
             guard self.searchRequest?.id == searchRequest.id else { return }
             let pageScrollAnchor = searchRequest.anchor.pageScrollAnchor
-            let isTransferFooter = pageScrollAnchor == .vocabularyTransferFooter
-            proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)
+            proxy.scrollTo(pageScrollAnchor, anchor: .center)
             if searchRequest.anchor.usesVocabularyFocusLifecycle {
               await Task.yield()
               guard self.searchRequest?.id == searchRequest.id else { return }
@@ -2906,12 +2928,18 @@
           image: appState.notesGlassBackgroundImage
         ),
         glassSurface: glassSurface,
+        shellAppearance: shellAppearance,
         searchRequest: searchRequest,
         onChooseBackground: { isNotesGlassBackgroundImporterPresented = true },
+        onCropBackground: {
+          Task {
+            guard let source = await appState.notesGlassBackgroundCropSource() else { return }
+            notesBackgroundCropRequest = NotesBackgroundCropRequest(image: source.image, crop: source.crop)
+          }
+        },
         onBackgroundRemovalError: {
           notesGlassBackgroundError = "Fleck couldn’t remove the background image."
-        },
-        onCropBackground: { notesBackgroundCropRequest = $0 }
+        }
       )
       .equatable()
     }
@@ -2990,14 +3018,18 @@
             if usageAnalytics.isAvailable {
               SettingsPaperRowSeparator()
               SettingsToggleRow(
-                title: "Share optional usage reports",
-                detail: "Send feature counts, daily activity and editing counts, and grouped save and Apple dictation results to PostHog. No notes, search text, recordings, or persistent IDs. PostHog receives your IP address when the app connects.",
+                title: "Share anonymous usage reports",
+                detail: "Daily activity counts, time in use, and how fast Fleck opens, searches, and saves. No notes, search text, or fixed ID.",
                 isOn: Binding(
                   get: { usageAnalytics.isEnabled },
-                  set: { usageAnalytics.setEnabled($0) }
+                  set: {
+                    usageAnalytics.acknowledgeDefaultOnNotice()
+                    usageAnalytics.setEnabled($0)
+                  }
                 ),
                 style: .general,
-                tint: accentPresentation.color
+                tint: accentPresentation.color,
+                info: .usageReports
               )
               .settingsSearchAnchor(.generalUsageAnalytics, request: searchRequest)
             }
@@ -3283,7 +3315,7 @@
         experienceAndHistory
         DisclosureGroup(isExpanded: $isDictationPrivacyExpanded) {
           Text(
-            "Audio stays in memory only and is discarded when capture finishes, is cancelled, is interrupted, or fails. History is local, contains no audio, and expires after 30 days. Turning history off affects future successful captures only."
+            "Enhanced dictation can keep pending audio on this Mac, even with history off. Fleck can retry pending Smart Capture recordings after you reopen it. You can export or delete recoverable recordings in Dictation History. Fleck keeps transcript history on this Mac and removes transcripts 30 days or older when it loads or saves that history. Turning history off stops saving new transcripts there without deleting existing ones."
           )
           .fleckUIFont(.caption)
           .foregroundStyle(theme.color(.caption))
@@ -3342,13 +3374,7 @@
         Button("Check readiness…") {
           isReadinessPopoverPresented.toggle()
         }
-        .buttonStyle(ReadinessControlStyle(
-          font: dictationActionFont,
-          ink: readinessInk,
-          fill: readinessColor("#444444", "#E8EBEE"),
-          outline: readinessOutline,
-          minWidth: 126
-        ))
+        .buttonStyle(DictationPaperButtonStyle(minWidth: 126, labelFont: dictationActionFont))
       } else {
         Button {
           isReadinessPopoverPresented.toggle()
@@ -3620,20 +3646,37 @@
         }
         .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationModifier, request: searchRequest)
+        shortcutBehaviorRow
+          .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         dictationPreferenceRow(
           "Microphone",
           detail: usesPaperPane
             ? "Choose which microphone Fleck uses."
             : "Choose which microphone Fleck uses for dictation."
         ) {
-          SettingsPaperMenuSelector(
-            title: "Microphone",
-            selection: dictationMicrophoneBinding,
-            options: [(String?.none, "Automatic")] + microphones.map { (Optional($0.id), $0.name) },
-            menuEdge: .trailing,
-            maximumLabelWidth: 220,
-            placeholder: "Unavailable microphone"
-          )
+          if usesPaperPane {
+            let selected = appState.preferences.dictationMicrophoneUID
+            let unavailable = selected.flatMap { id in
+              microphones.contains(where: { $0.id == id }) ? nil : id
+            }
+            paperDictationPicker(
+              "Microphone",
+              selection: dictationMicrophoneBinding,
+              options: [(String?.none, "Automatic")]
+                + microphones.map { (Optional($0.id), $0.name) }
+                + (unavailable.map { [(Optional($0), "Unavailable microphone")] } ?? []),
+              disabled: unavailable.map { [Optional($0)] } ?? []
+            )
+          } else {
+            SettingsPaperMenuSelector(
+              title: "Microphone",
+              selection: dictationMicrophoneBinding,
+              options: [(String?.none, "Automatic")] + microphones.map { (Optional($0.id), $0.name) },
+              menuEdge: .trailing,
+              maximumLabelWidth: 220,
+              placeholder: "Unavailable microphone"
+            )
+          }
         }
         .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
         .settingsSearchAnchor(.dictationMicrophone, request: searchRequest)
@@ -3654,7 +3697,23 @@
           dictationPreferenceRow("Speech Recognition", detail: "Allow Fleck to use on-device speech recognition.") {
             Button(action.title) { openSystemSettingsAction(action) }
           }
+          .overlay(alignment: .top) { if usesPaperPane { dictationPaperDivider } }
         }
+      }
+    }
+
+    private var shortcutBehaviorRow: some View {
+      let detail = appState.preferences.dictationCapturePreference == .automatic
+        ? "Inserts into the focused note; otherwise finds where to save."
+        : "Finds where to save, even while editing a note."
+      return dictationPreferenceRow("Shortcut behavior", detail: detail) {
+        paperDictationPicker(
+          "Shortcut behavior",
+          selection: preferenceBinding(\.dictationCapturePreference),
+          options: [(.automatic, "Automatic"), (.smartCapture, "Smart Capture")]
+        )
+        .accessibilityHint(detail)
+        .accessibilityIdentifier("settings-dictation-shortcut-behavior")
       }
     }
 
@@ -3679,13 +3738,11 @@
               .help(modifier.guidanceCopy ?? "")
               .accessibilityHint(modifier.guidanceCopy ?? "")
           }
-          SettingsPaperMenuSelector(
-            title: "Modifier key",
+          paperDictationPicker(
+            "Modifier key",
             selection: dictationModifierBinding,
-            options: (options + DictationModifierKey.allCases.filter { !options.contains($0) }).map {
-              ($0, $0.displayName)
-            },
-            menuEdge: .trailing
+            options: (options + DictationModifierKey.allCases.filter { !options.contains($0) })
+              .map { ($0, $0.displayName) }
           )
           .disabled(!modifier.isPickerEnabled)
         }
@@ -3720,6 +3777,22 @@
       }
     }
 
+    private func paperDictationPicker<Selection: Hashable>(
+      _ title: String,
+      selection: Binding<Selection>,
+      options: [(value: Selection, title: String)],
+      disabled: Set<Selection> = []
+    ) -> some View {
+      SettingsPaperMenuSelector(
+        title: title,
+        selection: selection,
+        options: options,
+        disabledValues: disabled,
+        menuEdge: .trailing,
+        minWidth: SettingsPaperStyle.scaled(190, for: typeSize)
+      )
+    }
+
     private var experienceAndHistory: some View {
       dictationRows(.experience) {
         if usesPaperPane {
@@ -3727,6 +3800,22 @@
         } else {
           legacyDictationHistoryToggles
         }
+        dictationPreferenceRow(
+          "Dictation History",
+          detail: "Review transcripts saved on this Mac."
+        ) {
+          let open = Button(usesPaperPane ? "Open…" : "Open Dictation History") {
+            runtime.openDictationHistory()
+          }
+          .accessibilityLabel("Open Dictation History")
+          .accessibilityIdentifier("fleck-settings-open-dictation-history")
+          if usesPaperPane {
+            open.buttonStyle(DictationPaperButtonStyle(minWidth: 105))
+          } else {
+            open
+          }
+        }
+        if usesPaperPane { dictationPaperDivider }
         dictationPreferenceRow(
           "Clear History",
           detail: usesPaperPane
@@ -3760,6 +3849,9 @@
           isOn: preferenceBinding(\.showDictationShortcutGuide)
         )
         .settingsSearchAnchor(.dictationShortcutGuide, request: searchRequest)
+        #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+          improveWordingRow
+        #endif
         paperDictationToggle(
           "Keep local history for 30 days",
           detail: "Successful transcripts stay on this Mac.",
@@ -3768,6 +3860,43 @@
         .settingsSearchAnchor(.dictationLocalHistory, request: searchRequest)
       }
     }
+
+    #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+      @ViewBuilder
+      private var improveWordingRow: some View {
+        if let cleanup = DictationCleanupModel.shared {
+          DictationCleanupRow(model: cleanup) {
+            let detail = "Fix grammar and drop filler words after you dictate, on this Mac."
+            dictationPreferenceRow(
+              "Improve wording",
+              detail: usesPaperPane ? detail : [detail, cleanup.note].compactMap(\.self).joined(separator: " "),
+              note: cleanup.note
+            ) {
+              HStack(spacing: 10) {
+                if cleanup.canRetry {
+                  Button("Retry") { cleanup.retry() }
+                    .accessibilityLabel("Retry the wording model download")
+                }
+                Toggle("Improve wording", isOn: Binding(
+                  get: { cleanup.isOn },
+                  set: { on in
+                    appState.updatePreferences { $0.improvesDictationWording = on }
+                    cleanup.choose(on)
+                  }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(SettingsPaperStyle.switchTint(theme))
+                .accessibilityHint(detail)
+                .accessibilityIdentifier("Improve wording")
+              }
+            }
+            .overlay(alignment: .bottom) { if usesPaperPane { dictationPaperDivider } }
+          }
+        }
+      }
+    #endif
 
     private var legacyDictationHistoryToggles: some View {
       Group {
@@ -3783,6 +3912,9 @@
           isOn: preferenceBinding(\.showDictationShortcutGuide)
         )
         .settingsSearchAnchor(.dictationShortcutGuide, request: searchRequest)
+        #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+          improveWordingRow
+        #endif
         SettingsToggleRow(
           title: "Keep local history for 30 days",
           detail: "Keep successful transcripts on this Mac for up to 30 days.",
@@ -3887,7 +4019,8 @@
         viewModel: personalDictionarySettingsViewModel,
         searchRequest: $searchRequest,
         pageScrollReadyRequestID: vocabularyPageScrollRequestID,
-        selectedSection: Binding(get: { selectedSection }, set: { selectedSection = $0 })
+        selectedSection: Binding(get: { selectedSection }, set: { selectedSection = $0 }),
+        appState: appState
       )
     }
 
@@ -3919,7 +4052,9 @@
           set: { keys in
             appState.updatePreferences { $0.pinnedLocalModelKeys = keys.sorted() }
           }
-        )
+        ),
+        contentWidth: usesPaperPane ? SettingsPaperStyle.paneWidth : .infinity,
+        filingModelsDirectory: ContentFilingService.modelsDirectory
       )
     }
 
@@ -4076,2351 +4211,45 @@
       priority: ((Element) -> Bool)? = nil,
       usage: ((Element) -> PersonalDictionaryUsage)? = nil
     ) -> [Element] {
-      values.sorted { lhs, rhs in
-        if let priority, priority(lhs) != priority(rhs) {
-          return priority(lhs)
-        }
+      let locale = Locale(identifier: "en_US_POSIX")
+      let ranked = values.map { value in
+        let raw = key(value)
+        return (
+          value: value,
+          raw: raw,
+          folded: raw.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale),
+          id: id(value),
+          isPriority: priority?(value) ?? false,
+          usage: isUsageBased ? usage?(value) : nil
+        )
+      }
+      return ranked.sorted { lhs, rhs in
+        if lhs.isPriority != rhs.isPriority { return lhs.isPriority }
         switch self {
         case .recentlyUsed:
-          if let usage {
-            let lhsDate = usage(lhs).lastUsedAt
-            let rhsDate = usage(rhs).lastUsedAt
-            if let lhsDate, let rhsDate, lhsDate != rhsDate {
-              return lhsDate > rhsDate
-            }
-            if lhsDate != nil, rhsDate == nil { return true }
-            if lhsDate == nil, rhsDate != nil { return false }
+          switch (lhs.usage?.lastUsedAt, rhs.usage?.lastUsedAt) {
+          case let (lhsDate?, rhsDate?) where lhsDate != rhsDate:
+            return lhsDate > rhsDate
+          case (_?, nil): return true
+          case (nil, _?): return false
+          default: break
           }
         case .mostUsed:
-          if let usage {
-            let lhsCount = usage(lhs).useCount
-            let rhsCount = usage(rhs).useCount
-            if lhsCount != rhsCount { return lhsCount > rhsCount }
+          if let lhsCount = lhs.usage?.useCount, let rhsCount = rhs.usage?.useCount,
+            lhsCount != rhsCount
+          {
+            return lhsCount > rhsCount
           }
         case .aToZ, .zToA:
           break
         }
-        let lhsKey = key(lhs).folding(
-          options: [.caseInsensitive, .diacriticInsensitive],
-          locale: Locale(identifier: "en_US_POSIX")
-        )
-        let rhsKey = key(rhs).folding(
-          options: [.caseInsensitive, .diacriticInsensitive],
-          locale: Locale(identifier: "en_US_POSIX")
-        )
-        if lhsKey != rhsKey {
-          return self == .zToA ? lhsKey > rhsKey : lhsKey < rhsKey
+        if lhs.folded != rhs.folded {
+          return self == .zToA ? lhs.folded > rhs.folded : lhs.folded < rhs.folded
         }
-        if !isUsageBased, key(lhs) != key(rhs) {
-          return key(lhs) < key(rhs)
-        }
-        let lhsID = id(lhs).uuidString
-        let rhsID = id(rhs).uuidString
-        return lhsID < rhsID
-      }
+        if !isUsageBased, lhs.raw != rhs.raw { return lhs.raw < rhs.raw }
+        return lhs.id.uuidString < rhs.id.uuidString
+      }.map(\.value)
     }
-  }
-
-  struct PersonalDictionarySettingsSection: View {
-    @Environment(\.fleckChromeAppearance) private var chromeAppearance
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.fleckUIFont) private var uiFont
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @FleckReduceMotion private var reduceMotion
-    @ObservedObject var viewModel: PersonalDictionarySettingsViewModel
-    @Binding var searchRequest: SettingsSearchRequest?
-    let pageScrollReadyRequestID: UUID?
-    @Binding var selectedSection: SettingsSection
-    @State private var showsImporter = false
-    @State private var showsDictionaryExporter = false
-    @State private var showsCSVExporter = false
-    @State private var showsSuggestionsReview = false
-    @FocusState private var isSearchFocused: Bool
-    @FocusState private var isSearchTriggerFocused: Bool
-    @FocusState private var isOptionsTriggerFocused: Bool
-    @State private var transferMenuAnchor = SettingsDropdownAnchor()
-    @State private var vocabularySortMenuAnchor = SettingsDropdownAnchor()
-    @State private var isViewPresent = false
-    @State private var isSearchExpanded = false
-    @State private var searchPresentationSource: AppInteractionSource = .keyboard
-    @State private var isOptionsPresented = false
-    @State private var activeOptionsRevealID: UUID?
-    @State private var focusedOptionsRevealID: UUID?
-    @State private var deferredSearchRequest: SettingsSearchRequest?
-    @State private var searchPresentationGeneration = 0
-    @State private var presentationGeneration = 0
-    @State private var pendingOptionsPresentation: (() -> Void)?
-    @State private var pendingOptionsPresentationGeneration: Int?
-    @State private var pendingOptionsPresentationRequestID: UUID?
-    @State private var optionsDismissalGeneration: Int?
-    @State private var optionsDismissalRequestID: UUID?
-    @State private var returnsFocusAfterOptionsDismissal = false
-    @AppStorage("settings.vocabularySortOrder")
-    private var sortOrder = SettingsVocabularySortOrder.aToZ
-    @FocusState private var isSortFocused: Bool
-    @State private var isReloading = false
-
-    private let maximumTransferBytes = 64 * 1024 + 256
-
-    init(
-      viewModel: PersonalDictionarySettingsViewModel,
-      searchRequest: Binding<SettingsSearchRequest?>,
-      pageScrollReadyRequestID: UUID?,
-      selectedSection: Binding<SettingsSection>
-    ) {
-      _viewModel = ObservedObject(wrappedValue: viewModel)
-      _searchRequest = searchRequest
-      self.pageScrollReadyRequestID = pageScrollReadyRequestID
-      _selectedSection = selectedSection
-    }
-
-    private var motion: AppMotion {
-      AppMotion(reduceMotion: reduceMotion)
-    }
-
-    private var darkSolid: Bool {
-      true
-    }
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: darkSolid ? 18 : 14) {
-        vocabularyHeader
-        dictionaryToolbar
-        if darkSolid {
-          VStack(alignment: .leading, spacing: 9) {
-            Text(listTitle)
-              .modifier(DictionaryPaperText(size: 12, lineHeight: 17, weight: .semibold))
-              .foregroundStyle(SettingsPaperStyle.section(theme))
-              .accessibilityAddTraits(.isHeader)
-              .background(SettingsSearchProbe(identifier: "settings-vocabulary-toolbar-divider"))
-            if isReloading || viewModel.errorMessage != nil { messages }
-            listSurface
-          }
-        } else {
-          Divider()
-            .background(SettingsSearchProbe(identifier: "settings-vocabulary-toolbar-divider"))
-          messages
-          listSurface
-        }
-        transferFooter
-        if darkSolid && !isReloading && viewModel.errorMessage == nil { messages }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .onChange(of: searchRequest?.id, initial: true) { _, _ in
-        searchPresentationGeneration += 1
-        presentationGeneration += 1
-        clearPendingOptionsPresentation()
-        optionsDismissalGeneration = nil
-        returnsFocusAfterOptionsDismissal = false
-        revealSearchTarget()
-      }
-      .onChange(of: pageScrollReadyRequestID) { _, _ in
-        revealSearchTarget()
-      }
-      .onChange(of: hasModalPresentation) { wasPresented, isPresented in
-        presentationGeneration += 1
-        if isPresented {
-          clearPendingOptionsPresentation()
-          optionsDismissalGeneration = nil
-          returnsFocusAfterOptionsDismissal = false
-        }
-        if wasPresented, !isPresented {
-          revealDeferredSearchTarget()
-        }
-      }
-      .onChange(of: isOptionsPresented) { _, isPresented in
-        guard !isPresented else { return }
-        activeOptionsRevealID = nil
-        focusedOptionsRevealID = nil
-      }
-      .onExitCommand {
-        guard isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }
-        closeSearch(source: .keyboard)
-      }
-      .onAppear {
-        isViewPresent = true
-        presentationGeneration += 1
-        revealSearchTarget()
-      }
-      .onDisappear {
-        isViewPresent = false
-        activeOptionsRevealID = nil
-        focusedOptionsRevealID = nil
-        deferredSearchRequest = nil
-        searchPresentationGeneration += 1
-        presentationGeneration += 1
-        clearPendingOptionsPresentation()
-        optionsDismissalGeneration = nil
-        returnsFocusAfterOptionsDismissal = false
-        isOptionsPresented = false
-        showsSuggestionsReview = false
-      }
-      .onChange(of: darkSolid) { _, applies in
-        if !applies { showsSuggestionsReview = false }
-      }
-      .sheet(
-        isPresented: Binding(
-          get: { viewModel.entryEdit != nil },
-          set: { if !$0 { viewModel.cancelEntryEdit() } }
-        )
-      ) {
-        if let edit = viewModel.entryEdit {
-          PersonalDictionaryEntryEditSheet(
-            isNew: edit.isNew,
-            initialPreferredForm: viewModel.entries.first { $0.id == edit.id }?.preferredForm,
-            darkSolid: darkSolid,
-            preferredForm: Binding(
-              get: { viewModel.entryEditPreferredForm },
-              set: { viewModel.entryEditPreferredForm = $0 }
-            ),
-            aliases: Binding(
-              get: { viewModel.entryEditAliases },
-              set: { viewModel.entryEditAliases = $0 }
-            ),
-            usesCorrection: Binding(
-              get: { viewModel.entryEditUsesCorrection },
-              set: { viewModel.entryEditUsesCorrection = $0 }
-            ),
-            isEnabled: Binding(
-              get: { viewModel.entryEditIsEnabled },
-              set: { viewModel.entryEditIsEnabled = $0 }
-            ),
-            isMutationInFlight: viewModel.isEntryEditMutationInFlight,
-            errorMessage: viewModel.errorMessage,
-            onCancel: { viewModel.cancelEntryEdit() },
-            onSave: {
-              Task { @MainActor in await viewModel.submitEntryEdit() }
-            },
-            onDelete: {
-              Task { @MainActor in await viewModel.deleteEntryEdit() }
-            }
-          )
-        }
-      }
-      .sheet(isPresented: $showsSuggestionsReview) {
-        suggestionsReview
-          .sheet(isPresented: suggestionEditPresentation) {
-            suggestionEditor
-          }
-      }
-      .sheet(
-        isPresented: Binding(
-          get: { !showsSuggestionsReview && viewModel.suggestionEdit != nil },
-          set: { if !$0 { viewModel.cancelSuggestionEdit() } }
-        )
-      ) {
-        suggestionEditor
-      }
-      .sheet(
-        isPresented: Binding(
-          get: { viewModel.isImportPreviewPresented },
-          set: { if !$0 { viewModel.cancelImportPreview() } }
-        )
-      ) {
-        PersonalDictionaryImportPreviewSheet(viewModel: viewModel)
-      }
-      .fileImporter(
-        isPresented: $showsImporter,
-        allowedContentTypes: [.fleckDictionary, .json],
-        allowsMultipleSelection: false,
-        onCompletion: handleImport
-      )
-      .fileExporter(
-        isPresented: $showsDictionaryExporter,
-        document: PersonalDictionaryTransferDocument(data: viewModel.canonicalExportData ?? Data()),
-        contentType: .fleckDictionary,
-        defaultFilename: "Fleck Personal Dictionary.fleckdict",
-        onCompletion: handleFileCompletion
-      )
-      .fileExporter(
-        isPresented: $showsCSVExporter,
-        document: PersonalDictionaryTransferDocument(data: viewModel.csvExportData ?? Data()),
-        contentType: .commaSeparatedText,
-        defaultFilename: "Fleck Personal Dictionary Entries.csv",
-        onCompletion: handleFileCompletion
-      )
-      .confirmationDialog(
-        viewModel.pendingEntryDeletion.map { "Delete \($0.preferredForm)?" } ?? "Delete this entry?",
-        isPresented: Binding(
-          get: { viewModel.pendingEntryDeletion != nil },
-          set: { if !$0 { viewModel.cancelEntryDeletion() } }
-        ),
-        titleVisibility: .visible
-      ) {
-        Button("Delete", role: .destructive) {
-          guard let request = viewModel.claimEntryDeletionConfirmation() else { return }
-          Task { @MainActor in await viewModel.confirmEntryDeletion(request) }
-        }
-        .accessibilityIdentifier("settings-vocabulary-delete-confirmation")
-        Button("Cancel", role: .cancel) {
-          viewModel.cancelEntryDeletion()
-        }
-        .accessibilityIdentifier("settings-vocabulary-delete-cancellation")
-      } message: {
-        Text("Fleck will stop applying this vocabulary entry.")
-      }
-    }
-
-    @ViewBuilder
-    private var vocabularyHeader: some View {
-      if darkSolid {
-        paperHeader
-      } else {
-        SettingsPageHeader(
-          section: .vocabulary,
-          title: "Dictionary",
-          searchRequest: visibleSearchRequest
-        )
-      }
-    }
-
-    private var paperHeader: some View {
-      VStack(alignment: .leading, spacing: 6) {
-        Text(SettingsSection.vocabulary.title)
-          .modifier(DictionaryPaperText(size: 20, lineHeight: 25, weight: .semibold))
-          .foregroundStyle(DictionaryPaper.ink(theme))
-          .accessibilityAddTraits(.isHeader)
-          .background(SettingsPageHeaderProbe())
-          .background(SettingsSearchProbe(identifier: "settings-page-vocabulary"))
-
-        Text(SettingsSection.vocabulary.darkSolidDescription)
-          .modifier(DictionaryPaperText(size: 13, lineHeight: 18))
-          .foregroundStyle(SettingsPaperStyle.secondary(theme))
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .settingsSearchAnchor(.section(.vocabulary), request: visibleSearchRequest)
-    }
-
-    private var dictionaryToolbar: some View {
-      DictionaryToolbarLayout {
-        HStack { suggestionsHeaderAction }
-        searchActions
-        addControl
-      }
-      .frame(maxWidth: .infinity, minHeight: darkSolid ? 27 : 40, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private var suggestionsHeaderAction: some View {
-        if let title = viewModel.suggestionsHeaderActionTitle ?? (darkSolid ? "Review suggestions" : nil) {
-          let opensReview = darkSolid && viewModel.filter == .all
-          let count = viewModel.suggestions.count
-          Button(opensReview ? (count > 0 ? "Suggestions \(count)" : "Suggestions") : title) {
-            if opensReview {
-              presentAfterClosingOptions {
-                showsSuggestionsReview = true
-              }
-            } else {
-              viewModel.filter = viewModel.filter == .suggestions ? .all : .suggestions
-            }
-          }
-          .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .smallBordered))
-          .fixedSize(horizontal: true, vertical: false)
-          .accessibilityLabel(title)
-          .accessibilityHint(
-            viewModel.filter == .suggestions
-              ? "Returns to all dictionary entries"
-              : "Opens the review queue for pending suggestions"
-          )
-        }
-    }
-
-    private var searchActions: some View {
-      HStack(spacing: 8) {
-        searchControl
-        sortControl
-        reloadControl
-      }
-    }
-
-    private var addControl: some View {
-      Button("Add entry") {
-        presentAfterClosingOptions {
-          viewModel.beginAddingEntry()
-        }
-      }
-      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .largeProminent, primary: true))
-      .fixedSize(horizontal: true, vertical: false)
-      .accessibilityLabel("Add a new vocabulary word or phrase")
-      .accessibilityHint("Opens the vocabulary word editor")
-      .settingsSearchAnchor(.vocabularyAdd, request: visibleSearchRequest)
-    }
-
-    private var searchControl: some View {
-      HStack(spacing: darkSolid ? 0 : 6) {
-        searchTrigger
-          .opacity(darkSolid && isSearchExpanded ? 0 : 1)
-          .frame(width: darkSolid && isSearchExpanded ? 0 : nil)
-          .clipped()
-          .allowsHitTesting(!darkSolid || !isSearchExpanded)
-          .accessibilityHidden(darkSolid && isSearchExpanded)
-        if isSearchExpanded {
-          searchSurface
-            .layoutPriority(-1)
-            .transition(
-              motion.allowsSpatialMotion(for: searchPresentationSource)
-                ? .move(edge: .trailing).combined(with: .opacity)
-                : .opacity
-            )
-        }
-      }
-    }
-
-    private var searchTrigger: some View {
-      Button {
-        let isCommandF = NSEvent.modifierFlags.contains(.command)
-        guard !hasModalPresentation,
-          !isCommandF || !isSettingsSearchFieldFocused
-        else { return }
-        presentAfterClosingOptions {
-          openSearch(source: isCommandF ? .keyboard : .pointer)
-        }
-      } label: {
-        if darkSolid {
-          Text("Search")
-            .fixedSize(horizontal: true, vertical: false)
-        } else {
-          Image(systemName: "magnifyingglass")
-            .frame(width: 28, height: 28)
-            .padding(6)
-            .contentShape(Rectangle())
-        }
-      }
-      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .quiet, minimumTarget: 40))
-      .contentShape(Rectangle())
-      .focusEffectDisabled()
-      .keyboardShortcut("f", modifiers: .command)
-      .focused($isSearchTriggerFocused)
-      .background {
-        if isSearchTriggerFocused {
-          RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-          SettingsSearchProbe(identifier: "settings-keyboard-focus-vocabulary-search-trigger")
-        }
-      }
-      .fleckNeutralControlOutline(isFocused: isSearchTriggerFocused, cornerRadius: darkSolid ? 5 : 7)
-      .disabled(hasModalPresentation)
-      .help("Search vocabulary (⌘F)")
-      .accessibilityLabel("Search vocabulary")
-      .accessibilityHint("Focuses the vocabulary search field")
-      .accessibilityIdentifier("settings-vocabulary-search-trigger")
-    }
-
-    private var transferFooter: some View {
-      let size = SettingsPaperStyle.scaled(12, for: dynamicTypeSize)
-      let shape = RoundedRectangle(cornerRadius: 5)
-      return HStack {
-        Button {
-          guard !transferMenuAnchor.isPresented else { return transferMenuAnchor.dismiss() }
-          transferMenuAnchor.present([
-            SettingsDropdownItem(title: "Import Vocabulary…", help: "Preview entries before importing") {
-              showsImporter = true
-            },
-            SettingsDropdownItem(
-              title: "Export Vocabulary Backup…", help: "Includes saved entries and pending suggestions"
-            ) { exportVocabularyBackup() },
-            SettingsDropdownItem(
-              title: "Export Visible Entries as CSV…", help: "A CSV can’t restore your full vocabulary"
-            ) { exportVocabularyCSV() },
-          ], edge: .leading)
-        } label: {
-          Text("Import or export…")
-            .font(uiFont.font(size: size))
-            .foregroundStyle(DictionaryPaper.ink(theme))
-            .padding(.horizontal, 11)
-            .frame(minWidth: 133, minHeight: 27)
-            .background(DictionaryPaper.button(theme), in: shape)
-            .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
-            .background(SettingsDropdownAnchorView(anchor: transferMenuAnchor).accessibilityHidden(true))
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .focused($isOptionsTriggerFocused)
-        .accessibilityIdentifier("settings-vocabulary-options-trigger")
-        .accessibilityHint("Imports or exports your personal dictionary")
-        .id(SettingsSearchTarget.vocabularyTransferFooter)
-        .popover(isPresented: optionsPresentation, arrowEdge: .bottom) {
-          optionsPopover
-            .fleckPopoverTheme(theme)
-            .presentationBackground(darkSolid ? DictionaryPaper.menu(theme) : theme.color(.card))
-        }
-        Spacer(minLength: 0)
-        if darkSolid {
-          Text(entryCount)
-            .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-            .foregroundStyle(SettingsPaperStyle.secondary(theme))
-        }
-      }
-      .frame(maxWidth: .infinity)
-    }
-
-    private func exportVocabularyBackup() {
-      Task { @MainActor in
-        await viewModel.prepareCanonicalExport()
-        showsDictionaryExporter = viewModel.canonicalExportData != nil
-      }
-    }
-
-    private func exportVocabularyCSV() {
-      Task { @MainActor in
-        await viewModel.prepareCSVExport()
-        showsCSVExporter = viewModel.csvExportData != nil
-      }
-    }
-
-    private var listTitle: String {
-      if !viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        return "Results"
-      }
-      return viewModel.filter == .suggestions ? "Suggestions" : "Saved entries"
-    }
-
-    private var entryCount: String {
-      let isReview = viewModel.filter == .suggestions
-      let count = isReview ? viewModel.visibleSuggestions.count : viewModel.visibleEntries.count
-      let matching = listTitle == "Results" ? "matching " : ""
-      let item = isReview ? (count == 1 ? "suggestion" : "suggestions")
-        : (count == 1 ? "entry" : "entries")
-      return "\(count) \(matching)\(item)"
-    }
-
-    private var optionsPopover: some View {
-      let importOption = Button("Import Dictionary") {
-        presentAfterClosingOptions {
-          showsImporter = true
-        }
-      }
-      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .automatic, menuRow: true))
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityLabel("Import personal dictionary")
-      .accessibilityHint("Selects a Fleck dictionary or compatible JSON file to preview")
-      .settingsSearchAnchor(.vocabularyImportDictionary, request: optionsSearchRequest)
-      return ScrollViewReader { proxy in
-        ScrollView {
-          VStack(alignment: .leading, spacing: darkSolid ? 4 : 10) {
-            Text("Transfer")
-              .font(darkSolid ? uiFont.font(size: 12, weight: .semibold) : uiFont.font(.headline))
-              .foregroundStyle(darkSolid ? SettingsPaperStyle.secondary(theme) : theme.color(.textPrimary))
-              .padding(.horizontal, darkSolid ? 10 : 0)
-              .accessibilityAddTraits(.isHeader)
-              .settingsSearchAnchor(.vocabularyTransfer, request: optionsSearchRequest)
-
-            if darkSolid { importOption }
-
-            Button("Export Dictionary") {
-              presentAfterClosingOptions {
-                exportVocabularyBackup()
-              }
-            }
-            .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .automatic, menuRow: true))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Export complete personal dictionary")
-            .accessibilityHint("Exports entries and pending suggestions in a restorable format")
-            .settingsSearchAnchor(.vocabularyExportDictionary, request: optionsSearchRequest)
-
-            Button("Export Entries (CSV)") {
-              presentAfterClosingOptions {
-                exportVocabularyCSV()
-              }
-            }
-            .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .automatic, menuRow: true))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Export visible entries as CSV")
-            .accessibilityHint("Exports only the currently visible entries")
-            .settingsSearchAnchor(.vocabularyExportCSV, request: optionsSearchRequest)
-
-            Text(
-              "CSV excludes pending suggestions and cannot restore a complete personal dictionary."
-            )
-            .fleckUIFont(.caption)
-            .foregroundStyle(theme.color(.caption))
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, darkSolid ? 10 : 0)
-
-            if !darkSolid { importOption }
-          }
-          .padding(darkSolid ? 4 : 14)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .onChange(of: optionsScrollRequest?.id, initial: true) { _, _ in
-          guard let request = optionsScrollRequest else { return }
-          Task { @MainActor in
-            await Task.yield()
-            guard optionsScrollRequest?.id == request.id else { return }
-            proxy.scrollTo(request.anchor, anchor: .center)
-            await Task.yield()
-            guard optionsScrollRequest?.id == request.id else { return }
-            focusedOptionsRevealID = request.id
-          }
-        }
-      }
-      .frame(width: darkSolid ? 164 : 280, height: darkSolid ? 165 : 260)
-      .modifier(DictionaryPaperMenuSurface(darkSolid: darkSolid))
-      .accessibilityIdentifier("settings-vocabulary-options-content")
-      .background(SettingsSearchProbe(identifier: "settings-vocabulary-options-content"))
-      .onExitCommand {
-        guard isOptionsPresented, !hasModalPresentation else { return }
-        beginOptionsDismissal(returnFocus: true)
-      }
-      .onDisappear {
-        optionsPopoverDidDisappear()
-      }
-    }
-
-    private var sortOrdersForCurrentFilter: [SettingsVocabularySortOrder] {
-      viewModel.filter == .suggestions
-        ? [.aToZ, .zToA]
-        : SettingsVocabularySortOrder.allCases
-    }
-
-    private var sortOrderForCurrentFilter: SettingsVocabularySortOrder {
-      viewModel.filter == .suggestions ? sortOrder.suggestionSortOrder : sortOrder
-    }
-
-    private var sortControl: some View {
-      Group {
-        SettingsPaperMenuSelector(
-          title: "Sort vocabulary",
-          selection: Binding(
-            get: { sortOrderForCurrentFilter },
-            set: { order in
-              sortOrder = order
-              if isSearchExpanded { isSearchFocused = true }
-            }
-          ),
-          options: sortOrdersForCurrentFilter.map { ($0, darkSolid ? $0.paperTitle : $0.rawValue) },
-          menuEdge: .trailing,
-          minimumHeight: 40,
-          sharedAnchor: vocabularySortMenuAnchor
-        )
-      }
-      .menuOrder(.fixed)
-      .controlSize(.small)
-      .focusEffectDisabled()
-      .focused($isSortFocused)
-      .fleckNeutralControlOutline(isFocused: isSortFocused, cornerRadius: 7)
-      .help("Usage reflects saved data, not live dictation.")
-      .accessibilityLabel("Sort vocabulary")
-      .accessibilityValue(sortOrderForCurrentFilter.rawValue)
-      .background(SettingsSearchProbe(identifier: DictionarySearchOutsideClick.sortFrameIdentifier))
-      .settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)
-    }
-
-    private var reloadControl: some View {
-      Button(action: reloadVocabulary) {
-        if isReloading {
-          ProgressView()
-            .controlSize(.small)
-            .frame(width: darkSolid ? 39 : 28, height: darkSolid ? 17 : 28)
-            .padding(darkSolid ? 0 : 6)
-            .contentShape(Rectangle())
-        } else if darkSolid {
-          Text("Reload")
-            .fixedSize(horizontal: true, vertical: false)
-        } else {
-          Image(systemName: "arrow.clockwise")
-            .frame(width: 28, height: 28)
-            .padding(6)
-            .contentShape(Rectangle())
-        }
-      }
-      .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .quiet, minimumTarget: 40))
-      .contentShape(Rectangle())
-      .disabled(isReloading)
-      .help("Reload vocabulary")
-      .accessibilityLabel("Reload vocabulary")
-      .accessibilityValue(isReloading ? "Reloading" : "Ready")
-      .accessibilityHint("Loads the latest local vocabulary entries")
-      .settingsSearchAnchor(.vocabularyReload, request: visibleSearchRequest)
-    }
-
-    @ViewBuilder
-    private var messages: some View {
-      if isReloading {
-        HStack(spacing: 8) {
-          ProgressView()
-            .controlSize(.small)
-          Text("Reloading vocabulary…")
-            .foregroundStyle(theme.color(.caption))
-        }
-        .fleckUIFont(.caption)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Reloading vocabulary")
-      } else if let errorMessage = viewModel.errorMessage {
-        Label(errorMessage, systemImage: "exclamationmark.triangle")
-          .foregroundStyle(theme.color(.error))
-          .fleckUIFont(.caption)
-          .accessibilityLabel("Personal dictionary error")
-          .accessibilityValue(errorMessage)
-      } else if let statusMessage = viewModel.statusMessage {
-        Label(statusMessage, systemImage: "checkmark.circle")
-          .foregroundStyle(theme.color(.caption))
-          .fleckUIFont(.caption)
-          .accessibilityLabel("Personal dictionary status")
-          .accessibilityValue(statusMessage)
-      }
-    }
-
-    private var listSurface: some View {
-      let card = RoundedRectangle(cornerRadius: darkSolid ? 9 : 12, style: .continuous)
-      return VStack(alignment: .leading, spacing: 0) {
-        if viewModel.filter == .suggestions {
-          if sortedSuggestions.isEmpty {
-            emptyState
-          } else {
-            ForEach(Array(sortedSuggestions.enumerated()), id: \.element.id) { index, suggestion in
-              suggestionRow(suggestion, expectedRevision: viewModel.revision)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-              if index < sortedSuggestions.count - 1 {
-                Divider().padding(.leading, 12)
-              }
-            }
-          }
-        } else if sortedEntries.isEmpty {
-          emptyState
-        } else {
-          ForEach(Array(sortedEntries.enumerated()), id: \.element.id) { index, entry in
-            entryRow(entry, expectedRevision: viewModel.revision)
-              .overlay(alignment: .bottom) {
-                if darkSolid && index < sortedEntries.count - 1 {
-                  DictionaryPaper.divider(theme).allowsHitTesting(false)
-                }
-              }
-            if !darkSolid && index < sortedEntries.count - 1 {
-              Divider().padding(.leading, 12)
-            }
-          }
-        }
-      }
-      .padding(.vertical, darkSolid && viewModel.filter == .all ? 1 : 0)
-      .frame(maxWidth: .infinity, alignment: .topLeading)
-      .background(darkSolid ? SettingsPaperStyle.group(theme) : Color(nsColor: .controlBackgroundColor),
-        in: card)
-      .overlay {
-        card.strokeBorder(darkSolid && !theme.increasedContrast ? SettingsPaperStyle.groupEdge(theme)
-          : Color(nsColor: .separatorColor).opacity(0.65), lineWidth: darkSolid ? 1 : 0.8)
-          .allowsHitTesting(false)
-      }
-      .clipShape(card)
-    }
-
-    private var sortedEntries: [PersonalDictionaryEntry] {
-      sortOrder.sorted(
-        viewModel.visibleEntries,
-        by: \.preferredForm,
-        id: \.id,
-        priority: \.isPriority,
-        usage: \.usage
-      )
-    }
-
-    private var sortedSuggestions: [PersonalDictionarySuggestion] {
-      sortOrderForCurrentFilter.sorted(
-        viewModel.visibleSuggestions,
-        by: \.preferredForm,
-        id: \.id
-      )
-    }
-
-    @ViewBuilder
-    private var emptyState: some View {
-      if darkSolid && viewModel.filter == .all {
-        let isSearching = listTitle == "Results"
-        VStack(alignment: .leading, spacing: 4) {
-          Text(isSearching ? "No matches" : "No saved entries")
-            .modifier(DictionaryPaperText(size: 13, lineHeight: 18, weight: .semibold))
-            .foregroundStyle(DictionaryPaper.ink(theme))
-          Text(isSearching ? "Try another word or clear the search." : "Add a word, phrase, or correction.")
-            .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-            .foregroundStyle(SettingsPaperStyle.secondary(theme))
-        }
-        .padding(.horizontal, 17)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
-      } else {
-        Group {
-          if viewModel.filter == .suggestions {
-            Text(viewModel.suggestions.isEmpty ? "No suggestions to review"
-              : "No suggestions match your search. Clear search to review the queue.")
-          } else if viewModel.entries.isEmpty {
-            Text("No saved entries. Add a word, phrase, or correction.")
-          } else if !viewModel.query.isEmpty {
-            Text("No matching entries. Clear search or add an entry.")
-          }
-        }
-        .fleckUIFont(.callout)
-        .foregroundStyle(theme.color(.textSecondary))
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-    }
-
-    private func entryRow(
-      _ entry: PersonalDictionaryEntry,
-      expectedRevision: UInt64
-    ) -> some View {
-      PersonalDictionaryEntryRow(
-        entry: entry,
-        title: entryTitle(entry),
-        accessibilityValue: entryAccessibilityValue(entry),
-        onEdit: { viewModel.beginEditingEntry(entry) },
-        onDelete: { viewModel.requestEntryDeletion(entry, expectedRevision: expectedRevision) },
-        onPriorityToggle: { priority in
-          Task { @MainActor in
-            await viewModel.setPriority(
-              priority,
-              id: entry.id,
-              expectedRevision: expectedRevision
-            )
-          }
-        }
-      )
-    }
-
-    private func entryTitle(_ entry: PersonalDictionaryEntry) -> String {
-      entry.aliases.first.map { first in
-        let remaining = entry.aliases.count - 1
-        let summary = remaining > 0 ? "\(first) +\(remaining) more" : first
-        return "\(summary) → \(entry.preferredForm)"
-      } ?? entry.preferredForm
-    }
-
-    private func entryAccessibilityValue(_ entry: PersonalDictionaryEntry) -> String {
-      var values: [String]
-      if entry.aliases.isEmpty {
-        values = ["Preferred form \(entry.preferredForm)"]
-      } else {
-        values = [
-          "Misheard spellings \(entry.aliases.joined(separator: ", "))",
-          "Desired spelling \(entry.preferredForm)",
-        ]
-      }
-      values.append(entry.isEnabled ? "Enabled" : "Disabled")
-      if entry.isPriority {
-        values.append("Prioritized")
-      }
-      return values.joined(separator: ", ")
-    }
-
-    private var suggestionEditPresentation: Binding<Bool> {
-      Binding(
-        get: { viewModel.suggestionEdit != nil },
-        set: { if !$0 { viewModel.cancelSuggestionEdit() } }
-      )
-    }
-
-    private var suggestionEditor: some View {
-      PersonalDictionarySuggestionEditSheet(
-        preferredForm: $viewModel.suggestionEditPreferredForm,
-        aliases: $viewModel.suggestionEditAliases,
-        errorMessage: viewModel.errorMessage,
-        statusMessage: viewModel.statusMessage,
-        onCancel: { viewModel.cancelSuggestionEdit() },
-        onSubmit: {
-          Task { @MainActor in await viewModel.submitSuggestionEdit() }
-        }
-      )
-    }
-
-    private var suggestionsReview: some View {
-      let query = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
-      let locale = Locale(identifier: "en_US_POSIX")
-      let visible = viewModel.suggestions.filter { suggestion in
-        query.isEmpty || ([suggestion.preferredForm] + suggestion.observedForms).contains {
-          $0.range(of: query, options: .caseInsensitive, locale: locale) != nil
-        }
-      }
-      let suggestions = sortOrder.suggestionSortOrder.sorted(visible, by: \.preferredForm, id: \.id)
-      let count = suggestions.count
-      let rows = VStack(alignment: .leading, spacing: 0) {
-        if suggestions.isEmpty {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(viewModel.suggestions.isEmpty ? "No suggestions to review" : "No matches")
-              .modifier(DictionaryPaperText(size: 13, lineHeight: 18, weight: .semibold))
-              .foregroundStyle(DictionaryPaper.ink(theme))
-            Text(viewModel.suggestions.isEmpty ? "New suggestions appear here."
-              : "Try another word or clear the search.")
-              .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-              .foregroundStyle(SettingsPaperStyle.secondary(theme))
-          }
-          .padding(12)
-          .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
-        } else {
-          ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
-            suggestionRow(suggestion, expectedRevision: viewModel.revision, inReview: true)
-            if index < count - 1 { DictionaryPaper.divider(theme) }
-          }
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-
-      return DictionaryPaperPanel(
-        title: "Review suggestions",
-        subtitle: "\(count) \(count == 1 ? "suggestion" : "suggestions")",
-        width: 482
-      ) {
-        messages
-        ViewThatFits(in: .vertical) {
-          rows
-          ScrollView { rows }
-        }
-        .frame(maxHeight: 320)
-        .background(SettingsPaperStyle.chrome(theme), in: RoundedRectangle(cornerRadius: 7))
-        .overlay {
-          RoundedRectangle(cornerRadius: 7)
-            .strokeBorder(SettingsPaperStyle.groupEdge(theme), lineWidth: 1)
-            .allowsHitTesting(false)
-        }
-      } actions: {
-        Spacer()
-        Button("Done") { showsSuggestionsReview = false }
-          .keyboardShortcut(.cancelAction)
-          .modifier(DictionaryPaperButton(darkSolid: true, fallback: .automatic, horizontalInset: 13))
-      }
-    }
-
-    private func suggestionRow(
-      _ suggestion: PersonalDictionarySuggestion,
-      expectedRevision: UInt64,
-      inReview: Bool = false
-    ) -> some View {
-      let approve: () -> Void = {
-        Task { @MainActor in
-          await viewModel.approveSuggestion(id: suggestion.id, expectedRevision: expectedRevision)
-        }
-      }
-      let add = Button("Add", action: approve)
-        .modifier(DictionaryPaperButton(
-          darkSolid: true, fallback: .automatic, primary: true, horizontalInset: 13
-        ))
-        .accessibilityLabel("Approve \(suggestion.preferredForm)")
-        .accessibilityHint("Adds this suggestion to the dictionary")
-      let dismiss = Button("Dismiss", role: .destructive) {
-        Task { @MainActor in
-          await viewModel.dismissSuggestion(id: suggestion.id, expectedRevision: expectedRevision)
-        }
-      }
-      .modifier(DictionaryPaperButton(darkSolid: inReview, fallback: .automatic, horizontalInset: 13))
-      .accessibilityLabel("Dismiss \(suggestion.preferredForm)")
-      .accessibilityHint("Removes this pending suggestion")
-      let edit = Button("Edit and Approve") {
-        viewModel.beginEditingSuggestion(suggestion)
-      }
-      .modifier(DictionaryPaperButton(darkSolid: inReview, fallback: .automatic, horizontalInset: 13))
-      .accessibilityLabel("Edit and approve \(suggestion.preferredForm)")
-      .accessibilityHint("Reviews the preferred form and aliases before adding")
-
-      return Group {
-        if inReview {
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-              reviewSuggestionTitle(suggestion)
-              Spacer(minLength: 0)
-              HStack(spacing: 6) {
-                edit
-                dismiss
-                add
-              }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-              reviewSuggestionTitle(suggestion)
-              HStack(spacing: 6) {
-                Spacer(minLength: 0)
-                edit
-                dismiss
-                add
-              }
-            }
-          }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 9)
-        } else {
-          VStack(alignment: .leading, spacing: 6) {
-            Text(suggestion.preferredForm)
-              .fixedSize(horizontal: false, vertical: true)
-            if !suggestion.observedForms.isEmpty {
-              Text(suggestion.observedForms.joined(separator: ", "))
-                .fleckUIFont(.caption)
-                .foregroundStyle(theme.color(.caption))
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-              Button("Approve", action: approve)
-                .accessibilityLabel("Approve \(suggestion.preferredForm)")
-                .accessibilityHint("Adds this suggestion to the dictionary")
-              edit
-              dismiss
-            }
-          }
-          .padding(.vertical, 8)
-        }
-      }
-      .accessibilityElement(children: .contain)
-    }
-
-    private func reviewSuggestionTitle(_ suggestion: PersonalDictionarySuggestion) -> some View {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(suggestion.preferredForm)
-          .modifier(DictionaryPaperText(size: 13, lineHeight: 18, weight: .semibold))
-          .foregroundStyle(DictionaryPaper.ink(theme))
-        Text(suggestion.observedForms.isEmpty ? "Preferred spelling"
-          : "Replaces: \(suggestion.observedForms.joined(separator: ", "))")
-          .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-          .foregroundStyle(SettingsPaperStyle.secondary(theme))
-      }
-      .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var searchSurface: some View {
-      let shape = RoundedRectangle(cornerRadius: darkSolid ? 5 : 8, style: .continuous)
-      let focusedEdge = theme.increasedContrast ? DictionaryPaper.fieldFocus(theme) : DictionaryPaper.searchFocus(theme)
-      let placeholder = Text("Search vocabulary").font(uiFont.font(size: 9))
-      return HStack(spacing: 7) {
-        Image(systemName: "magnifyingglass")
-          .font(.system(size: 11))
-          .foregroundStyle(theme.color(.textSecondary))
-          .background(SettingsSearchProbe(identifier: "settings-vocabulary-search-magnifier"))
-          .accessibilityHidden(true)
-        TextField("Search vocabulary", text: $viewModel.query, prompt: placeholder.foregroundStyle(Color.clear))
-          .textFieldStyle(.plain)
-          .fleckEditableTextPointer()
-          .font(darkSolid ? uiFont.font(size: 12) : nil)
-          .frame(minWidth: 0, maxWidth: .infinity)
-          .overlay(alignment: .leading) {
-            if viewModel.query.isEmpty {
-              placeholder
-                .foregroundStyle(theme.color(.textSecondary))
-                .lineLimit(1)
-                .background(SettingsSearchProbe(identifier: "settings-vocabulary-search-placeholder"))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-          }
-          .focused($isSearchFocused)
-          .accessibilityLabel("Search vocabulary")
-          .accessibilityValue(viewModel.query.isEmpty ? "No search" : viewModel.query)
-          .accessibilityHint("Searches saved words and corrections")
-          .settingsSearchAnchor(.vocabularySearch, request: visibleSearchRequest)
-          .accessibilityIdentifier("settings-vocabulary-local-search-field")
-        Button {
-          viewModel.query = ""
-          isSearchFocused = true
-        } label: {
-          Image(systemName: "xmark")
-            .font(darkSolid ? .system(size: 10, weight: .semibold) : nil)
-            .foregroundStyle(darkSolid ? SettingsPaperStyle.glyph(theme) : Color.primary)
-        }
-        .buttonStyle(.plain)
-        .help("Clear search")
-        .accessibilityLabel("Clear vocabulary search")
-        .accessibilityHint("Shows all saved entries and keeps search open")
-        .opacity(viewModel.query.isEmpty ? 0 : 1)
-        .disabled(viewModel.query.isEmpty)
-        .accessibilityHidden(viewModel.query.isEmpty)
-      }
-      .frame(maxWidth: .infinity)
-      .padding(.horizontal, 8)
-      .modifier(DictionaryPaperSearchSize(darkSolid: darkSolid))
-      .background(darkSolid ? DictionaryPaper.menu(theme) : Color(nsColor: .controlBackgroundColor), in: shape)
-      .overlay {
-        shape.strokeBorder(
-          darkSolid ? (isSearchFocused ? focusedEdge : DictionaryPaper.edge(theme))
-            : Color(nsColor: .separatorColor).opacity(0.65),
-          lineWidth: darkSolid ? 1 : 0.8
-        )
-        .allowsHitTesting(false)
-      }
-      .clipped()
-      .background(SettingsSearchProbe(identifier: "settings-vocabulary-local-search-field"))
-      .background(DictionarySearchOutsideClick(sortMenu: vocabularySortMenuAnchor).accessibilityHidden(true))
-    }
-
-    private var hasModalPresentation: Bool {
-      viewModel.entryEdit != nil
-        || showsSuggestionsReview
-        || viewModel.suggestionEdit != nil
-        || viewModel.pendingEntryDeletion != nil
-        || viewModel.isEntryDeletionInFlight
-        || viewModel.isImportPreviewPresented
-        || showsImporter
-        || showsDictionaryExporter
-        || showsCSVExporter
-    }
-
-    private var isSettingsSearchFieldFocused: Bool {
-      guard let window = NSApp.keyWindow,
-        let searchField = settingsSearchField(in: window.contentView)
-      else { return false }
-      if window.firstResponder === searchField { return true }
-      guard let fieldEditor = searchField.currentEditor() else { return false }
-      return window.firstResponder === fieldEditor
-    }
-
-    private func settingsSearchField(in view: NSView?) -> NSSearchField? {
-      guard let view else { return nil }
-      if let searchField = view as? NSSearchField,
-        searchField.accessibilityIdentifier() == "settings-search-field"
-      {
-        return searchField
-      }
-      for subview in view.subviews {
-        if let searchField = settingsSearchField(in: subview) {
-          return searchField
-        }
-      }
-      return nil
-    }
-
-    private var visibleSearchRequest: SettingsSearchRequest? {
-      guard isViewPresent,
-        selectedSection == .vocabulary,
-        !hasModalPresentation,
-        searchRequest?.id == pageScrollReadyRequestID
-      else { return nil }
-      return searchRequest
-    }
-
-    private var optionsSearchRequest: SettingsSearchRequest? {
-      guard isViewPresent,
-        selectedSection == .vocabulary,
-        !hasModalPresentation,
-        let request = searchRequest,
-        request.id == focusedOptionsRevealID
-      else { return nil }
-      return request
-    }
-
-    private var optionsScrollRequest: SettingsSearchRequest? {
-      guard isViewPresent,
-        selectedSection == .vocabulary,
-        !hasModalPresentation,
-        let request = searchRequest,
-        request.id == activeOptionsRevealID
-      else { return nil }
-      return request
-    }
-
-    private func revealSearchTarget() {
-      guard isViewPresent, selectedSection == .vocabulary else { return }
-      guard let request = searchRequest else {
-        deferredSearchRequest = nil
-        activeOptionsRevealID = nil
-        return
-      }
-      guard request.target.usesVocabularyFocusLifecycle else {
-        deferredSearchRequest = nil
-        activeOptionsRevealID = nil
-        return
-      }
-      guard pageScrollReadyRequestID == request.id else {
-        deferredSearchRequest = request
-        activeOptionsRevealID = nil
-        focusedOptionsRevealID = nil
-        return
-      }
-      guard !hasModalPresentation else {
-        deferredSearchRequest = request
-        activeOptionsRevealID = nil
-        focusedOptionsRevealID = nil
-        return
-      }
-
-      deferredSearchRequest = nil
-      switch request.anchor {
-      case .vocabularySearch:
-        presentAfterClosingOptions {
-          openSearch(source: .keyboard)
-        }
-      case .section(.vocabulary), .vocabularyAdd:
-        dismissOptionsForNewPresentation()
-        isSearchFocused = false
-      case .vocabularySort, .vocabularyReload:
-        isSearchFocused = false
-        dismissOptionsForNewPresentation()
-      case .vocabularyTransfer, .vocabularyExportDictionary, .vocabularyExportCSV,
-        .vocabularyImportDictionary:
-        isSearchFocused = false
-        activeOptionsRevealID = request.id
-        focusedOptionsRevealID = nil
-        isOptionsPresented = true
-      default:
-        break
-      }
-    }
-
-    private func revealDeferredSearchTarget() {
-      guard let deferredSearchRequest,
-        deferredSearchRequest.id == searchRequest?.id
-      else {
-        deferredSearchRequest = nil
-        return
-      }
-      self.deferredSearchRequest = nil
-      revealSearchTarget()
-    }
-
-    private func dismissOptionsForNewPresentation() {
-      activeOptionsRevealID = nil
-      focusedOptionsRevealID = nil
-      guard isOptionsPresented else { return }
-      beginOptionsDismissal(returnFocus: false)
-    }
-
-    private func presentAfterClosingOptions(_ presentation: @escaping () -> Void) {
-      guard isOptionsPresented else {
-        guard isViewPresent, selectedSection == .vocabulary, !hasModalPresentation else {
-          return
-        }
-        presentation()
-        return
-      }
-      searchPresentationGeneration += 1
-      presentationGeneration += 1
-      pendingOptionsPresentation = presentation
-      pendingOptionsPresentationGeneration = presentationGeneration
-      pendingOptionsPresentationRequestID = searchRequest?.id
-      beginOptionsDismissal(returnFocus: false)
-    }
-
-    private var optionsPresentation: Binding<Bool> {
-      Binding(
-        get: { isOptionsPresented },
-        set: { isPresented in
-          guard isPresented != isOptionsPresented else { return }
-          if isPresented {
-            isOptionsPresented = true
-          } else {
-            beginOptionsDismissal(returnFocus: false)
-          }
-        }
-      )
-    }
-
-    private func beginOptionsDismissal(returnFocus: Bool) {
-      optionsDismissalGeneration = presentationGeneration
-      optionsDismissalRequestID = searchRequest?.id
-      returnsFocusAfterOptionsDismissal = returnFocus
-      isOptionsPresented = false
-    }
-
-    private func optionsPopoverDidDisappear() {
-      let presentation = pendingOptionsPresentation
-      let queuedGeneration = pendingOptionsPresentationGeneration
-      let queuedRequestID = pendingOptionsPresentationRequestID
-      clearPendingOptionsPresentation()
-
-      let dismissalGeneration = optionsDismissalGeneration
-      let dismissalRequestID = optionsDismissalRequestID
-      let shouldReturnFocus = returnsFocusAfterOptionsDismissal
-      optionsDismissalGeneration = nil
-      optionsDismissalRequestID = nil
-      returnsFocusAfterOptionsDismissal = false
-
-      guard isViewPresent, selectedSection == .vocabulary else { return }
-      if let presentation {
-        guard queuedGeneration == presentationGeneration,
-          queuedRequestID == searchRequest?.id,
-          !hasModalPresentation
-        else { return }
-        presentation()
-        return
-      }
-      guard shouldReturnFocus,
-        dismissalGeneration == self.presentationGeneration,
-        dismissalRequestID == searchRequest?.id,
-        !hasModalPresentation
-      else { return }
-      isOptionsTriggerFocused = true
-    }
-
-    private func clearPendingOptionsPresentation() {
-      pendingOptionsPresentation = nil
-      pendingOptionsPresentationGeneration = nil
-      pendingOptionsPresentationRequestID = nil
-    }
-
-    private func openSearch(source: AppInteractionSource) {
-      searchPresentationGeneration += 1
-      presentationGeneration += 1
-      searchPresentationSource = source
-      isOptionsTriggerFocused = false
-      isSearchTriggerFocused = false
-      withAnimation(motion.presentationAnimation(for: source)) {
-        isSearchExpanded = true
-        isSearchFocused = true
-      }
-    }
-
-    private func closeSearch(source: AppInteractionSource) {
-      searchPresentationGeneration += 1
-      searchPresentationSource = source
-      withAnimation(motion.presentationAnimation(for: source)) {
-        isSearchExpanded = false
-        isSearchFocused = false
-      }
-      isSearchTriggerFocused = true
-      clearSearchQueryAfterTeardown()
-    }
-
-    private func clearSearchQueryAfterTeardown() {
-      let generation = searchPresentationGeneration
-      let requestID = searchRequest?.id
-      let viewModel = viewModel
-      Task { @MainActor in
-        await Task.yield()
-        guard generation == searchPresentationGeneration,
-          requestID == searchRequest?.id,
-          isViewPresent,
-          selectedSection == .vocabulary,
-          !isSearchExpanded
-        else { return }
-        viewModel.query = ""
-      }
-    }
-
-    private func reloadVocabulary() {
-      guard !isReloading else { return }
-      isReloading = true
-      Task { @MainActor in
-        await viewModel.load()
-        isReloading = false
-      }
-    }
-
-    private func handleImport(_ result: Result<[URL], Error>) {
-      switch result {
-      case .success(let urls):
-        guard let url = urls.first else { return }
-        guard url.startAccessingSecurityScopedResource() else {
-          viewModel.handleFileOperationFailure(CocoaError(.fileReadNoPermission))
-          return
-        }
-        defer { url.stopAccessingSecurityScopedResource() }
-        do {
-          let fileSize = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-          guard let fileSize, fileSize <= maximumTransferBytes else {
-            throw PersonalDictionaryStoreError.fileTooLarge
-          }
-          let data = try Data(contentsOf: url, options: .mappedIfSafe)
-          guard data.count <= maximumTransferBytes else {
-            throw PersonalDictionaryStoreError.fileTooLarge
-          }
-          Task { @MainActor in await viewModel.previewCanonicalImport(data) }
-        } catch {
-          viewModel.handleFileOperationFailure(error)
-        }
-      case .failure(let error):
-        viewModel.handleFileOperationFailure(error)
-      }
-    }
-
-    private func handleFileCompletion(_ result: Result<URL, Error>) {
-      if case .failure(let error) = result {
-        viewModel.handleFileOperationFailure(error)
-      }
-    }
-  }
-
-  private enum DictionaryPaper {
-    static func ink(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#ECECEA")!), fallback: .textPrimary, theme: theme)
-    }
-    static func label(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#D8D8D5")!), fallback: .textSecondary, theme: theme)
-    }
-    static func dividerInk(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#3C3C3C")!), fallback: .border, theme: theme)
-    }
-    static func button(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#3A3A3A")!), fallback: .raised, theme: theme)
-    }
-    static func edge(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#505050")!), fallback: .border, theme: theme)
-    }
-    static func primaryEdge(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#777777")!), fallback: .focusRing, theme: theme)
-    }
-    static func fieldFocus(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#898987")!), fallback: .focusRing, theme: theme)
-    }
-    static func searchFocus(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#787878")!), fallback: .focusRing, theme: theme)
-    }
-    static func menu(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#303030")!), fallback: .raised, theme: theme)
-    }
-    static func menuSelection(_ theme: FleckThemeSnapshot) -> Color {
-      SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#414141")!), fallback: .hoverFill, theme: theme)
-    }
-
-    static func divider(_ theme: FleckThemeSnapshot) -> some View {
-      Rectangle().fill(dividerInk(theme)).frame(height: 1).accessibilityHidden(true)
-    }
-  }
-
-  private struct DictionaryPaperText: ViewModifier {
-    @Environment(\.fleckUIFont) private var uiFont
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let size: CGFloat
-    let lineHeight: CGFloat
-    var weight: Font.Weight = .regular
-
-    func body(content: Content) -> some View {
-      content
-        .font(uiFont.font(size: SettingsPaperStyle.scaled(size, for: dynamicTypeSize), weight: weight))
-        .frame(minHeight: SettingsPaperStyle.scaled(lineHeight, for: dynamicTypeSize))
-    }
-  }
-
-  private struct DictionaryPaperButton: ViewModifier {
-    enum Fallback {
-      case automatic, quiet, smallBordered, largeProminent, prominent
-    }
-
-    let darkSolid: Bool
-    let fallback: Fallback
-    var primary = false
-    var horizontalInset: CGFloat = 11
-    var menuRow = false
-    var minimumTarget: CGFloat? = nil
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-      if darkSolid {
-        content.buttonStyle(PaperStyle(
-          primary: primary, horizontalInset: horizontalInset, menuRow: menuRow,
-          minimumTarget: minimumTarget
-        ))
-      } else {
-        switch fallback {
-        case .automatic:
-          content
-        case .quiet:
-          content.buttonStyle(FleckQuietButtonStyle(cornerRadius: 7))
-        case .smallBordered:
-          content.fleckUIFont(.footnote, weight: .medium).buttonStyle(.bordered).controlSize(.small)
-        case .largeProminent:
-          content.buttonStyle(.borderedProminent).controlSize(.large)
-        case .prominent:
-          content.buttonStyle(.borderedProminent)
-        }
-      }
-    }
-
-    private struct PaperStyle: ButtonStyle {
-      let primary: Bool
-      let horizontalInset: CGFloat
-      let menuRow: Bool
-      let minimumTarget: CGFloat?
-
-      func makeBody(configuration: Configuration) -> some View {
-        StyledButton(
-          configuration: configuration, primary: primary, horizontalInset: horizontalInset,
-          menuRow: menuRow, minimumTarget: minimumTarget
-        )
-      }
-    }
-
-    private struct StyledButton: View {
-      @Environment(\.isEnabled) private var isEnabled
-      @State private var isHovered = false
-      let configuration: ButtonStyleConfiguration
-      let primary: Bool
-      let horizontalInset: CGFloat
-      let menuRow: Bool
-      let minimumTarget: CGFloat?
-
-      var body: some View {
-        configuration.label
-          .modifier(DictionaryPaperButtonLabel(
-            primary: primary, horizontalInset: horizontalInset, menuRow: menuRow,
-            highlighted: isEnabled && isHovered, pressed: isEnabled && configuration.isPressed
-          ))
-          .frame(minWidth: minimumTarget, minHeight: minimumTarget)
-          .contentShape(Rectangle())
-          .opacity(isEnabled ? 1 : 0.55)
-          .onHover { isHovered = $0 }
-      }
-    }
-  }
-
-  private struct DictionaryPaperButtonLabel: ViewModifier {
-    @Environment(\.fleckUIFont) private var uiFont
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let primary: Bool
-    let horizontalInset: CGFloat
-    let menuRow: Bool
-    let highlighted: Bool
-    let pressed: Bool
-
-    func body(content: Content) -> some View {
-      let shape = RoundedRectangle(cornerRadius: menuRow ? 4 : 5)
-      let colors = primary && !menuRow
-        ? SettingsPaperStyle.primaryButtonColors(theme, highlighted: highlighted, pressed: pressed)
-        : nil
-      let fill = colors.map { Color(nsColor: $0.fill) } ?? DictionaryPaper.button(theme)
-      let ink = colors.map { Color(nsColor: $0.ink) } ?? DictionaryPaper.ink(theme)
-      return content
-        .font(uiFont.font(
-          size: SettingsPaperStyle.scaled(12, for: dynamicTypeSize),
-          weight: primary ? .semibold : .regular
-        ))
-        .foregroundStyle(ink)
-        .padding(.horizontal, menuRow ? 10 : horizontalInset)
-        .frame(minHeight: menuRow ? 26 : 27)
-        .frame(maxWidth: menuRow ? .infinity : nil, alignment: menuRow ? .leading : .center)
-        .background(menuRow ? Color.clear : fill, in: shape)
-        .overlay {
-          if colors == nil {
-            shape.fill(Color.white.opacity(pressed ? 0.15 : highlighted ? 0.07 : 0))
-              .allowsHitTesting(false)
-          }
-          if !menuRow {
-            shape.strokeBorder(
-              colors.map { accent in
-                SettingsPaperStyle.usesMonochromeInk(theme) || theme.increasedContrast
-                  ? DictionaryPaper.primaryEdge(theme) : Color(nsColor: accent.fill)
-              } ?? (theme.increasedContrast ? DictionaryPaper.primaryEdge(theme) : DictionaryPaper.edge(theme))
-            )
-            .allowsHitTesting(false)
-          }
-        }
-    }
-  }
-
-  private struct DictionaryPaperMenuSurface: ViewModifier {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    let darkSolid: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-      if darkSolid {
-        let shape = RoundedRectangle(cornerRadius: 7)
-        content
-          .background(DictionaryPaper.menu(theme), in: shape)
-          .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
-      } else {
-        content
-      }
-    }
-  }
-
-  private struct DictionaryToolbarLayout: Layout {
-    private let spacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-      let row = arrangement(width: proposal.width, subviews: subviews)
-      return CGSize(width: row.width, height: row.height)
-    }
-
-    func placeSubviews(
-      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) {
-      let row = arrangement(width: bounds.width, subviews: subviews)
-      let addX = bounds.maxX - row.add.width
-      let searchX = row.wraps ? bounds.maxX - row.search.width : addX - spacing - row.search.width
-      place(subviews[0], size: row.suggestions, x: bounds.minX, y: bounds.minY, height: row.topHeight)
-      place(subviews[2], size: row.add, x: addX, y: bounds.minY, height: row.topHeight)
-      place(subviews[1], size: row.search, x: searchX,
-        y: bounds.minY + (row.wraps ? row.topHeight + spacing : 0),
-        height: row.wraps ? row.search.height : row.topHeight)
-    }
-
-    private func arrangement(width: CGFloat?, subviews: Subviews) -> (
-      width: CGFloat, height: CGFloat, topHeight: CGFloat, wraps: Bool,
-      suggestions: CGSize, search: CGSize, add: CGSize
-    ) {
-      let suggestions = subviews[0].sizeThatFits(.unspecified)
-      let naturalSearch = subviews[1].sizeThatFits(.unspecified)
-      let add = subviews[2].sizeThatFits(.unspecified)
-      let idealWidth = suggestions.width + naturalSearch.width + add.width + 3 * spacing
-      let width = width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth
-      let wraps = idealWidth > width
-      let search = wraps
-        ? subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
-        : naturalSearch
-      let topHeight = wraps ? max(suggestions.height, add.height)
-        : max(suggestions.height, naturalSearch.height, add.height)
-      return (width, topHeight + (wraps ? spacing + search.height : 0),
-        topHeight, wraps, suggestions, search, add)
-    }
-
-    private func place(_ view: LayoutSubview, size: CGSize, x: CGFloat, y: CGFloat, height: CGFloat) {
-      view.place(at: CGPoint(x: x, y: y + (height - size.height) / 2), anchor: .topLeading,
-        proposal: ProposedViewSize(size))
-    }
-  }
-
-  private struct DictionaryPaperSearchSize: ViewModifier {
-    let darkSolid: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-      if darkSolid {
-        content.frame(minWidth: 80, maxWidth: 150, minHeight: 27)
-      } else {
-        content.frame(minWidth: 64, maxWidth: 164, minHeight: 32, maxHeight: 32)
-      }
-    }
-  }
-
-  private struct DictionarySearchOutsideClick: NSViewRepresentable {
-    static let sortFrameIdentifier = "settings-vocabulary-sort-frame"
-    let sortMenu: SettingsDropdownAnchor
-
-    func makeNSView(context: Context) -> SearchBoundsView {
-      let view = SearchBoundsView()
-      view.sortMenu = sortMenu
-      return view
-    }
-
-    func updateNSView(_ view: SearchBoundsView, context: Context) {
-      view.sortMenu = sortMenu
-    }
-
-    final class SearchBoundsView: NSView {
-      private var monitor: Any?
-      weak var sortMenu: SettingsDropdownAnchor?
-
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let monitor {
-          NSEvent.removeMonitor(monitor)
-          self.monitor = nil
-        }
-        guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(
-          matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        ) { [weak self] event in
-          let type = event.type
-          let location = event.locationInWindow
-          let windowNumber = event.windowNumber
-          MainActor.assumeIsolated {
-            self?.handleEvent(type, at: location, windowNumber: windowNumber)
-          }
-          return event
-        }
-      }
-
-      private func handleEvent(_ type: NSEvent.EventType, at location: NSPoint, windowNumber: Int) {
-        guard let window, window.windowNumber == windowNumber else { return }
-        sortMenu?.rememberFieldForPress(nil)
-        guard
-          !bounds.contains(convert(location, from: nil)),
-          let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
-          let field = editor.delegate as? NSTextField, field.currentEditor() === editor,
-          field.window === window
-        else { return }
-        let fieldCenter = NSPoint(x: field.bounds.midX, y: field.bounds.midY)
-        guard bounds.contains(convert(fieldCenter, from: field)) else { return }
-        if type == .leftMouseDown, let contentView = window.contentView,
-          containsSortTarget(at: location, in: contentView)
-        {
-          sortMenu?.rememberFieldForPress(field, selection: editor.selectedRange())
-          return
-        }
-        window.makeFirstResponder(nil)
-      }
-
-      private func containsSortTarget(at location: NSPoint, in view: NSView) -> Bool {
-        guard !view.isHidden else { return false }
-        if let probe = view as? SettingsSearchProbe.ProbeView,
-          probe.probeIdentifier == DictionarySearchOutsideClick.sortFrameIdentifier
-        {
-          return probe.bounds.contains(probe.convert(location, from: nil))
-        }
-        return view.subviews.contains { containsSortTarget(at: location, in: $0) }
-      }
-    }
-  }
-
-  private struct DictionaryPaperPanel<Fields: View, Actions: View>: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    let title: String
-    let subtitle: String
-    let width: CGFloat
-    @ViewBuilder let fields: Fields
-    @ViewBuilder let actions: Actions
-
-    var body: some View {
-      let shape = RoundedRectangle(cornerRadius: 12)
-      VStack(alignment: .leading, spacing: 0) {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(title)
-            .modifier(DictionaryPaperText(size: 16, lineHeight: 21, weight: .semibold))
-            .foregroundStyle(DictionaryPaper.ink(theme))
-            .accessibilityAddTraits(.isHeader)
-          Text(subtitle)
-            .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-            .foregroundStyle(SettingsPaperStyle.secondary(theme))
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-
-        DictionaryPaper.divider(theme)
-        VStack(alignment: .leading, spacing: 10) { fields }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 20)
-          .padding(.vertical, 16)
-
-        DictionaryPaper.divider(theme)
-        HStack(spacing: 8) { actions }
-          .padding(.horizontal, 20)
-          .padding(.vertical, 12)
-      }
-      .frame(width: width)
-      .background(SettingsPaperStyle.group(theme), in: shape)
-      .overlay { shape.strokeBorder(DictionaryPaper.edge(theme)).allowsHitTesting(false) }
-      .presentationBackground(SettingsPaperStyle.group(theme))
-    }
-  }
-
-  private struct DictionaryRowActionsBounds: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-      value = value ?? nextValue()
-    }
-  }
-
-  private struct PersonalDictionaryEntryRow: View {
-    @Environment(\.fleckChromeAppearance) private var chromeAppearance
-    @Environment(\.fleckThemeSnapshot) private var theme
-    private enum Action: Hashable {
-      case edit
-      case copy
-      case delete
-      case priority
-    }
-
-    let entry: PersonalDictionaryEntry
-    let title: String
-    let accessibilityValue: String
-    let onEdit: () -> Void
-    let onDelete: () -> Void
-    let onPriorityToggle: (Bool) -> Void
-    @State private var isHovered = false
-    @State private var copyConfirmation: UUID?
-    @FocusState private var focusedAction: Action?
-    @AccessibilityFocusState private var accessibilityFocusedAction: Action?
-
-    private var isFocused: Bool {
-      focusedAction != nil || accessibilityFocusedAction != nil
-    }
-
-    private var showsActions: Bool {
-      isHovered || isFocused
-    }
-
-    private var darkSolid: Bool {
-      true
-    }
-
-    private var priorityStarColor: Color {
-      let yellow = NSColor.systemYellow
-      let visibleYellow = theme.appearance == .light
-        ? yellow.blended(withFraction: 0.35, of: .black) ?? yellow
-        : yellow
-      return Color(nsColor: visibleYellow)
-    }
-
-    var body: some View {
-      HStack(spacing: darkSolid ? 0 : 10) {
-        Button(action: onEdit) {
-          HStack(spacing: darkSolid ? 9 : 6) {
-            if darkSolid {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(entry.preferredForm)
-                  .underline(focusedAction == .edit || accessibilityFocusedAction == .edit)
-                  .modifier(DictionaryPaperText(size: 13, lineHeight: 18))
-                  .foregroundStyle(DictionaryPaper.ink(theme))
-                Text(entry.aliases.isEmpty ? "Preferred spelling"
-                  : "Replaces: \(entry.aliases.joined(separator: ", "))")
-                  .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-                  .foregroundStyle(SettingsPaperStyle.secondary(theme))
-              }
-              .multilineTextAlignment(.leading)
-              .fixedSize(horizontal: false, vertical: true)
-              Spacer(minLength: 8)
-              Color.clear.frame(width: 104, height: 32)
-                .anchorPreference(key: DictionaryRowActionsBounds.self, value: .bounds) { $0 }
-                .accessibilityHidden(true)
-              Text(entry.isEnabled ? "Enabled" : "Disabled")
-                .modifier(DictionaryPaperText(size: 11, lineHeight: 16))
-                .foregroundStyle(SettingsPaperStyle.secondary(theme))
-              Text("Edit…")
-                .modifier(DictionaryPaperButtonLabel(
-                  primary: false, horizontalInset: 11, menuRow: false,
-                  highlighted: showsActions, pressed: false
-                ))
-                .background(SettingsSearchProbe(identifier: "settings-vocabulary-edit-frame-\(entry.id.uuidString)"))
-            } else {
-              Text(title)
-                .fleckUIFont(.body)
-                .underline(focusedAction == .edit || accessibilityFocusedAction == .edit)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-              if !entry.isEnabled {
-                Text("Disabled")
-                  .fleckUIFont(.caption)
-                  .foregroundStyle(theme.color(.textSecondary))
-              }
-              Spacer(minLength: 8)
-            }
-          }
-          .padding(.vertical, darkSolid ? 11 : 0)
-          .frame(maxWidth: .infinity, minHeight: darkSolid ? 60 : 48, alignment: .leading)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .focused($focusedAction, equals: .edit)
-        .accessibilityFocused($accessibilityFocusedAction, equals: .edit)
-        .help("Edit \(entry.preferredForm)")
-        .accessibilityLabel("Edit \(entry.preferredForm)")
-        .accessibilityValue(accessibilityValue)
-        .accessibilityHint("Opens this dictionary entry for editing")
-        .accessibilityIdentifier("settings-vocabulary-entry-\(entry.id.uuidString)")
-        if !darkSolid { rowActions }
-      }
-      .overlayPreferenceValue(DictionaryRowActionsBounds.self) { anchor in
-        if let anchor {
-          GeometryReader { proxy in
-            let frame = proxy[anchor]
-            rowActions.position(x: frame.midX, y: frame.midY)
-          }
-        }
-      }
-      .padding(.horizontal, darkSolid ? 5 : 0)
-      .padding(.horizontal, 12)
-      .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-      .background {
-        if showsActions {
-          Rectangle()
-            .fill(darkSolid ? SettingsPaperStyle.hovered(theme)
-              : Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-        }
-      }
-      .onHover { isHovered = $0 }
-      .background(
-        SettingsSearchProbe(identifier: "settings-vocabulary-entry-frame-\(entry.id.uuidString)")
-      )
-      .accessibilityElement(children: .contain)
-    }
-
-    private var rowActions: some View {
-      HStack(spacing: 4) {
-        actionButton(
-          .delete,
-          systemImage: "trash",
-          accessibilityLabel: "Delete \(entry.preferredForm)",
-          accessibilityHint: "Asks for confirmation before deleting this entry",
-          accessibilityIdentifier: "settings-vocabulary-entry-delete-\(entry.id.uuidString)",
-          role: .destructive,
-          action: onDelete
-        )
-        .opacity(showsActions ? 1 : 0)
-        .allowsHitTesting(showsActions)
-        actionButton(
-          .priority,
-          systemImage: entry.isPriority ? "star.fill" : "star",
-          accessibilityLabel: entry.isPriority
-            ? "Unstar \(entry.preferredForm)"
-            : "Star \(entry.preferredForm)",
-          accessibilityValue: entry.isPriority ? "Starred" : "Not starred",
-          accessibilityHint: "Pins starred entries to the top of the dictionary",
-          accessibilityIdentifier: "settings-vocabulary-entry-priority-\(entry.id.uuidString)",
-          isPriority: entry.isPriority,
-          action: { onPriorityToggle(!entry.isPriority) }
-        )
-        .opacity(showsActions || entry.isPriority ? 1 : 0)
-        .allowsHitTesting(showsActions || entry.isPriority)
-        actionButton(
-          .copy,
-          systemImage: copyConfirmation == nil ? "document.on.document" : "checkmark",
-          accessibilityLabel: "Copy \(entry.preferredForm)",
-          accessibilityHint: "Copies the saved spelling",
-          accessibilityIdentifier: "settings-vocabulary-entry-copy-\(entry.id.uuidString)",
-          action: copyPreferredForm
-        )
-        .opacity(showsActions || copyConfirmation != nil ? 1 : 0)
-        .allowsHitTesting(showsActions)
-      }
-    }
-
-    private func copyPreferredForm() {
-      copyConfirmation = nil
-      let pasteboard = NSPasteboard.general
-      pasteboard.clearContents()
-      guard pasteboard.setString(entry.preferredForm, forType: .string) else { return }
-      let confirmation = UUID()
-      copyConfirmation = confirmation
-      NSAccessibility.post(
-        element: NSApplication.shared,
-        notification: .announcementRequested,
-        userInfo: [.announcement: "Copied \(entry.preferredForm)", .priority: NSAccessibilityPriorityLevel.medium.rawValue]
-      )
-      Task { @MainActor in
-        try? await Task.sleep(for: .seconds(1.5))
-        if copyConfirmation == confirmation { copyConfirmation = nil }
-      }
-    }
-
-    private func actionButton(
-      _ action: Action,
-      systemImage: String,
-      accessibilityLabel: String,
-      accessibilityValue: String? = nil,
-      accessibilityHint: String,
-      accessibilityIdentifier: String,
-      role: ButtonRole? = nil,
-      isPriority: Bool = false,
-      action perform: @escaping () -> Void
-    ) -> some View {
-      Button(role: role, action: perform) {
-        Image(systemName: systemImage)
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(
-            isPriority ? priorityStarColor : theme.color(.textSecondary)
-          )
-          .frame(width: 24, height: 24)
-          .frame(width: 32, height: 32)
-          .contentShape(Rectangle())
-          .background {
-            if focusedAction == action || accessibilityFocusedAction == action {
-              RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-            }
-          }
-      }
-      .buttonStyle(.plain)
-      .focusEffectDisabled()
-      .focused($focusedAction, equals: action)
-      .accessibilityFocused($accessibilityFocusedAction, equals: action)
-      .overlay {
-        if focusedAction == action || accessibilityFocusedAction == action {
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.72), lineWidth: 1.5)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-      }
-      .help(accessibilityLabel)
-      .accessibilityLabel(accessibilityLabel)
-      .accessibilityValue(accessibilityValue ?? "")
-      .accessibilityHint(accessibilityHint)
-      .accessibilityIdentifier(accessibilityIdentifier)
-    }
-  }
-
-  private struct PersonalDictionaryEntryEditSheet: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    let isNew: Bool
-    let initialPreferredForm: String?
-    let darkSolid: Bool
-    @Binding var preferredForm: String
-    @Binding var aliases: String
-    @Binding var usesCorrection: Bool
-    @Binding var isEnabled: Bool
-    let isMutationInFlight: Bool
-    let errorMessage: String?
-    let onCancel: () -> Void
-    let onSave: () -> Void
-    let onDelete: () -> Void
-    @State private var showsDeleteConfirmation = false
-    @Environment(\.fleckUIFont) private var uiFont
-    @FocusState private var focusedField: Field?
-
-    private enum Field: Hashable {
-      case preferredForm
-      case correction
-    }
-
-    var body: some View {
-      Group {
-        if darkSolid {
-          paperEditor
-        } else {
-          nativeEditor
-        }
-      }
-      .interactiveDismissDisabled(isMutationInFlight)
-      .confirmationDialog(
-        "Delete this word?",
-        isPresented: $showsDeleteConfirmation
-      ) {
-        Button("Delete Word", role: .destructive, action: onDelete)
-        Button("Cancel", role: .cancel) {}
-      } message: {
-        Text("Fleck will stop applying this vocabulary entry.")
-      }
-    }
-
-    private var nativeEditor: some View {
-      Form {
-        Section(isNew ? "Add New" : "Edit Word") {
-          TextField("Word or phrase", text: $preferredForm)
-            .fleckEditableTextPointer()
-            .accessibilityLabel("Word or phrase")
-            .accessibilityHint("The spelling Fleck should use")
-
-          Toggle("Correct a misspelling", isOn: $usesCorrection)
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(SettingsPaperStyle.switchTint(theme))
-            .accessibilityHint("Shows a field for the spelling Fleck should replace")
-          if usesCorrection {
-            TextField("Replace this", text: $aliases)
-              .fleckEditableTextPointer()
-              .accessibilityLabel("Replace this")
-              .accessibilityHint("The spelling or phrase Fleck should replace")
-            Text("For multiple corrections, separate each one with a comma or new line.")
-              .fleckUIFont(.caption)
-              .foregroundStyle(theme.color(.caption))
-          }
-
-          Toggle("Use in dictation", isOn: $isEnabled)
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .tint(SettingsPaperStyle.switchTint(theme))
-            .accessibilityHint("Keeps this vocabulary entry active for dictation")
-        }
-        .disabled(isMutationInFlight)
-
-        editorError
-
-        Section {
-          HStack { editorActions }
-        }
-      }
-      .formStyle(.grouped)
-      .frame(width: 420, height: usesCorrection ? 330 : 280)
-    }
-
-    private var paperEditor: some View {
-      DictionaryPaperPanel(
-        title: isNew ? "Add an entry" : usesCorrection ? "Edit correction" : "Edit word",
-        subtitle: "\(initialPreferredForm ?? "Word, phrase, or correction")",
-        width: 416
-      ) {
-        VStack(alignment: .leading, spacing: usesCorrection ? 10 : 12) {
-          if usesCorrection {
-            paperField("Replace this", text: $aliases, field: .correction,
-              hint: "The spelling or phrase Fleck should replace")
-          }
-          paperField(usesCorrection ? "With" : "Word or phrase",
-            text: $preferredForm, field: .preferredForm, hint: "The spelling Fleck should use")
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 9) {
-              correctionModeControls
-              if isNew { Spacer(minLength: 0) }
-              enabledControl
-            }
-            VStack(alignment: .leading, spacing: 8) {
-              correctionModeControls
-              enabledControl
-            }
-          }
-          if usesCorrection || isNew {
-            Text(usesCorrection
-              ? "For multiple corrections, separate each one with a comma or new line."
-              : "Use this spelling in dictation.")
-              .font(uiFont.font(size: 12))
-              .foregroundStyle(SettingsPaperStyle.secondary(theme))
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        .disabled(isMutationInFlight)
-        editorError
-      } actions: {
-        editorActions
-      }
-      .defaultFocus($focusedField, isNew || !usesCorrection ? .preferredForm : .correction)
-    }
-
-    private var correctionModeControls: some View {
-      HStack(spacing: 6) {
-        correctionMode("Preferred spelling", asCorrection: false)
-        correctionMode("Replace this", asCorrection: true)
-      }
-    }
-
-    private var enabledControl: some View {
-      Toggle(isEnabled ? "Enabled" : "Disabled", isOn: $isEnabled)
-        .toggleStyle(.switch)
-        .controlSize(.small)
-        .tint(SettingsPaperStyle.switchTint(theme))
-        .modifier(DictionaryPaperText(size: 12, lineHeight: 17))
-        .foregroundStyle(SettingsPaperStyle.secondary(theme))
-        .accessibilityLabel("Use in dictation")
-        .accessibilityHint("Keeps this vocabulary entry active for dictation")
-        .fixedSize()
-    }
-
-    private func paperField(
-      _ label: String, text: Binding<String>, field: Field, hint: String
-    ) -> some View {
-      let shape = RoundedRectangle(cornerRadius: 5)
-      return VStack(alignment: .leading, spacing: usesCorrection ? 4 : 5) {
-        Text(label)
-          .modifier(DictionaryPaperText(size: 12, lineHeight: 17, weight: .semibold))
-          .foregroundStyle(DictionaryPaper.label(theme))
-          .accessibilityHidden(true)
-        TextField(label, text: text)
-          .textFieldStyle(.plain)
-          .fleckEditableTextPointer()
-          .font(uiFont.font(size: 13))
-          .foregroundStyle(DictionaryPaper.ink(theme))
-          .padding(.horizontal, 9)
-          .frame(minHeight: 30)
-          .background(SettingsPaperStyle.chrome(theme), in: shape)
-          .overlay {
-            shape.strokeBorder(
-              focusedField == field || theme.increasedContrast
-                ? DictionaryPaper.fieldFocus(theme) : DictionaryPaper.edge(theme)
-            )
-            .allowsHitTesting(false)
-          }
-          .focused($focusedField, equals: field)
-          .accessibilityLabel(label)
-          .accessibilityHint(hint)
-      }
-    }
-
-    private func correctionMode(_ label: String, asCorrection: Bool) -> some View {
-      let selected = usesCorrection == asCorrection
-      return Button(label) { usesCorrection = asCorrection }
-        .modifier(DictionaryPaperButton(
-          darkSolid: true, fallback: .automatic, primary: selected, horizontalInset: 13
-        ))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private var editorError: some View {
-      if let errorMessage {
-        Label(errorMessage, systemImage: "exclamationmark.triangle")
-          .fleckUIFont(.caption)
-          .foregroundStyle(theme.color(.error))
-          .accessibilityLabel("Vocabulary editor error")
-          .accessibilityValue(errorMessage)
-      }
-    }
-
-    @ViewBuilder
-    private var editorActions: some View {
-      if !isNew {
-        Button("Delete Word", role: .destructive) {
-          showsDeleteConfirmation = true
-        }
-        .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .automatic, horizontalInset: 13))
-        .disabled(isMutationInFlight)
-        .accessibilityLabel("Delete vocabulary word")
-        .accessibilityHint("Asks for confirmation before deleting this word")
-      }
-      Spacer()
-      if isMutationInFlight {
-        ProgressView()
-          .controlSize(.small)
-          .accessibilityLabel("Saving vocabulary word")
-      }
-      Button("Cancel", action: onCancel)
-        .modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .automatic, horizontalInset: 13))
-        .disabled(isMutationInFlight)
-      Button(isNew ? "Add" : "Save", action: onSave)
-        .modifier(DictionaryPaperButton(
-          darkSolid: darkSolid, fallback: .prominent, primary: true, horizontalInset: 13
-        ))
-        .keyboardShortcut(.defaultAction)
-        .accessibilityLabel(isNew ? "Add vocabulary word" : "Save vocabulary word")
-        .disabled(
-          isMutationInFlight
-            || preferredForm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        )
-    }
-  }
-
-  private struct PersonalDictionarySuggestionEditSheet: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Binding var preferredForm: String
-    @Binding var aliases: String
-    let errorMessage: String?
-    let statusMessage: String?
-    let onCancel: () -> Void
-    let onSubmit: () -> Void
-
-    var body: some View {
-      Form {
-        TextField("Preferred form", text: $preferredForm)
-          .fleckEditableTextPointer()
-        TextField("Aliases", text: $aliases)
-          .fleckEditableTextPointer()
-        Text("Separate aliases with commas or new lines.")
-          .fleckUIFont(.caption)
-          .foregroundStyle(theme.color(.caption))
-        if let errorMessage {
-          Label(errorMessage, systemImage: "exclamationmark.triangle")
-            .foregroundStyle(theme.color(.error))
-            .fleckUIFont(.caption)
-            .accessibilityLabel("Suggestion edit error")
-            .accessibilityValue(errorMessage)
-        } else if let statusMessage {
-          Label(statusMessage, systemImage: "info.circle")
-            .foregroundStyle(theme.color(.caption))
-            .fleckUIFont(.caption)
-            .accessibilityLabel("Suggestion edit status")
-            .accessibilityValue(statusMessage)
-        }
-        HStack {
-          Spacer()
-          Button("Cancel", action: onCancel)
-            .accessibilityLabel("Cancel suggestion edit")
-          Button("Approve", action: onSubmit)
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-            .disabled(preferredForm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("Approve edited suggestion")
-        }
-      }
-      .formStyle(.grouped)
-      .frame(width: 440)
-      .padding()
-    }
-  }
-
-  private struct PersonalDictionaryImportPreviewSheet: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @ObservedObject var viewModel: PersonalDictionarySettingsViewModel
-    @State private var omissionPreview: PersonalDictionaryImportPreview?
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 12) {
-        Text("Review Dictionary Import")
-          .fleckUIFont(.title2, weight: .semibold)
-        if let errorMessage = viewModel.errorMessage {
-          Label(errorMessage, systemImage: "exclamationmark.triangle")
-            .foregroundStyle(theme.color(.error))
-            .fleckUIFont(.caption)
-            .accessibilityLabel("Dictionary import error")
-            .accessibilityValue(errorMessage)
-        } else if let statusMessage = viewModel.statusMessage {
-          Label(statusMessage, systemImage: "info.circle")
-            .foregroundStyle(theme.color(.caption))
-            .fleckUIFont(.caption)
-            .accessibilityLabel("Dictionary import status")
-            .accessibilityValue(statusMessage)
-        }
-        if let preview = viewModel.importPreview {
-          HStack {
-            LabeledContent("Source", value: String(preview.sourceRevision))
-            LabeledContent("Local", value: String(preview.expectedLocalRevision))
-            LabeledContent("Target", value: String(preview.checkedTargetRevision))
-          }
-          .accessibilityElement(children: .contain)
-
-          List {
-            if viewModel.importPreviewRows.isEmpty {
-              Text("No dictionary changes.")
-                .foregroundStyle(theme.color(.textSecondary))
-            } else {
-              ForEach(viewModel.importPreviewRows) { row in
-                LabeledContent {
-                  VStack(alignment: .trailing, spacing: 2) {
-                    Text(row.title)
-                    if let detail = row.detail {
-                      Text(detail).fleckUIFont(.caption).foregroundStyle(theme.color(.caption))
-                    }
-                  }
-                } label: {
-                  Text("\(row.action.rawValue) \(row.kind.rawValue)")
-                }
-                .accessibilityLabel(row.accessibilityImportLabel)
-                .accessibilityValue(row.detail ?? "No alternate forms")
-                .accessibilityHint("Dictionary import preview row")
-              }
-            }
-            ForEach(viewModel.importConflictRows) { conflict in
-              LabeledContent(conflict.code, value: String(conflict.count))
-                .accessibilityLabel("Compiler conflict \(conflict.code)")
-                .accessibilityValue("\(conflict.count)")
-                .accessibilityHint("Existing conflict code and count")
-            }
-          }
-        }
-
-        HStack {
-          Spacer()
-          Button("Cancel") { viewModel.cancelImportPreview() }
-            .focusable()
-            .accessibilityLabel("Cancel dictionary import")
-            .accessibilityHint("Closes the preview without changing the dictionary")
-          Button("Confirm Import") {
-            guard let preview = viewModel.importPreview else { return }
-            if viewModel.importRequiresOmissionConfirmation {
-              omissionPreview = preview
-            } else {
-              Task { @MainActor in await viewModel.confirmCanonicalImport(preview) }
-            }
-          }
-          .focusable()
-          .buttonStyle(.borderedProminent)
-          .keyboardShortcut(.defaultAction)
-          .disabled(!viewModel.canConfirmImport)
-          .accessibilityLabel("Confirm dictionary import")
-          .accessibilityValue(viewModel.canConfirmImport ? "Available" : "No changes")
-          .accessibilityHint("Applies the reviewed dictionary changes")
-        }
-      }
-      .frame(minWidth: 620, minHeight: 420)
-      .padding()
-      .confirmationDialog(
-        "Import omits local dictionary content",
-        isPresented: Binding(
-          get: { omissionPreview != nil },
-          set: { if !$0 { omissionPreview = nil } }
-        ),
-        presenting: omissionPreview
-      ) { preview in
-        Button("Import and Omit", role: .destructive) {
-          Task { @MainActor in await viewModel.confirmCanonicalImport(preview) }
-        }
-        Button("Cancel", role: .cancel) {}
-      } message: { _ in
-        Text("The reviewed omitted entries and suggestions will be removed.")
-      }
-    }
-  }
-
-  private struct PersonalDictionaryTransferDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.fleckDictionary, .commaSeparatedText] }
-    let data: Data
-
-    init(data: Data) {
-      self.data = data
-    }
-
-    init(configuration: ReadConfiguration) throws {
-      data = configuration.file.regularFileContents ?? Data()
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-      FileWrapper(regularFileWithContents: data)
-    }
-  }
-
-  private extension UTType {
-    static let fleckDictionary =
-      UTType(filenameExtension: "fleckdict", conformingTo: .json)
-      ?? UTType(
-        exportedAs: "com.harryjin.fleck.personal-dictionary",
-        conformingTo: .json
-      )
   }
 
   private struct DictationPaperButtonStyle: ButtonStyle {

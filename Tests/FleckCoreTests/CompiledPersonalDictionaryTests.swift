@@ -108,18 +108,18 @@ import Testing
         entries: [
           compiledEntry(alphaID, preferredForm: "Alpha", aliases: ["Beta"]),
           compiledEntry(betaID, preferredForm: "Beta", aliases: ["Alpha"]),
-          compiledEntry(gammaID, preferredForm: "Gamma", aliases: ["gamma term"]),
+          compiledEntry(gammaID, preferredForm: "Gamma", aliases: ["gamma_term"]),
         ]
       )
     )
 
-    #expect(Set(compiled.recognitionStrings) == ["Alpha", "Beta", "Gamma", "gamma term"])
+    #expect(Set(compiled.recognitionStrings) == ["Alpha", "Beta", "Gamma", "gamma_term"])
     #expect(compiled.routingLexicon.filter { $0.canonicalClaim == "alpha" }.map(\.entryID) == [alphaID])
     #expect(compiled.routingLexicon.filter { $0.canonicalClaim == "beta" }.map(\.entryID) == [betaID])
     #expect(compiled.diagnostics == [.init(code: .aliasPreferredCollision, count: 2)])
 
-    let resolution = PersonalDictionaryResolver.resolve("alpha beta gamma term", compiled: compiled)
-    #expect(resolution.baseline == "Alpha Beta Gamma")
+    let resolution = PersonalDictionaryResolver.resolve("`alpha` `beta` gamma_term", compiled: compiled)
+    #expect(resolution.baseline == "`Alpha` `Beta` Gamma")
     #expect(resolution.appliedEntryIDs == [alphaID, betaID, gammaID])
   }
 

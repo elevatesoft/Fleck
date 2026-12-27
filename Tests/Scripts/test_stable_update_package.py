@@ -153,7 +153,7 @@ class StableUpdatePackagingTests(unittest.TestCase):
         for key, value in (
             ("CFBundleIdentifier", "com.example.preview"), ("FleckAppleDictationOnly", False),
             ("FleckAppleDictationOnly", 1), ("FleckBaselineRecordID", "private"),
-            ("SUPublicDSAKey", "legacy"), ("NSAppTransportSecurity", {}),
+            ("SUPublicDSAKey", "legacy"), ("FleckAnalyticsChannel", "qa"), ("NSAppTransportSecurity", {}),
         ):
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):

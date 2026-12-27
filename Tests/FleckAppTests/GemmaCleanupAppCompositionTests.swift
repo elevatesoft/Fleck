@@ -111,6 +111,46 @@ struct GemmaCleanupAppCompositionTests {
   }
 
   @Test @MainActor
+  func compositionLeavesGemmaToNoteCleanupAtCaptureTime() async throws {
+    let fixture = CompositionFixture(phase: .installed, verified: true)
+    let composition = fixture.makeComposition(leavesGemmaToNoteCleanup: true)
+
+    #expect(composition.isGemmaReady)
+    #expect(composition.cleanupGenerator.readiness == .unavailable)
+    #expect(throws: DynamicCleanupGeneratorError.gemmaUnavailable) {
+      _ = try composition.cleanupGenerator.start(cleanupRequest(), maximumOutputTokens: 24)
+    }
+    #expect(fixture.transport.startCount == 0)
+  }
+
+  @Test @MainActor
+  func cancellingANoteCleanOnTheOneShotPathStopsTheHelperAndFreesTheNextRequest() async {
+    let fixture = CompositionFixture(phase: .installed, verified: true)
+    fixture.transport.holdsResponses = true
+    let handoffs = EventProbe()
+    let composition = fixture.makeComposition(
+      prepareForGeneration: { handoffs.append("speech-cold") },
+      leavesGemmaToNoteCleanup: true
+    )
+    let cleaner = composition.makeNoteCleaner()
+    let request = NoteCleanupRequest(rawText: "um buy tea tomorrow", protectedForms: [])
+
+    let first = Task { try await cleaner.clean(request) }
+    await fixture.transport.waitUntilStarts(1)
+    #expect(fixture.transport.startCount == 1)
+    first.cancel()
+    _ = try? await first.value
+    #expect(fixture.transport.cancellationCount == 1)
+
+    fixture.transport.holdsResponses = false
+    let second = Task { try await cleaner.clean(request) }
+    await fixture.transport.waitUntilStarts(2)
+    _ = try? await second.value
+    #expect(fixture.transport.startCount == 2)
+    #expect(handoffs.values == ["speech-cold", "speech-cold"])
+  }
+
+  @Test @MainActor
   func gateRequiresInstalledPresentationAndVerifiedRepository() async throws {
     let fixture = CompositionFixture(phase: .installed, verified: false)
     let composition = fixture.makeComposition()
@@ -330,7 +370,7 @@ struct GemmaCleanupAppCompositionTests {
   }
 
   @Test @MainActor
-  func runtimeExposesDistinctDictationAndCleanupSettingsModels() async {
+  func productionRuntimeLeavesExistingCleanupModelCopiesAlone() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("gemma-cleanup-runtime-" + UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -339,14 +379,42 @@ struct GemmaCleanupAppCompositionTests {
       saveOperation: { _, _, _ in }
     )
     await state.waitUntilInitialLoad()
+    state.updatePreferences { $0.pendingCleanupModelID = AppPreferences.currentCleanupModelID }
+    let modelRoot = root.appendingPathComponent("CleanupModels", isDirectory: true)
+    let models = [
+      ("previous/installed/\(LegacyCleanupModelRemoval.revision)/\(LegacyCleanupModelRemoval.modelDirectoryName)",
+       UInt64(LegacyCleanupModelRemoval.weightsByteCount)),
+      ("current/installed/\(ModelLibraryExternalEvidenceCatalog.gemmaRevision)/\(GemmaCleanupTestConfiguration.localRepositoryName)",
+       UInt64(42)),
+    ]
+    for (relativeDirectory, bytes) in models {
+      let location = modelRoot.appendingPathComponent(relativeDirectory, isDirectory: true)
+      try FileManager.default.createDirectory(at: location, withIntermediateDirectories: true)
+      let weights = location.appendingPathComponent("model.safetensors")
+      try Data().write(to: weights)
+      let handle = try FileHandle(forWritingTo: weights)
+      try handle.truncate(atOffset: bytes)
+      try handle.close()
+    }
+    let before = try FileManager.default.subpathsOfDirectory(atPath: modelRoot.path).sorted()
     let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
 
     await runtime.awaitStartupAssessment()
-
-    #expect(runtime.admittedModelSettingsViewModel !== runtime.cleanupAdmittedModelSettingsViewModel)
-    #expect(runtime.admittedModelSettingsViewModel.presentation.accessibilityLabel == "Dictation model")
-    #expect(runtime.cleanupAdmittedModelSettingsViewModel.presentation.accessibilityLabel == "Cleanup model")
     await runtime.shutdown()
+
+    #expect(runtime.admittedModelSettingsViewModel.presentation.accessibilityLabel == "Dictation model")
+    #expect(runtime.cleanupAdmittedModelSettingsViewModel == nil)
+    #expect(runtime.availability.usesCleanupRules)
+    #expect(runtime.availability.routing == .exactTitle)
+    let compatibility = DictationCompatibilityPresentation(availability: runtime.availability)
+    #expect(compatibility.cleanup.title == "Dictation cleanup")
+    #expect(compatibility.cleanup.detail == "Runs on this Mac with no model download")
+    #expect(compatibility.cleanup.available)
+    #expect(try FileManager.default.subpathsOfDirectory(atPath: modelRoot.path).sorted() == before)
+    for (relativeDirectory, bytes) in models {
+      let weights = modelRoot.appendingPathComponent(relativeDirectory + "/model.safetensors")
+      #expect(try weights.resourceValues(forKeys: [.fileSizeKey]).fileSize == Int(bytes))
+    }
   }
 
   @Test @MainActor
@@ -458,7 +526,8 @@ private final class CompositionFixture {
     foundationIsAvailable: @escaping @Sendable () -> Bool = { false },
     foundationGenerator: any BoundedCleanupGenerating = CleanupGeneratorProbe(text: "foundation"),
     foundationRouter: any DestinationRouting = InboxRouter(),
-    prepareForGeneration: @escaping @Sendable () async throws -> Void = {}
+    prepareForGeneration: @escaping @Sendable () async throws -> Void = {},
+    leavesGemmaToNoteCleanup: Bool = false
   ) -> GemmaCleanupCandidateComposition {
     let composition = GemmaCleanupCandidateComposition(
       activation: activation,
@@ -468,7 +537,8 @@ private final class CompositionFixture {
       prepareForGeneration: prepareForGeneration,
       verifiedLoadState: { [weak self] in
         self?.verifiedRepositoryURL.map(EnhancedModelVerifiedLoadState.ready) ?? .unavailable
-      }
+      },
+      leavesGemmaToNoteCleanup: leavesGemmaToNoteCleanup
     )
     observePresentationDelivery(from: composition)
     return composition
@@ -491,7 +561,8 @@ private final class CompositionFixture {
       makeActivation: { _, callback in
         mutation.install(callback)
         return activation
-      }
+      },
+      leavesGemmaToNoteCleanup: false
     )
     observePresentationDelivery(from: composition)
     return composition
@@ -695,7 +766,7 @@ private final class CleanupAvailabilityRuntimeFixture {
     let expectedPhase = installer.snapshot.phase
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .seconds(2))
-    let cleanupSettings = runtime.cleanupAdmittedModelSettingsViewModel
+    let cleanupSettings = try #require(runtime.cleanupAdmittedModelSettingsViewModel)
     while true {
       try Task.checkCancellation()
       if cleanupSettings.presentation.phase == expectedPhase,
@@ -891,6 +962,7 @@ private final class CompositionTransport: GemmaCleanupTransport, @unchecked Send
   private let blocksAcknowledgement: Bool
   private var sessions: [CompositionTransportSession] = []
   private var starts = 0
+  private var holds = false
   var responseText = "gemma"
 
   init(events: EventProbe, blocksAcknowledgement: Bool) {
@@ -899,6 +971,11 @@ private final class CompositionTransport: GemmaCleanupTransport, @unchecked Send
   }
 
   var startCount: Int { lock.withLock { starts } }
+  var holdsResponses: Bool {
+    get { lock.withLock { holds } }
+    set { lock.withLock { holds = newValue } }
+  }
+  var cancellationCount: Int { lock.withLock { sessions.reduce(0) { $0 + $1.cancellationCount } } }
 
   func start(_ request: GemmaCleanupHelperRequest) throws -> any GemmaCleanupTransportSession {
     eventsProbe.append("transport-start")
@@ -910,8 +987,15 @@ private final class CompositionTransport: GemmaCleanupTransport, @unchecked Send
       starts += 1
       sessions.append(session)
     }
-    session.complete(text: responseText)
+    if holdsResponses { session.start() } else { session.complete(text: responseText) }
     return session
+  }
+
+  func waitUntilStarts(_ count: Int) async {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while startCount < count, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(5))
+    }
   }
 
   func waitUntilAcknowledgement() async {
@@ -934,6 +1018,7 @@ private final class CompositionTransportSession: GemmaCleanupTransportSession, @
   private var acknowledgementContinuation:
     CheckedContinuation<GemmaCleanupTransportTerminationDisposition, Never>?
   private var acknowledgementStartedStorage = false
+  private var cancellations = 0
 
   init(request: GemmaCleanupHelperRequest, blocksAcknowledgement: Bool) {
     let pair = AsyncThrowingStream<Data, Error>.makeStream()
@@ -949,6 +1034,13 @@ private final class CompositionTransportSession: GemmaCleanupTransportSession, @
 
   var acknowledgementStarted: Bool { lock.withLock { acknowledgementStartedStorage } }
 
+  var cancellationCount: Int { lock.withLock { cancellations } }
+
+  func start() {
+    let requestID = terminationExpectation.cleanupRequestID
+    continuation.yield(Data(#"{"schemaVersion":1,"kind":"started","requestID":"\#(requestID)"}"#.utf8))
+  }
+
   func complete(text: String) {
     let requestID = terminationExpectation.cleanupRequestID
     let rawText = String(decoding: try! JSONEncoder().encode(["text": text]), as: UTF8.self)
@@ -958,7 +1050,10 @@ private final class CompositionTransportSession: GemmaCleanupTransportSession, @
     continuation.finish()
   }
 
-  func requestCancellation() {}
+  func requestCancellation() {
+    lock.withLock { cancellations += 1 }
+    continuation.finish()
+  }
   func forceTerminate() { continuation.finish() }
 
   func terminationAcknowledgement(

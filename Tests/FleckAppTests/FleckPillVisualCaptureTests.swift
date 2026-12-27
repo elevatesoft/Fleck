@@ -260,9 +260,13 @@ import Testing
       (opening, 175...230, 310...365),
     ]
     let layers = FleckPillCanvasLayers(rim: false, shoulders: false, signal: true, halo: false)
+    let darkBezel = FleckRailColors(theme: FleckThemeSnapshot.resolve(
+      colorTheme: .monochrome, mode: .dark, systemAppearance: .dark,
+      reduceTransparency: false, increasedContrast: false
+    ))
     for sample in frames {
       let image = try FleckPillPixelChecks.image(
-        FleckPillCanvas(frame: sample.frame, layers: layers, backdrop: .dark),
+        FleckPillCanvas(frame: sample.frame, layers: layers, backdrop: .dark, colors: darkBezel),
         scale: 3
       )
       let bounds = try #require(FleckPillPixelChecks.brightHorizontalBounds(image))

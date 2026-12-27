@@ -32,8 +32,8 @@ struct GemmaCleanupModelManifestTests {
       ),
       EnhancedModelFile(
         path: "README.md",
-        byteCount: 1_202,
-        sha256: "ef1b7148ef260594ac05c36885f6471182f78416ee0d49c76851e7ebe56f4009"
+        byteCount: 923,
+        sha256: "b3142b6c863ac30dfe235456932a4f0ae069534429521ddb56b1e5a194affa10"
       ),
       EnhancedModelFile(
         path: "added_tokens.json",
@@ -41,19 +41,39 @@ struct GemmaCleanupModelManifestTests {
         sha256: "50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946"
       ),
       EnhancedModelFile(
+        path: "chat_template.json",
+        byteCount: 1_615,
+        sha256: "fe16baf728db49457cde32802cd7efc0ac8a7a9877dbe22fe3322b2d9dc6ccd9"
+      ),
+      EnhancedModelFile(
         path: "config.json",
-        byteCount: 1_105,
-        sha256: "eb080baebedaa32151a71988721a64f0be067fc6cd7e20ca16ba11231f822533"
+        byteCount: 7_237,
+        sha256: "ee036bd0fae8bb5791217540f33e0b85f6fd56db37218100ddea01c442fcee24"
+      ),
+      EnhancedModelFile(
+        path: "generation_config.json",
+        byteCount: 173,
+        sha256: "13da6aad6852a008419f46df754b3452fc96387a4213c25811509d474e5a4776"
       ),
       EnhancedModelFile(
         path: "model.safetensors",
-        byteCount: 732_577_304,
-        sha256: "b6010f6b03a83f973ca8708eb5784d5b0f80c0e7e9143dbb4c95d0eefe39c837"
+        byteCount: 2_995_351_814,
+        sha256: "b4bb1430e6090d163d33822dbad1c3e6cb16276f0c8f55cf27a6a240640bfa61"
       ),
       EnhancedModelFile(
         path: "model.safetensors.index.json",
-        byteCount: 50_542,
-        sha256: "b479eca1f14de16218fc5f45aa270d008944cd3f261f78e90f9b718c8857faef"
+        byteCount: 90_558,
+        sha256: "77f4b67de084c31c7bcd373b039908108eee6c6181607e6d53da730e5f0bc659"
+      ),
+      EnhancedModelFile(
+        path: "preprocessor_config.json",
+        byteCount: 570,
+        sha256: "f688d6bb20c5017601c4011de7ca656da8485b540b05013efdaf986c0fcc918d"
+      ),
+      EnhancedModelFile(
+        path: "processor_config.json",
+        byteCount: 70,
+        sha256: "3ffd5f11778dc73e2b69b3c00535e4121e1badf7018136263cd17b5b34fbaa53"
       ),
       EnhancedModelFile(
         path: "special_tokens_map.json",
@@ -72,15 +92,15 @@ struct GemmaCleanupModelManifestTests {
       ),
       EnhancedModelFile(
         path: "tokenizer_config.json",
-        byteCount: 1_156_959,
-        sha256: "be9d72bdf5021aa82d67c3cc60cb0f8ddcc759d4d3f05eb129b9fcc345fc94b7"
+        byteCount: 1_156_999,
+        sha256: "bfe25c2735e395407beb78456ea9a6984a1f00d8c16fa04a8b75f2a614cf53e1"
       ),
     ]
 
     #expect(manifest.schemaVersion == 1)
-    #expect(manifest.modelID == "mlx-community/gemma-3-1b-it-qat-4bit")
-    #expect(manifest.revision == "15fed4eafb456c6fcb2a1165f19ac609670ed14b")
-    #expect(manifest.totalByteCount == 771_863_021)
+    #expect(manifest.modelID == "mlx-community/gemma-3-4b-it-qat-4bit")
+    #expect(manifest.revision == "3d9ef289111449933c22761961f16a5df237ce2a")
+    #expect(manifest.totalByteCount == 3_034_685_868)
     #expect(manifest.files == expectedFiles)
     #expect(manifest.files.reduce(Int64(0)) { $0 + $1.byteCount } == manifest.totalByteCount)
   }
@@ -96,8 +116,8 @@ struct GemmaCleanupModelManifestTests {
     )
     let notice = try String(contentsOf: noticeURL, encoding: .utf8)
 
-    #expect(notice.contains("mlx-community/gemma-3-1b-it-qat-4bit"))
-    #expect(notice.contains("15fed4eafb456c6fcb2a1165f19ac609670ed14b"))
+    #expect(notice.contains("mlx-community/gemma-3-4b-it-qat-4bit"))
+    #expect(notice.contains("3d9ef289111449933c22761961f16a5df237ce2a"))
     #expect(notice.contains("https://ai.google.dev/gemma/terms"))
     #expect(notice.contains("locally constitutes acceptance"))
     #expect(notice.contains("Model weights are downloaded separately"))

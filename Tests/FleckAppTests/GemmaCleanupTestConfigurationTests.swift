@@ -29,10 +29,10 @@ func gemmaCleanupConfigurationBindsExactArtifactRuntimeAndCleanupNamespace() thr
   let identity = configuration.manager.admittedArtifactIdentity
 
   #expect(raw.role == .cleanup)
-  #expect(raw.modelID == "mlx-community/gemma-3-1b-it-qat-4bit")
-  #expect(raw.revision == "15fed4eafb456c6fcb2a1165f19ac609670ed14b")
-  #expect(raw.source.absoluteString == "https://huggingface.co/mlx-community/gemma-3-1b-it-qat-4bit")
-  #expect(GemmaCleanupTestConfiguration.localRepositoryName == "gemma-3-1b-it-qat-4bit")
+  #expect(raw.modelID == "mlx-community/gemma-3-4b-it-qat-4bit")
+  #expect(raw.revision == "3d9ef289111449933c22761961f16a5df237ce2a")
+  #expect(raw.source.absoluteString == "https://huggingface.co/mlx-community/gemma-3-4b-it-qat-4bit")
+  #expect(GemmaCleanupTestConfiguration.localRepositoryName == "gemma-3-4b-it-qat-4bit")
   #expect(GemmaCleanupTestConfiguration.mlxSwiftLMRevision == "bd4b7434e6bdb588c7ef55706ff8904cb7fd4c57")
   #expect(GemmaCleanupTestConfiguration.mlxSwiftVersion == "0.31.6")
   #expect(GemmaCleanupTestConfiguration.swiftTransformersVersion == "1.3.0")
@@ -42,8 +42,8 @@ func gemmaCleanupConfigurationBindsExactArtifactRuntimeAndCleanupNamespace() thr
   #expect(raw.license == "Gemma Terms of Use")
   #expect(raw.languages == ["en"])
   #expect(raw.architectures == ["arm64"])
-  #expect(raw.files.count == 10)
-  #expect(raw.downloadBytes == 771_863_021)
+  #expect(raw.files.count == 14)
+  #expect(raw.downloadBytes == 3_034_685_868)
   #expect(raw.installedBytes == raw.downloadBytes)
   #expect(raw.notices.contains("Gemma cleanup model terms"))
   #expect(raw.notices.contains("https://ai.google.dev/gemma/terms"))
@@ -55,7 +55,7 @@ func gemmaCleanupConfigurationBindsExactArtifactRuntimeAndCleanupNamespace() thr
   #expect(identity.role == .cleanup)
   #expect(identity.immutableIdentity == descriptor.immutableIdentity)
   #expect(identity.files == raw.files)
-  #expect(configuration.manager.admittedManifest.totalByteCount == 771_863_021)
+  #expect(configuration.manager.admittedManifest.totalByteCount == 3_034_685_868)
   #expect(configuration.manager.admittedStorageBaseRootURL
     == root.standardizedFileURL.resolvingSymlinksInPath())
   #expect(configuration.manager.admittedStorageNamespaceRootURL
@@ -82,8 +82,112 @@ func gemmaCleanupConfigurationRejectsUnsupportedArchitectureBeforeOperation() th
   )
 
   #expect(configuration.hardware.architecture == "x86_64")
-  #expect(installer.snapshot.recommendation == .builtIn)
-  #expect(installer.snapshot.lastError != nil)
+  guard case .recommended(let descriptor) = installer.snapshot.recommendation else {
+    Issue.record("The cleanup model must stay listed on an unsupported Mac")
+    return
+  }
+  #expect(descriptor.role == .cleanup)
+  #expect(installer.snapshot.lastError == "This model needs a Mac with Apple silicon.")
+}
+
+@Test @MainActor
+func gemmaCleanupLanguageRequirementIsFixedEnglishAndNeverReadFromTheMacLocale() throws {
+  let (configuration, root) = try makeGemmaConfiguration()
+  defer { TestPaths.remove(root) }
+  #expect(configuration.hardware.requestedLanguages == ["en"])
+  #expect(configuration.hardware.architecture == "arm64")
+
+  let installer = makeAdmittedModelInstaller(
+    signedConfiguration: configuration,
+    expectedRole: .cleanup
+  )
+  guard case .recommended = installer.snapshot.recommendation else {
+    Issue.record("An Apple silicon Mac with enough disk must be recommended the model")
+    return
+  }
+  #expect(installer.snapshot.lastError == nil)
+}
+
+@Test @MainActor
+func gemmaCleanupNamesTheLanguageWhenTheRequestedLanguageIsNotEnglish() throws {
+  let (configuration, root) = try makeGemmaConfiguration()
+  defer { TestPaths.remove(root) }
+  let mismatch = AdmittedModelSignedConfiguration(
+    rawDescriptor: configuration.rawDescriptor,
+    hardware: .init(architecture: "arm64", requestedLanguages: ["zh"], availableBytes: .max),
+    manager: configuration.manager,
+    startup: configuration.startup,
+    calibrate: configuration.calibrate
+  )
+  let installer = makeAdmittedModelInstaller(signedConfiguration: mismatch, expectedRole: .cleanup)
+  #expect(installer.snapshot.lastError == "This model does not support the selected language.")
+}
+
+@Test @MainActor
+func gemmaCleanupDiskRequirementIsInstalledPlusDownloadAndZeroFreeBytesIsReportedAsNeedingSpace() throws {
+  let (configuration, root) = try makeGemmaConfiguration()
+  defer { TestPaths.remove(root) }
+  let descriptor = try AdmittedModelDescriptor(validating: configuration.rawDescriptor)
+  #expect(descriptor.requiredCapacityBytes == descriptor.installedBytes + descriptor.downloadBytes)
+
+  let exact = AdmittedModelSignedConfiguration(
+    rawDescriptor: configuration.rawDescriptor,
+    hardware: .init(
+      architecture: "arm64",
+      requestedLanguages: ["en"],
+      availableBytes: descriptor.requiredCapacityBytes
+    ),
+    manager: configuration.manager,
+    startup: configuration.startup,
+    calibrate: configuration.calibrate
+  )
+  #expect(makeAdmittedModelInstaller(signedConfiguration: exact, expectedRole: .cleanup)
+    .snapshot.lastError == nil)
+
+  let unreadable = AdmittedModelSignedConfiguration(
+    rawDescriptor: configuration.rawDescriptor,
+    hardware: .init(architecture: "arm64", requestedLanguages: ["en"], availableBytes: 0),
+    manager: configuration.manager,
+    startup: configuration.startup,
+    calibrate: configuration.calibrate
+  )
+  let message = makeAdmittedModelInstaller(signedConfiguration: unreadable, expectedRole: .cleanup)
+    .snapshot.lastError
+  #expect(message?.contains("of free disk space to install") == true)
+}
+
+@Test @MainActor
+func gemmaCleanupStaysListedAndNamesTheDiskSpaceItNeeds() throws {
+  let (configuration, root) = try makeGemmaConfiguration(architectureSupported: true)
+  defer { TestPaths.remove(root) }
+  let descriptor = try AdmittedModelDescriptor(validating: configuration.rawDescriptor)
+  let lowDisk = AdmittedModelSignedConfiguration(
+    rawDescriptor: configuration.rawDescriptor,
+    hardware: .init(
+      architecture: "arm64",
+      requestedLanguages: ["en"],
+      availableBytes: descriptor.requiredCapacityBytes - 1
+    ),
+    manager: configuration.manager,
+    startup: configuration.startup,
+    calibrate: configuration.calibrate
+  )
+
+  let installer = makeAdmittedModelInstaller(
+    signedConfiguration: lowDisk,
+    expectedRole: .cleanup
+  )
+  let presentation = AdmittedModelSettingsViewModel(
+    installer: installer,
+    context: .cleanup(fallbackLabel: "Faithful Local Fallback")
+  ).presentation
+
+  #expect(presentation.descriptor == descriptor)
+  #expect(presentation.primaryAction == nil)
+  #expect(presentation.compactStatus.hasPrefix("Needs "))
+  #expect(presentation.compactStatus.hasSuffix("free disk space"))
+  #expect(presentation.detail.contains("of free disk space to install"))
+  #expect(presentation.detail.contains("faithful local fallback"))
 }
 
 @Test @MainActor

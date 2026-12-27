@@ -293,6 +293,33 @@ func willSleepAndDidWakeEachRequestForceCold() async {
 }
 
 @Test @MainActor
+func sleepAndWakeAreReportedToTheSystemPowerObserverInOrder() async {
+  let source = MemoryPressureSourceProbe()
+  let snapshot = SnapshotProbe(DictationResourceSnapshot(reclaimableMemoryBytes: 1))
+  let workspaceCenter = NotificationCenter()
+  let monitor = makeMonitor(
+    source: source,
+    snapshot: snapshot,
+    workspaceNotificationCenter: workspaceCenter
+  )
+  let phases = PowerPhaseProbe()
+  monitor.start(onForceCold: {}, onSystemPower: { phases.record($0) })
+
+  workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+  await drainMonitorTasks()
+  workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+  await drainMonitorTasks()
+
+  #expect(phases.recorded == [.willSleep, .didWake])
+}
+
+@MainActor
+private final class PowerPhaseProbe {
+  private(set) var recorded: [DictationSystemPowerPhase] = []
+  func record(_ phase: DictationSystemPowerPhase) { recorded.append(phase) }
+}
+
+@Test @MainActor
 func workspaceSignalsAreObservedOnlyOnWorkspaceNotificationCenter() async {
   let source = MemoryPressureSourceProbe()
   let snapshot = SnapshotProbe(DictationResourceSnapshot(reclaimableMemoryBytes: 1))

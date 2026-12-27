@@ -328,9 +328,7 @@
         before: record.patch.beforeText,
         after: record.patch.afterText
       )
-      canUndo =
-        activeNote.map { (try? AgentUndoEngine.draft(inverting: record.patch, in: $0.body)) != nil }
-        ?? false
+      canUndo = activeNote.map { AgentUndoEngine.canInvert(record.patch, in: $0.body) } ?? false
     }
 
     var copiedDetails: String {
@@ -340,6 +338,28 @@
       Before: \(beforeText)
       After: \(afterText)
       """
+    }
+
+    var timelineOperation: String {
+      switch record.operation {
+      case .replaceLines:
+        let count = diffLines?.count(where: { $0.kind == .removed }) ?? 0
+        if count == 1 { return "replaced a line in" }
+        return count > 1 ? "replaced \(count) lines in" : "edited"
+      case .appendText: return "appended text to"
+      case .insertText: return "inserted text into"
+      case .addTask: return "added a task to"
+      case .renameTask: return "renamed a task in"
+      case .setTaskState:
+        if let changedTask = diffLines?.first(where: { $0.kind == .added }),
+          let task = AgentNoteMutationEngine.tasks(in: changedTask.text).first
+        {
+          return task.completed ? "checked off a task in" : "unchecked a task in"
+        }
+        return "updated a task in"
+      case .removeTask: return "removed a task from"
+      case .undoChange: return "undid a change in"
+      }
     }
 
     static func actorName(_ actor: AgentActivityActor) -> String {
@@ -363,261 +383,116 @@
     }
   }
 
-  struct AgentActivityNoteFilter {
-    let notes: [Note]
-    let selectedNoteID: UUID?
+  private struct AgentActivityDay: Identifiable {
+    let id: Date
+    var records: [AgentActivityRecord]
 
-    var selectedNote: Note? {
-      guard let selectedNoteID else { return nil }
-      return notes.first { $0.id == selectedNoteID }
-    }
-
-    func records(from activity: [AgentActivityRecord]) -> [AgentActivityRecord] {
-      guard let selectedNote else { return activity }
-      return activity.filter { $0.noteID == selectedNote.id }
+    static func groups(_ records: [AgentActivityRecord], calendar: Calendar) -> [Self] {
+      var result: [Self] = []
+      var dayInterval: DateInterval?
+      for record in records {
+        let timestamp = record.createdAt
+        if let dayInterval, dayInterval.start <= timestamp, timestamp < dayInterval.end,
+           let index = result.indices.last
+        {
+          result[index].records.append(record)
+        } else {
+          dayInterval = calendar.dateInterval(of: .day, for: timestamp)
+          result.append(Self(id: dayInterval?.start ?? calendar.startOfDay(for: timestamp), records: [record]))
+        }
+      }
+      return result
     }
   }
 
   struct AgentActivityView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
-    var notesChrome: NotesSolidChrome?
-    var glassSurface: FleckGlassSurface?
+    @Environment(\.calendar) private var calendar
     let onOpenNote: (UUID) -> Void
     let onDismiss: () -> Void
     @State private var showsClearConfirmation = false
-    @State private var selectedNoteID: UUID?
-    @FocusState private var focusedControl: Control?
-
-    private enum Control: Hashable {
-      case clear, done, cancelClear, confirmClear
-    }
-
-    private let clearTitle: LocalizedStringKey = "Clear Agent Activity?"
-    private let clearMessage: LocalizedStringKey =
-      "Visible patches are removed. Retry-protection tombstones remain until expiry."
-
-    private var showsSolidClear: Bool {
-      notesChrome != nil && showsClearConfirmation
-    }
-
-    private var noteFilter: AgentActivityNoteFilter {
-      AgentActivityNoteFilter(
-        notes: appState.workspace.notes, selectedNoteID: notesChrome == nil ? nil : selectedNoteID
-      )
-    }
 
     var body: some View {
-      let records = noteFilter.records(from: appState.agentActivity)
-      let isFiltered = noteFilter.selectedNote != nil
-      VStack(alignment: .leading, spacing: notesChrome == nil ? 12 : 0) {
-        if let notesChrome {
-          solidHeader(notesChrome)
-        } else {
-          HStack {
-            Text("Agent Activity").font(.title2.weight(.semibold))
-            Spacer()
-            Button("Clear Activity", role: .destructive) {
-              showsClearConfirmation = true
-            }
-            .disabled(appState.agentActivity.isEmpty)
-            Button("Done", action: onDismiss)
-              .keyboardShortcut(.cancelAction)
-              .accessibilityLabel("Close Agent Activity")
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          Text("Agent Activity").font(.title2.weight(.semibold))
+          Spacer()
+          Button("Clear Activity", role: .destructive) {
+            showsClearConfirmation = true
           }
-          .padding(.horizontal, 18)
+          .disabled(appState.agentActivity.isEmpty)
+          Button("Done", action: onDismiss)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("Close Agent Activity")
         }
+        .padding(.horizontal, 18)
 
-        if records.isEmpty {
-          emptyActivity(isFiltered: isFiltered)
+        if appState.agentActivity.isEmpty {
+          emptyActivity
         } else {
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-              ForEach(records, id: \.changeID) { record in
-                AgentActivityEntryView(
-                  notesChrome: notesChrome, record: record, onOpenNote: onOpenNote
-                )
+              ForEach(AgentActivityDay.groups(appState.agentActivity, calendar: calendar)) { day in
+                Section {
+                  ForEach(day.records, id: \.changeID) { record in
+                    AgentActivityEntryView(
+                      notesChrome: nil, record: record, onOpenNote: onOpenNote, isTimeline: true
+                    )
+                  }
+                } header: {
+                  dayHeading(day.id)
+                }
               }
             }
-            .padding(.horizontal, notesChrome == nil ? 18 : 22)
             .background(AgentActivityScrollViewConfigurator())
           }
           .padding(.bottom, 18)
         }
       }
-      .padding(.top, notesChrome == nil ? 18 : 0)
-      .disabled(showsSolidClear)
-      .allowsHitTesting(!showsSolidClear)
-      .accessibilityHidden(showsSolidClear)
-      .background {
-        if let glassSurface {
-          glassSurface.panel(
-            style: appState.preferences.monochromeGlassStyle,
-            opacity: appState.preferences.panelOpacity,
-            cornerRadius: 14
-          )
-        } else if let notesChrome {
-          notesChrome.dialogSurface
-        }
-      }
-      .overlay {
-        if let notesChrome, showsSolidClear {
-          solidClearConfirmation(notesChrome)
-        }
-      }
-      .onChange(of: showsSolidClear) { _, isPresented in
-        focusedControl = isPresented ? .cancelClear : appState.agentActivity.isEmpty ? .done : .clear
-      }
-      .onChange(of: noteFilter.selectedNote?.id) { _, noteID in
-        if noteID == nil { selectedNoteID = nil }
-      }
+      .padding(.top, 18)
       .task { appState.refreshAgentActivity() }
-      .confirmationDialog(
-        clearTitle,
-        isPresented: Binding(
-          get: { notesChrome == nil && showsClearConfirmation },
-          set: { if notesChrome == nil { showsClearConfirmation = $0 } }
-        )
-      ) {
-        Button("Clear Activity", role: .destructive, action: clearActivity)
+      .confirmationDialog("Clear Agent Activity?", isPresented: $showsClearConfirmation) {
+        Button("Clear Activity", role: .destructive) { appState.clearAgentActivity() }
         Button("Cancel", role: .cancel) {}
       } message: {
-        Text(clearMessage)
+        Text(
+          "This removes the list of agent changes, so you can't undo them from it anymore. Your notes stay as they are."
+        )
       }
     }
 
-    private func solidHeader(_ chrome: NotesSolidChrome) -> some View {
-      let count = appState.agentActivity.count
-      return HStack(spacing: 10) {
-        Text("Activity")
-          .fleckUIFont(.title3, weight: .semibold)
-          .foregroundStyle(theme.color(.textPrimary))
+    private func dayHeading(_ day: Date) -> some View {
+      let title = calendar.isDateInToday(day) ? "Today"
+        : calendar.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.month().day().year())
+      return Text(title)
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(theme.color(.caption))
+        .accessibilityAddTraits(.isHeader)
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    private var emptyActivity: some View {
+      VStack(spacing: 6) {
+        Image(systemName: "clock.arrow.circlepath")
+          .font(.system(size: 18))
+          .foregroundStyle(theme.color(.caption))
+          .accessibilityHidden(true)
+          .padding(.bottom, 4)
+        Text("No agent activity yet")
+          .font(.system(size: 13, weight: .semibold))
           .accessibilityAddTraits(.isHeader)
-          .accessibilityLabel("Agent Activity")
-        notePicker(chrome)
-        Spacer(minLength: 8)
-        Button("Clear") { showsClearConfirmation = true }
-          .buttonStyle(.plain)
-          .fleckUIFont(.callout, weight: .medium)
-          .foregroundStyle(theme.color(count == 0 ? .caption : .textSecondary))
-          .focused($focusedControl, equals: .clear)
-          .fleckNeutralControlOutline(isFocused: focusedControl == .clear, cornerRadius: 6)
-          .disabled(count == 0 || showsSolidClear)
-          .accessibilityLabel("Clear Activity")
-          .accessibilityHidden(showsSolidClear)
-        solidButton("Done", control: .done, chrome: chrome, action: onDismiss)
-          .keyboardShortcut(showsSolidClear ? nil : .cancelAction)
-          .accessibilityLabel("Close Agent Activity")
+        Text("Edits from connected agents show up here, with Undo.")
+          .font(.system(size: 12))
+          .foregroundStyle(theme.color(.textSecondary))
       }
-      .padding(.horizontal, 22)
-      .padding(.top, 16)
-      .padding(.bottom, 4)
-    }
-
-    private func notePicker(_ chrome: NotesSolidChrome) -> some View {
-      SettingsPaperMenuSelector(
-        title: "Note",
-        selection: $selectedNoteID,
-        options: [(UUID?.none, "All notes")] + noteFilter.notes.map { note in
-          let folder = appState.workspace.folders.first { $0.id == note.folderID }?.name
-          return (Optional(note.id), folder.map { "\(note.displayTitle) — \($0)" } ?? note.displayTitle)
-        },
-        maximumLabelWidth: 180
-      )
-      .accessibilityIdentifier("notes-agent-activity-note-filter")
-    }
-
-    private func emptyActivity(isFiltered: Bool) -> some View {
-      let placeholder = ContentUnavailableView(
-        isFiltered ? "No Matching Activity" : "No Agent Activity",
-        systemImage: "point.3.connected.trianglepath.dotted",
-        description: Text(isFiltered
-          ? "No changes were recorded for this note."
-          : "Changes made by authorized integrations appear here.")
-      )
-      return Group {
-        if notesChrome == nil {
-          placeholder
-        } else {
-          placeholder.foregroundStyle(theme.color(.textSecondary))
-        }
-      }
+      .foregroundStyle(theme.color(.textPrimary))
+      .multilineTextAlignment(.center)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .padding(.horizontal, 18)
       .padding(.bottom, 18)
-    }
-
-    private func solidClearConfirmation(_ chrome: NotesSolidChrome) -> some View {
-      let shape = RoundedRectangle(cornerRadius: 12)
-      return ZStack {
-        Color.black.opacity(0.55)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 12) {
-          Text(clearTitle)
-            .fleckUIFont(.headline)
-            .foregroundStyle(theme.color(.textPrimary))
-            .accessibilityAddTraits(.isHeader)
-          Text(
-            "This clears patches for all notes, regardless of the filter. Retry-protection tombstones remain until expiry."
-          )
-          .fleckUIFont(.callout)
-          .foregroundStyle(theme.color(.textSecondary))
-          .fixedSize(horizontal: false, vertical: true)
-          HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            solidButton("Cancel", control: .cancelClear, role: .cancel, chrome: chrome) {
-              showsClearConfirmation = false
-            }
-            .keyboardShortcut(.cancelAction)
-            solidButton(
-              "Clear Activity", control: .confirmClear, role: .destructive,
-              chrome: chrome, action: clearActivity
-            )
-          }
-        }
-        .padding(18)
-        .frame(maxWidth: 340)
-        .background(chrome.dialogHeader, in: shape)
-        .overlay {
-          shape.strokeBorder(chrome.outline, lineWidth: 1)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        .shadow(radius: 14, y: 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("notes-agent-activity-clear-confirmation")
-        .padding(12)
-      }
-    }
-
-    private func solidButton(
-      _ title: LocalizedStringKey,
-      control: Control,
-      role: ButtonRole? = nil,
-      chrome: NotesSolidChrome,
-      action: @escaping () -> Void
-    ) -> some View {
-      let isDestructive = role == .destructive
-      let isDone = control == .done
-      let isDisabled = control == .clear && appState.agentActivity.isEmpty
-      return Button(title, role: role, action: action)
-        .buttonStyle(NotesSolidActionStyle(
-          width: isDestructive ? 90 : 58,
-          height: 30,
-          ink: theme.color(
-            isDisabled ? .caption : isDone ? .accentText : isDestructive ? .error : .textPrimary
-          ),
-          surface: isDone ? theme.color(.accent) : chrome.toolbarField,
-          prominent: isDone,
-          outline: isDone ? .clear : chrome.outline
-        ))
-        .focused($focusedControl, equals: control)
-        .fleckNeutralControlOutline(isFocused: focusedControl == control, cornerRadius: 6)
-    }
-
-    private func clearActivity() {
-      appState.clearAgentActivity()
-      showsClearConfirmation = false
     }
   }
 
@@ -625,15 +500,11 @@
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
     let chrome: NotesSolidChrome
-    var drawsSurface = true
     let onOpenHistory: () -> Void
     let onOpenNote: (UUID) -> Void
+    var onDismiss: (() -> Void)? = nil
     @State private var selectedChangeID: UUID?
     @State private var readIDs: Set<UUID> = []
-
-    static func surface(_ chrome: NotesSolidChrome) -> Color {
-      chrome.paint?.inboxSurface ?? chrome.dialogSurface
-    }
 
     private var inboxRecords: [AgentActivityRecord] {
       let noteIDs = Set(appState.workspace.notes.map(\.id))
@@ -670,6 +541,10 @@
               .fleckUIFont(.caption)
               .monospacedDigit()
               .foregroundStyle(theme.color(.caption))
+          }
+          if let onDismiss {
+            Button("Done", action: onDismiss)
+              .keyboardShortcut(.cancelAction)
           }
         }
         .padding(.horizontal, 10)
@@ -725,7 +600,7 @@
       }
       .padding(6)
       .frame(width: 340)
-      .background(drawsSurface ? Self.surface(chrome) : .clear)
+      .background(chrome.paint?.inboxSurface ?? chrome.dialogSurface)
       .overlay {
         if let paint = chrome.paint {
           RoundedRectangle(cornerRadius: 10)
@@ -798,35 +673,47 @@
   struct AgentActivityEntryView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
+    @FocusState private var copyFocused: Bool
     let notesChrome: NotesSolidChrome?
     let record: AgentActivityRecord
     let onOpenNote: (UUID) -> Void
+    var isTimeline = false
 
     var body: some View {
-      activityRow(AgentActivityRowPresentation(
+      let activeNote = appState.workspace.notes.first { $0.id == record.noteID }
+      let row = AgentActivityRowPresentation(
         record: record,
-        activeNote: appState.workspace.notes.first { $0.id == record.noteID },
-        activeProfileIDs: Set(appState.agentProfiles.map(\.id))
-      ))
+        activeNote: activeNote,
+        activeProfileIDs: []
+      )
+      activityRow(row, noteExists: activeNote != nil)
     }
 
-    private func activityRow(_ row: AgentActivityRowPresentation) -> some View {
-      VStack(alignment: .leading, spacing: 10) {
+    private func activityRow(_ row: AgentActivityRowPresentation, noteExists: Bool) -> some View {
+      VStack(alignment: .leading, spacing: isTimeline ? 8 : 10) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(row.noteTitle)
-            .fleckUIFont(.callout, weight: .semibold)
-            .foregroundStyle(theme.color(.textPrimary))
-            .lineLimit(1)
-          Text("\(row.integrationName) · \(row.operationDescription)")
-            .fleckUIFont(.caption)
-            .foregroundStyle(theme.color(.textSecondary))
-            .lineLimit(1)
+          if isTimeline {
+            Text("\(Text(row.integrationName).fontWeight(.semibold).foregroundColor(theme.color(.textPrimary))) \(row.timelineOperation) \(Text(row.noteTitle).fontWeight(.medium).foregroundColor(theme.color(.textPrimary)))")
+              .font(.system(size: 13))
+              .foregroundStyle(theme.color(.textSecondary))
+              .lineLimit(2)
+          } else {
+            Text(row.noteTitle)
+              .fleckUIFont(.callout, weight: .semibold)
+              .foregroundStyle(theme.color(.textPrimary))
+              .lineLimit(1)
+            Text("\(row.integrationName) · \(row.operationDescription)")
+              .fleckUIFont(.caption)
+              .foregroundStyle(theme.color(.textSecondary))
+              .lineLimit(1)
+          }
           Spacer(minLength: 8)
-          Text(AgentActivityTime.short(row.timestamp))
-            .fleckUIFont(.caption)
+          Text(isTimeline ? timelineTime(row.timestamp) : AgentActivityTime.short(row.timestamp))
+            .font(.system(size: 11))
             .monospacedDigit()
             .foregroundStyle(theme.color(.caption))
             .lineLimit(1)
+            .fixedSize()
         }
         if let lines = row.diffLines {
           diff(lines)
@@ -842,20 +729,67 @@
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(diffSurface, in: RoundedRectangle(cornerRadius: 8))
         }
-        HStack(spacing: 14) {
+        HStack(spacing: isTimeline ? 16 : 14) {
           quietButton("Open note", label: "Open Note") { onOpenNote(row.record.noteID) }
-          quietButton("Copy", label: "Copy Details") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(row.copiedDetails, forType: .string)
+            .disabled(!noteExists)
+          if !isTimeline {
+            quietButton("Copy", label: "Copy Details") { copyDetails(row) }
+            Spacer()
           }
-          Spacer()
-          quietButton("Undo", label: "Undo") {
-            Task { await appState.undoAgentChange(row.record) }
+          if isTimeline && !row.canUndo {
+            Text(noteExists
+              ? "Undo unavailable · the note changed again here"
+              : "Undo unavailable · the note is no longer available")
+              .font(.system(size: 11))
+              .foregroundStyle(theme.color(.caption))
+          } else {
+            quietButton("Undo", label: "Undo") {
+              Task { await appState.undoAgentChange(row.record) }
+            }
+            .disabled(!row.canUndo)
           }
-          .disabled(!row.canUndo)
+          if isTimeline {
+            Spacer(minLength: 0)
+            Button {
+              copyDetails(row)
+            } label: {
+              Text("Copy details")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.color(.textSecondary))
+                .opacity(copyFocused ? 1 : 0)
+            }
+            .buttonStyle(.plain)
+            .focused($copyFocused)
+            .fleckNeutralControlOutline(isFocused: copyFocused, cornerRadius: 4)
+            .allowsHitTesting(copyFocused)
+            .accessibilityLabel("Copy Details")
+          }
         }
       }
-      .padding(.vertical, 14)
+      .padding(.horizontal, isTimeline ? 18 : 0)
+      .padding(.top, isTimeline ? 10 : 14)
+      .padding(.bottom, 14)
+      .modifier(AgentActivityTimelineActions(enabled: isTimeline) { copyDetails(row) })
+      .overlay(alignment: .bottom) {
+        if isTimeline {
+          Rectangle().fill(notesChrome?.dialogSeparator ?? theme.color(.border))
+            .frame(height: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
+    }
+
+    private func timelineTime(_ date: Date) -> String {
+      let minutes = max(0, Int(Date.now.timeIntervalSince(date) / 60))
+      if minutes < 1 { return "Just now" }
+      if minutes < 60 { return "\(minutes) min ago" }
+      return date.formatted(date: .omitted, time: .shortened)
+    }
+
+    private func copyDetails(_ row: AgentActivityRowPresentation) {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(row.copiedDetails, forType: .string)
     }
 
     private var diffSurface: Color {
@@ -867,7 +801,7 @@
     ) -> some View {
       Button(action: action) {
         Text(title)
-          .fleckUIFont(.caption, weight: .medium)
+          .font(.system(size: 12, weight: .medium))
           .foregroundStyle(theme.color(.textSecondary))
           .contentShape(Rectangle())
       }
@@ -887,9 +821,18 @@
               diffLine(lines[index])
             }
           }
-          .padding(.vertical, 6)
+          .padding(.vertical, isTimeline ? 3 : 6)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background(diffSurface, in: RoundedRectangle(cornerRadius: 8))
+          .background(isTimeline ? Color.clear : diffSurface)
+          .clipShape(RoundedRectangle(cornerRadius: isTimeline ? 6 : 8))
+          .overlay {
+            if isTimeline {
+              RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(notesChrome?.dialogSeparator ?? theme.color(.border))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+          }
           .textSelection(.enabled)
         }
       }
@@ -902,12 +845,12 @@
           .font(.system(.caption, design: .monospaced).weight(.semibold))
           .frame(width: 10, alignment: .center)
         Text(line.text.isEmpty ? " " : line.text)
-          .font(.system(.caption, design: .monospaced))
+          .font(isTimeline ? .system(size: 12) : .system(.caption, design: .monospaced))
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       .foregroundStyle(diffColor(line.kind))
       .padding(.horizontal, 10)
-      .padding(.vertical, 1)
+      .padding(.vertical, isTimeline ? 3 : 1)
       .background(diffBackground(line.kind))
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(line.accessibilityLabel)
@@ -922,7 +865,7 @@
     }
 
     private func diffBackground(_ kind: AgentActivityDiffLine.Kind) -> Color {
-      let opacity = theme.increasedContrast ? 0.20 : 0.10
+      let opacity = theme.increasedContrast ? 0.20 : isTimeline ? 0.09 : 0.10
       return switch kind {
       case .unchanged: .clear
       case .removed: theme.color(.error).opacity(opacity)
@@ -938,6 +881,20 @@
         Text(text.isEmpty ? "—" : text)
           .font(.system(.caption, design: .monospaced))
           .textSelection(.enabled)
+      }
+    }
+  }
+
+  private struct AgentActivityTimelineActions: ViewModifier {
+    let enabled: Bool
+    let copy: () -> Void
+
+    func body(content: Content) -> some View {
+      if enabled {
+        content
+          .contextMenu { Button("Copy Details", action: copy) }
+      } else {
+        content
       }
     }
   }

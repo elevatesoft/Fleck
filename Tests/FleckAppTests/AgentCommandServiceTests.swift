@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import CryptoKit
 import FleckCore
@@ -1429,6 +1430,81 @@ func localUndoUsesNoProfileCapabilityAuthority() async throws {
         && $0.resultingRevision == receipt.resultingRevision
     }
   )
+}
+
+@Test @MainActor func undoingAnAgentChangeShowsTheNoteInItsOwnFolder() async throws {
+  let first = try Folder(name: "First")
+  let second = try Folder(name: "Second")
+  let cases: [(viewing: UUID?, undone: UUID?)] = [
+    (first.id, second.id), (first.id, nil), (nil, first.id), (first.id, first.id),
+  ]
+  for (viewing, undone) in cases {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "AgentUndoFolder-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let open = Note(title: "Open", body: "Still open", folderID: viewing)
+    let target = Note(title: "Target", body: "Original", agentAccess: true, folderID: undone)
+    let state = AppState(
+      store: LocalStore(rootURL: root),
+      saveOperation: { _, _, _, _ in .committed })
+    await state.waitUntilInitialLoad()
+    state.workspace = Workspace(
+      notes: [open, target], selectedNoteID: open.id, folders: [first, second])
+    let profile = AgentIntegrationProfile(
+      id: UUID(), displayName: "Codex", createdAt: Date(),
+      lastConnectedAt: nil, revokedAt: nil)
+    let service = AgentCommandService(
+      state: state,
+      profileStore: FixedAgentAuthorizer(profile: profile),
+      activityStore: state.agentActivityStore,
+      capabilityAuthority: LegacyTestCapabilityAuthorizer(),
+      taskHandleCodec: AgentTaskHandleCodec(
+        signingKeyProvider: FixedAgentSigningKeyProvider()))
+    let response = try await service.execute(
+      profileID: profile.id, credential: Data(),
+      command: .appendText(
+        request: .init(
+          context: .init(
+            noteID: target.id, expectedRevision: target.revision, operationID: UUID()),
+          text: "Added")))
+    guard case .write(let receipt) = response else {
+      Issue.record("Expected write")
+      return
+    }
+    let record = try #require(state.agentActivityStore.record(id: receipt.changeID))
+
+    let commands = EditorCommands()
+    let host = NSHostingView(
+      rootView: NotesPanel(
+        dictationRuntime: DictationRuntime(appState: state, applicationSupportURL: root),
+        editorCommands: commands
+      ).environmentObject(state))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 420, height: 430),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    func editorShows(_ body: String) async -> Bool {
+      for _ in 0..<100 {
+        host.layoutSubtreeIfNeeded()
+        if commands.textView?.string == body { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      return false
+    }
+    #expect(await editorShows("Still open"))
+
+    await state.undoAgentChange(record)
+
+    #expect(state.agentCleanupError == nil)
+    #expect(state.workspace.selectedNoteID == target.id)
+    #expect(state.folderScopeForSelectedNote() == undone)
+    #expect(await editorShows("Original"), "viewing \(String(describing: viewing))")
+  }
 }
 
 @Test @MainActor func appStateRollsBackUnchangedOptimisticRestoreAfterConflict()

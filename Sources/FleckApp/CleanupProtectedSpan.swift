@@ -30,6 +30,12 @@ struct CleanupProtectedSpan: Equatable, Sendable {
   let canonicalLexemes: [String]
   let lexemeRange: Range<Int>
 
+  private static let commandWords: Set<String> = ["run", "execute", "open", "type", "use", "git", "npm", "swift", "curl", "rm", "chmod", "xcodebuild"]
+
+  static func firstCommandStart(in lexemes: [CleanupLexeme]) -> Int? {
+    lexemes.firstIndex { $0.isLexical && commandWords.contains($0.canonical) }
+  }
+
   static func extract(from text: String, protectedForms: [String]) -> [Self] {
     let lexemes = CleanupLexeme.scan(text)
     var spans: [Self] = []
@@ -107,7 +113,6 @@ struct CleanupProtectedSpan: Equatable, Sendable {
     }
 
     let dateWords = monthWords.union(weekdayWords)
-    let commandWords: Set<String> = ["run", "execute", "open", "type", "use", "git", "npm", "swift", "curl", "rm", "chmod", "xcodebuild"]
     let negations: Set<String> = ["no", "not", "never", "without", "cannot", "can't", "don't", "doesn't", "isn't", "won't", "不", "没", "没有", "不要", "不能", "未", "無", "无"]
     let modalities: Set<String> = ["may", "might", "could", "can", "should", "would", "perhaps", "可能", "可以", "应该"]
     let commitments: Set<String> = ["will", "must", "shall", "promise", "committed", "一定", "必须", "承诺"]

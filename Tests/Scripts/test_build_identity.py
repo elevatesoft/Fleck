@@ -1,6 +1,7 @@
 import concurrent.futures
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import plistlib
@@ -565,6 +566,24 @@ class BuildIdentityTests(unittest.TestCase):
             identity.release_guard(capture)
             with self.assertRaisesRegex(identity.IdentityError, "forbidden"):
                 fixture.begin(flavor="corrected", mode="ci-unverified")
+
+    def test_begin_configuration_accepts_debug_and_release_only(self):
+        parser = identity.parser()
+        base = ["begin", "--repo", "repo", "--flavor", "corrected", "--capture", "capture"]
+        for configuration in ("Debug", "Release"):
+            parsed = parser.parse_args(base + ["--configuration", configuration])
+            self.assertEqual(parsed.configuration, configuration)
+        for invalid in ("debug", "release", "Profile", ""):
+            with self.assertRaises(SystemExit), mock.patch(
+                "sys.stderr", new_callable=lambda: io.StringIO()
+            ):
+                parser.parse_args(base + ["--configuration", invalid])
+        for flavor in ("parakeet", "development"):
+            parsed = parser.parse_args(
+                ["begin", "--repo", "repo", "--flavor", flavor, "--capture", "capture",
+                 "--configuration", "Release"]
+            )
+            self.assertEqual(parsed.configuration, "Release")
 
     def test_registry_injection_is_fixture_only_and_confined(self):
         self.assertEqual(

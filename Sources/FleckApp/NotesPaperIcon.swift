@@ -30,7 +30,7 @@
 
       var viewBox: CGFloat { self == .bell ? 20 : 24 }
       var strokeWidth: CGFloat { self == .bell ? 1.3 : 2 }
-      var ink: String { self == .bell ? "#DCE2E6" : "#C4C7CA" }
+      var ink: String { "#C4C7CA" }
 
       var outline: Path {
         var path = Path()
@@ -483,9 +483,32 @@
 
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckChromeAppearance) private var appearance
+    @Environment(\.usesPinnedNotesHeaderPaint) private var usesPinnedHeaderPaint
+    @Environment(\.pinnedNotesHeaderHighlighted) private var pinnedHeaderHighlighted
     let glyph: Glyph
     var highlightInk: Color? = nil
     var drawSize: CGFloat? = nil
+    var strokeInk: Color? = nil
+
+    static func ink(theme: FleckThemeSnapshot, appearance: FleckChromeAppearance) -> Color {
+      ink(theme: theme, hasPaint: NotesSolidChrome(theme: theme, appearance: appearance).paint != nil)
+    }
+
+    private static func ink(theme: FleckThemeSnapshot, hasPaint: Bool) -> Color {
+      guard hasPaint else {
+        return Color(nsColor: NSColor(hex: theme.increasedContrast ? "#F2F2F0" : Glyph.bold.ink)!)
+      }
+      return theme.increasedContrast ? theme.color(.textPrimary) : glyphInk(theme)
+    }
+
+    static func glyphInk(_ theme: FleckThemeSnapshot) -> Color {
+      let secondary = theme.nsColor(.textSecondary)
+      return Color(nsColor: secondary.blended(withFraction: 0.35, of: theme.nsColor(.textPrimary)) ?? secondary)
+    }
+
+    static func crispLineWidth(_ width: CGFloat) -> CGFloat {
+      (width * 2).rounded(.up) / 2
+    }
 
     var body: some View {
       let size = drawSize ?? glyph.size
@@ -494,13 +517,14 @@
       let outline = glyph.outline.applying(transform)
       let paint = NotesSolidChrome(theme: theme, appearance: appearance).paint
       let referenceInk = Color(nsColor: NSColor(hex: "#F2F2F0")!)
-      let ink = paint == nil
-        ? theme.increasedContrast ? referenceInk : Color(nsColor: NSColor(hex: glyph.ink)!)
-        : theme.color(theme.increasedContrast ? .textPrimary : .textSecondary)
+      let ink = usesPinnedHeaderPaint && !theme.increasedContrast
+        ? pinnedHeaderHighlighted ? PinnedNotesHeaderPaint.brightInk : PinnedNotesHeaderPaint.ink
+        : Self.ink(theme: theme, hasPaint: paint != nil)
+      let lineWidth = glyph.strokeWidth * scale
       let stroke = StrokeStyle(
-        lineWidth: glyph.strokeWidth * scale,
-        lineCap: glyph == .bell ? .butt : .round,
-        lineJoin: glyph == .bell ? .miter : .round
+        lineWidth: usesPinnedHeaderPaint ? lineWidth : Self.crispLineWidth(lineWidth),
+        lineCap: glyph == .bell && !usesPinnedHeaderPaint ? .butt : .round,
+        lineJoin: glyph == .bell && !usesPinnedHeaderPaint ? .miter : .round
       )
       ZStack {
         if let highlightInk {
@@ -516,9 +540,9 @@
           .fill(highlightInk)
         }
         outline
-          .stroke(ink, style: stroke)
+          .stroke(strokeInk ?? ink, style: stroke)
           .overlay {
-            if glyph == .options && !theme.increasedContrast && paint == nil {
+            if glyph == .options && !theme.increasedContrast && paint == nil && !usesPinnedHeaderPaint {
               outline.stroke(referenceInk, style: stroke)
                 .mask { Rectangle().frame(width: 14 * scale, height: 4 * scale) }
             }

@@ -8,6 +8,7 @@
     var isSelected = false
     var isEnabled = true
     var help: String? = nil
+    var isHighlighted = false
     let action: () -> Void
   }
 
@@ -72,7 +73,8 @@
         }
         return
       }
-      let selectedIndex = items.firstIndex { $0.isSelected }
+      let selectedIndex = items.firstIndex { $0.isHighlighted }
+        ?? items.firstIndex { $0.isSelected }
       let reveal = SettingsDropdownReveal()
       func makeHost(maxHeight: CGFloat?, exactWidth: CGFloat?) -> NSHostingController<AnyView> {
         let list = SettingsDropdownList(
@@ -447,6 +449,29 @@
     }
   }
 
+  private struct SettingsDropdownLabelWidth: ViewModifier {
+    let width: CGFloat
+    let compresses: Bool
+
+    func body(content: Content) -> some View {
+      if compresses {
+        content.frame(minWidth: 0, idealWidth: width, maxWidth: width, alignment: .leading)
+      } else {
+        content.frame(width: width, alignment: .leading)
+      }
+    }
+  }
+
+  struct SettingsPaperMenuSelectorStyle {
+    let ink: Color
+    let chevronInk: Color
+    let outline: Color
+    let hover: Color
+    let cornerRadius: CGFloat
+    let pointSize: CGFloat
+    let horizontalPadding: CGFloat
+  }
+
   struct SettingsPaperMenuSelector<Value: Hashable>: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
@@ -467,52 +492,53 @@
     var placeholder: String = ""
     var minWidth: CGFloat = 0
     var minimumHeight: CGFloat = 0
+    var minimumTargetHeight: CGFloat = 0
     var sharedAnchor: SettingsDropdownAnchor? = nil
+    var compressesWhenNarrow = false
+    var contentSpacing: CGFloat = 30
+    var style: SettingsPaperMenuSelectorStyle? = nil
 
     private var anchor: SettingsDropdownAnchor { sharedAnchor ?? localAnchor }
 
     var body: some View {
-      let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-      let pointSize = SettingsPaperStyle.scaled(12.5, for: typeSize)
-      let current = options.first { $0.value == selection }?.title ?? placeholder
-      let widest = (options.map(\.title) + [placeholder])
-        .map { uiFont.textMetrics($0, size: SettingsPaperStyle.scaled(13, for: typeSize)).width }
-        .max() ?? 0
-      let labelWidth = min(ceil(widest) + 1, maximumLabelWidth ?? .greatestFiniteMagnitude)
-      let height = max(
-        minimumHeight,
-        SettingsPaperStyle.scaled(28, for: typeSize),
-        uiFont.textMetrics(current, size: pointSize).height + 10
+      let shape = RoundedRectangle(
+        cornerRadius: style?.cornerRadius ?? 8, style: style == nil ? .continuous : .circular
       )
+      let pointSize = SettingsPaperStyle.scaled(style?.pointSize ?? 12.5, for: typeSize)
+      let current = options.first { $0.value == selection }?.title ?? placeholder
+      let labelWidth = measuredLabelWidth
+      let textHeight = uiFont.textMetrics(current, size: pointSize).height
+      let height = minimumHeight > 0
+        ? max(minimumHeight, textHeight + 4)
+        : max(SettingsPaperStyle.scaled(28, for: typeSize), textHeight + 10)
       return Button(action: toggle) {
-        HStack(spacing: 30) {
+        HStack(spacing: contentSpacing) {
           Text(current)
             .font(uiFont.font(size: pointSize))
-            .foregroundStyle(SettingsDropdownStyle.ink(theme))
+            .foregroundStyle(style?.ink ?? SettingsDropdownStyle.ink(theme))
             .lineLimit(1)
             .truncationMode(.tail)
-            .frame(width: labelWidth, alignment: .leading)
+            .modifier(SettingsDropdownLabelWidth(width: labelWidth, compresses: compressesWhenNarrow))
           Spacer(minLength: 0)
-          Image(systemName: "chevron.down")
-            .font(.system(size: SettingsPaperStyle.scaled(9, for: typeSize), weight: .semibold))
-            .foregroundStyle(SettingsDropdownStyle.secondaryInk(theme))
+          chevron
             .rotationEffect(.degrees(isOpen ? 180 : 0))
             .accessibilityHidden(true)
         }
-        .padding(.leading, 11)
-        .padding(.trailing, 10)
+        .padding(.leading, style?.horizontalPadding ?? 11)
+        .padding(.trailing, style?.horizontalPadding ?? 10)
         .frame(minWidth: minWidth, minHeight: height)
-        .background(
-          isEnabled && (isHovered || isOpen) ? SettingsDropdownStyle.fieldHover(theme) : SettingsDropdownStyle.field(theme),
-          in: shape
-        )
-        .overlay { shape.strokeBorder(SettingsDropdownStyle.edge(theme)).allowsHitTesting(false) }
+        .background(fieldFill, in: shape)
+        .overlay {
+          shape.strokeBorder(style?.outline ?? SettingsDropdownStyle.edge(theme))
+            .allowsHitTesting(false)
+        }
         .background(SettingsDropdownAnchorView(anchor: anchor).accessibilityHidden(true))
+        .frame(minHeight: minimumTargetHeight > 0 ? minimumTargetHeight : nil)
         .contentShape(Rectangle())
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isOpen)
       }
       .buttonStyle(.plain)
-      .fixedSize()
+      .fixedSize(horizontal: !compressesWhenNarrow, vertical: true)
       .opacity(isEnabled ? 1 : 0.5)
       .onHover { isHovered = $0 }
       .focusEffectDisabled()
@@ -522,6 +548,49 @@
       .accessibilityLabel(title)
       .accessibilityValue(current)
       .accessibilityHint("Opens a menu of choices")
+    }
+
+    @ViewBuilder
+    private var chevron: some View {
+      if let style {
+        Path { path in
+          path.move(to: CGPoint(x: 3, y: 4.5))
+          path.addLine(to: CGPoint(x: 6, y: 7.5))
+          path.addLine(to: CGPoint(x: 9, y: 4.5))
+        }
+        .stroke(style.chevronInk, style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round))
+        .frame(width: 12, height: 12)
+      } else {
+        Image(systemName: "chevron.down")
+          .font(.system(size: SettingsPaperStyle.scaled(9, for: typeSize), weight: .semibold))
+          .foregroundStyle(SettingsDropdownStyle.secondaryInk(theme))
+      }
+    }
+
+    private var fieldFill: Color {
+      let highlighted = isEnabled && (isHovered || isOpen)
+      if let style { return highlighted ? style.hover : .clear }
+      return highlighted ? SettingsDropdownStyle.fieldHover(theme) : SettingsDropdownStyle.field(theme)
+    }
+
+    private var measuredLabelWidth: CGFloat {
+      if style != nil, let current = options.first(where: { $0.value == selection }) {
+        let measurer = uiFont.textMeasurer(
+          size: SettingsPaperStyle.scaled(13, for: typeSize), weight: .regular
+        )
+        return ceil(measurer.metrics(current.title).width) + 1
+      }
+      if compressesWhenNarrow, let maximumLabelWidth { return maximumLabelWidth }
+      let limit = maximumLabelWidth ?? .greatestFiniteMagnitude
+      let measurer = uiFont.textMeasurer(
+        size: SettingsPaperStyle.scaled(13, for: typeSize), weight: .regular
+      )
+      var width = ceil(measurer.metrics(placeholder).width) + 1
+      for option in options {
+        if width >= limit { return limit }
+        width = max(width, ceil(measurer.metrics(option.title).width) + 1)
+      }
+      return min(width, limit)
     }
 
     private func toggle() {
@@ -541,7 +610,7 @@
       anchor.onDismiss = { isOpen = false }
       isOpen = true
       isHovered = false
-      anchor.present(items, edge: menuEdge, matchesAnchorWidth: true)
+      anchor.present(items, edge: menuEdge, matchesAnchorWidth: style == nil)
       if !anchor.isPresented { isOpen = false }
     }
   }

@@ -1,0 +1,5 @@
+cfd5052f21cfe12f5582bad19f1451c1dbc848dc75c427ff7138c0e18223c4b3  ./adapter/adapter_config.json
+999eb32ccb06c4665b4e0919b488f1853fb2a624ae977ba27cd8c7f017db2e8e  ./adapter/adapters.safetensors
+50c495faff7d426d499552c86adecbaf40902a4077278652656abc19c512aac0  ./fleck-cleanup-helper
+b005f285457e34088bde3ef84072b8df1197f2364e5a5c22e48ce3708815beac  ./mlx-swift_Cmlx.bundle/Contents/Info.plist
+0214ad23cc2fa1df961eb7e2118881bd4b2bdb0183546ef537fff1a2a61e2ada  ./mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib

@@ -262,9 +262,12 @@ actor AgentProfileStore {
       return []
     }
     do {
+      let data = try Data(contentsOf: profilesURL)
+      let rows = try Self.profileRows(in: data)
+      let localRows = rows.filter { !Self.isHeldProfile($0) }
       return try JSONDecoder().decode(
         [AgentIntegrationProfile].self,
-        from: Data(contentsOf: profilesURL)
+        from: localRows.count == rows.count ? data : JSONSerialization.data(withJSONObject: localRows)
       )
     } catch {
       throw AgentCredentialSecurity.internalFailure
@@ -279,10 +282,34 @@ actor AgentProfileStore {
       )
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-      try encoder.encode(profiles).write(to: profilesURL, options: .atomic)
+      var data = try encoder.encode(profiles)
+      if FileManager.default.fileExists(atPath: profilesURL.path) {
+        let heldRows = try Self.profileRows(in: Data(contentsOf: profilesURL))
+          .filter(Self.isHeldProfile)
+        if !heldRows.isEmpty {
+          data = try JSONSerialization.data(
+            withJSONObject: Self.profileRows(in: data) + heldRows,
+            options: [.prettyPrinted, .sortedKeys]
+          )
+        }
+      }
+      try data.write(to: profilesURL, options: .atomic)
     } catch {
       throw AgentCredentialSecurity.internalFailure
     }
+  }
+
+  private static func profileRows(in data: Data) throws -> [[String: Any]] {
+    guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      throw AgentCredentialSecurity.internalFailure
+    }
+    return rows
+  }
+
+  private static func isHeldProfile(_ row: [String: Any]) -> Bool {
+    row["isRemoteConnection"] as? Bool == true
+      || row["remoteRelayURL"].map { !($0 is NSNull) } == true
+      || row["managedAgent"].map { !($0 is NSNull) } == true
   }
 
   private static func defaultProfilesURL() -> URL {

@@ -21,7 +21,9 @@ var packageDependencies: [Package.Dependency] = [
         revision: "a0ae212ebf6eab5f754c3129608bc5557637e605"
     ),
 ]
+packageDependencies.append(.package(path: "Packages/FleckFiling"))
 var appDependencies: [Target.Dependency] = [
+    .product(name: "FleckFiling", package: "FleckFiling"),
     "FleckCore",
     "FleckAgentProtocol",
     "CFleckEventHTTP",
@@ -55,6 +57,8 @@ if enhancedCandidateEnabled {
     packageDependencies.append(
         .package(url: "https://github.com/apple/swift-log.git", exact: "1.14.0")
     )
+    packageDependencies.append(.package(path: "Packages/FleckCleanup"))
+    appDependencies.append(.product(name: "FleckCleanup", package: "FleckCleanup"))
     packageDependencies.append(
         .package(path: "Packages/FleckEnhancedCandidateDependencies")
     )
@@ -76,24 +80,10 @@ if enhancedCandidateEnabled {
     coreSwiftSettings.append(requested)
     appSwiftSettings.append(requested)
     appTestSwiftSettings.append(requested)
-    appSwiftSettings.append(
-        .define(
-            "CLEAN_DICTATION_ENHANCED_CANDIDATE",
-            .when(configuration: .debug)
-        )
-    )
-    coreSwiftSettings.append(
-        .define(
-            "CLEAN_DICTATION_ENHANCED_CANDIDATE",
-            .when(configuration: .debug)
-        )
-    )
-    appTestSwiftSettings.append(
-        .define(
-            "CLEAN_DICTATION_ENHANCED_CANDIDATE",
-            .when(configuration: .debug)
-        )
-    )
+    let candidate = SwiftSetting.define("CLEAN_DICTATION_ENHANCED_CANDIDATE")
+    coreSwiftSettings.append(candidate)
+    appSwiftSettings.append(candidate)
+    appTestSwiftSettings.append(candidate)
 }
 
 let editorTestTargets: [Target] = appleDictationOnly

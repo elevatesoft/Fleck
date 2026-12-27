@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import FleckCore
 import Foundation
 import SwiftUI
 import Testing
@@ -125,6 +126,45 @@ private func saveCapture(
 }
 
 @Test @MainActor
+func FleckErrorPaperDoesNotMountTheRemovedRoutingPopupOffscreen() throws {
+  let controller = DictationCapsuleController(requiresPaperArtwork: true)
+  controller.setPanelVisibilitySuppressedForTesting(true)
+  defer { controller.dismiss() }
+  let captureID = UUID()
+  let first = DictationDestination(noteID: UUID(), title: "Projects")
+  let second = DictationDestination(noteID: UUID(), title: "Homework")
+  var selectedNoteIDs: [UUID?] = []
+
+  func containsRoutingPopup(in view: NSView) -> Bool {
+    view.identifier?.rawValue == "fleck-native-note-popup"
+      || view.subviews.contains(where: containsRoutingPopup)
+  }
+
+  for destinations in [[first, second], [second, first], []] {
+    controller.render(
+      .init(
+        status: .routingFailure(status: "Destination unavailable", message: "Could not move."),
+        sessionID: captureID
+      ),
+      chooser: .init(ambiguity: .init(
+        captureID: captureID,
+        choices: destinations.map { .init(destination: $0, contextHint: "") }
+      )),
+      onChoice: { _, noteID in selectedNoteIDs.append(noteID) }
+    )
+    let host = try #require(controller.panel.contentView)
+    host.layoutSubtreeIfNeeded()
+    #expect(controller.currentContext == .init(status: .idle, sessionID: captureID))
+    #expect(controller.errorPresentationModel.presentation == nil)
+    #expect(!containsRoutingPopup(in: host))
+    #expect(host.menu?.items.allSatisfy { $0.submenu == nil } == true)
+    controller.selectRoutingChoice(captureID: captureID, noteID: nil)
+    #expect(selectedNoteIDs.isEmpty)
+  }
+  #expect(!controller.panel.isVisible)
+}
+
+@Test @MainActor
 func FleckErrorNativeCaptureMatrixWritesOffscreenPNGsWhenRequested() throws {
   guard let path = ProcessInfo.processInfo.environment["FLECK_ERROR_V3_CAPTURE_DIRECTORY"]
   else { return }
@@ -135,7 +175,20 @@ func FleckErrorNativeCaptureMatrixWritesOffscreenPNGsWhenRequested() throws {
     ("dark-bg", .darkAqua, 7.0 / 255, 8.0 / 255, 11.0 / 255),
     ("bright-bg", .aqua, 246.0 / 255, 246.0 / 255, 246.0 / 255),
   ]
-  let scales: [(String, CGFloat)] = [("1x", 1), ("1.5x", 1.5)]
+  let scales: [(String, CGFloat)] = [("1x", 1), ("1.5x", 1.5), ("2x", 2)]
+  let routingCaptureID = UUID()
+  let destination = DictationDestination(noteID: UUID(), title: "Projects")
+  let choosers: [String: DictationCapsuleChooser] = [
+    "routing-choose-note": .init(ambiguity: .init(
+      captureID: routingCaptureID,
+      choices: [.init(destination: destination, contextHint: "Synthetic roadmap")]
+    )),
+    "routing-keep-in-inbox": .init(ambiguity: .init(captureID: routingCaptureID, choices: [])),
+  ]
+  let routingContext = DictationCapsuleContext(
+    status: .routingFailure(status: "Destination unavailable", message: "Could not route dictation."),
+    sessionID: routingCaptureID
+  )
   let errors: [(String, DictationCapsuleContext, DictationCapsuleAction?, FleckErrorKind)] = [
     (
       "microphone",
@@ -195,6 +248,9 @@ func FleckErrorNativeCaptureMatrixWritesOffscreenPNGsWhenRequested() throws {
       .openDestination,
       .attention
     ),
+    ("routing-choose-note", routingContext, nil, .attention),
+    ("routing-keep-in-inbox", routingContext, nil, .attention),
+    ("routing-no-chooser", routingContext, nil, .attention),
     (
       "speech-recognition-access",
       DictationCapsuleContext(
@@ -245,44 +301,70 @@ func FleckErrorNativeCaptureMatrixWritesOffscreenPNGsWhenRequested() throws {
   for (errorName, context, action, kind) in errors {
     for (appearanceName, appearance, red, green, blue) in appearances {
       for (scaleName, scale) in scales {
-        let panel = DictationCapsulePanel()
-        panel.appearance = NSAppearance(named: appearance)
-        let controller = DictationCapsuleController(panel: panel)
-        controller.render(context, action: action)
-        panel.orderOut(nil)
-        if errorName == "used-original-reference-fixture" {
-          #expect(controller.currentContext.status == .idle)
-          #expect(controller.errorPresentationModel.presentation == nil)
-          #expect(panel.frame.size != DictationCapsuleController.errorSurfaceSize)
-          controller.errorPresentationModel.reconcile(
-            context: context,
-            action: action,
-            entryFrame: nil,
-            animated: false,
-            reduceMotion: true
+        for (material, solid, contrast) in [
+          ("glass", false, false), ("solid", true, false), ("contrast", true, true),
+        ] {
+          let panel = DictationCapsulePanel()
+          panel.appearance = NSAppearance(named: appearance)
+          let controller = DictationCapsuleController(
+            panel: panel,
+            theme: .resolve(
+              colorTheme: .monochrome, mode: .system,
+              systemAppearance: appearance == .darkAqua ? .dark : .light,
+              reduceTransparency: solid,
+              increasedContrast: contrast
+            ),
+            requiresPaperArtwork: true
           )
-          panel.setFrame(
-            NSRect(origin: panel.frame.origin, size: DictationCapsuleController.errorSurfaceSize),
-            display: false
+          controller.setPanelVisibilitySuppressedForTesting(true)
+          controller.setAccessibilityEnvironmentOverridesForTesting(
+            reduceTransparency: solid,
+            increasedContrast: contrast
           )
+          controller.render(context, action: action, chooser: choosers[errorName])
+          panel.orderOut(nil)
+          if errorName == "used-original-reference-fixture" {
+            #expect(controller.currentContext.status == .idle)
+            #expect(controller.errorPresentationModel.presentation == nil)
+            #expect(panel.frame.size != DictationCapsuleController.errorSurfaceSize)
+            controller.errorPresentationModel.reconcile(
+              context: context,
+              action: action,
+              entryFrame: nil,
+              animated: false,
+              reduceMotion: true
+            )
+            panel.setFrame(
+              NSRect(origin: panel.frame.origin, size: DictationCapsuleController.errorSurfaceSize),
+              display: false
+            )
+          }
+          let host = try #require(panel.contentView)
+          host.appearance = NSAppearance(named: appearance)
+          host.layoutSubtreeIfNeeded()
+          #expect(!panel.isVisible)
+          if errorName == "routing-no-chooser" {
+            #expect(controller.currentContext.status == .idle)
+            #expect(controller.errorPresentationModel.presentation == nil)
+            controller.dismiss()
+            continue
+          }
+          let layout = try #require(controller.errorPresentationModel.presentation?.layout)
+          #expect(abs(panel.frame.width - layout.canvasWidth) < 1)
+          #expect(abs(panel.frame.height - layout.canvasHeight) < 1)
+          #expect(controller.errorPresentationModel.presentation?.kind == kind)
+          #expect(controller.errorPresentationModel.presentation?.chooser == choosers[errorName])
+          try saveCapture(
+            of: host,
+            name: "synthetic-offscreen-error-\(errorName)-\(appearanceName)-\(material)-\(scaleName)",
+            scale: scale,
+            backgroundRed: red,
+            backgroundGreen: green,
+            backgroundBlue: blue,
+            to: directory
+          )
+          controller.dismiss()
         }
-        let host = try #require(panel.contentView)
-        host.appearance = NSAppearance(named: appearance)
-        host.layoutSubtreeIfNeeded()
-        #expect(!panel.isVisible)
-        #expect(abs(panel.frame.width - DictationCapsuleController.errorSurfaceSize.width) < 1)
-        #expect(abs(panel.frame.height - DictationCapsuleController.errorSurfaceSize.height) < 1)
-        #expect(controller.errorPresentationModel.presentation?.kind == kind)
-        try saveCapture(
-          of: host,
-          name: "synthetic-offscreen-error-\(errorName)-\(appearanceName)-\(scaleName)",
-          scale: scale,
-          backgroundRed: red,
-          backgroundGreen: green,
-          backgroundBlue: blue,
-          to: directory
-        )
-        controller.dismiss()
       }
     }
   }

@@ -8,6 +8,230 @@ import Darwin
 @testable import FleckApp
 
 @Test
+func warmGemmaUsesOneProcessForTwoIsolatedRequestsAndUnloads() async throws {
+  let fixture = try GemmaHelperFixture(mode: "normal")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  warm.prewarm()
+  try await withTimeout {
+    while !warm.isReady { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  let generator = GemmaCleanupGenerator(transportFactory: { warm })
+  for baseline in ["first note", "second note"] {
+    let session = try generator.start(.init(
+      baseline: baseline, protectedForms: [], replacements: 0, deadline: .now.advanced(by: .seconds(2)),
+      formatOnly: true
+    ), maximumOutputTokens: 32)
+    let result = try await session.result()
+    #expect(result.cleaned == "cleaned")
+    await session.acknowledgement()
+    #expect(warm.isReady)
+  }
+  #expect(try fixture.processIsAlive())
+  let commands = try fixture.commands()
+  #expect(commands.compactMap { $0["baseline"] as? String } == ["first note", "second note"])
+  #expect(Set(commands.compactMap { $0["requestID"] as? String }).count == 2)
+  #expect(commands.allSatisfy { ($0["plainPrompt"] as? String)?.contains("Never paraphrase") == true })
+  warm.unload()
+  try await fixture.waitForProcessExit()
+  #expect(!warm.isReady)
+  await warm.shutdown()
+}
+
+@Test
+func sleepAndWakeDropReadinessAtOnceAndTheHelperRecoversInTheBackground() async throws {
+  let fixture = try GemmaHelperFixture(mode: "normal")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  warm.prewarm()
+  try await withTimeout {
+    while !warm.isReadyWithoutBlocking { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  let firstPID = try fixture.pid()
+
+  fixture.forceKillForTest()
+  warm.systemWillSleep()
+  #expect(!warm.isReadyWithoutBlocking)
+  warm.systemDidWake()
+  #expect(!warm.isReadyWithoutBlocking)
+
+  try await withTimeout {
+    while !warm.isReadyWithoutBlocking { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  #expect(try fixture.pid() != firstPID)
+  #expect(try fixture.processIsAlive())
+  let generator = GemmaCleanupGenerator(transportFactory: { warm })
+  let session = try generator.start(.init(
+    baseline: "after wake", protectedForms: [], replacements: 0,
+    deadline: .now.advanced(by: .seconds(2)), formatOnly: true
+  ), maximumOutputTokens: 32)
+  #expect(try await session.result().cleaned == "cleaned")
+  await session.acknowledgement()
+  await warm.shutdown()
+}
+
+@Test
+func theFirstCaptureAfterWakeWithADeadHelperSavesWithinTheBudgetAndLaterCapturesUseTheHelper() async throws {
+  let fixture = try GemmaHelperFixture(mode: "normal")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  warm.prewarm()
+  try await withTimeout {
+    while !warm.isReadyWithoutBlocking { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  let generator = GemmaCleanupGenerator(
+    transportFactory: { warm },
+    readiness: { warm.isReadyWithoutBlocking ? .ready : .cold }
+  )
+  let cleanup = BoundedDictationCleanup(
+    cleaner: IncrementalTranscriptCleaner(generator: generator, clock: .live),
+    clock: .live
+  )
+  let text = "the meeting moved. then call priya. we will ship friday"
+  let expected = IncrementalCleanupDecision.accepted(
+    "The meeting moved. Then call priya. We will ship friday."
+  )
+  func capture() -> IncrementalCleanupRequest {
+    var request = IncrementalCleanupRequest(
+      baseline: text, protectedForms: [], replacements: 0,
+      deadline: ContinuousClock.now.advanced(by: .seconds(10))
+    )
+    request.releasedAt = .now
+    return request
+  }
+
+  fixture.forceKillForTest()
+  warm.systemWillSleep()
+  warm.systemDidWake()
+  let start = ContinuousClock.now
+  let first = try await cleanup.clean(capture())
+  #expect(start.duration(to: .now) < DictationCleanupBudget.releaseCap)
+  #expect(first == expected)
+
+  try await withTimeout {
+    while !warm.isReadyWithoutBlocking { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  let commandsBefore = try fixture.commands().count
+  let second = try await cleanup.clean(capture())
+  #expect(second == expected)
+  #expect(try fixture.commands().count > commandsBefore)
+  await warm.shutdown()
+}
+
+@Test
+func formatOnlyPromptCarriesVocabularyHintsOnlyWhenTermsArePresent() async throws {
+  let fixture = try GemmaHelperFixture(mode: "normal")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  warm.prewarm()
+  try await withTimeout {
+    while !warm.isReady { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  let generator = GemmaCleanupGenerator(transportFactory: { warm })
+  for forms in [["Fleck", "Fleck", "SwiftUI"], []] {
+    let session = try generator.start(.init(
+      baseline: "for Fleck users", protectedForms: forms, replacements: 0,
+      deadline: .now.advanced(by: .seconds(2)), formatOnly: true
+    ), maximumOutputTokens: 32)
+    _ = try await session.result()
+    await session.acknowledgement()
+  }
+  let prompts = try fixture.commands().compactMap { $0["plainPrompt"] as? String }
+  #expect(prompts.count == 2)
+  #expect(prompts[0].contains("keep it byte-for-byte: Fleck, SwiftUI."))
+  #expect(!prompts[1].contains("byte-for-byte"))
+  await warm.shutdown()
+}
+
+@Test
+func warmGemmaCancellationDiscardsTheBusyProcess() async throws {
+  let fixture = try GemmaHelperFixture(mode: "stall")
+  let warm = WarmGemmaTransport(
+    transport: fixture.makeTransport(useSandbox: false), drainLimit: .milliseconds(150)
+  )
+  warm.prewarm()
+  try await withTimeout {
+    while !warm.isReady { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  let session = try warm.start(GemmaProcessTestRequest.make())
+  var iterator = session.events.makeAsyncIterator()
+  #expect(try wireKind(try await next(&iterator)) == "started")
+  session.requestCancellation()
+  try await fixture.waitForProcessExit()
+  #expect(!warm.isReady)
+  await warm.shutdown()
+}
+
+@Test
+func warmGemmaStartsTheHelperOnDemandAndAnswersTheFirstRequest() async throws {
+  let fixture = try GemmaHelperFixture(mode: "slow-ready")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  #expect(!warm.isReadyWithoutBlocking)
+  let session = try warm.start(GemmaProcessTestRequest.make())
+  var iterator = session.events.makeAsyncIterator()
+  #expect(try wireKind(try await next(&iterator)) == "started")
+  #expect(try wireKind(try await next(&iterator)) == "completed")
+  #expect(try fixture.processIsAlive())
+  try await withTimeout {
+    while !warm.isReadyWithoutBlocking { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  await warm.shutdown()
+}
+
+@Test
+func warmGemmaCancelDrainsTheRunningRequestAndKeepsTheHelperForTheNextOne() async throws {
+  let fixture = try GemmaHelperFixture(mode: "slow")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  warm.prewarm()
+  try await withTimeout {
+    while !warm.isReadyWithoutBlocking { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  let firstPID = try fixture.pid()
+  let first = try warm.start(GemmaProcessTestRequest.make(requestID: "cleanup-a"))
+  var firstEvents = first.events.makeAsyncIterator()
+  #expect(try wireKind(try await next(&firstEvents)) == "started")
+  first.requestCancellation()
+  #expect(!warm.isReadyWithoutBlocking)
+
+  let second = try warm.start(GemmaProcessTestRequest.make(requestID: "cleanup-b"))
+  var secondEvents = second.events.makeAsyncIterator()
+  #expect(try wireKind(try await next(&secondEvents)) == "started")
+  #expect(try wireKind(try await next(&secondEvents)) == "completed")
+  #expect(try fixture.pid() == firstPID)
+  #expect(try fixture.processIsAlive())
+  #expect(try fixture.commands().count == 2)
+  await warm.shutdown()
+}
+
+@Test
+func cancellingAPendingWarmRequestDropsOnlyThatRequestAndLeavesTheLoadingHelper() async throws {
+  let fixture = try GemmaHelperFixture(mode: "slow-ready")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  let dropped = try warm.start(GemmaProcessTestRequest.make(requestID: "cleanup-c"))
+  dropped.requestCancellation()
+  var droppedEvents = dropped.events.makeAsyncIterator()
+  await #expect(throws: Error.self) { _ = try await droppedEvents.next() }
+
+  try await withTimeout {
+    while !warm.isReadyWithoutBlocking { try await Task.sleep(for: .milliseconds(5)) }
+  }
+  #expect(try fixture.processIsAlive())
+  #expect(try fixture.commands().isEmpty)
+  await warm.shutdown()
+}
+
+@Test
+func aNewerPendingWarmRequestReplacesTheOlderOne() async throws {
+  let fixture = try GemmaHelperFixture(mode: "slow-ready")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(useSandbox: false))
+  let older = try warm.start(GemmaProcessTestRequest.make(requestID: "cleanup-d"))
+  let newer = try warm.start(GemmaProcessTestRequest.make(requestID: "cleanup-e"))
+  var olderEvents = older.events.makeAsyncIterator()
+  await #expect(throws: Error.self) { _ = try await olderEvents.next() }
+  var newerEvents = newer.events.makeAsyncIterator()
+  #expect(try wireKind(try await next(&newerEvents)) == "started")
+  #expect(try wireKind(try await next(&newerEvents)) == "completed")
+  #expect(try fixture.commands().count == 1)
+  await warm.shutdown()
+}
+
+@Test
 func gemmaProcessTransportPublishesOnlyRequestLifecycleAndProvesGracefulDrain() async throws {
   let fixture = try GemmaHelperFixture(mode: "normal")
   let transport = fixture.makeTransport(useSandbox: false)
@@ -1183,6 +1407,13 @@ private final class GemmaHelperFixture: @unchecked Sendable {
     return true
   }
 
+  func pid() throws -> Int32 {
+    let data = try Data(contentsOf: modelDirectory.appendingPathComponent("pid"))
+    guard let pid = Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    else { throw TestFailure.unexpectedEOF }
+    return pid
+  }
+
   func processIsAlive() throws -> Bool {
     let pidData = try Data(contentsOf: modelDirectory.appendingPathComponent("pid"))
     guard let pid = Int32(String(decoding: pidData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -1309,6 +1540,7 @@ if [ "$mode" = "ignore-term" ]; then
   trap 'printf TERM >> "$signals"; trap "" TERM; while :; do :; done' TERM
 fi
 
+if [ "$mode" = "slow-ready" ]; then /bin/sleep 0.3; fi
 /usr/bin/printf '%s\n' '{"schemaVersion":1,"kind":"ready"}'
 
 while IFS= read -r line; do
@@ -1319,7 +1551,8 @@ while IFS= read -r line; do
   if printf '%s' "$line" | grep -q '"operation":"cleanup"'; then
     emit_started "$request_id"
     case "$mode" in
-      normal|exit-before-command|terminal-stall|cancel-during-drain) emit_completed "$request_id"; [ "$mode" = "exit-before-command" ] && exit 0 ;;
+      normal|slow-ready|exit-before-command|terminal-stall|cancel-during-drain) emit_completed "$request_id"; [ "$mode" = "exit-before-command" ] && exit 0 ;;
+      slow) /bin/sleep 0.4; emit_completed "$request_id" ;;
       cancel|foreign-control|noncooperative|stall|ignore-term) : ;;
       close-stdin) exec 0<&-; : > "$model_directory/stdin-closed"; while :; do :; done ;;
       duplicate) /usr/bin/printf '%s\n' '{"schemaVersion":1,"kind":"completed","requestID":"'"$request_id"'","requestID":"'"$request_id"'","rawText":"{\"text\":\"bad\"}"}' ;;
@@ -1367,7 +1600,7 @@ while IFS= read -r line; do
     esac
   elif printf '%s' "$line" | grep -q '"operation":"shutdown"'; then
     case "$mode" in
-      normal|cancel|foreign-control|noncooperative|exit-before-command|stderr-large|stderr-after-terminal|stderr-total-after-terminal|stderr-boundary-after-terminal) emit_shutdown_ack "$request_id"; exit 0 ;;
+      normal|slow|slow-ready|cancel|foreign-control|noncooperative|exit-before-command|stderr-large|stderr-after-terminal|stderr-total-after-terminal|stderr-boundary-after-terminal) emit_shutdown_ack "$request_id"; exit 0 ;;
       late) emit_shutdown_ack "$request_id"; /usr/bin/printf '%s\n' '{"schemaVersion":1,"kind":"ready"}'; exit 0 ;;
       cancel-during-drain) shutdown_id="$request_id"; : > "$model_directory/shutdown-received" ;;
       stall|ignore-term|terminal-stall) while :; do :; done ;;

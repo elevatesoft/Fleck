@@ -762,7 +762,7 @@ def parser():
     begin = sub.add_parser("begin")
     begin.add_argument("--repo", required=True)
     begin.add_argument("--flavor", required=True, choices=("development", "parakeet", "corrected"))
-    begin.add_argument("--configuration", required=True)
+    begin.add_argument("--configuration", required=True, choices=("Debug", "Release"))
     begin.add_argument("--capture", required=True)
     begin.add_argument("--mode", choices=("local", "ci-unverified"), default="local")
     begin.add_argument("--test-accepted-root")

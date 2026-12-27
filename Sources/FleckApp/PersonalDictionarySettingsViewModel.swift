@@ -27,6 +27,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     var pendingEntryDeletion: PendingEntryDeletion?
     var isEntryDeletionInFlight = false
     var suggestionEdit: SuggestionEdit?
+    var unsavedEditReminder = 0
     var importPreviewData: Data?
     var importPreview: PersonalDictionaryImportPreview?
     var isImportPreviewPresented = false
@@ -40,12 +41,12 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     let isNew: Bool
     var preferredForm: String
     var aliases: String
-    var usesCorrection: Bool
-    var isEnabled: Bool
+    let isEnabled: Bool
     let localeIdentifier: String
-    let isPriority: Bool
+    var isPriority: Bool
     let origin: PersonalDictionaryOrigin
     let usage: PersonalDictionaryUsage
+    var original: PersonalDictionaryEntry?
 
     init() {
       id = UUID()
@@ -53,7 +54,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       isNew = true
       preferredForm = ""
       aliases = ""
-      usesCorrection = false
+      original = nil
       isEnabled = true
       localeIdentifier = "en-US"
       isPriority = false
@@ -67,7 +68,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       isNew = false
       preferredForm = entry.preferredForm
       aliases = entry.aliases.joined(separator: ", ")
-      usesCorrection = !entry.aliases.isEmpty
+      original = entry
       isEnabled = entry.isEnabled
       localeIdentifier = entry.localeIdentifier
       isPriority = entry.isPriority
@@ -163,14 +164,18 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     set { state.entryEdit?.aliases = newValue }
   }
 
-  var entryEditUsesCorrection: Bool {
-    get { state.entryEdit?.usesCorrection ?? false }
-    set { state.entryEdit?.usesCorrection = newValue }
+  var entryEditIsPriority: Bool {
+    get { state.entryEdit?.isPriority ?? false }
+    set { state.entryEdit?.isPriority = newValue }
   }
 
-  var entryEditIsEnabled: Bool {
-    get { state.entryEdit?.isEnabled ?? true }
-    set { state.entryEdit?.isEnabled = newValue }
+  /// The corrections as they will be saved.
+  var entryEditSpellings: [String] {
+    Self.parseAliases(entryEditAliases)
+  }
+
+  func removeEntryEditSpelling(_ spelling: String) {
+    entryEditAliases = entryEditSpellings.filter { $0 != spelling }.joined(separator: ", ")
   }
 
   var suggestionEditPreferredForm: String {
@@ -193,24 +198,17 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     set { state.filter = newValue }
   }
 
-  var suggestionsHeaderActionTitle: String? {
-    if filter == .suggestions { return "Back to words" }
-    guard !suggestions.isEmpty else { return nil }
-    return "Review suggestions (\(suggestions.count))"
+  var visibleEntries: [PersonalDictionaryEntry] {
+    filter == .all ? matchingEntries : []
   }
 
-  var visibleEntries: [PersonalDictionaryEntry] {
-    guard filter == .all else { return [] }
-    return entries.filter {
-      matchesQuery([$0.preferredForm] + $0.aliases)
-    }
+  private var matchingEntries: [PersonalDictionaryEntry] {
+    matchingRows(entries, preferredForm: \.preferredForm, alternatives: \.aliases)
   }
 
   var visibleSuggestions: [PersonalDictionarySuggestion] {
     guard filter == .suggestions else { return [] }
-    return suggestions.filter {
-      matchesQuery([$0.preferredForm] + $0.observedForms)
-    }
+    return matchingRows(suggestions, preferredForm: \.preferredForm, alternatives: \.observedForms)
   }
 
   var importPreviewRows: [ImportPreviewRow] {
@@ -241,6 +239,18 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       do {
         self.publish(try await self.store.publishedSnapshot())
         self.clearMessages()
+      } catch {
+        self.state.errorMessage = Self.message(for: error, action: .load)
+      }
+    }
+  }
+
+  var storeFileURL: URL { store.fileURL }
+
+  func refresh() async {
+    await enqueue {
+      do {
+        self.publish(try await self.store.publishedSnapshot())
       } catch {
         self.state.errorMessage = Self.message(for: error, action: .load)
       }
@@ -349,6 +359,9 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
         operation: self.entryMutation
       )
     }
+    if state.entryEdit?.id == request.id, !entries.contains(where: { $0.id == request.id }) {
+      state.entryEdit = nil
+    }
     state.isEntryDeletionInFlight = false
   }
 
@@ -357,14 +370,38 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     await confirmEntryDeletion(request)
   }
 
+  var hasUnsavedEntryEdit: Bool {
+    guard let edit = state.entryEdit else { return false }
+    let saved = edit.original.map(EntryEdit.init(entry:)) ?? EntryEdit()
+    return edit.preferredForm != saved.preferredForm || edit.aliases != saved.aliases
+      || edit.isPriority != saved.isPriority
+  }
+
+  var hasUnsavedSuggestionEdit: Bool {
+    guard let edit = state.suggestionEdit,
+      let suggestion = suggestions.first(where: { $0.id == edit.id })
+    else { return false }
+    return edit != SuggestionEdit(suggestion: suggestion)
+  }
+
+  var unsavedEditReminder: Int { state.unsavedEditReminder }
+
+  func remindAboutUnsavedEdit() {
+    clearMessages()
+    state.statusMessage = "Save or cancel this change first."
+    state.unsavedEditReminder += 1
+  }
+
   func beginAddingEntry() {
     guard !isEntryEditMutationInFlight else { return }
+    guard !hasUnsavedEntryEdit else { return remindAboutUnsavedEdit() }
     state.entryEdit = EntryEdit()
     clearMessages()
   }
 
   func beginEditingEntry(_ entry: PersonalDictionaryEntry) {
     guard !isEntryEditMutationInFlight else { return }
+    guard !hasUnsavedEntryEdit else { return remindAboutUnsavedEdit() }
     state.entryEdit = EntryEdit(entry: entry)
     clearMessages()
   }
@@ -383,15 +420,29 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       state.errorMessage = "Enter a word or phrase before saving."
       return
     }
+    let current = entries.first { $0.id == edit.id }
+    if let original = edit.original {
+      guard let current else {
+        state.errorMessage = "That entry is no longer available."
+        return
+      }
+      guard current.preferredForm == original.preferredForm, current.aliases == original.aliases,
+        current.isEnabled == original.isEnabled, current.isPriority == original.isPriority
+      else {
+        state.entryEdit?.original = current
+        state.errorMessage = "Dictionary changed; try again."
+        return
+      }
+    }
     let entry = PersonalDictionaryEntry(
       id: edit.id,
       preferredForm: preferredForm,
-      aliases: edit.usesCorrection ? Self.parseAliases(edit.aliases) : [],
+      aliases: Self.parseAliases(edit.aliases),
       localeIdentifier: edit.localeIdentifier,
       isPriority: edit.isPriority,
-      isEnabled: edit.isEnabled,
-      origin: edit.origin,
-      usage: edit.usage
+      isEnabled: current?.isEnabled ?? edit.isEnabled,
+      origin: current?.origin ?? edit.origin,
+      usage: current?.usage ?? edit.usage
     )
     let expectedRevision = revision
     state.entryEditMutationSessionID = edit.sessionID
@@ -399,28 +450,6 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       await self.mutateEntryEditor(
         expectedRevision: expectedRevision,
         mutation: .upsert(entry),
-        action: .entry
-      )
-    }
-    state.entryEditMutationSessionID = nil
-    if errorMessage == nil, state.entryEdit?.sessionID == edit.sessionID {
-      state.entryEdit = nil
-    }
-  }
-
-  func deleteEntryEdit() async {
-    guard let edit = entryEdit else { return }
-    guard !isEntryEditMutationInFlight else { return }
-    guard !edit.isNew else {
-      state.entryEdit = nil
-      return
-    }
-    let expectedRevision = revision
-    state.entryEditMutationSessionID = edit.sessionID
-    await enqueue {
-      await self.mutateEntryEditor(
-        expectedRevision: expectedRevision,
-        mutation: .delete(id: edit.id),
         action: .entry
       )
     }
@@ -451,10 +480,13 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
   }
 
   func beginEditingSuggestion(_ suggestion: PersonalDictionarySuggestion) {
+    guard !hasUnsavedSuggestionEdit else { return remindAboutUnsavedEdit() }
+    clearMessages()
     state.suggestionEdit = SuggestionEdit(suggestion: suggestion)
   }
 
   func cancelSuggestionEdit() {
+    if state.suggestionEdit != nil { clearMessages() }
     state.suggestionEdit = nil
   }
 
@@ -529,7 +561,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
 
   func prepareCSVExport() async {
     do {
-      state.csvExportData = Data(try PersonalDictionaryCodec.exportCSV(visibleEntries).utf8)
+      state.csvExportData = Data(try PersonalDictionaryCodec.exportCSV(matchingEntries).utf8)
       clearMessages()
     } catch {
       state.csvExportData = nil
@@ -679,11 +711,18 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     state.statusMessage = nil
   }
 
-  private func matchesQuery(_ values: [String]) -> Bool {
+  private func matchingRows<Row>(
+    _ rows: [Row],
+    preferredForm: KeyPath<Row, String>,
+    alternatives: KeyPath<Row, [String]>
+  ) -> [Row] {
     let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty else { return true }
+    guard !query.isEmpty else { return rows }
     let foldedQuery = Self.normalized(query)
-    return values.contains { Self.normalized($0).contains(foldedQuery) }
+    func matches(_ value: String) -> Bool { Self.normalized(value).contains(foldedQuery) }
+    return rows.filter {
+      matches($0[keyPath: preferredForm]) || $0[keyPath: alternatives].contains(where: matches)
+    }
   }
 
   private func enqueue(_ operation: @escaping @MainActor () async -> Void) async {
@@ -781,11 +820,10 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     return lhsID.uuidString < rhsID.uuidString
   }
 
+  private static let normalizationLocale = Locale(identifier: "en_US_POSIX")
+
   private static func normalized(_ value: String) -> String {
-    value.folding(
-      options: [.caseInsensitive],
-      locale: Locale(identifier: "en_US_POSIX")
-    )
+    value.folding(options: [.caseInsensitive], locale: normalizationLocale)
   }
 
   enum Action {

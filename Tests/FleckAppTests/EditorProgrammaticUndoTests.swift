@@ -52,6 +52,80 @@ private func agentEditor(
   )
 }
 
+@Test @MainActor func swappingADictationsWordsLeavesTheCursorScrollAndFocusAlone() throws {
+  let earlier = (1...80).map { "Line \($0)" }.joined(separator: "\n")
+  let rules = earlier + "\n\nUm so buy tea and the milk."
+  let (view, window, commands) = undoEditor(rules)
+  defer { closeEditorTestWindow(window) }
+  let coordinator = agentEditor(rules, commands: commands).makeCoordinator()
+  view.delegate = coordinator
+  let scroll = NSScrollView(frame: view.frame)
+  window.contentView = scroll
+  scroll.documentView = view
+  let cursor = NSRange(location: 12, length: 4)
+  view.setSelectedRange(cursor)
+  scroll.contentView.scroll(to: NSPoint(x: 0, y: 40))
+  let other = NSTextField(frame: .init(x: 0, y: 0, width: 50, height: 20))
+  scroll.addSubview(other)
+  window.makeFirstResponder(other)
+  let focus = window.firstResponder
+  let origin = scroll.contentView.bounds.origin
+
+  let improved = earlier + "\n\nBuy tea and milk."
+  #expect(agentEditor(improved, commands: commands).applyExternalContentIfNeeded(to: view, coordinator: coordinator))
+  #expect(view.string == improved)
+  #expect(view.selectedRange() == cursor)
+  #expect(scroll.contentView.bounds.origin == origin)
+  #expect(window.firstResponder === focus)
+}
+
+@Test(arguments: [true, false])
+@MainActor func oneEditorUndoRemovesARewordedDictation(insertedWithAnUndoStep: Bool) throws {
+  // Long enough that the insertion is edited in place, which is what gives it an undo step.
+  let before = "Milk, eggs and bread"
+  let rules = before + "\n\nUm so buy tea."
+  let improved = before + "\n\nBuy tea."
+  let (view, window, commands) = undoEditor(insertedWithAnUndoStep ? before : rules)
+  defer { closeEditorTestWindow(window) }
+  let coordinator = agentEditor(view.string, commands: commands).makeCoordinator()
+  view.delegate = coordinator
+  view.undoManager?.removeAllActions()
+  view.setSelectedRange(NSRange(location: 2, length: 0))
+  if insertedWithAnUndoStep {
+    #expect(agentEditor(rules, commands: commands).applyExternalContentIfNeeded(to: view, coordinator: coordinator))
+  }
+
+  view.rewordsNextExternalEdit = true
+  #expect(agentEditor(improved, commands: commands).applyExternalContentIfNeeded(to: view, coordinator: coordinator))
+  #expect(view.string == improved)
+  #expect(view.selectedRange() == NSRange(location: 2, length: 0))
+  if insertedWithAnUndoStep {
+    view.undoManager?.undo()
+    #expect(view.string == before)
+  }
+  #expect(view.undoManager?.canUndo == false)
+}
+
+@Test(arguments: ["Groceries", "plumber"])
+@MainActor func aRewordingKeepsASelectionOnItsWords(selected: String) throws {
+  let before = "Groceries for the week\n\nCall the plumber on Monday"
+  let rules = "Groceries for the week\n\nUm so buy tea.\n\nCall the plumber on Monday"
+  let improved = "Groceries for the week\n\nBuy tea.\n\nCall the plumber on Monday"
+  let (view, window, commands) = undoEditor(before)
+  defer { closeEditorTestWindow(window) }
+  let coordinator = agentEditor(view.string, commands: commands).makeCoordinator()
+  view.delegate = coordinator
+  view.undoManager?.removeAllActions()
+  #expect(agentEditor(rules, commands: commands).applyExternalContentIfNeeded(to: view, coordinator: coordinator))
+  view.setSelectedRange((view.string as NSString).range(of: selected))
+
+  view.rewordsNextExternalEdit = true
+  #expect(agentEditor(improved, commands: commands).applyExternalContentIfNeeded(to: view, coordinator: coordinator))
+  #expect((view.string as NSString).substring(with: view.selectedRange()) == selected)
+  view.undoManager?.undo()
+  #expect(view.string == before)
+}
+
 @Test @MainActor func oneUndoRemovesTheWholeDictationPassage() throws {
   let (view, window, commands) = undoEditor("Before  after")
   defer { closeEditorTestWindow(window) }

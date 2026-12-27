@@ -2,6 +2,7 @@ import Foundation
 
 #if os(macOS)
 import Darwin
+import os
 #endif
 
 struct GemmaCleanupProcessTransport: GemmaCleanupTransport, Sendable {
@@ -78,40 +79,13 @@ struct GemmaCleanupProcessTransport: GemmaCleanupTransport, Sendable {
   }
 
   func start(_ request: GemmaCleanupHelperRequest) throws -> any GemmaCleanupTransportSession {
-    guard isCanonicalExecutableFile(helperExecutableURL),
-          isCanonicalDirectory(modelDirectoryURL),
-          sandboxExecutableURL.map(isCanonicalExecutableFile) ?? true
-    else {
-      throw GemmaCleanupProcessTransportError.invalidLaunchURL
-    }
-
     var requestData = try JSONEncoder().encode(request)
     guard requestData.count <= GemmaCleanupProcessTransportSession.maxLineBytes else {
       throw GemmaCleanupProcessTransportError.inputTooLarge
     }
     requestData.append(0x0A)
 
-    let process = Process()
-    let input = Pipe()
-    let output = Pipe()
-    let standardError = Pipe()
-    process.standardInput = input
-    process.standardOutput = output
-    process.standardError = standardError
-
-    if let sandboxExecutableURL {
-      process.executableURL = sandboxExecutableURL
-      process.arguments = [
-        "-p",
-        sandboxProfile,
-        helperExecutableURL.path,
-        "--model-directory",
-        modelDirectoryURL.path,
-      ]
-    } else {
-      process.executableURL = helperExecutableURL
-      process.arguments = ["--model-directory", modelDirectoryURL.path]
-    }
+    let (process, input, output, standardError) = try configuredProcess()
 
     let session: GemmaCleanupProcessTransportSession
     do {
@@ -162,6 +136,39 @@ struct GemmaCleanupProcessTransport: GemmaCleanupTransport, Sendable {
     return session
   }
 
+  fileprivate func configuredProcess() throws -> (Process, Pipe, Pipe, Pipe) {
+    guard isCanonicalExecutableFile(helperExecutableURL),
+          isCanonicalDirectory(modelDirectoryURL),
+          sandboxExecutableURL.map(isCanonicalExecutableFile) ?? true
+    else {
+      throw GemmaCleanupProcessTransportError.invalidLaunchURL
+    }
+
+    let process = Process()
+    let input = Pipe()
+    let output = Pipe()
+    let standardError = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    process.standardError = standardError
+
+    if let sandboxExecutableURL {
+      process.executableURL = sandboxExecutableURL
+      process.arguments = [
+        "-p",
+        sandboxProfile,
+        helperExecutableURL.path,
+        "--model-directory",
+        modelDirectoryURL.path,
+      ]
+    } else {
+      process.executableURL = helperExecutableURL
+      process.arguments = ["--model-directory", modelDirectoryURL.path]
+    }
+
+    return (process, input, output, standardError)
+  }
+
   private func isCanonicalExecutableFile(_ url: URL) -> Bool {
     guard isCanonicalAbsoluteFileURL(url),
           fileType(at: url.path) == S_IFREG,
@@ -186,6 +193,349 @@ struct GemmaCleanupProcessTransport: GemmaCleanupTransport, Sendable {
     var info = stat()
     guard lstat(path, &info) == 0 else { return nil }
     return info.st_mode & S_IFMT
+  }
+}
+
+private enum WarmGemmaRequestKind: Equatable, Sendable {
+  case cleanup
+  case route
+
+  init(operation: String) {
+    self = operation == "route" ? .route : .cleanup
+  }
+}
+
+private struct WarmGemmaPendingRequest {
+  let session: WarmGemmaSession
+  let data: Data
+  let kind: WarmGemmaRequestKind
+}
+
+final class WarmGemmaTransport: GemmaCleanupTransport, @unchecked Sendable {
+  private let transport: GemmaCleanupProcessTransport
+  private let queue = DispatchQueue(label: "com.fleck.gemma.resident", qos: .userInitiated)
+  private let readySnapshot = OSAllocatedUnfairLock(initialState: false)
+  private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical])
+  private var process: Process?
+  private var input: FileHandle?
+  private var ready = false
+  private var active: WarmGemmaSession?
+  private var activeKind = WarmGemmaRequestKind.cleanup
+  private var pending: WarmGemmaPendingRequest?
+  private var activeIsDetached = false
+  private var drainTimeout: DispatchWorkItem?
+  private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+  private let drainLimit: Duration
+  private var started = false
+  private var expiry: DispatchWorkItem?
+  private var disabled = false
+  private var launchedAt = ContinuousClock.now
+  private var submittedAt = ContinuousClock.now
+
+  init(transport: GemmaCleanupProcessTransport, drainLimit: Duration = .seconds(3)) {
+    self.transport = transport
+    self.drainLimit = drainLimit
+    pressure.setEventHandler { [weak self] in self?.unload() }
+    pressure.resume()
+  }
+
+  deinit {
+    pressure.cancel()
+    if let process, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+  }
+
+  var isReady: Bool { queue.sync { ready && active == nil } }
+
+  var isReadyWithoutBlocking: Bool { readySnapshot.withLock { $0 } }
+
+  private func publishReadiness() {
+    let value = ready && active == nil
+    readySnapshot.withLock { $0 = value }
+  }
+
+  func systemWillSleep() {
+    invalidate()
+  }
+
+  func systemDidWake() {
+    invalidate()
+    prewarm()
+  }
+
+  private func invalidate() {
+    readySnapshot.withLock { $0 = false }
+    queue.async { [self] in stop() }
+  }
+
+  func prewarm() {
+    queue.async { [self] in
+      guard !disabled else { return }
+      if process != nil {
+        if active == nil, pending == nil { scheduleExpiry() }
+        return
+      }
+      launchProcess()
+    }
+  }
+
+  @discardableResult
+  private func launchProcess() -> Bool {
+    do {
+      let (child, stdin, stdout, _) = try transport.configuredProcess()
+      child.qualityOfService =
+        ProcessInfo.processInfo.environment["FLECK_GEMMA_HELPER_QOS"] == "userInitiated"
+        ? .userInitiated : .utility
+      child.standardError = FileHandle.nullDevice
+      let writer = stdin.fileHandleForWriting
+      guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { return false }
+      launchedAt = .now
+      try child.run()
+      process = child
+      input = writer
+      scheduleExpiry()
+      let reader = stdout.fileHandleForReading
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        var line = Data()
+        defer {
+          try? reader.close()
+          self?.eof(child)
+        }
+        var bytes = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+          let size = bytes.withUnsafeMutableBytes { read(reader.fileDescriptor, $0.baseAddress, $0.count) }
+          if size < 0 && errno == EINTR { continue }
+          guard size > 0 else { return }
+          for byte in bytes.prefix(size) {
+            if byte == 10 {
+              guard self?.receive(line, from: child) == true else { return }
+              line.removeAll(keepingCapacity: true)
+            } else {
+              guard line.count < GemmaCleanupProcessTransportSession.maxLineBytes else { return }
+              line.append(byte)
+            }
+          }
+        }
+      }
+      return true
+    } catch {
+      stop()
+      return false
+    }
+  }
+
+  func start(_ request: GemmaCleanupHelperRequest) throws -> any GemmaCleanupTransportSession {
+    let data = try JSONEncoder().encode(request) + Data([10])
+    guard data.count <= GemmaCleanupProcessTransportSession.maxLineBytes else {
+      throw GemmaCleanupProcessTransportError.inputTooLarge
+    }
+    let session = WarmGemmaSession(owner: self, id: request.requestID)
+    let kind = WarmGemmaRequestKind(operation: request.operation)
+    queue.async { [self] in
+      guard !disabled else {
+        session.fail()
+        return
+      }
+      if kind == .route {
+        guard pending == nil else {
+          session.fail()
+          return
+        }
+      } else {
+        pending?.session.fail()
+      }
+      pending = WarmGemmaPendingRequest(session: session, data: data, kind: kind)
+      if process == nil, !launchProcess() {
+        pending = nil
+        session.fail()
+        return
+      }
+      expiry?.cancel()
+      submitPending()
+    }
+    return session
+  }
+
+  private func submitPending() {
+    guard let next = pending, ready, active == nil, let input else { return }
+    pending = nil
+    active = next.session
+    activeKind = next.kind
+    activeIsDetached = false
+    publishReadiness()
+    started = false
+    expiry?.cancel()
+    submittedAt = .now
+    let data = next.data
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      do { try input.write(contentsOf: data) }
+      catch { self?.cancel(next.session) }
+    }
+  }
+
+  private func clearActive() {
+    drainTimeout?.cancel()
+    drainTimeout = nil
+    active = nil
+    activeKind = .cleanup
+    activeIsDetached = false
+    publishReadiness()
+    let waiters = drainWaiters
+    drainWaiters = []
+    waiters.forEach { $0.resume() }
+  }
+
+  private func receive(_ line: Data, from child: Process) -> Bool {
+    queue.sync {
+      guard child === process else { return false }
+      let event = GemmaCleanupProcessWire.decodeEvent(
+        line, requestID: active?.terminationExpectation.cleanupRequestID ?? "",
+        cancellationCommandID: nil, shutdownCommandID: ""
+      )
+      switch event {
+      case .ready where !ready:
+        ready = true
+        publishReadiness()
+        trace("launch-to-ready", since: launchedAt)
+        submitPending()
+      case .started where active != nil && !started:
+        started = true
+        active?.continuation.yield(line)
+      case .completed, .failed:
+        guard let session = active, started else { return false }
+        trace("request-to-terminal", since: submittedAt)
+        clearActive()
+        session.continuation.yield(line)
+        session.continuation.finish()
+        if pending == nil { scheduleExpiry() }
+        submitPending()
+      default:
+        return false
+      }
+      return true
+    }
+  }
+
+  private func trace(_ phase: String, since start: ContinuousClock.Instant) {
+    #if DEBUG
+    if ProcessInfo.processInfo.environment["FLECK_DEBUG_CLEANUP_TIMING"] == "1" {
+      print("Fleck Gemma \(phase): \(start.duration(to: .now))")
+    }
+    #endif
+  }
+
+  private func scheduleExpiry() {
+    expiry?.cancel()
+    let work = DispatchWorkItem { [weak self] in self?.stop() }
+    expiry = work
+    queue.asyncAfter(deadline: .now() + 120, execute: work)
+  }
+
+  private func eof(_ child: Process) {
+    queue.async { [self] in if process === child { stop() } }
+  }
+
+  fileprivate func cancel(_ session: WarmGemmaSession) {
+    queue.async { [self] in detach(session) }
+  }
+
+  private func detach(_ session: WarmGemmaSession) {
+    if pending?.session === session {
+      pending = nil
+      session.fail()
+      if active == nil { scheduleExpiry() }
+      return
+    }
+    guard active === session, !activeIsDetached else { return }
+    activeIsDetached = true
+    session.fail()
+    if activeKind == .route, pending?.kind == .cleanup {
+      stop(preservingPendingCleanup: true)
+      return
+    }
+    let limit = drainLimit.components
+    let seconds = Double(limit.seconds) + Double(limit.attoseconds) / 1e18
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.active === session else { return }
+      self.stop(preservingPendingCleanup: true)
+    }
+    drainTimeout = work
+    queue.asyncAfter(deadline: .now() + seconds, execute: work)
+  }
+
+  func unload() {
+    queue.async { [self] in stop() }
+  }
+
+  func shutdown() async {
+    await withCheckedContinuation { continuation in
+      queue.async { [self] in
+        disabled = true
+        stop()
+        continuation.resume()
+      }
+    }
+  }
+
+  private func stop(preservingPendingCleanup: Bool = false) {
+    expiry?.cancel()
+    if let process, process.isRunning {
+      kill(process.processIdentifier, SIGKILL)
+      process.waitUntilExit()
+    }
+    try? input?.close()
+    input = nil
+    process = nil
+    ready = false
+    active?.fail()
+    clearActive()
+    guard preservingPendingCleanup, let preserved = pending, preserved.kind == .cleanup,
+          !disabled else {
+      pending?.session.fail()
+      pending = nil
+      return
+    }
+    if !launchProcess() {
+      pending = nil
+      preserved.session.fail()
+    }
+  }
+}
+
+final class WarmGemmaSession: GemmaCleanupTransportSession, Sendable {
+  let terminationExpectation: GemmaCleanupTerminationExpectation
+  let events: AsyncThrowingStream<Data, Error>
+  fileprivate let continuation: AsyncThrowingStream<Data, Error>.Continuation
+  private let owner: WarmGemmaTransport
+
+  fileprivate init(owner: WarmGemmaTransport, id: String) {
+    self.owner = owner
+    terminationExpectation = .init(cleanupRequestID: id, cancellationCommandID: nil, shutdownCommandID: "")
+    (events, continuation) = AsyncThrowingStream.makeStream()
+  }
+
+  fileprivate func fail() {
+    continuation.finish(throwing: GemmaCleanupProcessTransportError.forced)
+  }
+
+  func requestCancellation() { owner.cancel(self) }
+  func forceTerminate() { owner.cancel(self) }
+
+  func terminationAcknowledgement(
+    for phase: GemmaCleanupTerminationPhase
+  ) async -> GemmaCleanupTransportTerminationDisposition {
+    await owner.cancelAndWait(self)
+    return .failed(.unverifiable)
+  }
+}
+
+extension WarmGemmaTransport {
+  fileprivate func cancelAndWait(_ session: WarmGemmaSession) async {
+    await withCheckedContinuation { continuation in
+      queue.async { [self] in
+        detach(session)
+        if active === session { drainWaiters.append(continuation) } else { continuation.resume() }
+      }
+    }
   }
 }
 

@@ -66,10 +66,21 @@
     let resumeData: Data?
   }
 
-  enum ModelDownloadError: Error, Equatable {
+  enum ModelDownloadError: Error, Equatable, LocalizedError {
     case cancelled(resumeData: Data?)
     case redirectRejected
     case failed(String)
+
+    var errorDescription: String? {
+      switch self {
+      case .cancelled:
+        return "The download was cancelled."
+      case .redirectRejected:
+        return "The download was sent to an untrusted address."
+      case .failed(let message):
+        return message
+      }
+    }
   }
 
   enum EnhancedModelManagerError: Error, Equatable, LocalizedError {
@@ -91,7 +102,7 @@
       case .unsupportedArchitecture:
         return "Enhanced dictation requires Apple silicon."
       case .insufficientSpace(let required, let available):
-        return "Insufficient space. \(required) bytes are required; \(available) bytes are available."
+        return "\(AdmittedModelSettingsPresentation.insufficientSpacePrefix) \(required) bytes are required; \(available) bytes are available."
       case .invalidManifestPath(let path):
         return "The model manifest contains an unsafe path: \(path)"
       case .invalidManifest:
@@ -254,7 +265,7 @@
         EnhancedModelManager.isAppleSilicon()
       },
       clock: @escaping @Sendable () -> Date = { Date() },
-      transport: any ModelDownloading = URLSessionModelDownloader(),
+      transport: any ModelDownloading = ResumableModelDownloader(),
       assessmentDidComplete: @escaping @Sendable () -> Void = {},
       cleanupWillBegin: @escaping @Sendable () async -> Void = {},
       removalWillBegin: @escaping @Sendable () async -> Void = {},
@@ -304,7 +315,7 @@
         EnhancedModelManager.isAppleSilicon()
       },
       clock: @escaping @Sendable () -> Date = { Date() },
-      transport: any ModelDownloading = URLSessionModelDownloader(),
+      transport: any ModelDownloading = ResumableModelDownloader(),
       assessmentDidComplete: @escaping @Sendable () -> Void = {},
       cleanupWillBegin: @escaping @Sendable () async -> Void = {},
       removalWillBegin: @escaping @Sendable () async -> Void = {},
@@ -439,7 +450,7 @@
         EnhancedModelManager.isAppleSilicon()
       },
       clock: @escaping @Sendable () -> Date = { Date() },
-      transport: any ModelDownloading = URLSessionModelDownloader(),
+      transport: any ModelDownloading = ResumableModelDownloader(),
       assessmentDidComplete: @escaping @Sendable () -> Void = {},
       cleanupWillBegin: @escaping @Sendable () async -> Void = {},
       removalWillBegin: @escaping @Sendable () async -> Void = {},

@@ -922,7 +922,9 @@
         storage.replaceCharacters(in: transaction.provisionalRange, with: finalText)
       }
       isApplyingFocusedDictationEdit = false
-      let receipt = FocusedDictationCommitReceipt()
+      let receipt = FocusedDictationCommitReceipt(
+        replacedSelection: transaction.originalSelection.length > 0
+      )
       committedFocusedDictation = CommittedFocusedDictation(
         receipt: receipt,
         originalSelection: transaction.originalSelection,
@@ -1168,23 +1170,6 @@
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { drawsCanvasBackground }
 
-    override func beginDocument() {
-      inlineCharts.materializePlotsForOutput()
-      revealInlineHostsForOutput()
-      super.beginDocument()
-    }
-
-    override func dataWithPDF(inside rect: NSRect) -> Data {
-      inlineCharts.materializePlotsForOutput()
-      revealInlineHostsForOutput()
-      return super.dataWithPDF(inside: rect)
-    }
-
-    private func revealInlineHostsForOutput() {
-      inlineCharts.revealHostsForOutput()
-      inlineTables.revealHostsForOutput()
-    }
-
     init(
       titleField: NSTextField,
       textView: ListAwareTextView,
@@ -1210,6 +1195,18 @@
 
     override func updateLayer() {
       updateCanvasColor()
+    }
+
+    override func beginDocument() {
+      inlineTables.revealHostsForOutput()
+      inlineCharts.materializePlotsForOutput()
+      super.beginDocument()
+    }
+
+    override func dataWithPDF(inside rect: NSRect) -> Data {
+      inlineTables.revealHostsForOutput()
+      inlineCharts.materializePlotsForOutput()
+      return super.dataWithPDF(inside: rect)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1382,6 +1379,7 @@
     }
 
     private var isLayingOutDocument = false
+    private var isAnimatingReveal = false
     private var scrollEdgeBlurViews: [EditorScrollEdgeBlurView] = []
     var scrollMemory: EditorScrollMemory?
     var noteID: UUID?
@@ -1490,7 +1488,15 @@
       return contentView.bounds.contains(caret)
     }
 
-    func revealCaret(at location: Int, in textView: NSTextView) -> Bool {
+    func revealCaret(at location: Int, in textView: NSTextView, animated: Bool = false) -> Bool {
+      if isAnimatingReveal {
+        // A later reveal wins: stop the animation where it stands.
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0
+          contentView.animator().setBoundsOrigin(contentView.bounds.origin)
+        }
+        isAnimatingReveal = false
+      }
       guard let caret = caretRect(at: location, in: textView) else { return false }
       let visible = contentView.bounds
       var origin = visible.origin
@@ -1510,8 +1516,22 @@
         let proposed = NSRect(origin: origin, size: visible.size)
         let constrained = contentView.constrainBoundsRect(proposed).origin
         if constrained != visible.origin {
-          contentView.scroll(to: constrained)
-          reflectScrolledClipView(contentView)
+          if animated {
+            isAnimatingReveal = true
+            NSAnimationContext.runAnimationGroup { context in
+              context.duration = AppMotion.revealDuration
+              contentView.animator().setBoundsOrigin(constrained)
+            } completionHandler: { [weak self] in
+              MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isAnimatingReveal = false
+                self.reflectScrolledClipView(self.contentView)
+              }
+            }
+          } else {
+            contentView.scroll(to: constrained)
+            reflectScrolledClipView(contentView)
+          }
         }
       }
       return true
@@ -2177,6 +2197,8 @@
       guard let noteDataContext else { return false }
       var source = source
       if document.inlineCharts.hasHiddenCharacters || document.inlineTables.hasHiddenCharacters {
+        source = inlineNativeSource(source)
+      } else {
         source.makeContiguousUTF8()
       }
       let chartsChanged = document.inlineCharts.update(
@@ -2256,7 +2278,16 @@
         (textView as? ListAwareTextView)?.setApplyingExternalContent(false)
       }
       let content = resolvedContent()
-      if let editor = textView as? ListAwareTextView,
+      // A dictation's new wording takes the place of its insertion's undo step, so one Undo removes it. With no
+      // step to take over, it is loaded without one.
+      let editor = textView as? ListAwareTextView
+      let rewords = editor?.rewordsNextExternalEdit == true
+      editor?.rewordsNextExternalEdit = false
+      let cursor = textView.selectedRange()
+      let afterCursor = (textView.string as NSString).substring(from: cursor.location)
+      let takesOver = rewords && editor?.undoLastProgrammaticEdit() == true
+      if let editor,
+        !rewords || takesOver,
         scrollView == nil || scrollView?.noteID == noteID,
         let edit = contiguousProgrammaticEdit(for: editor, content: content),
         editor.applyProgrammaticEdit(
@@ -2265,6 +2296,15 @@
           actionName: "Agent Edit"
         )
       {
+        if takesOver {
+          // A selection below the rewording stays with its words.
+          let updated = editor.string as NSString
+          let location =
+            afterCursor.isEmpty || updated.hasSuffix(afterCursor)
+            ? updated.length - afterCursor.utf16.count : min(cursor.location, updated.length)
+          editor.setSelectedRange(
+            NSRange(location: location, length: min(cursor.length, updated.length - location)))
+        }
         return true
       }
       (textView as? ListAwareTextView)?.clearNoteLinkPresentation()
@@ -2280,6 +2320,8 @@
         to: text
       ).map { canonicalSelection(sourceSelection, applying: $0) } ?? sourceSelection
       loadContent(content, into: textView)
+      // A reload leaves no step to take over, and the insertion's old one no longer fits the text.
+      if rewords { textView.undoManager?.removeAllActions() }
       let reloaded = NSAttributedString(attributedString: textView.textStorage ?? NSTextStorage())
       let sourceLocation = min(remappedSourceSelection.location, text.utf16.count)
       let clampedSourceSelection = NSRange(
@@ -8369,6 +8411,20 @@
       return EditorNumberStyle(markerFormat: format)
     }
 
+    /// Set just before the model rewrites a saved dictation.
+    var rewordsNextExternalEdit = false
+    private var lastProgrammaticText: String?
+
+    /// Undoes the last programmatic edit, if nothing has changed the text since.
+    fileprivate func undoLastProgrammaticEdit() -> Bool {
+      guard let undoManager, undoManager.canUndo, undoManager.undoActionName == "Agent Edit",
+        let last = lastProgrammaticText, string.utf8.elementsEqual(last.utf8)
+      else { return false }
+      lastProgrammaticText = nil
+      undoManager.undo()
+      return true
+    }
+
     /// Applies one programmatic edit — a dictation commit or an agent rewrite —
     /// as a single undo step named after its author, over the exact range it
     /// replaces. A caller that cannot express a change as one edit must keep
@@ -8393,6 +8449,7 @@
         applied = replaceAttributedText(in: range, with: replacement, selecting: selection)
         if applied { undoManager?.setActionName(actionName) }
       }
+      lastProgrammaticText = applied ? string : nil
       return applied
     }
 

@@ -26,6 +26,10 @@
     let surface: Color
     let outline: Color
     let announcement: String
+    var width: CGFloat = 264
+    var takesFocus = true
+    var probeIdentifier = "settings-dictation-readiness-popover"
+    var title = "Dictation readiness"
     let onEscape: () -> Void
     @ViewBuilder let content: () -> Content
 
@@ -115,7 +119,7 @@
           ?? owner.screen
         guard let visibleFrame = screen?.visibleFrame else { return }
 
-        let width = min(264, visibleFrame.width)
+        let width = min(source.width, visibleFrame.width)
         let updateContent = needsContentUpdate || fittingSize.width != width
         if updateContent {
           let measurement = NSHostingController(rootView: surface(source, width: width))
@@ -149,7 +153,7 @@
             backing: .buffered, defer: false
           )
           panel.isReleasedWhenClosed = false
-          panel.title = "Dictation readiness"
+          panel.title = source.title
           panel.isOpaque = false
           panel.backgroundColor = .clear
           panel.hasShadow = true
@@ -166,11 +170,15 @@
           self.host = host
           owner.addChildWindow(panel, ordered: .above)
           panel.setFrame(frame, display: false)
-          panel.makeKeyAndOrderFront(nil)
-          track(owner, anchor: anchor)
+          if source.takesFocus {
+            panel.makeKeyAndOrderFront(nil)
+          } else {
+            panel.orderFront(nil)
+          }
+          track(owner, anchor: anchor, takesFocus: source.takesFocus)
         }
         heightLimit = limit
-        if let panel, lastAnnouncement != source.announcement {
+        if let panel, source.takesFocus, lastAnnouncement != source.announcement {
           lastAnnouncement = source.announcement
           NSAccessibility.post(
             element: panel, notification: .announcementRequested,
@@ -184,11 +192,11 @@
       ) -> Surface {
         Surface(
           content: source.content(), width: width, heightLimit: heightLimit,
-          fill: source.surface, outline: source.outline
+          fill: source.surface, outline: source.outline, probeIdentifier: source.probeIdentifier
         )
       }
 
-      private func track(_ owner: NSWindow, anchor: Anchor) {
+      private func track(_ owner: NSWindow, anchor: Anchor, takesFocus: Bool) {
         let center = NotificationCenter.default
         let geometryNotifications: [(Notification.Name, AnyObject?)] = [
           (NSWindow.didMoveNotification, owner),
@@ -225,11 +233,17 @@
           }
         })
         eventMonitor = NSEvent.addLocalMonitorForEvents(
-          matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+          matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
         ) { [weak self] event in
           guard let self, let panel, event.window !== panel else { return event }
+          if event.type == .keyDown {
+            guard !takesFocus, event.keyCode == 53 else { return event }
+            dismiss(updateBinding: true)
+            return nil
+          }
           let hitTrigger = event.type == .leftMouseDown && anchor.window === event.window
             && anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+          if hitTrigger, !takesFocus { return event }
           dismiss(updateBinding: true, restoreOwner: hitTrigger)
           return hitTrigger ? nil : event
         }
@@ -282,6 +296,7 @@
       let heightLimit: CGFloat?
       let fill: Color
       let outline: Color
+      let probeIdentifier: String
 
       var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10)
@@ -299,7 +314,7 @@
         .background(fill, in: shape)
         .clipShape(shape)
         .overlay { shape.strokeBorder(outline).allowsHitTesting(false).accessibilityHidden(true) }
-        .background(SettingsSearchProbe(identifier: "settings-dictation-readiness-popover"))
+        .background(SettingsSearchProbe(identifier: probeIdentifier))
       }
     }
   }

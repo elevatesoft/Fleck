@@ -3158,7 +3158,7 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     #expect(try sendHostedKeyEquivalent("f", keyCode: 3, modifiers: [.command], to: window))
     let mounted = try await waitForHostedNotesState(host) {
       hostedDescendants(in: host, as: NSTextField.self).contains { field in
-        (field.placeholderAttributedString?.string ?? field.placeholderString) == "Search notes"
+        field.identifier == NotesPanelQueryField.identifier
       }
     }
     #expect(sink.finderActionTags == beforeWorkspaceSearch)
@@ -6186,8 +6186,16 @@ func hostedSelectedNoteTabUsesOpaqueTintFillAndPairedInkUnderGlass() async throw
         let theme = state.themeSnapshot
         #expect(theme.appearance == appearance)
         #expect(state.workspace.notes.map(\.tabColorHex) == [selectedTint, tintHexes.first { $0 != selectedTint }])
-        let paint = try #require(NotesSolidPaint.resolve(family: "capy", appearance: appearance))
-        let canvasColor = paint.apply(to: theme).nsColor(.window)
+        let material = FleckChromeMaterialPolicy.current(
+          appearance: .glass, reduceTransparency: theme.reduceTransparency, increasedContrast: theme.increasedContrast
+        )
+        let canvasColor: NSColor
+        if material == .opaque {
+          canvasColor = theme.nsColor(.window)
+        } else {
+          let paint = try #require(NotesSolidPaint.resolve(family: "capy", appearance: appearance))
+          canvasColor = paint.apply(to: theme).nsColor(.window)
+        }
 
         let commands = EditorCommands()
         let (window, host) = hostedPanel(root: root, state: state, commands: commands)

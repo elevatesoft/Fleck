@@ -48,6 +48,27 @@ public struct CompiledPersonalDictionary: Equatable, Sendable {
   public static func compile(
     _ snapshot: PersonalDictionarySnapshotV2
   ) throws -> CompiledPersonalDictionary {
+    try compile(snapshot, isOrdinaryWord: OrdinaryWords.system)
+  }
+
+  /// Whether a correction for this spelling only applies beside a technical cue.
+  public static func keepsCueRule(_ spelling: String) -> Bool {
+    let normalized = PersonalDictionaryText.normalized(spelling)
+    return !normalized.isEmpty && isOrdinary(normalized, isOrdinaryWord: OrdinaryWords.system)
+  }
+
+  /// Whether a correction for this spelling keeps the technical-cue rule.
+  static func isOrdinary(_ exact: String, isOrdinaryWord: (String) -> Bool) -> Bool {
+    exact.split(whereSeparator: { $0.isWhitespace || $0 == "-" })
+      .allSatisfy { isOrdinaryWord(String($0)) }
+  }
+
+  /// A typed correction applies wherever it is heard, unless every word in it is ordinary
+  /// English: those keep the technical-cue rule.
+  static func compile(
+    _ snapshot: PersonalDictionarySnapshotV2,
+    isOrdinaryWord: (String) -> Bool
+  ) throws -> CompiledPersonalDictionary {
     guard snapshot.validationIssues.isEmpty else {
       throw PersonalDictionaryResolverError.invalidEntries
     }
@@ -128,6 +149,19 @@ public struct CompiledPersonalDictionary: Equatable, Sendable {
         }
     ).sorted(by: conflictIdentityLess)
 
+    // The saved spelling is a correction too: heard in another case, it is written as saved. It
+    // skips the cue rule only when no word in it is ordinary, so "IQ Dashboard" keeps the rule.
+    let typedClaims = Set(remainingEntries.flatMap { entry in
+      let saved = entry.preferred.exact
+        .split(whereSeparator: { $0.isWhitespace || $0 == "-" })
+        .filter { $0.contains(where: \.isLetter) }
+      let typed = entry.aliases.filter {
+        $0.exact != $0.preferredForm && !isOrdinary($0.exact, isOrdinaryWord: isOrdinaryWord)
+      }
+        + (saved.contains { isOrdinaryWord(String($0)) } ? [] : [entry.preferred])
+      return typed.map { TypedClaim(entryID: entry.id, canonical: $0.canonical) }
+    })
+
     var safeClaimsByEntry: [UUID: [Claim]] = [:]
     for entry in remainingEntries {
       var claims = [entry.preferred]
@@ -181,7 +215,10 @@ public struct CompiledPersonalDictionary: Equatable, Sendable {
             canonicalClaim: $0.canonical,
             preferredForm: $0.preferredForm,
             entryID: $0.entryID,
-            isBlocker: false
+            isBlocker: false,
+            isCorrection: typedClaims.contains(
+              TypedClaim(entryID: $0.entryID, canonical: $0.canonical)
+            )
           )
         }
       }
@@ -379,6 +416,12 @@ extension CompiledPersonalDictionary {
     let preferredForm: String
     let entryID: UUID
     let isBlocker: Bool
+    var isCorrection = false
+  }
+
+  private struct TypedClaim: Hashable {
+    let entryID: UUID
+    let canonical: String
   }
 
   private struct Claim {

@@ -91,6 +91,65 @@ private func makeProcessor(
   )
 }
 
+#if CLEAN_DICTATION_ENHANCED_CANDIDATE
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func bufferedEnhancedCaptureReachesNormalCleanupAfterSlowPreparation(useAppleFallback: Bool) async throws {
+  let now = ManuallyAdvancedInstant(TestDictationClock.fixedInstant)
+  let gate = Gate()
+  let inference = EnhancedInferenceSpy()
+  inference.loadGate = gate
+  if useAppleFallback { inference.loadError = EnhancedTestFailure.failed }
+  let samples: [Float] = [0.25, -0.5, 0.75]
+  let audio = EnhancedAudioSpy(samples: samples)
+  let source = AppleSpeechStreamingAdapter(engine: EnhancedSpeechCapture(
+    verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+    makeInference: { inference },
+    makeAudio: { _ in audio },
+    startupNow: { now.now },
+    replayWithApple: { replayedSamples, _ in
+      #expect(replayedSamples == samples)
+      now.advance(by: .seconds(12))
+      return "Transcript"
+    }
+  ))
+  let generator = CleanupGeneratorProbe(result: "Transcript.")
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in source },
+    dictionaryResolver: DictionaryResolverProbe(resolution: .init(
+      baseline: "Transcript", protectedForms: [], replacements: 0
+    )),
+    cleaner: IncrementalTranscriptCleaner(
+      generator: generator,
+      clock: TestCleanupClock.immediate
+    ),
+    runtime: nil,
+    clock: DictationClock(now: { now.now })
+  )
+  let session = try await processor.begin(configuration: .init(
+    captureID: UUID(),
+    mode: .smartCapture,
+    recognitionContext: .englishDefault,
+    engine: .enhancedLocal
+  ), level: { _ in })
+  await gate.waitUntilWaiting()
+  let stopInstant = now.now
+  let finish = Task { @MainActor in
+    try await session.finish(stopOrigin: testStopOrigin(stopInstant))
+  }
+  while audio.stopCount == 0 { await Task.yield() }
+  now.advance(by: .seconds(180))
+  await gate.openGate()
+  let result = try await finish.value
+
+  #expect(result.rawTranscript == "Transcript")
+  #expect(result.insertedText == "Transcript.")
+  #expect(inference.transcribedSamples == (useAppleFallback ? [] : [samples]))
+  #expect(generator.requests.map(\.deadline) == [
+    now.now.advanced(by: DictationProcessingBudget.production.cleanup)
+  ])
+}
+#endif
+
 @MainActor
 private func processFoundationCleanup(
   raw: String,

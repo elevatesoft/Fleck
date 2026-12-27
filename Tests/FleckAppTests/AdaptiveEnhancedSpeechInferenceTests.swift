@@ -188,6 +188,283 @@ private let gib: UInt64 = 1_024 * 1_024 * 1_024
 private let adaptiveRepository = URL(fileURLWithPath: "/models/parakeet-a")
 private let replacementRepository = URL(fileURLWithPath: "/models/parakeet-b")
 
+@Test(.timeLimit(.minutes(1))) @MainActor
+func backgroundPreparationDoesNotBlockAndCaptureJoinsTheOnlyLoad() async throws {
+  let fixture = makeFixture()
+  let loadGate = AdaptiveGate()
+  fixture.inference.loadGate = loadGate
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository)
+  #expect(fixture.inference.loadedRepositories.isEmpty)
+  while fixture.inference.loadedRepositories.isEmpty { await Task.yield() }
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository)
+
+  let capture = Task { @MainActor in
+    try await fixture.wrapper.load(from: adaptiveRepository)
+    return try await fixture.wrapper.transcribe([0.25])
+  }
+  await drainAdaptiveTasks()
+  #expect(fixture.inference.transcribedSamples.isEmpty)
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+
+  loadGate.open()
+  #expect(try await capture.value == "transcript")
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+  await fixture.wrapper.releaseResources()
+  await fixture.wrapper.forceCold()
+  fixture.sleeper.finish()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func backgroundPreparationIsCancelledAndDrainedByForceCold() async {
+  let fixture = makeFixture()
+  let loadGate = AdaptiveGate()
+  fixture.inference.loadGate = loadGate
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository)
+  while fixture.inference.loadedRepositories.isEmpty { await Task.yield() }
+  let pressure = Task { @MainActor in await fixture.wrapper.forceCold() }
+  while fixture.inference.cancelCount == 0 { await Task.yield() }
+
+  loadGate.open()
+  await pressure.value
+  #expect(fixture.inference.cancelCount == 1)
+  #expect(fixture.inference.releaseCount == 1)
+  #expect(fixture.wrapper.loadDisposition(for: adaptiveRepository) == .cold)
+  #expect(fixture.sleeper.requestedDurations.isEmpty)
+}
+
+enum PendingReplayPressure: CaseIterable, Sendable {
+  case lowPowerMode, lowReclaimableMemory, seriousThermalPressure
+
+  var snapshot: DictationResourceSnapshot {
+    switch self {
+    case .lowPowerMode:
+      DictationResourceSnapshot(reclaimableMemoryBytes: 6 * gib, lowPowerMode: true)
+    case .lowReclaimableMemory:
+      DictationResourceSnapshot(reclaimableMemoryBytes: 1 * gib)
+    case .seriousThermalPressure:
+      DictationResourceSnapshot(reclaimableMemoryBytes: 6 * gib, thermalPressure: .serious)
+    }
+  }
+}
+
+@MainActor
+private struct PendingReplayFixture {
+  let root: URL
+  let inference: AdaptiveInferenceProbe
+  let sleeper: AdaptiveManualSleeper
+  let wrapper: AdaptiveEnhancedSpeechInference
+  let store: PendingDictationStore
+  let queue: PendingDictationQueue
+  let replayer: ResidentPendingReplayProbe
+}
+
+@MainActor
+private func makePendingReplayFixture(
+  snapshot: @escaping @MainActor () -> DictationResourceSnapshot
+) -> PendingReplayFixture {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let inference = AdaptiveInferenceProbe()
+  let sleeper = AdaptiveManualSleeper()
+  let signal = PendingDictationReadySignal()
+  let neverRecovers = AdaptiveGate()
+  let profile = DictationResourceProfile(installedMemoryBytes: 8 * gib, activeProcessorCount: 8)
+  let wrapper = AdaptiveEnhancedSpeechInference(
+    inference: inference,
+    profile: profile,
+    policy: .policy(memoryBytes: profile.installedMemoryBytes),
+    snapshot: snapshot,
+    sleeper: { try await sleeper.sleep(for: $0) },
+    pendingReplayStateChanged: { signal.notify() }
+  )
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { _ in false },
+    canReplay: { wrapper.canReplayResidentModel(from: adaptiveRepository) },
+    requestModelLoad: { wrapper.prepareForPendingReplay(from: adaptiveRepository) },
+    waitForResources: {
+      await neverRecovers.wait()
+      try Task.checkCancellation()
+    },
+    publish: { _ in }
+  )
+  let replayer = ResidentPendingReplayProbe(wrapper: wrapper, queue: queue)
+  queue.replayer = replayer
+  signal.handler = { [weak queue] in
+    guard let queue, queue.hasPending else { return }
+    Task { @MainActor in await queue.drain() }
+  }
+  return PendingReplayFixture(
+    root: root, inference: inference, sleeper: sleeper, wrapper: wrapper,
+    store: store, queue: queue, replayer: replayer
+  )
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: PendingReplayPressure.allCases) @MainActor
+func pendingDictationsReplayAndReleaseColdUnderEveryRetentionLimit(
+  _ pressure: PendingReplayPressure
+) async throws {
+  let fixture = makePendingReplayFixture(snapshot: { pressure.snapshot })
+  defer {
+    fixture.queue.stop()
+    fixture.sleeper.finish()
+    try? FileManager.default.removeItem(at: fixture.root)
+  }
+  let first = UUID()
+  let second = UUID()
+  let now = Date()
+  try fixture.store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+  try fixture.store.persist(
+    id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+  )
+  await fixture.queue.refresh()
+
+  await fixture.queue.drain()
+  try await waitForPendingResidentReplay { fixture.store.pending().isEmpty }
+
+  #expect(fixture.replayer.replayed == [first, second])
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository, adaptiveRepository])
+  #expect(fixture.inference.transcribedSamples == [[0.25], [0.5]])
+  #expect(fixture.sleeper.requestedDurations == [.seconds(60), .seconds(60)])
+  try await waitForPendingResidentReplay { fixture.inference.releaseCount == 2 }
+  #expect(fixture.wrapper.loadDisposition(for: adaptiveRepository) == .cold)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func pendingDictationsWaitOutCriticalMemoryPressureThenReplay() async throws {
+  var critical = true
+  let fixture = makePendingReplayFixture(snapshot: {
+    DictationResourceSnapshot(
+      reclaimableMemoryBytes: 6 * gib, memoryPressure: critical ? .critical : .normal
+    )
+  })
+  defer {
+    fixture.queue.stop()
+    fixture.sleeper.finish()
+    try? FileManager.default.removeItem(at: fixture.root)
+  }
+  let id = UUID()
+  try fixture.store.persist(id: id, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  await fixture.queue.refresh()
+
+  await fixture.queue.drain()
+  for _ in 0..<20 { await Task.yield() }
+  #expect(fixture.inference.loadedRepositories.isEmpty)
+  #expect(fixture.store.pending().map(\.id) == [id])
+
+  critical = false
+  await fixture.queue.drain()
+  try await waitForPendingResidentReplay { fixture.store.pending().isEmpty }
+  #expect(fixture.replayer.replayed == [id])
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func modelHeldForAPendingReplayIsReleasedWhenNobodyClaimsIt() async throws {
+  let fixture = makePendingReplayFixture(snapshot: { PendingReplayPressure.lowPowerMode.snapshot })
+  defer {
+    fixture.queue.stop()
+    fixture.sleeper.finish()
+    try? FileManager.default.removeItem(at: fixture.root)
+  }
+  fixture.wrapper.prepareForPendingReplay(from: adaptiveRepository)
+  try await waitForPendingResidentReplay {
+    fixture.wrapper.canReplayResidentModel(from: adaptiveRepository)
+  }
+  #expect(fixture.sleeper.requestedDurations == [.seconds(60)])
+
+  fixture.sleeper.resumeAll()
+  try await waitForPendingResidentReplay { fixture.inference.releaseCount == 1 }
+  #expect(!fixture.wrapper.canReplayResidentModel(from: adaptiveRepository))
+  #expect(fixture.wrapper.loadDisposition(for: adaptiveRepository) == .cold)
+
+  fixture.wrapper.prepareForPendingReplay(from: adaptiveRepository)
+  try await waitForPendingResidentReplay {
+    fixture.wrapper.canReplayResidentModel(from: adaptiveRepository)
+  }
+  await fixture.wrapper.forceCold()
+  #expect(!fixture.wrapper.canReplayResidentModel(from: adaptiveRepository))
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func pendingReplayJoinsARunningBackgroundPreparationAndHoldsItsModel() async throws {
+  let fixture = makePendingReplayFixture(snapshot: { DictationResourceSnapshot(reclaimableMemoryBytes: 6 * gib) })
+  defer {
+    fixture.queue.stop()
+    fixture.sleeper.finish()
+    try? FileManager.default.removeItem(at: fixture.root)
+  }
+  let gate = AdaptiveGate()
+  fixture.inference.loadGate = gate
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository)
+  while fixture.inference.loadedRepositories.isEmpty { await Task.yield() }
+
+  fixture.wrapper.prepareForPendingReplay(from: adaptiveRepository)
+  gate.open()
+  try await waitForPendingResidentReplay {
+    fixture.wrapper.canReplayResidentModel(from: adaptiveRepository)
+  }
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+  #expect(fixture.sleeper.requestedDurations == [.seconds(60)])
+}
+
+@MainActor
+private func waitForPendingResidentReplay(_ condition: @MainActor () -> Bool) async throws {
+  let deadline = ContinuousClock.now + .seconds(2)
+  while !condition(), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  try #require(condition())
+}
+
+@MainActor
+private final class ResidentPendingReplayProbe: PendingDictationReplaying {
+  let wrapper: AdaptiveEnhancedSpeechInference
+  let queue: PendingDictationQueue
+  private(set) var replayed: [UUID] = []
+
+  init(wrapper: AdaptiveEnhancedSpeechInference, queue: PendingDictationQueue) {
+    self.wrapper = wrapper
+    self.queue = queue
+  }
+
+  func replayPendingDictation(id: UUID, audioDuration: Duration) async -> PendingDictationReplayResult {
+    guard let samples = queue.takeReplaySamples() else { return .notStarted }
+    replayed.append(id)
+    let inference = wrapper.residentReplayInference()
+    do {
+      try await inference.load(from: adaptiveRepository)
+      _ = try await inference.transcribe(samples)
+      await inference.releaseResources()
+      return .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    } catch {
+      await inference.cancel()
+      return .awaitingModel
+    }
+  }
+}
+
+@Test @MainActor
+func pendingDictationModelCanPrepareAgainAfterAnInterruptedLoad() async {
+  let fixture = makeFixture()
+  let gate = AdaptiveGate()
+  fixture.inference.loadGate = gate
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository)
+  await drainAdaptiveTasks()
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+
+  let pressure = Task { @MainActor in await fixture.wrapper.forceCold() }
+  await drainAdaptiveTasks()
+  gate.open()
+  await pressure.value
+
+  fixture.inference.loadGate = nil
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository)
+  await drainAdaptiveTasks()
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository, adaptiveRepository])
+  await fixture.wrapper.forceCold()
+  fixture.sleeper.finish()
+}
+
 @Test @MainActor
 func adaptiveManualSleeperFinishRejectsFutureRegistrations() async {
   let sleeper = AdaptiveManualSleeper()
@@ -642,5 +919,134 @@ func dictationDiagnosticsAdaptiveLoadDispositionIsColdWarmOrUnavailableFromObser
 
   await fixture.wrapper.forceCold()
   fixture.sleeper.resumeAll()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func abandonedCaptureLoadKeepsCompilingAndParksTheModelUnderRetention() async throws {
+  let fixture = makeFixture()
+  let loadGate = AdaptiveGate()
+  fixture.inference.loadGate = loadGate
+
+  let capture = Task { @MainActor in
+    try await fixture.wrapper.load(from: adaptiveRepository)
+  }
+  while fixture.inference.loadedRepositories.isEmpty { await Task.yield() }
+  capture.cancel()
+  await fixture.wrapper.abandonPendingLoad()
+  #expect(fixture.inference.cancelCount == 0)
+
+  loadGate.open()
+  await #expect(throws: CancellationError.self) { try await capture.value }
+  await drainAdaptiveTasks()
+
+  #expect(fixture.inference.cancelCount == 0)
+  #expect(fixture.inference.releaseCount == 0)
+  #expect(fixture.sleeper.requestedDurations == [.seconds(15)])
+  #expect(fixture.wrapper.loadDisposition(for: adaptiveRepository) == .warm)
+
+  try await fixture.wrapper.load(from: adaptiveRepository)
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+  await fixture.wrapper.releaseResources()
+  await fixture.wrapper.forceCold()
+  fixture.sleeper.finish()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func laterPressJoinsAnAbandonedLoadInsteadOfStartingAnotherCompile() async throws {
+  let fixture = makeFixture()
+  let loadGate = AdaptiveGate()
+  fixture.inference.loadGate = loadGate
+
+  let first = Task { @MainActor in
+    try await fixture.wrapper.load(from: adaptiveRepository)
+  }
+  while fixture.inference.loadedRepositories.isEmpty { await Task.yield() }
+  first.cancel()
+  await fixture.wrapper.abandonPendingLoad()
+
+  let second = Task { @MainActor in
+    try await fixture.wrapper.load(from: adaptiveRepository)
+    return try await fixture.wrapper.transcribe([0.5])
+  }
+  await drainAdaptiveTasks()
+  loadGate.open()
+
+  #expect(try await second.value == "transcript")
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+  #expect(fixture.inference.cancelCount == 0)
+  _ = await first.result
+  await fixture.wrapper.releaseResources()
+  await fixture.wrapper.forceCold()
+  fixture.sleeper.finish()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func joinedPressReceivesTheSharedLoadFailureAfterARetiredPressAbandonsIt() async {
+  let fixture = makeFixture()
+  let loadGate = AdaptiveGate()
+  fixture.inference.loadGate = loadGate
+  fixture.inference.loadError = .load
+
+  let retired = Task { @MainActor in
+    try await fixture.wrapper.load(from: adaptiveRepository)
+  }
+  while fixture.inference.loadedRepositories.isEmpty { await Task.yield() }
+  retired.cancel()
+  await fixture.wrapper.abandonPendingLoad()
+
+  let joined = Task { @MainActor in
+    try await fixture.wrapper.load(from: adaptiveRepository)
+  }
+  await drainAdaptiveTasks()
+  loadGate.open()
+
+  await #expect(throws: CancellationError.self) { try await retired.value }
+  await #expect(throws: AdaptiveInferenceTestError.load) { try await joined.value }
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+  #expect(fixture.wrapper.loadDisposition(for: adaptiveRepository) == .cold)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func zeroRetentionPrewarmRunsOnlyToSpecializeAnUnrecordedModel() async {
+  let fixture = makeFixture(reclaimableMemoryGiB: 1)
+
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository)
+  await drainAdaptiveTasks()
+  #expect(fixture.inference.loadedRepositories.isEmpty)
+
+  fixture.wrapper.prepareInBackground(from: adaptiveRepository, specializeWithoutRetention: true)
+  while fixture.inference.releaseCount == 0 { await Task.yield() }
+  await drainAdaptiveTasks()
+
+  #expect(fixture.inference.loadedRepositories == [adaptiveRepository])
+  #expect(fixture.inference.releaseCount == 1)
+  #expect(fixture.sleeper.requestedDurations.isEmpty)
+  #expect(fixture.wrapper.loadDisposition(for: adaptiveRepository) == .cold)
+}
+
+@Test @MainActor
+func completedLoadsReportTheirRepositoryForTheSpecializationRecord() async throws {
+  let inference = AdaptiveInferenceProbe()
+  var completed: [URL] = []
+  let profile = DictationResourceProfile(installedMemoryBytes: 8 * gib, activeProcessorCount: 8)
+  let wrapper = AdaptiveEnhancedSpeechInference(
+    inference: inference,
+    profile: profile,
+    policy: .policy(memoryBytes: profile.installedMemoryBytes),
+    snapshot: { DictationResourceSnapshot(reclaimableMemoryBytes: 6 * gib) },
+    sleeper: { _ in throw CancellationError() },
+    loadCompleted: { url, _ in completed.append(url) }
+  )
+
+  try await wrapper.load(from: adaptiveRepository)
+  #expect(completed == [adaptiveRepository])
+
+  await wrapper.releaseResources()
+  await wrapper.forceCold()
+  inference.loadError = .load
+  await #expect(throws: AdaptiveInferenceTestError.load) {
+    try await wrapper.load(from: replacementRepository)
+  }
+  #expect(completed == [adaptiveRepository])
 }
 #endif

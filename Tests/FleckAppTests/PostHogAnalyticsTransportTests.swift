@@ -7,6 +7,24 @@ import os
 struct PostHogAnalyticsTransportTests {
   private let token = "phc_synthetic"
 
+  @Test func qaChannelSuffixesTheReportedVersionAndNothingElseDoes() throws {
+    #expect(PostHogAnalyticsTransport.reportedAppVersion(shortVersion: "2.0.0", channel: "qa") == "2.0.0-qa")
+    #expect(PostHogAnalyticsTransport.reportedAppVersion(shortVersion: "2.0.0", channel: nil) == "2.0.0")
+    #expect(PostHogAnalyticsTransport.reportedAppVersion(shortVersion: "2.0.0", channel: "") == "2.0.0")
+    #expect(PostHogAnalyticsTransport.reportedAppVersion(shortVersion: "2.0.0", channel: "QA") == "2.0.0")
+    #expect(PostHogAnalyticsTransport.reportedAppVersion(shortVersion: "2.0.0", channel: "release") == "2.0.0")
+    #expect(PostHogAnalyticsTransport.reportedAppVersion(shortVersion: nil, channel: "qa") == nil)
+    let transport = try #require(PostHogAnalyticsTransport(
+      token: token, region: "us",
+      appVersion: PostHogAnalyticsTransport.reportedAppVersion(shortVersion: "2.0.0", channel: "qa"),
+      osMajorVersion: 15
+    ))
+    let request = try #require(transport.request(date: "2026-12-03", events: [.feature(.noteCreated, count: 1)]))
+    let batch = try #require(try payload(from: request)["batch"] as? [[String: Any]])
+    let properties = try #require(batch.first?["properties"] as? [String: Any])
+    #expect(properties["app_version"] as? String == "2.0.0-qa")
+  }
+
   @Test func batchesTypedCountsAndBucketsWithoutLinkingRows() throws {
     let transport = try #require(PostHogAnalyticsTransport(
       token: token, region: "eu", appVersion: "1.2.3", osMajorVersion: 15
@@ -77,6 +95,43 @@ struct PostHogAnalyticsTransportTests {
     #expect(ids.isDisjoint(with: nextIDs))
   }
 
+  @Test func installReportsUseInteractionDateWithoutLinkableIdentifiers() throws {
+    let transport = try #require(PostHogAnalyticsTransport(
+      token: token, region: "us", appVersion: "1.15.0-beta.32", osMajorVersion: 15
+    ))
+    let request = try #require(transport.request(date: "2026-12-04", events: [
+      .activeInstall(date: "2026-12-03", installAge: .firstDay),
+      .newOptInInstall(date: "2026-12-03"),
+      .activeInstall(date: "2026-12-04", installAge: .firstWeek),
+    ]))
+    let result = try payload(from: request)
+    let batch = try #require(result["batch"] as? [[String: Any]])
+    #expect(batch.map { $0["event"] as? String } == [
+      "fleck_active_install", "fleck_new_opt_in_install", "fleck_active_install",
+    ])
+    #expect(batch.map { $0["timestamp"] as? String } == [
+      "2026-12-03T00:00:00Z", "2026-12-03T00:00:00Z", "2026-12-04T00:00:00Z",
+    ])
+    var ids: Set<UUID> = []
+    for (index, report) in batch.enumerated() {
+      let properties = try #require(report["properties"] as? [String: Any])
+      let isActiveInstall = report["event"] as? String == "fleck_active_install"
+      #expect(Set(properties.keys) == Set([
+        "distinct_id", "app_version", "macos_major_version", "count",
+        "$process_person_profile", "$geoip_disable",
+      ] + (isActiveInstall ? ["install_age"] : [])))
+      if isActiveInstall {
+        #expect(properties["install_age"] as? String == (index == 0 ? "day_0" : "days_1_7"))
+      }
+      #expect(properties["count"] as? Int == 1)
+      #expect(properties["$process_person_profile"] as? Bool == false)
+      #expect(properties["$geoip_disable"] as? Bool == true)
+      let id = try #require(properties["distinct_id"] as? String)
+      ids.insert(try #require(UUID(uuidString: id)))
+    }
+    #expect(ids.count == 3)
+  }
+
   @Test func onlyPublicProjectTokensAndApprovedCloudRegionsAreAccepted() throws {
     for invalid in [nil, "", "phx_personal", "phc_", "phc_abc def"] as [String?] {
       #expect(PostHogAnalyticsTransport(
@@ -94,50 +149,40 @@ struct PostHogAnalyticsTransportTests {
     #expect(transport.request(date: "2026-12-03", events: []) == nil)
   }
 
-  @Test func optionalReportsOnlyEncodeAllowlistedProperties() throws {
+  @Test func productOutcomeReportsOnlySendFixedCategoriesAndAnonymousCounts() throws {
     let transport = try #require(PostHogAnalyticsTransport(
-      token: token, region: "us", appVersion: "1.15.0", osMajorVersion: 15
+      token: token, region: "us", appVersion: "1.15.0-beta.34", osMajorVersion: 15
     ))
-    let request = try #require(transport.request(date: "2026-12-11", events: [
-      .activeInstall(date: "2026-12-10"),
-      .newOptInInstall(date: "2026-12-10"),
-      .editingInstall(date: "2026-12-10"),
+    let request = try #require(transport.request(date: "2026-12-10", events: [
+      .editingInstall(date: "2026-12-09"),
+      .editingMilestone(.repeatEdit, cohortDate: "2026-12-03"),
+      .dictationAttemptStarted(count: 7),
+      .dictationOutcome(.captureFailed, count: 2),
       .noteSaveOutcome(.failed, count: 1),
-      .performance(.noteSaveLatency, buckets: [.atMost(2)]),
-      .dictationAttemptStarted(count: 4),
-      .dictationOutcome(.inserted, count: 3),
     ]))
-    let batch = try #require(try payload(from: request)["batch"] as? [[String: Any]])
+    let result = try payload(from: request)
+    let batch = try #require(result["batch"] as? [[String: Any]])
     #expect(batch.map { $0["event"] as? String } == [
-      "fleck_active_install", "fleck_new_opt_in_install", "fleck_editing_install",
-      "fleck_note_save_outcome", "fleck_note_save_latency",
-      "fleck_dictation_attempt_started", "fleck_dictation_outcome",
+      "fleck_editing_install", "fleck_repeat_edit_days_2_to_7", "fleck_dictation_attempt_started",
+      "fleck_dictation_outcome", "fleck_note_save_outcome",
     ])
     #expect(batch.map { $0["timestamp"] as? String } == [
-      "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z",
-      "2026-12-11T00:00:00Z", "2026-12-11T00:00:00Z",
-      "2026-12-11T00:00:00Z", "2026-12-11T00:00:00Z",
+      "2026-12-09T00:00:00Z", "2026-12-03T00:00:00Z", "2026-12-10T00:00:00Z",
+      "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z",
     ])
+    let properties = try batch.map { try #require($0["properties"] as? [String: Any]) }
+    #expect(properties.map { $0["outcome"] as? String } == [nil, nil, nil, "capture_failed", "failed"])
+    #expect(properties.map { $0["count"] as? Int } == [1, 1, 7, 2, 1])
     let allowed: Set<String> = [
       "distinct_id", "app_version", "macos_major_version", "count",
       "$process_person_profile", "$geoip_disable",
     ]
-    var ids: Set<UUID> = []
-    for (index, row) in batch.enumerated() {
-      #expect(Set(row.keys) == ["event", "timestamp", "properties"])
-      let properties = try #require(row["properties"] as? [String: Any])
-      let extra: Set<String> = switch index {
-      case 3, 6: ["outcome"]
-      case 4: ["upper_bound_seconds"]
-      default: []
-      }
-      #expect(Set(properties.keys) == allowed.union(extra))
-      #expect(properties["$process_person_profile"] as? Bool == false)
-      #expect(properties["$geoip_disable"] as? Bool == true)
-      let id = try #require(properties["distinct_id"] as? String)
-      ids.insert(try #require(UUID(uuidString: id)))
+    for (index, row) in properties.enumerated() {
+      #expect(Set(row.keys) == (index < 3 ? allowed : allowed.union(["outcome"])))
+      #expect(row["$process_person_profile"] as? Bool == false)
+      #expect(row["$geoip_disable"] as? Bool == true)
     }
-    #expect(ids.count == batch.count)
+    #expect(Set(properties.compactMap { $0["distinct_id"] as? String }).count == 5)
   }
 
   @Test func sendUsesOnlyTheMockedEphemeralSession() async throws {
@@ -154,7 +199,7 @@ struct PostHogAnalyticsTransportTests {
       configuration.protocolClasses = [MockIngest.self]
       return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     })
-    await transport.send(date: "2026-12-03", events: [.feature(.noteEdited, count: 2)])
+    #expect(await transport.send(date: "2026-12-03", events: [.feature(.noteEdited, count: 2)]))
     observed.finish()
     var iterator = requests.makeAsyncIterator()
     let request = try #require(await iterator.next())

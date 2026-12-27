@@ -86,6 +86,21 @@
       )
     }
 
+    @Test func backgroundAdjustmentsRevealTheirOwnRows() throws {
+      let queries: [(String, SettingsSearchTarget)] = [
+        ("background blur", .appearanceImageBlur),
+        ("background dimming", .appearanceImageDimming),
+        ("background fade", .appearanceImageFade),
+        ("dither", .appearanceImageGrain),
+      ]
+      for (query, target) in queries {
+        let result = try #require(SettingsSearchIndex.results(for: query).first)
+        #expect(result.target == target)
+        #expect(result.destination == .appearance)
+        #expect(result.anchor == target)
+      }
+    }
+
     @Test func titleMatchesRankBeforeAliasesAndCatalogOrderBreaksTies() {
       let exact = SettingsSearchIndex.results(for: "Build")
       #expect(exact.first?.target == .aboutBuild)
@@ -117,7 +132,6 @@
         ("model library", .section(.models)),
         ("optional local models", .section(.models)),
         ("Dictation model", .dictationModel),
-        ("Cleanup model", .dictationCleanupModel),
       ]
 
       for (query, target) in results {
@@ -126,6 +140,7 @@
         #expect(result.destination == .models)
         #expect(result.anchor == .section(.models))
       }
+      #expect(SettingsSearchIndex.results(for: "Cleanup model").isEmpty)
     }
 
     @Test func catalogCoversEveryApprovedTargetExactlyOnce() {
@@ -145,6 +160,10 @@
             .appearanceGlassOpacity,
             .appearanceGlassBackground,
             .appearanceImageOpacity,
+            .appearanceImageBlur,
+            .appearanceImageDimming,
+            .appearanceImageFade,
+            .appearanceImageGrain,
             .appearanceScrollEdgeBlur,
             .appearanceScrollEdgeBlurAmount,
             .appearanceWidth,
@@ -154,7 +173,6 @@
           + [
             .dictationStatus,
             .dictationModel,
-            .dictationCleanupModel,
             .dictationModifier,
             .dictationMicrophone,
             .dictationRecognitionLanguage,
@@ -168,7 +186,6 @@
           ]
           + [
             .vocabularySort,
-            .vocabularyReload,
             .vocabularyTransfer,
             .vocabularyExportDictionary,
             .vocabularyExportCSV,
@@ -208,7 +225,6 @@
         ("Search vocabulary", .vocabularySearch),
         ("Suggestions", .section(.vocabulary)),
         ("Sort", .vocabularySort),
-        ("Reload", .vocabularyReload),
         ("Transfer", .vocabularyTransfer),
         ("Export Dictionary", .vocabularyExportDictionary),
         ("Export Entries (CSV)", .vocabularyExportCSV),
@@ -342,7 +358,6 @@
         .vocabularyAdd,
         .vocabularySearch,
         .vocabularySort,
-        .vocabularyReload,
         .vocabularyTransfer,
         .vocabularyExportDictionary,
         .vocabularyExportCSV,
@@ -361,11 +376,13 @@
         }
       )
       #expect(
-        transferTargets.allSatisfy { $0.pageScrollAnchor == .vocabularyTransferFooter }
+        transferTargets.allSatisfy { $0.pageScrollAnchor == .section(.vocabulary) }
       )
+      #expect(transferTargets.allSatisfy { $0.opensVocabularyTransferMenu })
       #expect(
-        SettingsSearchTarget.vocabularyTransferFooter.pageScrollAnchor
-          == .vocabularyTransferFooter
+        vocabularyTargets.filter { !transferTargets.contains($0) }.allSatisfy {
+          !$0.opensVocabularyTransferMenu
+        }
       )
       #expect(SettingsSearchTarget.section(.vocabulary).pageScrollAnchor == .section(.vocabulary))
       #expect(SettingsSearchTarget.appearanceTheme.pageScrollAnchor == .appearanceTheme)

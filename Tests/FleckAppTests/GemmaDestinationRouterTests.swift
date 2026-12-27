@@ -4,6 +4,94 @@ import Testing
 
 @testable import FleckApp
 
+@Test(arguments: [
+  "```json\n{\"text\": \"c1\"}\n```\n",
+  #"{"text":"inbox"}"#,
+  #"{"text":"high:c1"}"#,
+  #"{"text":"c9"}"#,
+  #"{"text":" c1"}"#,
+  #"{"text":"c01"}"#,
+  #"{"text":"1:c1,2:c2"}"#,
+  "\"c1\"\n",
+  "The Juniper gateway lost packets.",
+])
+func gemmaInboxAdvisorRequiresExactAdvisoryEnvelopeAndAllowlistedAlias(raw: String) async {
+  let fixture = GemmaRouteFixture()
+  let destination = DictationDestination(noteID: UUID(), title: "Juniper Network")
+  let advisor = GemmaInboxRoutingAdvisor(
+    generator: GemmaCleanupGenerator(transportFactory: { fixture.transport }, clock: GemmaRouteFixture.clock)
+  )
+  let task = Task {
+    await advisor.suggest(
+      transcript: "The Juniper gateway lost packets.",
+      candidates: [.init(destination: destination, contentRevision: 3, contextHint: "Packet loss")],
+      deadline: GemmaRouteFixture.now.advanced(by: .seconds(8))
+    )
+  }
+  let (wire, session) = await fixture.transport.nextRequest()
+  #expect(wire.operation == "route")
+  #expect(wire.maxResponseTokens == 64)
+  #expect(wire.plainPrompt.contains(#"{"text":"c1"} or {"text":"inbox"}"#))
+  session.completeRaw(wire, rawText: raw)
+  #expect(await task.value == (raw.hasPrefix("```json") ? destination.noteID : nil))
+  #expect(fixture.transport.startCount == 1)
+}
+
+@Test(arguments: [
+  ("inbox", 3, GemmaDestinationRouter.RouteReply.inbox),
+  ("high:c1", 3, .candidate(0)),
+  ("high:c3", 3, .candidate(2)),
+  ("high:c4", 3, .malformed(.range)),
+  ("high:c0", 3, .malformed(.id)),
+  ("high:c01", 3, .malformed(.id)),
+  ("high:1", 3, .malformed(.id)),
+  ("c1", 3, .malformed(.prefix)),
+  ("Inbox", 3, .malformed(.spelling)),
+  ("inbox.", 3, .malformed(.spelling)),
+  ("high:c1 ", 3, .malformed(.padded)),
+  (" inbox", 3, .malformed(.padded)),
+  ("not-json-choice", 3, .malformed(.prefix)),
+])
+func gemmaRouteReplySeparatesValidAbstentionFromMalformedOutput(
+  output: String,
+  candidateCount: Int,
+  expected: GemmaDestinationRouter.RouteReply
+) {
+  #expect(GemmaDestinationRouter.reply(from: output, candidateCount: candidateCount) == expected)
+}
+
+@Test func gemmaInboxAdvisorAbstainsOnAnExactInboxReplyWithoutAReversedRequest() async {
+  let fixture = GemmaRouteFixture()
+  let gardenPlan = GemmaRouteFixture.candidate(title: "Garden Plan")
+  let gardenWishlist = GemmaRouteFixture.candidate(title: "Garden Wishlist")
+  let advisor = GemmaInboxRoutingAdvisor(
+    generator: GemmaCleanupGenerator(transportFactory: { fixture.transport }, clock: GemmaRouteFixture.clock)
+  )
+  let task = Task {
+    await advisor.suggest(
+      transcript: "buy two bags of soil and a hose",
+      candidates: [
+        .init(
+          destination: gardenPlan.destination, contentRevision: 2,
+          contextHint: "soil, hose and garden beds"
+        ),
+        .init(
+          destination: gardenWishlist.destination, contentRevision: 5,
+          contextHint: "wishlist for later garden purchases"
+        ),
+      ],
+      deadline: GemmaRouteFixture.now.advanced(by: .seconds(8))
+    )
+  }
+  let (wire, session) = await fixture.transport.nextRequest()
+  #expect(wire.operation == "route")
+  #expect(wire.plainPrompt.contains(#"{"text":"c1"} or {"text":"c2"} or {"text":"inbox"}"#))
+  session.complete(wire, text: "inbox")
+
+  #expect(await task.value == nil)
+  #expect(fixture.transport.startCount == 1)
+}
+
 @Test func dynamicDestinationRouterRoutesEnhancedParakeetFlagTranscriptToUniqueFleckNote() async {
   let inbox = GemmaRouteFixture.candidate(title: "Inbox")
   let fleck = GemmaRouteFixture.candidate(title: "Fleck")
@@ -129,11 +217,11 @@ import Testing
 
 @Test func gemmaRouteUsesTitleFreePluralPhraseToResolveUniqueFullNoteContext() async {
   let inbox = GemmaRouteFixture.candidate(title: "Inbox")
-  let chihan = GemmaRouteFixture.candidate(
-    title: "Chi Han Technologies Website",
+  let lumaRin = GemmaRouteFixture.candidate(
+    title: "Luma Rin Museum Website",
     context: """
       Website launch checklist and final publication work. Filling in all the placeholder images,
-      checking responsive layouts, and reviewing the Chi Han Technologies pages before launch.
+      checking responsive layouts, and reviewing the Luma Rin Museum pages before launch.
       """
   )
   let fleck = GemmaRouteFixture.candidate(
@@ -158,9 +246,9 @@ import Testing
 
   #expect(await router.route(
     transcript: "We need to fix the image placeholders",
-    candidates: [inbox, fleck, websiteDemo, chihan],
+    candidates: [inbox, fleck, websiteDemo, lumaRin],
     inboxID: inbox.destination.noteID
-  ) == .resolved(chihan.destination.noteID))
+  ) == .resolved(lumaRin.destination.noteID))
   #expect(transport.startCount == 0)
 }
 
@@ -1018,4 +1106,516 @@ private final class GemmaRouteTransportSession: GemmaCleanupTransportSession, @u
 
 private enum GemmaRouteTestError: Error {
   case start
+}
+
+@Test func dynamicAdvisoryRouteWaitsForTheIdleSlotInsteadOfEvictingPendingCleanup() async throws {
+  let acknowledgement = GemmaGateAcknowledgement(released: false)
+  let probe = GemmaGateRouteProbe(acknowledgement: acknowledgement)
+  let gate = GemmaCleanupLeaseGate()
+  gate.enable(probe)
+  let cleaner = DynamicCleanupGenerator(
+    foundationIsAvailable: { false },
+    foundationGenerator: probe,
+    gemmaGate: gate
+  )
+  let cleanup = try cleaner.start(
+    IncrementalCleanupRequest(
+      baseline: "send the report",
+      protectedForms: [],
+      replacements: 0,
+      deadline: ContinuousClock().now.advanced(by: .seconds(5))
+    ),
+    maximumOutputTokens: 24
+  )
+  #expect(!gate.isIdle())
+
+  let refused = await gate.startAdvisoryRoute(
+    baseline: "send the report",
+    plainPrompt: "route prompt",
+    deadline: ContinuousClock().now.advanced(by: .milliseconds(150)),
+    maximumOutputTokens: 24
+  )
+  #expect(refused == nil)
+  #expect(probe.routeStarts == 0)
+
+  acknowledgement.release()
+  await cleanup.acknowledgement()
+  #expect(gate.isIdle())
+
+  let admitted = await gate.startAdvisoryRoute(
+    baseline: "send the report",
+    plainPrompt: "route prompt",
+    deadline: ContinuousClock().now.advanced(by: .seconds(1)),
+    maximumOutputTokens: 24
+  )
+  let advisory = try #require(admitted)
+  #expect(probe.routeStarts == 1)
+  await advisory.acknowledgement()
+  #expect(gate.isIdle())
+}
+
+@Test func dynamicCleanupAdmissionNeverWaitsBehindAnAdvisoryRoute() async throws {
+  let acknowledgement = GemmaGateAcknowledgement(released: false)
+  let probe = GemmaGateRouteProbe(acknowledgement: acknowledgement)
+  let gate = GemmaCleanupLeaseGate()
+  gate.enable(probe)
+  let admitted = await gate.startAdvisoryRoute(
+    baseline: "send the report",
+    plainPrompt: "route prompt",
+    deadline: ContinuousClock().now.advanced(by: .seconds(1)),
+    maximumOutputTokens: 24
+  )
+  let advisory = try #require(admitted)
+
+  let duplicate = await gate.startAdvisoryRoute(
+    baseline: "send the report",
+    plainPrompt: "route prompt",
+    deadline: ContinuousClock().now.advanced(by: .milliseconds(120)),
+    maximumOutputTokens: 24
+  )
+  #expect(duplicate == nil)
+  #expect(probe.routeStarts == 1)
+
+  let cleaner = DynamicCleanupGenerator(
+    foundationIsAvailable: { false },
+    foundationGenerator: probe,
+    gemmaGate: gate
+  )
+  let cleanup = try cleaner.start(
+    IncrementalCleanupRequest(
+      baseline: "send the report",
+      protectedForms: [],
+      replacements: 0,
+      deadline: ContinuousClock().now.advanced(by: .seconds(5))
+    ),
+    maximumOutputTokens: 24
+  )
+  #expect(probe.cleanupStarts == 1)
+
+  let afterCleanup = await gate.startAdvisoryRoute(
+    baseline: "send the report",
+    plainPrompt: "route prompt",
+    deadline: ContinuousClock().now.advanced(by: .milliseconds(120)),
+    maximumOutputTokens: 24
+  )
+  #expect(afterCleanup == nil)
+
+  acknowledgement.release()
+  await advisory.acknowledgement()
+  await cleanup.acknowledgement()
+  #expect(gate.isIdle())
+}
+
+@Test func dynamicCleanupDrainWaitsForAnAdvisoryRouteLease() async throws {
+  let acknowledgement = GemmaGateAcknowledgement(released: false)
+  let probe = GemmaGateRouteProbe(acknowledgement: acknowledgement)
+  let gate = GemmaCleanupLeaseGate()
+  gate.enable(probe)
+  let admitted = await gate.startAdvisoryRoute(
+    baseline: "send the report",
+    plainPrompt: "route prompt",
+    deadline: ContinuousClock().now.advanced(by: .seconds(1)),
+    maximumOutputTokens: 24
+  )
+  let advisory = try #require(admitted)
+  let drained = GemmaGateCompletionProbe()
+  let drain = Task {
+    await gate.disableAndWait()
+    drained.finish()
+  }
+  let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+  while gate.readiness != .unavailable, ContinuousClock.now < deadline {
+    await Task.yield()
+  }
+  #expect(gate.readiness == .unavailable)
+  #expect(!drained.isFinished)
+
+  acknowledgement.release()
+  await advisory.acknowledgement()
+  await drain.value
+  #expect(drained.isFinished)
+}
+
+@Test(arguments: [true, false])
+func gemmaInboxAdvisorMovesOnlyWhenBothCandidateOrdersAgree(mirrorAgrees: Bool) async {
+  let slot = GemmaAdvisorySlotProbe(outputs: ["c1", mirrorAgrees ? "c2" : "c1"])
+  let advisor = GemmaInboxRoutingAdvisor(generator: slot, advisoryRoute: slot)
+  let alpha = DictationDestination(noteID: UUID(), title: "Juniper Network")
+  let beta = DictationDestination(noteID: UUID(), title: "Juniper Router")
+
+  let noteID = await advisor.suggest(
+    transcript: "The Juniper gateway lost packets.",
+    candidates: [
+      .init(destination: alpha, contentRevision: 3, contextHint: "Packet loss"),
+      .init(destination: beta, contentRevision: 4, contextHint: "Router config"),
+    ],
+    deadline: ContinuousClock().now.advanced(by: .seconds(2))
+  )
+
+  #expect(noteID == (mirrorAgrees ? alpha.noteID : nil))
+  #expect(slot.advisoryStarts == 2)
+}
+
+@Test func gemmaInboxAdvisorDropsTheSecondAskWhenACleanupOwnsTheSlot() async {
+  let slot = GemmaAdvisorySlotProbe(
+    outputs: ["c1", "c2"],
+    becomesBusyAfterFirstAsk: true
+  )
+  let advisor = GemmaInboxRoutingAdvisor(generator: slot, advisoryRoute: slot)
+  let alpha = DictationDestination(noteID: UUID(), title: "Juniper Network")
+  let beta = DictationDestination(noteID: UUID(), title: "Juniper Router")
+
+  let noteID = await advisor.suggest(
+    transcript: "The Juniper gateway lost packets.",
+    candidates: [
+      .init(destination: alpha, contentRevision: 3, contextHint: "Packet loss"),
+      .init(destination: beta, contentRevision: 4, contextHint: "Router config"),
+    ],
+    deadline: ContinuousClock().now.advanced(by: .seconds(2))
+  )
+
+  #expect(noteID == nil)
+  #expect(slot.advisoryStarts == 1)
+  #expect(slot.routeStarts == 0)
+}
+
+private final class GemmaGateAcknowledgement: @unchecked Sendable {
+  private let lock = NSLock()
+  private var released: Bool
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  init(released: Bool) {
+    self.released = released
+  }
+
+  func wait() async {
+    await withCheckedContinuation { continuation in
+      let resumeImmediately = lock.withLock {
+        guard !released else { return true }
+        waiters.append(continuation)
+        return false
+      }
+      if resumeImmediately { continuation.resume() }
+    }
+  }
+
+  func release() {
+    let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+      released = true
+      let waiters = self.waiters
+      self.waiters = []
+      return waiters
+    }
+    waiters.forEach { $0.resume() }
+  }
+}
+
+private final class GemmaGateSessionProbe: CleanupGenerationSession, @unchecked Sendable {
+  private let lock = NSLock()
+  private let acknowledgementGate: GemmaGateAcknowledgement
+  private let cleaned: String
+  private var cancellationCountStorage = 0
+
+  init(cleaned: String, acknowledgement: GemmaGateAcknowledgement) {
+    self.cleaned = cleaned
+    acknowledgementGate = acknowledgement
+  }
+
+  func result() async throws -> GeneratedCleanupCandidate {
+    GeneratedCleanupCandidate(cleaned: cleaned)
+  }
+
+  func acknowledgement() async {
+    await acknowledgementGate.wait()
+  }
+
+  func requestCancellation() {
+    lock.withLock { cancellationCountStorage += 1 }
+  }
+
+  func forceTerminate() {}
+}
+
+private final class GemmaGateRouteProbe: BoundedCleanupGenerating, GemmaRouteGenerating,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private let acknowledgementGate: GemmaGateAcknowledgement
+  private var routeStartCount = 0
+  private var cleanupStartCount = 0
+
+  init(acknowledgement: GemmaGateAcknowledgement) {
+    acknowledgementGate = acknowledgement
+  }
+
+  var readiness: CleanupModelReadiness { .ready }
+
+  var routeStarts: Int {
+    lock.withLock { routeStartCount }
+  }
+
+  var cleanupStarts: Int {
+    lock.withLock { cleanupStartCount }
+  }
+
+  func start(
+    _ request: IncrementalCleanupRequest,
+    maximumOutputTokens: Int
+  ) throws -> any CleanupGenerationSession {
+    lock.withLock { cleanupStartCount += 1 }
+    return GemmaGateSessionProbe(cleaned: "cleanup", acknowledgement: acknowledgementGate)
+  }
+
+  func startRoute(
+    baseline: String,
+    plainPrompt: String,
+    deadline: ContinuousClock.Instant,
+    maximumOutputTokens: Int
+  ) throws -> any CleanupGenerationSession {
+    lock.withLock { routeStartCount += 1 }
+    return GemmaGateSessionProbe(cleaned: "high:c1", acknowledgement: acknowledgementGate)
+  }
+}
+
+private final class GemmaAdvisorySlotProbe: GemmaRouteGenerating, GemmaAdvisoryRouteGenerating,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private var outputs: [String]
+  private var advisoryStartCount = 0
+  private var routeStartCount = 0
+  private let becomesBusyAfterFirstAsk: Bool
+
+  init(outputs: [String], becomesBusyAfterFirstAsk: Bool = false) {
+    self.outputs = outputs
+    self.becomesBusyAfterFirstAsk = becomesBusyAfterFirstAsk
+  }
+
+  var advisoryStarts: Int {
+    lock.withLock { advisoryStartCount }
+  }
+
+  var routeStarts: Int {
+    lock.withLock { routeStartCount }
+  }
+
+  func isIdle() -> Bool {
+    lock.withLock { !(becomesBusyAfterFirstAsk && advisoryStartCount > 0) }
+  }
+
+  func startAdvisoryRoute(
+    baseline: String,
+    plainPrompt: String,
+    deadline: ContinuousClock.Instant,
+    maximumOutputTokens: Int
+  ) async -> (any CleanupGenerationSession)? {
+    guard let output = lock.withLock({ () -> String? in
+      guard !outputs.isEmpty else { return nil }
+      advisoryStartCount += 1
+      return outputs.removeFirst()
+    }) else { return nil }
+    return GemmaImmediateSessionProbe(cleaned: output)
+  }
+
+  func startRoute(
+    baseline: String,
+    plainPrompt: String,
+    deadline: ContinuousClock.Instant,
+    maximumOutputTokens: Int
+  ) throws -> any CleanupGenerationSession {
+    lock.withLock { routeStartCount += 1 }
+    return GemmaImmediateSessionProbe(cleaned: "inbox")
+  }
+}
+
+private final class GemmaGateCompletionProbe: @unchecked Sendable {
+  private let lock = NSLock()
+  private var finished = false
+
+  func finish() {
+    lock.withLock { finished = true }
+  }
+
+  var isFinished: Bool {
+    lock.withLock { finished }
+  }
+}
+
+private final class GemmaImmediateSessionProbe: CleanupGenerationSession, @unchecked Sendable {
+  private let cleaned: String
+
+  init(cleaned: String) {
+    self.cleaned = cleaned
+  }
+
+  func result() async throws -> GeneratedCleanupCandidate {
+    GeneratedCleanupCandidate(cleaned: cleaned)
+  }
+
+  func acknowledgement() async {}
+  func requestCancellation() {}
+  func forceTerminate() {}
+}
+
+@Test func warmGemmaAdvisoryNeverDisplacesAQueuedCleanup() async throws {
+  let fixture = try GateWarmHelperFixture(mode: "slow-ready")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(), drainLimit: .milliseconds(150))
+  let cleanup = try warm.start(GateWarmHelperFixture.cleanupRequest(id: "cleanup-a"))
+  let route = try warm.start(GateWarmHelperFixture.routeRequest(id: "route-a"))
+  var routeEvents = route.events.makeAsyncIterator()
+  await #expect(throws: Error.self) { _ = try await routeEvents.next() }
+
+  var kinds: [String] = []
+  for try await event in cleanup.events {
+    kinds.append(try gateWireKind(event))
+  }
+  #expect(kinds == ["started", "completed"])
+  #expect(try fixture.operations() == ["cleanup"])
+  await warm.shutdown()
+}
+
+@Test func warmGemmaForcedAdvisoryDrainRestartsTheQueuedCleanup() async throws {
+  let fixture = try GateWarmHelperFixture(mode: "normal")
+  let warm = WarmGemmaTransport(transport: fixture.makeTransport(), drainLimit: .milliseconds(400))
+  let generator = GemmaCleanupGenerator(transportFactory: { warm })
+  let route = try warm.start(GateWarmHelperFixture.routeRequest(id: "route-a"))
+  try await fixture.waitForOperations(count: 1)
+
+  route.requestCancellation()
+  let cleanup = try generator.start(
+    IncrementalCleanupRequest(
+      baseline: "send the report",
+      protectedForms: [],
+      replacements: 0,
+      deadline: ContinuousClock.now.advanced(by: .seconds(5)),
+      formatOnly: true
+    ),
+    maximumOutputTokens: 32
+  )
+
+  #expect(try await cleanup.result().cleaned == "cleaned")
+  await cleanup.acknowledgement()
+  #expect(try fixture.operations() == ["route", "cleanup"])
+  await warm.shutdown()
+}
+
+private func gateWireKind(_ data: Data) throws -> String {
+  guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+    let kind = object["kind"] as? String
+  else { throw GateWarmHelperError.unexpectedWire }
+  return kind
+}
+
+private enum GateWarmHelperError: Error {
+  case unexpectedWire
+  case timeout
+}
+
+private final class GateWarmHelperFixture: @unchecked Sendable {
+  let root: URL
+  let modelDirectory: URL
+  let helperExecutableURL: URL
+
+  init(mode: String) throws {
+    let temporaryDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+      .resolvingSymlinksInPath()
+    root = temporaryDirectory
+      .appendingPathComponent("fleck-gemma-advisory-\(UUID().uuidString)", isDirectory: true)
+    modelDirectory = root.appendingPathComponent("model", isDirectory: true)
+    helperExecutableURL = root.appendingPathComponent("fake-helper.sh")
+    try FileManager.default.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
+    try Data(mode.utf8).write(to: modelDirectory.appendingPathComponent("mode"))
+    try Data().write(to: modelDirectory.appendingPathComponent("commands.jsonl"))
+    try Data(Self.script.utf8).write(to: helperExecutableURL)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: NSNumber(value: Int16(0o755))],
+      ofItemAtPath: helperExecutableURL.path
+    )
+  }
+
+  deinit {
+    try? FileManager.default.removeItem(at: root)
+  }
+
+  func makeTransport() -> GemmaCleanupProcessTransport {
+    GemmaCleanupProcessTransport(
+      helperExecutableURL: helperExecutableURL,
+      modelDirectoryURL: modelDirectory,
+      sandboxExecutableURL: nil,
+      timing: .short
+    )
+  }
+
+  static func cleanupRequest(id: String) -> GemmaCleanupHelperRequest {
+    GemmaCleanupHelperRequest(
+      schemaVersion: 1,
+      operation: "cleanup",
+      requestID: id,
+      baseline: "send the report",
+      plainPrompt: "Return exactly one JSON object with one string member named \"text\".",
+      maxResponseTokens: 32,
+      budgetMilliseconds: 4_000
+    )
+  }
+
+  static func routeRequest(id: String) -> GemmaCleanupHelperRequest {
+    GemmaCleanupHelperRequest(
+      schemaVersion: 1,
+      operation: "route",
+      requestID: id,
+      baseline: "send the report",
+      plainPrompt: "Return exactly one JSON object with one string member named \"text\".",
+      maxResponseTokens: 64,
+      budgetMilliseconds: 4_000
+    )
+  }
+
+  func operations() throws -> [String] {
+    let data = try Data(contentsOf: modelDirectory.appendingPathComponent("commands.jsonl"))
+    return try data.split(separator: 0x0A).map { line in
+      guard let object = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+        let operation = object["operation"] as? String
+      else { throw GateWarmHelperError.unexpectedWire }
+      return operation
+    }
+  }
+
+  func waitForOperations(count: Int) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while try operations().count < count {
+      guard ContinuousClock.now < deadline else { throw GateWarmHelperError.timeout }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
+
+  private static let script = #"""
+    #!/bin/sh
+    set -eu
+
+    if [ "$#" -ne 2 ] || [ "$1" != "--model-directory" ]; then
+      exit 64
+    fi
+
+    model_directory="$2"
+    mode=$(cat "$model_directory/mode")
+    commands="$model_directory/commands.jsonl"
+
+    printf '%s\n' "$$" > "$model_directory/pid"
+
+    if [ "$mode" = "slow-ready" ]; then
+      /bin/sleep 0.3
+    fi
+    /usr/bin/printf '%s\n' '{"schemaVersion":1,"kind":"ready"}'
+
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >> "$commands"
+      request_id=$(printf '%s\n' "$line" | sed -n 's/.*"requestID":"\([^\"]*\)".*/\1/p')
+      if printf '%s' "$line" | grep -q '"operation":"cleanup"'; then
+        /usr/bin/printf '%s\n' '{"schemaVersion":1,"kind":"started","requestID":"'"$request_id"'"}'
+        /usr/bin/printf '%s\n' '{"schemaVersion":1,"kind":"completed","requestID":"'"$request_id"'","rawText":"{\"text\":\"cleaned\"}"}'
+      fi
+    done
+
+    exit 0
+    """#
 }

@@ -2,11 +2,6 @@
   import AppKit
   import SwiftUI
 
-  enum NotesAnchoredGlassFill {
-    case fontFamily
-    case surface
-  }
-
   struct NotesAnchoredPanel<Item: Equatable, Content: View>: NSViewRepresentable {
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.font) private var font
@@ -14,9 +9,7 @@
     let chrome: NotesSolidChrome
     let theme: FleckThemeSnapshot
     var glassSurface: FleckGlassSurface? = nil
-    var glassFill = NotesAnchoredGlassFill.fontFamily
     var followsThemeAppearance = false
-    var surfaceColor: Color? = nil
     var outlineColor: Color? = nil
     var placementGap: CGFloat = 4
     @ViewBuilder let content: (Item) -> Content
@@ -148,7 +141,7 @@
         Surface(
           content: source.content(item), chrome: source.chrome, theme: source.theme,
           uiFont: source.uiFont, font: source.font, glassSurface: source.glassSurface,
-          glassFill: source.glassFill, surfaceColor: source.surfaceColor, outlineColor: source.outlineColor,
+          outlineColor: source.outlineColor,
           layoutDirection: layoutDirection
         ) { [weak self] size in
           guard let self, shownItem == item, size.width > 0, size.height > 0, size != contentSize else { return }
@@ -253,8 +246,6 @@
       let uiFont: FleckUIFont
       let font: Font?
       let glassSurface: FleckGlassSurface?
-      let glassFill: NotesAnchoredGlassFill
-      let surfaceColor: Color?
       let outlineColor: Color?
       let layoutDirection: LayoutDirection
       let onSize: (NSSize) -> Void
@@ -265,12 +256,9 @@
           .fixedSize()
           .background {
             if let glassSurface {
-              switch glassFill {
-              case .fontFamily: glassSurface.fontPopover
-              case .surface: glassSurface.popover(surface: surfaceColor ?? chrome.popoverSurface)
-              }
+              glassSurface.fontPopover
             } else {
-              shape.fill(surfaceColor ?? chrome.popoverSurface)
+              shape.fill(chrome.popoverSurface)
             }
           }
           .clipShape(shape)
@@ -291,8 +279,7 @@
     @ViewBuilder func notesAnchoredPanel<PanelContent: View>(
       isPresented: Binding<Bool>, chrome: NotesSolidChrome, theme: FleckThemeSnapshot,
       nativeEdge: Edge = .top,
-      glassSurface: FleckGlassSurface? = nil, glassFill: NotesAnchoredGlassFill = .fontFamily,
-      surfaceColor: Color? = nil, followsThemeAppearance: Bool = false,
+      glassSurface: FleckGlassSurface? = nil, followsThemeAppearance: Bool = false,
       @ViewBuilder content: @escaping () -> PanelContent
     ) -> some View {
       if chrome.isActive {
@@ -304,8 +291,7 @@
         background {
           NotesAnchoredPanel(
             item: item, chrome: chrome, theme: theme,
-            glassSurface: glassSurface, glassFill: glassFill, followsThemeAppearance: followsThemeAppearance,
-            surfaceColor: surfaceColor
+            glassSurface: glassSurface, followsThemeAppearance: followsThemeAppearance
           ) { _ in content() }
             .allowsHitTesting(false)
             .accessibilityHidden(true)

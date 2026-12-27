@@ -3,10 +3,13 @@
   import SwiftUI
 
   struct BacklinksView: View {
+    @ObservedObject var controller: WorkspaceSearchController
+    let noteTitle: String
     let entries: [BacklinkSource]
     let foldersByID: [UUID: String]
-    var usesSolidNotesChrome = false
+    let presentationID: UInt64
     let onOpen: (UUID) -> Void
+    let onDismiss: () -> Void
 
     static func accessibilityLabel(for entry: BacklinkSource, folderName: String?) -> String {
       [
@@ -21,71 +24,79 @@
       .joined(separator: ", ")
     }
 
-    var body: some View {
-      VStack(alignment: .leading, spacing: 0) {
-        Text("Linked from \(entries.count)")
-          .font(.headline)
-          .accessibilityAddTraits(.isHeader)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.bottom, 6)
-
-        if entries.isEmpty {
-          Text("No notes link here")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 5)
-        } else {
-          ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 4) {
-              ForEach(entries) { entry in
-                let folderName = entry.sourceFolderID.flatMap { foldersByID[$0] }
-                Button {
-                  onOpen(entry.sourceNoteID)
-                } label: {
-                  VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                      Text(entry.sourceDisplayTitle)
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                      if let folderID = entry.sourceFolderID,
-                        let folderName = foldersByID[folderID]
-                      {
-                        Text(folderName)
-                          .font(.caption2)
-                          .foregroundStyle(.secondary)
-                          .lineLimit(1)
-                      }
-                      Spacer(minLength: 0)
-                      if entry.referenceCount > 1 {
-                        Text(String(entry.referenceCount) + " references")
-                          .font(.caption2)
-                          .foregroundStyle(.secondary)
-                      }
-                    }
-                    Text(entry.excerpt)
-                      .font(.caption)
-                      .foregroundStyle(.secondary)
-                      .lineLimit(2)
-                      .frame(maxWidth: .infinity, alignment: .leading)
-                  }
-                  .padding(.horizontal, 7)
-                  .padding(.vertical, 5)
-                  .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Self.accessibilityLabel(for: entry, folderName: folderName))
-                .accessibilityHint("Open linked note")
-              }
-            }
-          }
-          .frame(height: usesSolidNotesChrome ? min(150, 50 * CGFloat(entries.count)) : nil)
-          .frame(maxHeight: 150)
-        }
+    static func content(
+      query: String,
+      noteTitle: String,
+      entries: [BacklinkSource],
+      foldersByID: [UUID: String]
+    ) -> NotesPanelContent {
+      var content = NotesPanelContent(
+        icon: .link,
+        title: "Backlinks",
+        field: .init(
+          placeholder: "Search notes that link here",
+          label: "Search backlinks",
+          hint: "Search titles and excerpts"
+        ),
+        closeLabel: "Close backlinks"
+      )
+      guard !entries.isEmpty else {
+        content.empty = .init(
+          title: "Nothing links to \(noteTitle) yet",
+          detail: "Type [[ in another note to link to this one."
+        )
+        return content
       }
-      .accessibilityElement(children: .contain)
-      .padding(.horizontal, 16)
-      .padding(.vertical, 10)
+      content.highlight = noteTitle
+      content.highlightsTitles = false
+      let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      let rows = entries.filter {
+        term.isEmpty || $0.sourceDisplayTitle.localizedStandardContains(term)
+          || $0.excerpt.localizedStandardContains(term)
+      }
+      .map { entry in
+        let folder = entry.sourceFolderID.flatMap { foldersByID[$0] }
+        let detail = [folder, entry.referenceCount > 1 ? "\(entry.referenceCount) links" : nil]
+          .compactMap { $0 }
+          .joined(separator: " · ")
+        return NotesPanelRow(
+          id: entry.sourceNoteID.uuidString,
+          layout: .result,
+          title: entry.sourceDisplayTitle,
+          snippet: entry.excerpt,
+          trailing: detail.isEmpty ? .none : .text(detail),
+          accessibilityLabel: accessibilityLabel(for: entry, folderName: folder)
+        )
+      }
+      if rows.isEmpty {
+        content.noResults = .init(title: "No notes match “\(term)”")
+      } else {
+        content.sections = [.init(title: "Linked to \(noteTitle)", rows: rows)]
+        content.footerLeading = rows.count == 1 ? "1 note" : "\(rows.count) notes"
+        content.hints = (rows.count > 1 ? [.move] : []) + [.activate("Open")]
+      }
+      return content
+    }
+
+    var body: some View {
+      NotesSearchPanel(
+        controller: controller,
+        content: Self.content(
+          query: controller.query,
+          noteTitle: noteTitle,
+          entries: entries,
+          foldersByID: foldersByID
+        ),
+        presentationID: presentationID,
+        onActivate: { rowID in
+          guard let noteID = UUID(uuidString: rowID) else { return }
+          controller.activateRow(onDismiss: onDismiss) {
+            onOpen(noteID)
+            return noteID
+          }
+        },
+        onDismiss: onDismiss
+      )
     }
   }
 #endif

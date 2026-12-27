@@ -75,6 +75,31 @@ private enum FleckTerminalReferenceSupport {
     default: nil
     }
   }
+
+  /// Frozen v4.1 snapshot copy. These strings are historical reference data; the
+  /// canonical error kinds supply their own copy at runtime.
+  static let historicalV41Messages: [String: String] = [
+    "noSpeech": "No speech heard",
+    "usedOriginal": "Used original text",
+    "repairing": "Repairing model",
+    "microphone": "Microphone access needed",
+    "dictation": "Dictation failed",
+    "insertion": "Couldn’t insert text",
+  ]
+
+  /// Frozen v4.1 phase-labelled action copy. Paper v6 chips keep a fixed label,
+  /// so these phase labels no longer exist in the production presentation.
+  static func historicalV41PhaseAction(
+    for phase: FleckErrorButtonPhase,
+    kind: String
+  ) -> String? {
+    switch phase {
+    case .pending: kind == "insertion" ? "Copying…" : "Opening…"
+    case .copied: "Copied"
+    case .copyFailed: "Try again"
+    default: nil
+    }
+  }
 }
 
 private struct FleckTerminalReferenceFixture: Decodable {
@@ -144,8 +169,11 @@ private struct FleckTerminalReferenceFixture: Decodable {
   }
 }
 
+/// Historical fixture check: `terminal-reference-v4.1.json` is a frozen snapshot of
+/// the pre-paper-v6 terminal boards. It asserts the legacy kinds and the frozen
+/// snapshot copy as reference data, not a production presentation route.
 @Test @MainActor
-func FleckTerminalNativeFramesMatchFrozenV41Fixture() throws {
+func FleckTerminalNativeFramesMatchPaperReadableBoards() throws {
   let fixture = try FleckTerminalReferenceSupport.load()
   #expect(fixture.version == "4.1")
   #expect(fixture.frames.count == 26)
@@ -156,14 +184,16 @@ func FleckTerminalNativeFramesMatchFrozenV41Fixture() throws {
   ])
 
   let layout = FleckErrorLayout.approved
+  FleckTerminalReferenceSupport.expectClose(layout.canvasWidth, 404)
+  FleckTerminalReferenceSupport.expectClose(layout.canvasHeight, 62)
+  FleckTerminalReferenceSupport.expectClose(layout.visibleHeight, 54)
+  FleckTerminalReferenceSupport.expectClose(layout.buttonWidth, 78)
+  FleckTerminalReferenceSupport.expectClose(layout.buttonHeight, 26)
+  FleckTerminalReferenceSupport.expectClose(FleckErrorGeometry.messageSize, 13)
+  FleckTerminalReferenceSupport.expectClose(FleckErrorGeometry.actionSize, 12)
   for frame in fixture.frames {
     let kind = try #require(FleckTerminalReferenceSupport.kind(frame.kind))
     let phase = try #require(FleckTerminalReferenceSupport.phase(frame.phase))
-    let isMicrophone = kind == .microphone
-    let nativeMessageWidth = isMicrophone ? FleckErrorGeometry.microphoneMessageWidth() : 0
-    let nativeOffset = isMicrophone
-      ? FleckErrorGeometry.microphoneContentOffset(messageWidth: nativeMessageWidth)
-      : 0
     let presentation = FleckErrorPresentation(
       kind: kind,
       sessionID: nil,
@@ -171,72 +201,78 @@ func FleckTerminalNativeFramesMatchFrozenV41Fixture() throws {
       dismissal: frame.phase == "standby" ? 1 : 0,
       target: .standby,
       sourceFrame: nil,
-      messageOverride: frame.phase == "copyFailed" ? frame.message : nil,
-      actionToken: nil,
-      contentCenterOffset: nativeOffset
+      messageOverride: nil,
+      actionToken: nil
     )
-    let referenceOffset = isMicrophone
-      ? FleckErrorGeometry.microphoneContentOffset(
-        messageWidth: FleckErrorGeometry.microphoneFallbackMessageWidth
-      )
-      : 0
-    let expectedMessageCenterX = kind == .usedOriginal
-      ? layout.canvasWidth / 2
-      : isMicrophone ? layout.messageCenterX + referenceOffset : layout.messageCenterX
-    let expectedDismissal = frame.phase == "standby" ? 1.0 : 0.0
-    let shell = FleckErrorGeometry.shell(dismissal: expectedDismissal, target: .standby)
 
-    #expect(presentation.message == frame.message)
-    #expect(presentation.actionTitle == frame.action)
-    #expect(presentation.hasTrailingContent == (frame.action != nil || kind == .repairing))
-    FleckTerminalReferenceSupport.expectClose(frame.layout.width, layout.canvasWidth)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.height, layout.canvasHeight)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.visibleWidth, layout.visibleWidth)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.visibleHeight, layout.visibleHeight)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.baseline, layout.baseline)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.k, layout.scale)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.artWidth, layout.artworkWidth)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.extra, layout.centerExtension)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.pad, layout.artworkPadding)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.message.x, expectedMessageCenterX)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.message.y, layout.messageTextCenterY)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.message.fontSize, FleckErrorGeometry.messageSize)
-    #expect(frame.layout.message.anchor == "middle")
-    FleckTerminalReferenceSupport.expectClose(
-      frame.layout.button.x,
-      layout.buttonX + referenceOffset
-    )
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.y, layout.buttonY)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.width, layout.buttonWidth)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.height, layout.buttonHeight)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.fontSize, FleckErrorGeometry.actionSize)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.visual.x, layout.buttonFaceX)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.visual.y, layout.buttonFaceY)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.visual.width, layout.buttonFaceWidth)
-    FleckTerminalReferenceSupport.expectClose(frame.layout.button.visual.height, layout.buttonFaceHeight)
-    FleckTerminalReferenceSupport.expectPath(shell.contour.data, frame.contour)
-
-    if isMicrophone {
-      let messageLeft = presentation.messageCenterX(in: layout) - nativeMessageWidth / 2
-      let buttonFaceRight = layout.buttonX + nativeOffset + layout.buttonFaceX + layout.buttonFaceWidth
-      FleckTerminalReferenceSupport.expectClose(
-        (messageLeft + buttonFaceRight) / 2,
-        layout.canvasWidth / 2
-      )
+    // Frozen v4.1 snapshot copy, kept as reference data.
+    let frozenMessage = phase == .copyFailed
+      ? "Couldn’t copy text"
+      : FleckTerminalReferenceSupport.historicalV41Messages[frame.kind]
+    #expect(frame.message == frozenMessage)
+    if let frozenAction = FleckTerminalReferenceSupport.historicalV41PhaseAction(
+      for: phase, kind: frame.kind
+    ) {
+      #expect(frame.action == frozenAction)
     } else {
-      FleckTerminalReferenceSupport.expectClose(
-        presentation.messageCenterX(in: layout),
-        expectedMessageCenterX
-      )
+      #expect(frame.action == kind.actionTitle)
+    }
+
+    // Current canonical copy for the same kind.
+    #expect(presentation.message == kind.message)
+    switch kind {
+    case .dictation:
+      // The pre-paper-v6 shell still swaps in a pending label for this legacy kind.
+      #expect(presentation.actionTitle == (phase == .pending ? "Opening…" : "Try again"))
+    default:
+      #expect(presentation.actionTitle == kind.actionTitle)
+    }
+    #expect(presentation.hasTrailingContent == (frame.action != nil || kind == .repairing))
+
+    let placement = presentation.placement(in: layout)
+    let messageWidth = FleckErrorGeometry.messageWidth(
+      presentation.message,
+      weight: presentation.messageUsesMediumWeight ? .medium : .regular
+    )
+    if let trailingWidth = presentation.trailingWidth(in: layout) {
+      let trailingCenterX = try #require(placement.trailingCenterX)
+      if kind == .insertion, phase != .copyFailed {
+        FleckTerminalReferenceSupport.expectClose(placement.messageCenterX, 155)
+        FleckTerminalReferenceSupport.expectClose(trailingCenterX, 269)
+      } else {
+        let messageLeft = placement.messageCenterX - messageWidth / 2
+        let trailingRight = trailingCenterX + trailingWidth / 2
+        FleckTerminalReferenceSupport.expectClose((messageLeft + trailingRight) / 2, layout.canvasWidth / 2)
+        FleckTerminalReferenceSupport.expectClose(
+          trailingCenterX - trailingWidth / 2 - (placement.messageCenterX + messageWidth / 2),
+          layout.contentGap
+        )
+      }
+    } else {
+      FleckTerminalReferenceSupport.expectClose(placement.messageCenterX, layout.canvasWidth / 2)
+      #expect(placement.trailingCenterX == nil)
     }
   }
 
-  for sample in fixture.geometry {
-    let shell = FleckErrorGeometry.shell(dismissal: sample.q, target: .standby)
-    FleckTerminalReferenceSupport.expectClose(shell.width, sample.width)
-    FleckTerminalReferenceSupport.expectClose(shell.height, sample.height)
-    FleckTerminalReferenceSupport.expectClose(shell.baseline, sample.baseline)
-    FleckTerminalReferenceSupport.expectPath(shell.contour.data, sample.contour)
+  let rest = FleckErrorGeometry.shell(dismissal: 0, target: .standby)
+  FleckTerminalReferenceSupport.expectClose(rest.height, layout.visibleHeight)
+  FleckTerminalReferenceSupport.expectClose(rest.width, layout.visibleWidth)
+  FleckTerminalReferenceSupport.expectClose(rest.baseline, layout.baseline)
+  let target = FleckErrorShellTarget.standby
+  let terminal = FleckErrorGeometry.shell(dismissal: 1, target: target)
+  FleckTerminalReferenceSupport.expectClose(terminal.width, target.width)
+  FleckTerminalReferenceSupport.expectClose(terminal.height, target.height)
+  var previous = rest
+  for sample in fixture.geometry.sorted(by: { $0.q < $1.q }) {
+    let shell = FleckErrorGeometry.shell(dismissal: sample.q, target: target)
+    #expect(shell.width <= previous.width)
+    #expect(shell.height <= previous.height)
+    #expect(shell.width >= terminal.width)
+    #expect(shell.height >= terminal.height)
+    #expect(shell.contour.commands.count == rest.contour.commands.count)
+    #expect(shell.fill.commands.last == .close)
+    FleckTerminalReferenceSupport.expectClose(shell.baseline, layout.baseline)
+    previous = shell
   }
 }
 

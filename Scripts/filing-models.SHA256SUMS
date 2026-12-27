@@ -1,0 +1,9 @@
+62cbc8c103442b54823d9a53d98f3162d6074f7174d7bbc2514ba18d4ef4891c  ./ce.mlmodelc/analytics/coremldata.bin
+0721b59d7939184ba957da13a10c767980f432edb27f7c5b51c5ff6eeaa59e49  ./ce.mlmodelc/coremldata.bin
+6511e61d4cbad2e2d7faebda56995dbf19ad73b5015b8c8973d5c7b98b344020  ./ce.mlmodelc/model.mil
+34b387949b1ee8a324130e32f2823037debf04b2d139c075f627d0edcbad4b24  ./ce.mlmodelc/weights/weight.bin
+32fc9e933cb79abac55115be730a2555fdc9c9b8622f7b78565211e82684f449  ./e5.mlmodelc/analytics/coremldata.bin
+ba1a3d09188fc78a692e0873939f032cf57a4a72387e84e1832553a2bc2629fe  ./e5.mlmodelc/coremldata.bin
+9b2ed4468d2795cd6397a382c14b009b4e3313c3a53af5448390f5cc1b483040  ./e5.mlmodelc/model.mil
+c7f7abe6158a1c512c59de749f51d580e0de66b990b1f1dd09359ae790bb8a75  ./e5.mlmodelc/weights/weight.bin
+07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3  ./vocab.txt

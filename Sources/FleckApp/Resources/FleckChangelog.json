@@ -2,6 +2,147 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "2.0.0",
+      "date": "2026-12-26",
+      "title": "Hold a key and talk",
+      "intro": "Hold your talk key in any app, say something, and Fleck adds it to your notes. Speech turns into text on your Mac, with a voice model you can download during a new first-run setup.",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Hold to talk, in any app.",
+              "text": "Pick a key on the bottom row of your keyboard. A small pill shows while Fleck listens. When you let go, the words are saved to a note in Fleck."
+            },
+            {
+              "type": "text",
+              "lead": "A voice model on your Mac.",
+              "text": "Fleck can download NVIDIA Parakeet TDT 0.6B v2 from Hugging Face. Your voice is not sent anywhere. Dictation is optional, and without the model Fleck uses Apple's on-device speech recognition."
+            },
+            {
+              "type": "text",
+              "lead": "Improve wording.",
+              "text": "With the voice model, Fleck also downloads a cleanup model of about 1 GB from Hugging Face. It runs on your Mac and fixes grammar and drops filler words after you dictate. Turn it off in **Settings → Dictation**."
+            },
+            {
+              "type": "text",
+              "lead": "Filing by content.",
+              "text": "Fleck can file a dictation in the note it belongs to, using small models that run on your Mac. If it is not sure, the words go to Inbox."
+            },
+            {
+              "type": "text",
+              "lead": "Vocabulary.",
+              "text": "Fleck gets a few more saved multi-word names right."
+            },
+            {
+              "type": "text",
+              "lead": "Dictation history and recovery.",
+              "text": "A recording that could not be turned into text stays in Dictation History while Fleck is open, so you can export or delete it."
+            },
+            {
+              "type": "text",
+              "lead": "First-run setup.",
+              "text": "New screens cover your first note, the voice model, permissions, your talk key, a real dictation and connecting an AI app."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Search, Activity and Trash.",
+              "text": "New panels in the Notes window make it easier to search, review what an agent changed and restore notes. The Vocabulary page has a new design too."
+            },
+            {
+              "type": "text",
+              "lead": "Models and Settings.",
+              "text": "The Models screen has a new design. A failed download says what went wrong, and a paused one can be resumed."
+            },
+            {
+              "type": "text",
+              "lead": "Appearance.",
+              "text": "Changing Mode or Window appearance crossfades, and Settings follows the appearance you picked when it opens."
+            },
+            {
+              "type": "text",
+              "lead": "Toolbar.",
+              "text": "More formatting controls fit in a narrow window."
+            },
+            {
+              "type": "text",
+              "lead": "Anonymous usage reports.",
+              "text": "Reports are now on by default in the released app. A notice in the Notes window says so the first time. If you turned reporting off before, it stays off."
+            }
+          ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Recovery.",
+              "text": "An interrupted save keeps a complete recovery copy."
+            },
+            {
+              "type": "text",
+              "lead": "Settings.",
+              "text": "Buttons keep their edge with Increase Contrast on, and number fields behave better while you edit them."
+            }
+          ]
+        },
+        {
+          "heading": "Anonymous usage reports",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Purely anonymous, basic usage reports are on by default. They are used only to improve Fleck. Fleck sends:"
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "counts of features used, such as notes created or searches run, and of a few signs of trouble, such as a repeated search;"
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "how long each stretch of use lasted, how long launch, search and saving take, and how long any freeze lasted, all as rough ranges;"
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "whether saves succeeded or failed;"
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "one count per active day, with a rough install age, and one per day you edit a note;"
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "for a new install, a count of it and whether a note was edited on the first day and again in the first week; and"
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "the Fleck version, macOS major version and date."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Reports never include your notes, search text, file names or paths, recordings or transcripts, or an ID for you or your Mac. Fleck 2.0.0 does not report your dictations: not how many there were, how they ended or how long they took. PostHog sees your IP address when Fleck connects, and Fleck asks it not to look up a location from it. To turn reports off, open **Settings → General → Privacy** and switch off **Share anonymous usage reports**."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
       "version": "1.15.1",
       "date": "2026-12-19",
       "title": "Speed and polish",

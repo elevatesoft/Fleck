@@ -216,6 +216,10 @@ jobs:
         run: Scripts/check-release-size.sh "$FLECK_APP"
       - name: Test release model-asset exclusion
         run: Scripts/test-release-model-asset-exclusion.sh
+      - name: Test release edition gates
+        run: |
+          python3 -B -m unittest discover -s Tests/Scripts -p test_release_editions.py
+          Scripts/test-release-edition-gates.sh
       - name: Verify ordinary source remained pinned
         run: |
           set -euo pipefail

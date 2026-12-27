@@ -1,7 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ -n "${FLECK_ENHANCED_CANDIDATE+x}" ]]; then
+edition='apple-speech'
+while (( $# > 0 )); do
+  case "$1" in
+    --edition)
+      if (( $# < 2 )); then
+        printf 'error: --edition requires a value\n' >&2
+        exit 2
+      fi
+      edition="$2"
+      shift 2
+      ;;
+    --edition=*)
+      edition="${1#--edition=}"
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      printf 'error: unknown release size option: %s\n' "$1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+case "$edition" in
+  apple-speech|full)
+    ;;
+  *)
+    printf 'error: unknown release edition: %s\n' "$edition" >&2
+    exit 2
+    ;;
+esac
+readonly edition
+
+if [[ "$edition" == apple-speech && -n "${FLECK_ENHANCED_CANDIDATE+x}" ]]; then
   printf '%s\n' \
     'error: unset FLECK_ENHANCED_CANDIDATE before validating an ordinary release' \
     >&2
@@ -77,7 +115,7 @@ is_forbidden_model_path() {
   filename="${path##*/}"
   case "$filename" in
     *.mlmodel|*.mlpackage|*.mlmodelc|*.safetensors|*.gguf|*.onnx|\
-      coremldata.bin|weight.bin|weights.bin)
+      coremldata.bin|weight.bin|weights.bin|filingmodels)
       return 0
       ;;
   esac
@@ -192,6 +230,56 @@ cleanup_scan_files() {
 trap cleanup_scan_files EXIT
 
 forbidden_model_assets=()
+readonly filing_models_check="$repository_root/Scripts/verify-filing-models.sh"
+verified_filing_model_source=""
+if [[ "$edition" == full ]]; then
+  filing_models_dir="$artifact_root/Contents/Resources/FilingModels"
+  if [[ -e "$filing_models_dir" || -L "$filing_models_dir" ]]; then
+    printf 'error: full edition must not bundle filing model weights: %s\n' \
+      "$filing_models_dir" >&2
+    exit 1
+  fi
+  filing_model_source="$artifact_root/Contents/Resources/FilingModelSource"
+  if [[ -L "$filing_model_source" || ! -d "$filing_model_source" ]]; then
+    printf 'error: full edition requires the pinned filing model source directory: %s\n' \
+      "$filing_model_source" >&2
+    exit 1
+  fi
+  if ! "$filing_models_check" --app-source "$filing_model_source"; then
+    printf 'error: release artifact filing model source does not match the pinned files: %s\n' \
+      "$filing_model_source" >&2
+    exit 1
+  fi
+  verified_filing_model_source="$filing_model_source"
+  # Our cleanup adapter is the only other weight a full app may carry, and only as pinned.
+  verified_cleanup_adapter="$artifact_root/Contents/Resources/CleanupModelSource/adapter"
+  if [[ -e "$verified_cleanup_adapter" || -L "$verified_cleanup_adapter" ]]; then
+    cleanup_pins="$repository_root/Scripts/cleanup-engine.SHA256SUMS"
+    if [[ -L "$verified_cleanup_adapter" || ! -d "$verified_cleanup_adapter" || ! -f "$cleanup_pins" \
+      || "$(cd -- "$verified_cleanup_adapter" && find . ! -type d | LC_ALL=C sort)" \
+        != "$(printf '%s\n' ./adapter_config.json ./adapters.safetensors)" ]] \
+      || ! (cd -- "$verified_cleanup_adapter/.." && grep '  ./adapter/' "$cleanup_pins" | shasum -a 256 -c - >/dev/null); then
+      printf 'error: release artifact cleanup adapter does not match the pinned files: %s\n' \
+        "$verified_cleanup_adapter" >&2
+      exit 1
+    fi
+  fi
+  # The changed Parakeet joint network for the Vocabulary check is allowed only as pinned.
+  verified_vocabulary_joint="$artifact_root/Contents/Resources/VocabularyJoint"
+  if [[ -e "$verified_vocabulary_joint" || -L "$verified_vocabulary_joint" ]]; then
+    if ! "$repository_root/Scripts/verify-vocabulary-joint.sh" "$verified_vocabulary_joint"; then
+      printf 'error: release artifact Vocabulary joint does not match the pinned files: %s\n' \
+        "$verified_vocabulary_joint" >&2
+      exit 1
+    fi
+  fi
+  resource_manifest="$artifact_root/Contents/Resources/Fleck_FleckApp.bundle/EnhancedModelManifest.json"
+  if [[ -L "$resource_manifest" || ! -f "$resource_manifest" ]]; then
+    printf 'error: full edition requires the bundled model manifest: %s\n' \
+      "$resource_manifest" >&2
+    exit 1
+  fi
+fi
 scan_roots=("$artifact_root")
 scan_logical_roots=("$artifact_root")
 scan_boundaries=("$artifact_root")
@@ -231,13 +319,27 @@ while (( scan_index < ${#scan_roots[@]} )); do
   : > "$scan_output"
   : > "$scan_errors"
   set +e
-  find "$scan_root" \
-    \( -type l -o -iname '*.mlmodel' -o -iname '*.mlpackage' \
-      -o -iname '*.mlmodelc' -o -iname '*.safetensors' \
-      -o -iname '*.gguf' -o -iname '*.onnx' -o -iname '*.bin' \
-      -o -iname 'EnhancedModelManifest.json' \
-      -o -iname 'ThirdPartyNotices.md' \) \
-    -print0 >"$scan_output" 2>"$scan_errors"
+  if [[ "$edition" == full ]]; then
+    find "$scan_root" \
+      \( -path "$verified_filing_model_source" -o -path "$verified_cleanup_adapter" \
+        -o -path "$verified_vocabulary_joint" \) -prune -o \
+      \( -type l -o -iname '*.mlmodel' -o -iname '*.mlpackage' \
+        -o -iname '*.mlmodelc' -o -iname '*.safetensors' \
+        -o -iname '*.gguf' -o -iname '*.onnx' -o -iname '*.bin' \
+        -o -iname 'FilingModels' \
+        -o -iname 'EnhancedModelManifest.json' \
+        -o -iname 'ThirdPartyNotices.md' \) \
+      -print0 >"$scan_output" 2>"$scan_errors"
+  else
+    find "$scan_root" \
+      \( -type l -o -iname '*.mlmodel' -o -iname '*.mlpackage' \
+        -o -iname '*.mlmodelc' -o -iname '*.safetensors' \
+        -o -iname '*.gguf' -o -iname '*.onnx' -o -iname '*.bin' \
+        -o -iname 'FilingModels' \
+        -o -iname 'EnhancedModelManifest.json' \
+        -o -iname 'ThirdPartyNotices.md' \) \
+      -print0 >"$scan_output" 2>"$scan_errors"
+  fi
   find_exit=$?
   set -e
   if (( find_exit != 0 )); then
@@ -251,7 +353,9 @@ while (( scan_index < ${#scan_roots[@]} )); do
     logical_path="$scan_logical_root${path#"$scan_root"}"
     case "$(basename "$logical_path")" in
       EnhancedModelManifest.json|ThirdPartyNotices.md)
-        forbidden_model_assets+=("$logical_path")
+        if [[ "$edition" != full ]]; then
+          forbidden_model_assets+=("$logical_path")
+        fi
         ;;
     esac
     if is_forbidden_model_path \
@@ -413,6 +517,7 @@ final class ReleaseBuildConfiguration: BuildConfiguration {
   private let targetArchitecture: String
   private let targetTriple: String
   private let moduleSearchPath: String
+  private let enhancedCandidate: Bool
   private var conditionCache: [String: Bool] = [:]
 
   let targetPointerBitWidth = 64
@@ -426,7 +531,8 @@ final class ReleaseBuildConfiguration: BuildConfiguration {
     targetArchitecture: String,
     targetTriple: String,
     compilerDescription: String,
-    moduleSearchPath: String
+    moduleSearchPath: String,
+    enhancedCandidate: Bool
   ) throws {
     guard
       FileManager.default.isExecutableFile(atPath: xcrunPath),
@@ -453,11 +559,13 @@ final class ReleaseBuildConfiguration: BuildConfiguration {
     self.targetTriple = targetTriple
     self.compilerVersion = compilerVersion
     self.moduleSearchPath = moduleSearchPath
+    self.enhancedCandidate = enhancedCandidate
   }
 
   func isCustomConditionSet(name: String) -> Bool {
     name == "SWIFT_PACKAGE"
       || name == "SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE"
+      || (enhancedCandidate && name == "CLEAN_DICTATION_ENHANCED_CANDIDATE")
   }
 
   func hasFeature(name: String) throws -> Bool {
@@ -555,6 +663,9 @@ final class ReleaseBuildConfiguration: BuildConfiguration {
       "-O",
       "-target", targetTriple,
     ]
+    if enhancedCandidate {
+      process.arguments?.append(contentsOf: ["-D", "CLEAN_DICTATION_ENHANCED_CANDIDATE"])
+    }
     if FileManager.default.fileExists(atPath: moduleSearchPath) {
       process.arguments?.append(contentsOf: ["-I", moduleSearchPath])
     }
@@ -764,7 +875,7 @@ final class ReleaseVisitor: SyntaxVisitor {
   }
 }
 
-guard CommandLine.arguments.count == 7 else {
+guard CommandLine.arguments.count == 8 else {
   FileHandle.standardError.write(
     Data("error: release inspector received invalid configuration\n".utf8)
   )
@@ -781,6 +892,14 @@ do {
   exit(2)
 }
 
+let edition = CommandLine.arguments[7]
+guard edition == "apple-speech" || edition == "full" else {
+  FileHandle.standardError.write(
+    Data("error: release inspector received an unknown release edition\n".utf8)
+  )
+  exit(2)
+}
+
 let configuration: ReleaseBuildConfiguration
 do {
   configuration = try ReleaseBuildConfiguration(
@@ -788,7 +907,8 @@ do {
     targetArchitecture: CommandLine.arguments[3],
     targetTriple: CommandLine.arguments[4],
     compilerDescription: CommandLine.arguments[5],
-    moduleSearchPath: CommandLine.arguments[6]
+    moduleSearchPath: CommandLine.arguments[6],
+    enhancedCandidate: edition == "full"
   )
 } catch {
   FileHandle.standardError.write(
@@ -1007,6 +1127,7 @@ while (( source_file_index < ${#source_physical_files[@]} )); do
     "$release_target" \
     "$active_compiler_version" \
     "$release_modules" \
+    "$edition" \
     >"$inspector_output" 2>"$scan_errors"
   inspector_exit=$?
   set -e
@@ -1027,9 +1148,11 @@ while (( source_file_index < ${#source_physical_files[@]} )); do
         )
         ;;
       forbidden-candidate-dependency-import)
-        forbidden_source_findings+=(
-          "$logical_source_path: active candidate dependency import in release"
-        )
+        if [[ "$edition" != full ]]; then
+          forbidden_source_findings+=(
+            "$logical_source_path: active candidate dependency import in release"
+          )
+        fi
         ;;
       forbidden-offline-false)
         forbidden_source_findings+=(
@@ -1057,14 +1180,18 @@ while (( source_file_index < ${#source_physical_files[@]} )); do
         )
         ;;
       forbidden-enhanced-construction)
-        forbidden_source_findings+=(
-          "$logical_source_path: EnhancedSpeechCapture construction in release"
-        )
+        if [[ "$edition" != full ]]; then
+          forbidden_source_findings+=(
+            "$logical_source_path: EnhancedSpeechCapture construction in release"
+          )
+        fi
         ;;
       forbidden-candidate-implementation)
-        forbidden_source_findings+=(
-          "$logical_source_path: active candidate implementation in release"
-        )
+        if [[ "$edition" != full ]]; then
+          forbidden_source_findings+=(
+            "$logical_source_path: active candidate implementation in release"
+          )
+        fi
         ;;
       "")
         ;;
@@ -1089,43 +1216,71 @@ if ! command -v strings >/dev/null 2>&1; then
   printf 'error: strings is required for release UI assertions\n' >&2
   exit 2
 fi
-strings "$executable" > "$scan_output"
-for forbidden_ui_string in \
-  'Enhanced Local' \
-  'Download Enhanced Model' \
-  'Delete the Enhanced model?' \
-  'Enhanced model download'
-do
-  if grep -Fq "$forbidden_ui_string" "$scan_output"; then
-    printf 'error: release executable exposes Enhanced UI string: %s\n' \
-      "$forbidden_ui_string" >&2
-    exit 1
-  fi
-done
+if [[ "$edition" != full ]]; then
+  strings "$executable" > "$scan_output"
+  for forbidden_ui_string in \
+    'Enhanced Local' \
+    'Download Enhanced Model' \
+    'Delete the Enhanced model?' \
+    'Enhanced model download'
+  do
+    if grep -Fq "$forbidden_ui_string" "$scan_output"; then
+      printf 'error: release executable exposes Enhanced UI string: %s\n' \
+        "$forbidden_ui_string" >&2
+      exit 1
+    fi
+  done
+fi
 
 if ! command -v nm >/dev/null 2>&1; then
   printf 'error: nm is required for release SDK symbol assertions\n' >&2
   exit 2
 fi
 nm -a "$executable" > "$scan_output"
-for forbidden_sdk_symbol in \
-  'FluidAudio' \
-  'Parakeet' \
-  'AsrModels' \
-  'ModelHub' \
-  'FluidEnhancedSpeech' \
-  'EnhancedModelManager' \
-  'EnhancedModelManifest' \
-  'URLSessionModelDownloader' \
-  'Qwen' \
-  'SherpaOnnx' \
-  'MLX' \
-  'Nemotron' \
-  'nemo_speech' \
-  'whisper_' \
-  'ggml_' \
-  'llama_'
-do
+if [[ "$edition" == full ]]; then
+  forbidden_sdk_symbols=(
+    'Qwen'
+    'SherpaOnnx'
+    'MLX'
+    'Nemotron'
+    'nemo_speech'
+    'whisper_'
+    'ggml_'
+    'llama_'
+  )
+else
+  forbidden_sdk_symbols=(
+    'FluidAudio'
+    'Parakeet'
+    'AsrModels'
+    'ModelHub'
+    'FluidEnhancedSpeech'
+    'EnhancedModelManager'
+    'EnhancedModelManifest'
+    'URLSessionModelDownloader'
+    'Qwen'
+    'SherpaOnnx'
+    'MLX'
+    'Nemotron'
+    'nemo_speech'
+    'whisper_'
+    'ggml_'
+    'llama_'
+  )
+fi
+for forbidden_sdk_symbol in "${forbidden_sdk_symbols[@]}"; do
+  if [[ "$edition" == full && "$forbidden_sdk_symbol" == 'Nemotron' ]]; then
+    # The pinned FluidAudio module includes Nemotron streaming ASR types.
+    unmatched_nemotron="$(grep -Fi "$forbidden_sdk_symbol" "$scan_output" \
+      | grep -Ev ' (SO|OSO) ' \
+      | grep -Fv '10FluidAudio' || true)"
+    if [[ -n "$unmatched_nemotron" ]]; then
+      printf 'error: release executable contains candidate SDK symbol: %s\n' \
+        "$forbidden_sdk_symbol" >&2
+      exit 1
+    fi
+    continue
+  fi
   if grep -Fiq "$forbidden_sdk_symbol" "$scan_output"; then
     printf 'error: release executable contains candidate SDK symbol: %s\n' \
       "$forbidden_sdk_symbol" >&2
@@ -1133,7 +1288,13 @@ do
   fi
 done
 
-printf 'Release artifact contains no bundled model assets.\n'
-printf 'Release artifact exposes no Enhanced candidate controls.\n'
-printf 'Release artifact contains no candidate SDK symbols.\n'
+if [[ "$edition" == full ]]; then
+  printf 'Release artifact contains only the pinned filing model source.\n'
+  printf 'Release artifact is the full edition with the reviewed Enhanced controls.\n'
+  printf 'Release artifact contains no unreviewed model SDK symbols.\n'
+else
+  printf 'Release artifact contains no bundled model assets.\n'
+  printf 'Release artifact exposes no Enhanced candidate controls.\n'
+  printf 'Release artifact contains no candidate SDK symbols.\n'
+fi
 printf 'Release source assertions passed.\n'

@@ -3,9 +3,12 @@ import FleckCore
 
 struct FocusedDictationCommitReceipt: Equatable, Hashable, Sendable {
   let id: UUID
+  /// Undo would bring the replaced words back, which is not the user correcting Fleck.
+  let replacedSelection: Bool
 
-  init(id: UUID = UUID()) {
+  init(id: UUID = UUID(), replacedSelection: Bool = false) {
     self.id = id
+    self.replacedSelection = replacedSelection
   }
 }
 
@@ -59,8 +62,58 @@ protocol TranscriptCleaning: Sendable {
   func clean(_ rawTranscript: String) async throws -> String
 }
 
+struct NoteCleanupRequest: Sendable, Equatable {
+  /// The rules' cleaned text, already saved in the note.
+  let rawText: String
+  let protectedForms: [String]
+  var destinationTitle: String?
+  /// What was heard, with Vocabulary applied, before any cleanup.
+  let dictatedText: String
+
+  init(
+    rawText: String, protectedForms: [String], destinationTitle: String? = nil, dictatedText: String? = nil
+  ) {
+    self.rawText = rawText
+    self.protectedForms = protectedForms
+    self.destinationTitle = destinationTitle
+    self.dictatedText = dictatedText ?? rawText
+  }
+}
+
+enum NoteCleanupDecision: Sendable, Equatable {
+  case accepted(String)
+  case rejected
+  case helperCold
+}
+
+protocol NoteCleaning: Sendable {
+  /// A dictation that may need cleaning has started.
+  func prewarm()
+  func clean(_ request: NoteCleanupRequest) async throws -> NoteCleanupDecision
+}
+
+extension NoteCleaning {
+  func prewarm() {}
+}
+
+struct NoteCleanOutcome: Sendable, Equatable {
+  enum Reason: String, Sendable {
+    case accepted, rejected, timeout, cold, error, edited, undone, superseded, unsupported, identical, focused
+  }
+
+  let captureID: UUID
+  let replaced: Bool
+  let reason: Reason
+  let milliseconds: Int
+
+  var line: String {
+    "Fleck note-clean outcome=\(replaced ? "replaced" : "kept-raw") reason=\(reason.rawValue) ms=\(milliseconds)"
+  }
+}
+
 @MainActor
 protocol DictationProcessing: AnyObject {
+  var preparesDictionaryDuringCapture: Bool { get }
   func prepare(for intent: DictationPreparationIntent) async
   func begin(
     configuration: DictationProcessingConfiguration,
@@ -76,6 +129,8 @@ protocol DictationProcessing: AnyObject {
 }
 
 extension DictationProcessing {
+  var preparesDictionaryDuringCapture: Bool { false }
+
   func runtimeMeasurements(for captureID: UUID) -> DictationRuntimeMeasurements {
     _ = captureID
     return .empty
@@ -93,6 +148,8 @@ extension DictationProcessing {
 
 @MainActor
 protocol DictationProcessingSession: AnyObject {
+  func takeRecognitionRetry() -> DictationRecognitionRetry?
+  var recoverableTranscript: String? { get }
   var updates: AsyncThrowingStream<DictationTextUpdate, Error> { get }
   var runtimeMeasurements: DictationRuntimeMeasurements { get }
   func finish(stopOrigin: DictationStopOrigin) async throws -> DictationProcessingResult
@@ -102,6 +159,8 @@ protocol DictationProcessingSession: AnyObject {
 }
 
 extension DictationProcessingSession {
+  func takeRecognitionRetry() -> DictationRecognitionRetry? { nil }
+  var recoverableTranscript: String? { nil }
   var runtimeMeasurements: DictationRuntimeMeasurements { .empty }
 }
 
@@ -174,9 +233,26 @@ struct DictationRoutingAmbiguity: Equatable, Sendable {
   let choices: [DictationRoutingChoice]
 }
 
+struct DictationInboxAdviceCandidate: Equatable, Sendable {
+  let destination: DictationDestination
+  let contentRevision: UInt64
+  let contextHint: String
+}
+
+protocol DictationInboxAdvising: Sendable {
+  func suggest(
+    transcript: String,
+    candidates: [DictationInboxAdviceCandidate],
+    deadline: ContinuousClock.Instant
+  ) async -> UUID?
+}
+
 @MainActor
 protocol StreamingSpeechSource: AnyObject {
+  func takeRecognitionRetry() -> DictationRecognitionRetry?
+  var recoverableTranscript: String? { get }
   var runtimeMeasurements: DictationRuntimeMeasurements { get }
+  var fallbackRecognitionDuration: Duration { get }
   func start(
     provisional: @escaping @MainActor @Sendable (String) -> Void,
     level: @escaping @MainActor @Sendable (Float) -> Void
@@ -187,13 +263,18 @@ protocol StreamingSpeechSource: AnyObject {
     failure: @escaping @MainActor @Sendable (Error) -> Void
   ) async throws
   func finish() async throws -> String?
+  func prepareToFinish() async throws -> Duration
   func finish(stopOrigin: DictationStopOrigin) async throws -> String?
   func cancel() async
   func releaseResources() async
 }
 
 extension StreamingSpeechSource {
+  func takeRecognitionRetry() -> DictationRecognitionRetry? { nil }
+  var recoverableTranscript: String? { nil }
   var runtimeMeasurements: DictationRuntimeMeasurements { .empty }
+  var fallbackRecognitionDuration: Duration { .zero }
+  func prepareToFinish() async throws -> Duration { .zero }
 
   func start(
     provisional: @escaping @MainActor @Sendable (String) -> Void,
@@ -215,6 +296,23 @@ protocol DestinationRouting: Sendable {
     candidates: [DictationRoutingCandidate],
     inboxID: UUID?
   ) async -> DictationRoutingDecision
+  func route(
+    transcript: String,
+    candidates: [DictationRoutingCandidate],
+    inboxID: UUID?,
+    onShortlist: @escaping @MainActor @Sendable ([DictationRoutingChoice]) -> Void
+  ) async -> DictationRoutingDecision
+}
+
+extension DestinationRouting {
+  func route(
+    transcript: String,
+    candidates: [DictationRoutingCandidate],
+    inboxID: UUID?,
+    onShortlist: @escaping @MainActor @Sendable ([DictationRoutingChoice]) -> Void
+  ) async -> DictationRoutingDecision {
+    await route(transcript: transcript, candidates: candidates, inboxID: inboxID)
+  }
 }
 
 @MainActor
@@ -228,8 +326,17 @@ protocol FocusedDictationEditing: AnyObject {
   func finalizeCommittedFocusedDictation(_ receipt: FocusedDictationCommitReceipt)
 }
 
+extension DictationSaving {
+  var focusedDictationNoteID: UUID? { nil }
+  func forgetLearning(noteID: UUID?) {}
+  func learnFromFocusedDictation(captureID: UUID, noteID: UUID?, text: String) {}
+}
+
 @MainActor
 protocol DictationSaving: AnyObject {
+  var focusedDictationNoteID: UUID? { get }
+  func forgetLearning(noteID: UUID?)
+  func learnFromFocusedDictation(captureID: UUID, noteID: UUID?, text: String)
   func activeDestinations() -> [DictationRoutingCandidate]
   func saveSmartFiling(
     _ plan: DictationFilingPlan,
@@ -240,11 +347,21 @@ protocol DictationSaving: AnyObject {
     captureID: UUID,
     destinationID: UUID?
   ) async throws -> DictationInsertionReceipt
+  func saveDeferredSmartCapture(
+    text: String,
+    captureID: UUID,
+    destinationID: UUID?
+  ) async throws -> DictationInsertionReceipt
   func moveSmartCapture(
     _ receipt: DictationInsertionReceipt,
     to destinationID: UUID
   ) async -> DictationInsertionReceipt?
   func undoSmartCapture(_ receipt: DictationInsertionReceipt) async -> Bool
+  func replaceSmartCapture(
+    _ receipt: DictationInsertionReceipt,
+    replacing oldText: String,
+    with newText: String
+  ) async -> DictationInsertionReceipt?
   func flushFocusedDictationSave(
     captureID: UUID
   ) async throws -> FocusedDictationPersistenceReceipt
@@ -254,6 +371,14 @@ protocol DictationSaving: AnyObject {
 }
 
 extension DictationSaving {
+  func saveDeferredSmartCapture(
+    text: String,
+    captureID: UUID,
+    destinationID: UUID?
+  ) async throws -> DictationInsertionReceipt {
+    throw DictationFilingSaveError.unsupported
+  }
+
   func saveSmartFiling(
     _ plan: DictationFilingPlan,
     captureID: UUID
@@ -264,6 +389,14 @@ extension DictationSaving {
   func moveSmartCapture(
     _ receipt: DictationInsertionReceipt,
     to destinationID: UUID
+  ) async -> DictationInsertionReceipt? {
+    nil
+  }
+
+  func replaceSmartCapture(
+    _ receipt: DictationInsertionReceipt,
+    replacing oldText: String,
+    with newText: String
   ) async -> DictationInsertionReceipt? {
     nil
   }

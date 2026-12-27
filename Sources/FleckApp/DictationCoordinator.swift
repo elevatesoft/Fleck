@@ -1,5 +1,7 @@
-import Foundation
+import Combine
 import FleckCore
+import Foundation
+import os
 
 enum DictationPhase: Equatable {
   case idle
@@ -111,16 +113,56 @@ final class DictationCoordinator {
     UUID, UInt64, DictationSpeechEngine
   ) async throws -> LocalWritingCaptureContext
 
+  @MainActor
+  private final class RoutingShortlist {
+    var choices: [DictationRoutingChoice] = []
+  }
+
   private struct PendingRoutingAmbiguity {
     var ambiguity: DictationRoutingAmbiguity
     var receipt: DictationInsertionReceipt
     var record: DictationHistoryRecord
     let inboxID: UUID
     let savesHistory: Bool
+    let reviewText: String?
+    /// The text filing saw, once the cleanup model has reworded the record.
+    var filedTranscript: String?
+    var advisory: InboxAdvice?
+  }
+
+  private struct InboxAdvice {
+    let noteID: UUID
+    let inboxRevision: UInt64
+    let candidates: [DictationInboxAdviceCandidate]
+  }
+
+  private struct AutomaticAdviceMove {
+    let captureID: UUID
+    let inboxID: UUID
+    let inboxDestination: DictationDestination
+    let preMoveReceipt: DictationInsertionReceipt
+    let preMoveRecord: DictationHistoryRecord
+    let ambiguity: DictationRoutingAmbiguity
+    let reviewText: String?
+    let savesHistory: Bool
+  }
+
+  private struct PendingNoteClean {
+    let captureID: UUID
+    let receipt: DictationInsertionReceipt
+    let rawText: String
+    let startedAt: ContinuousClock.Instant
+    let savesHistory: Bool
+    let ownsPresentation: Bool
+    var task: Task<Void, Never>?
+    var isSwapping = false
+    var supersededDuringSwap = false
+    let afterwards: @MainActor (DictationInsertionReceipt) -> Void
   }
 
   private struct PreviousPresentation {
     let copyableTranscript: String?
+    let copyableTranscriptCaptureID: UUID?
     let recoveryReceipt: DictationInsertionReceipt?
     let recoveryAction: DictationRecoveryAction?
     let pendingRoutingAmbiguity: PendingRoutingAmbiguity?
@@ -130,6 +172,11 @@ final class DictationCoordinator {
   private struct PhysicalReleaseReceipt {
     let gesture: DictationPhysicalGesture
     let isShort: Bool
+  }
+
+  private enum CancellationOrigin {
+    case user
+    case shutdown
   }
 
   private struct Capture {
@@ -157,9 +204,11 @@ final class DictationCoordinator {
     var isSourceFinishing = false
     var releaseRequested = false
     var holdAccepted = true
+    var holdAuthorization: DictationHoldAuthorization?
     var audioReady = false
     var pendingAudioLevel: Float?
-    var cancelRequested = false
+    var cancellationOrigin: CancellationOrigin?
+    var cancelRequested: Bool { cancellationOrigin != nil }
     var routingTask: Task<DictationRoutingDecision, Never>?
     var processingSessionCancellationTask: Task<Void, Never>?
     var isTerminating = false
@@ -180,9 +229,22 @@ final class DictationCoordinator {
   private let preferredEngine: @MainActor () -> DictationSpeechEngine
   private let cleaner: any TranscriptCleaning
   private let router: any DestinationRouting
+  private let offersInboxReview: Bool
+  /// Told the capture and its routed text when the user undoes a capture that was filed out of Inbox.
+  var onFilingUndone: ((UUID, String) -> Void)?
+  private var filedCapture: (id: UUID, text: String)?
+  private let inboxAdvisor: (any DictationInboxAdvising)?
+  private let inboxAdviceLexicalGuard = InboxAdviceLexicalGuard()
+  private let routingBudget: Duration = .milliseconds(2_500)
+  private let inboxAdviceBudget: Duration = .seconds(8)
+  private let automaticInboxAdviceBudget: Duration = .seconds(5)
+  var automaticallyMovesInboxAdvice = false
+  var automaticallyMovesImplicitInboxAdvice = false
   private let saver: any DictationSaving
   private let historyController: DictationHistoryController
   private let historyEnabled: @MainActor () -> Bool
+  private let localCorrections = DictationLocalCorrections()
+  private var correctionHistoryObservation: AnyCancellable?
   private let processing: (any DictationProcessing)?
   private let captureContextProvider: CaptureContextProvider?
   private let clock: DictationClock
@@ -196,13 +258,43 @@ final class DictationCoordinator {
   private var shortcutTerminalWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
   private var terminalWaiters: [CheckedContinuation<Void, Never>] = []
   private var eventObserver: (@MainActor (DictationCoordinatorEvent) -> Void)?
+  private var inboxAdviceObserver: (@MainActor () -> Void)?
   private var diagnosticObserver: (@MainActor (DictationDiagnosticObservation) -> Void)?
   private var levelObserver: (@MainActor (Float) -> Void)?
+  private var pendingRecognitionRetry: (context: DictationCoordinatorContext, retry: DictationRecognitionRetry)?
+  private var activeRecognitionRetry: Task<String?, Error>?
   private var pendingRoutingAmbiguity: PendingRoutingAmbiguity?
+  private var inboxAdviceTask: Task<Void, Never>?
+  private var inboxAdviceRevision: UInt64 = 0
+  private var automaticAdviceMove: AutomaticAdviceMove?
+  private var adviceMoveInFlight = false
+  private var inboxReviewPresented = false
+  private var noteCleaner: (any NoteCleaning)?
+  private var noteCleanObserver: (@MainActor (NoteCleanOutcome) -> Void)?
+  private var pendingNoteClean: PendingNoteClean? {
+    didSet { if pendingNoteClean == nil { resumeNoteCleanWaiters() } }
+  }
+  private var noteCleanWaiters: [CheckedContinuation<Void, Never>] = []
+  private var postSaveAdviceCaptures: Set<UUID> = []
+  private var postSaveAdviceWaiters: [CheckedContinuation<Void, Never>] = []
+  private var isShuttingDown = false
+  private var noteCleanSwapInFlight = false
+  var noteCleanTimeout: Duration = .seconds(15)
   private var nextCaptureContextGeneration: UInt64 = 1
+  private var pendingDictations: PendingDictationQueue?
+  private(set) var replayingPendingDictationID: UUID?
+  private var replayCommitInFlight = false
+  private var lastTerminalOutcome: (id: UUID, outcome: DictationTerminalOutcome)?
+  private var replayAwaitingModel = false
 
   private(set) var phase: DictationPhase = .idle
   private(set) var copyableTranscript: String?
+  private var copyableTranscriptCaptureID: UUID?
+
+  func copyableTranscript(forCapture id: UUID?) -> String? {
+    guard let id, id == copyableTranscriptCaptureID else { return nil }
+    return copyableTranscript
+  }
   private(set) var recoveryReceipt: DictationInsertionReceipt?
   private(set) var recoveryAction: DictationRecoveryAction?
   private(set) var recoveryOperationInFlight = false
@@ -215,8 +307,10 @@ final class DictationCoordinator {
 
   var canConfigureShortcut: Bool {
     capture == nil && shortcutID == nil && activeShortcutSessions.isEmpty
-      && !recoveryOperationInFlight
+      && !recoveryOperationInFlight && !noteCleanSwapInFlight
   }
+
+  var canProvideInboxAdvice: Bool { inboxAdvisor != nil }
 
   var latestRuntimeDiagnostics: DictationRuntimeMeasurements.Diagnostics {
     var measurements = latestRuntimeMeasurements
@@ -239,6 +333,7 @@ final class DictationCoordinator {
     historyEnabled: @escaping @MainActor () -> Bool,
     processing: (any DictationProcessing)? = nil,
     captureContextProvider: CaptureContextProvider? = nil,
+    inboxAdvisor: (any DictationInboxAdvising)? = nil,
     clock: DictationClock = .live,
     holdThreshold: Duration = .milliseconds(180),
     holdSleeper: @escaping @Sendable (Duration) async -> Void = { duration in
@@ -249,6 +344,8 @@ final class DictationCoordinator {
     self.preferredEngine = preferredEngine
     self.cleaner = cleaner
     self.router = router
+    self.offersInboxReview = true
+    self.inboxAdvisor = inboxAdvisor
     self.saver = saver
     historyController = DictationHistoryController(store: historyStore)
     self.historyEnabled = historyEnabled
@@ -257,6 +354,7 @@ final class DictationCoordinator {
     self.clock = clock
     self.holdThreshold = holdThreshold
     self.holdSleeper = holdSleeper
+    observeCorrectionHistory()
   }
 
   init(
@@ -266,9 +364,11 @@ final class DictationCoordinator {
     router: any DestinationRouting,
     saver: any DictationSaving,
     historyController: DictationHistoryController,
+    offersInboxReview: Bool = true,
     historyEnabled: @escaping @MainActor () -> Bool,
     processing: (any DictationProcessing)? = nil,
     captureContextProvider: CaptureContextProvider? = nil,
+    inboxAdvisor: (any DictationInboxAdvising)? = nil,
     clock: DictationClock = .live,
     holdThreshold: Duration = .milliseconds(180),
     holdSleeper: @escaping @Sendable (Duration) async -> Void = { duration in
@@ -279,6 +379,8 @@ final class DictationCoordinator {
     self.preferredEngine = preferredEngine
     self.cleaner = cleaner
     self.router = router
+    self.offersInboxReview = offersInboxReview
+    self.inboxAdvisor = offersInboxReview ? inboxAdvisor : nil
     self.saver = saver
     self.historyController = historyController
     self.historyEnabled = historyEnabled
@@ -287,12 +389,47 @@ final class DictationCoordinator {
     self.clock = clock
     self.holdThreshold = holdThreshold
     self.holdSleeper = holdSleeper
+    observeCorrectionHistory()
   }
 
   func setEventObserver(
     _ observer: (@MainActor (DictationCoordinatorEvent) -> Void)?
   ) {
     eventObserver = observer
+  }
+
+  func isAwaitingModifierHold(_ id: UUID) -> Bool {
+    shortcutID == id && capture?.holdAccepted == false
+  }
+
+  func setNoteCleaner(_ cleaner: (any NoteCleaning)?) {
+    noteCleaner = cleaner
+  }
+
+  func setNoteCleanObserver(_ observer: (@MainActor (NoteCleanOutcome) -> Void)?) {
+    noteCleanObserver = observer
+  }
+
+  func setPendingDictationQueue(_ queue: PendingDictationQueue?) {
+    pendingDictations = queue
+  }
+
+  func setInboxAdviceObserver(_ observer: (@MainActor () -> Void)?) {
+    inboxAdviceObserver = observer
+  }
+
+  func setInboxReviewPresented(_ presented: Bool) {
+    inboxReviewPresented = presented
+  }
+
+  func discardLocalCorrectionsIfHistoryDisabled() {
+    if !historyEnabled() { localCorrections.removeAll() }
+  }
+
+  private func observeCorrectionHistory() {
+    correctionHistoryObservation = historyController.$records.sink { [weak localCorrections] records in
+      localCorrections?.purgeDeleted(from: records)
+    }
   }
 
   func setDiagnosticObserver(
@@ -346,7 +483,8 @@ final class DictationCoordinator {
       physicalGesture: physicalGesture,
       selectedEngine: selectedEngine,
       contextGeneration: contextGeneration,
-      clearsPreviousPresentation: false
+      clearsPreviousPresentation: false,
+      publishesArming: false
     ) else {
       return false
     }
@@ -361,6 +499,9 @@ final class DictationCoordinator {
     }
     if var active = capture, active.id == session.id {
       active.holdAccepted = false
+      if processing?.preparesDictionaryDuringCapture == true {
+        active.holdAuthorization = DictationHoldAuthorization()
+      }
       active.captureContextTask = contextTask
       active.previousPresentation = previousPresentation
       capture = active
@@ -466,6 +607,7 @@ final class DictationCoordinator {
       isShort: pressedAt.duration(to: releasedAt) < holdThreshold
     )
     active.physicalReleaseReceipt = receipt
+    active.holdAuthorization?.stopAudio()
     if !receipt.isShort, active.stopOrigin == nil {
       active.stopOrigin = .physicalRelease(releasedAt)
     }
@@ -521,6 +663,7 @@ final class DictationCoordinator {
     }
     guard capture?.id == session.id else { return }
     if let releasedAt = resolvedGesture.releasedAt {
+      capture?.holdAuthorization?.stopAudio()
       _ = takePreviousPresentation(session.id)
       recordMeasurement(.physicalRelease, at: releasedAt, captureID: session.id)
       await finish(stopOrigin: .physicalRelease(releasedAt))
@@ -614,14 +757,20 @@ final class DictationCoordinator {
     selectedEngine fixedEngine: DictationSpeechEngine? = nil,
     contextGeneration fixedContextGeneration: UInt64? = nil,
     captureContext: LocalWritingCaptureContext? = nil,
-    clearsPreviousPresentation: Bool = true
+    clearsPreviousPresentation: Bool = true,
+    publishesArming: Bool = true
   ) -> Bool {
-    guard capture == nil, shortcutID == nil, !recoveryOperationInFlight else {
+    guard capture == nil, shortcutID == nil, !recoveryOperationInFlight,
+      historyController.temporaryRecoveryRecord == nil
+    else {
       return false
     }
     let selectedEngine = fixedEngine ?? preferredEngine()
     if clearsPreviousPresentation {
+      cancelInboxAdvice()
       clearPreviousPresentation()
+    } else {
+      cancelInboxAdvice()
     }
     latestMeasurementCaptureID = id
     latestRuntimeMeasurements = .empty
@@ -649,7 +798,10 @@ final class DictationCoordinator {
       startedAt: Date(),
       captureContext: captureContext
     )
-    setPhase(.arming)
+    if publishesArming {
+      if mode == .smartCapture { noteCleaner?.prewarm() }
+      setPhase(.arming)
+    }
     guard mode != .focused || (
       focusedEditor?.canBeginFocusedDictation == true && focusedEditor?.beginFocusedDictation() == true
     ) else {
@@ -769,14 +921,13 @@ final class DictationCoordinator {
     engine: DictationSpeechEngine,
     processing: any DictationProcessing
   ) async {
-    if capture?.captureContext == nil {
-      guard let captureContextProvider else {
-        await handleStartupFailure(
-          id,
-          error: StreamingDictationProcessorError.captureContextMismatch
-        )
-        return
-      }
+    if capture?.captureContext == nil, captureContextProvider == nil,
+      !processing.preparesDictionaryDuringCapture
+    {
+      await handleStartupFailure(id, error: StreamingDictationProcessorError.captureContextMismatch)
+      return
+    }
+    if capture?.captureContext == nil, let captureContextProvider {
       let context: LocalWritingCaptureContext
       do {
         guard let reserved = capture, reserved.id == id else { return }
@@ -806,13 +957,19 @@ final class DictationCoordinator {
 
     let session: any DictationProcessingSession
     do {
-      guard let context = capture?.captureContext else {
-        throw StreamingDictationProcessorError.captureContextMismatch
+      guard let reserved = capture, reserved.id == id else { return }
+      let configuration = if let context = reserved.captureContext {
+        DictationProcessingConfiguration(mode: mode, captureContext: context)
+      } else {
+        DictationProcessingConfiguration(
+          captureID: id,
+          mode: mode,
+          recognitionContext: .englishDefault,
+          engine: engine,
+          captureGeneration: reserved.contextGeneration,
+          holdAuthorization: reserved.holdAuthorization
+        )
       }
-      let configuration = DictationProcessingConfiguration(
-        mode: mode,
-        captureContext: context
-      )
       session = try await processing.begin(
         configuration: configuration,
         level: { [weak self] level in
@@ -903,6 +1060,8 @@ final class DictationCoordinator {
 
   private func completeSourceFailure(_ id: UUID, message: String) async {
     guard let current = capture, current.id == id, !current.isTerminating else { return }
+    let draft = nonempty(current.processingSession?.recoverableTranscript)
+    let retry = draft == nil ? current.processingSession?.takeRecognitionRetry() : nil
     if current.processingSession != nil {
       await cancelProcessingSession(id)
     } else if let engine = current.engine {
@@ -913,8 +1072,9 @@ final class DictationCoordinator {
       active.engine = nil
       capture = active
     }
-    guard var active = capture, active.id == id else { return }
+    guard var active = capture, active.id == id else { retry?.audio.discard(); return }
     if active.cancelRequested {
+      retry?.audio.discard()
       active.sourceFailureTask = nil
       capture = active
       await completeCancellation(id)
@@ -922,9 +1082,10 @@ final class DictationCoordinator {
     }
     active.sourceFailureTask = nil
     capture = active
+    let recoveryMessage = installRecognitionRecovery(id, draft: draft, retry: retry) ?? message
     await terminate(
       id,
-      phase: .failed(message),
+      phase: .failed(recoveryMessage),
       cancelEditor: active.mode == .focused,
       failureStage: .capture
     )
@@ -1026,9 +1187,14 @@ final class DictationCoordinator {
       setSourceFinishing(capture.id, false)
     } catch {
       overlay(engine.runtimeMeasurements, captureID: capture.id)
-      recordFailureIfMissing(.sourceFailure, captureID: capture.id)
       setSourceFinishing(capture.id, false)
+      if await deferUnavailableReplay(error, id: capture.id) { return }
+      recordFailureIfMissing(.sourceFailure, captureID: capture.id)
       guard await continueCapture(capture.id) else { return }
+      if let recording = error as? UntranscribedDictationRecording {
+        await recoverUntranscribedRecording(recording, captureID: capture.id)
+        return
+      }
       await terminate(
         capture.id,
         phase: .failed(message(for: error)),
@@ -1100,6 +1266,7 @@ final class DictationCoordinator {
       await finishSmart(
         capture.id,
         text: cleanedText,
+        dictatedText: rawText,
         record: record,
         savesHistory: savesHistory,
         historyIsDurable: historyIsDurable
@@ -1119,15 +1286,24 @@ final class DictationCoordinator {
       overlay(session.runtimeMeasurements, captureID: id)
       await drainProcessingUpdates(id)
       overlay(session.runtimeMeasurements, captureID: id)
+      if await deferUnavailableReplay(error, id: id) { return }
       recordFailureIfMissing(
         (error as? StreamingDictationProcessorError) == .noSpeech ? .noSpeech : .processingFailure,
         captureID: id
       )
       guard await continueCapture(id) else { return }
       guard let capture, capture.id == id else { return }
+      if let recording = error as? UntranscribedDictationRecording {
+        await recoverUntranscribedRecording(recording, captureID: id)
+        return
+      }
+      let draft = nonempty(session.recoverableTranscript)
+      let retry = draft == nil ? session.takeRecognitionRetry() : nil
+      let failureMessage = installRecognitionRecovery(id, draft: draft, retry: retry)
+        ?? message(for: error)
       await terminate(
         id,
-        phase: .failed(message(for: error)),
+        phase: .failed(failureMessage),
         cancelEditor: capture.mode == .focused,
         outcome: (error as? StreamingDictationProcessorError) == .noSpeech ? .noSpeech : nil,
         failureStage: .capture
@@ -1165,7 +1341,7 @@ final class DictationCoordinator {
     overlay(result.measurements, captureID: id)
 
     let savesHistory = historyEnabled()
-    let record = DictationHistoryRecord(
+    var record = DictationHistoryRecord(
       id: id,
       mode: capture.mode,
       engine: capture.selectedEngine,
@@ -1177,6 +1353,7 @@ final class DictationCoordinator {
       destination: capture.mode == .focused ? capture.destination : nil,
       insertionOutcome: .pending
     )
+    record.vocabularyUnavailable = result.vocabularyUnavailable ? true : nil
     setPhase(.cleaning)
     guard let historyIsDurable = await updateHistory(
       record,
@@ -1196,7 +1373,10 @@ final class DictationCoordinator {
       await finishSmart(
         id,
         text: result.insertedText,
+        dictatedText: result.dictionaryBaseline ?? result.rawTranscript,
         record: record,
+        vocabularySwaps: result.vocabularySwaps,
+        protectedDictionaryForms: result.protectedDictionaryForms,
         savesHistory: savesHistory,
         historyIsDurable: historyIsDurable
       )
@@ -1204,16 +1384,33 @@ final class DictationCoordinator {
   }
 
   func cancel() async {
+    await cancel(origin: .user)
+  }
+
+  var unfinishedCaptureID: UUID? { capture?.id }
+  var isCapturingIntoNote: Bool { capture?.mode == .focused }
+
+  func cancelForShutdown() async {
+    isShuttingDown = true
+    finishNoteClean(reason: .superseded)
+    await cancel(origin: .shutdown)
+  }
+
+  private func cancel(origin: CancellationOrigin) async {
+    guard !replayCommitInFlight else { return }
+    discardRecognitionRetry()
+    cancelInboxAdvice()
     if let id = shortcutID {
       await cancelArmedShortcut(id)
     }
     guard let capture, !capture.isTerminating, !capture.cancelRequested else {
       return
     }
-    await cancelActiveCapture(capture.id)
+    await cancelActiveCapture(capture.id, origin: origin)
   }
 
-  private func cancelActiveCapture(_ id: UUID) async {
+  private func cancelActiveCapture(_ id: UUID, origin: CancellationOrigin = .user) async {
+    guard !replayCommitInFlight else { return }
     guard let capture, capture.id == id, !capture.isTerminating else { return }
     guard capture.processingSession != nil || !capture.isSourceFinishing else {
       return
@@ -1222,7 +1419,7 @@ final class DictationCoordinator {
     let startupTask = capture.startupTask
     let deferredStartupFailureTask = capture.deferredStartupFailureTask
     let deferredFinishTask = capture.deferredFinishTask
-    requestCancellation(id, at: clock.now())
+    requestCancellation(id, at: clock.now(), origin: origin)
 
     captureContextTask?.cancel()
     startupTask?.cancel()
@@ -1275,6 +1472,8 @@ final class DictationCoordinator {
       !active.cancelRequested
     else { return }
     active.holdAccepted = true
+    active.holdAuthorization?.accept()
+    if active.mode == .smartCapture { noteCleaner?.prewarm() }
     clearArmedShortcut()
     if let failureMessage = active.deferredStartupFailureMessage {
       let cancelEditor = active.mode == .focused
@@ -1296,6 +1495,8 @@ final class DictationCoordinator {
     }
     if active.audioReady {
       observeAudioReadiness(id)
+    } else if !active.releaseRequested, active.physicalReleaseReceipt == nil, phase == .arming {
+      eventObserver?(DictationCoordinatorEvent(phase: .arming, terminal: nil, context: currentContext()))
     }
   }
 
@@ -1336,16 +1537,23 @@ final class DictationCoordinator {
   }
 
   private func clearPreviousPresentation() {
+    finishNoteClean(reason: .superseded)
+    discardRecognitionRetry()
+    cancelInboxAdvice()
     copyableTranscript = nil
+    copyableTranscriptCaptureID = nil
     recoveryReceipt = nil
     recoveryAction = nil
     pendingRoutingAmbiguity = nil
     routingAmbiguity = nil
   }
 
-  private func requestCancellation(_ id: UUID, at instant: ContinuousClock.Instant) {
+  private func requestCancellation(
+    _ id: UUID, at instant: ContinuousClock.Instant, origin: CancellationOrigin = .user
+  ) {
     guard var active = capture, active.id == id, !active.cancelRequested else { return }
-    active.cancelRequested = true
+    active.cancellationOrigin = origin
+    active.holdAuthorization?.cancel()
     if active.processingSession != nil {
       active.generation &+= 1
     }
@@ -1358,6 +1566,7 @@ final class DictationCoordinator {
   private func previousPresentationSnapshot() -> PreviousPresentation {
     PreviousPresentation(
       copyableTranscript: copyableTranscript,
+      copyableTranscriptCaptureID: copyableTranscriptCaptureID,
       recoveryReceipt: recoveryReceipt,
       recoveryAction: recoveryAction,
       pendingRoutingAmbiguity: pendingRoutingAmbiguity,
@@ -1375,6 +1584,7 @@ final class DictationCoordinator {
 
   private func restorePreviousPresentation(_ previousPresentation: PreviousPresentation) {
     copyableTranscript = previousPresentation.copyableTranscript
+    copyableTranscriptCaptureID = previousPresentation.copyableTranscriptCaptureID
     recoveryReceipt = previousPresentation.recoveryReceipt
     recoveryAction = previousPresentation.recoveryAction
     pendingRoutingAmbiguity = previousPresentation.pendingRoutingAmbiguity
@@ -1463,6 +1673,9 @@ final class DictationCoordinator {
       )
       return
     }
+    let committedNoteID = saver.focusedDictationNoteID
+    // Fleck's own insertion is not the user's edit, so the note's earlier comparison ends here.
+    saver.forgetLearning(noteID: committedNoteID)
     recordMeasurement(.insertionCommitted, at: clock.now(), captureID: id)
     setFocusedCommitReceipt(commitReceipt, captureID: id)
     publishSaveContext(captureID: id)
@@ -1479,6 +1692,10 @@ final class DictationCoordinator {
       record.insertionOutcome = .saved
       guard await updateHistory(record, captureID: id, enabled: savesHistory) != nil else { return }
       finalizeFocusedCommit(id)
+      if noteCleaner != nil { reportNoteClean(id, replaced: false, reason: .focused, since: clock.now()) }
+      saver.learnFromFocusedDictation(
+        captureID: id, noteID: commitReceipt.replacedSelection ? nil : committedNoteID, text: text
+      )
       await terminate(
         id,
         phase: .idle,
@@ -1507,7 +1724,10 @@ final class DictationCoordinator {
   private func finishSmart(
     _ id: UUID,
     text: String,
+    dictatedText: String,
     record: DictationHistoryRecord,
+    vocabularySwaps: [VocabularySwap] = [],
+    protectedDictionaryForms: [String] = [],
     savesHistory: Bool,
     historyIsDurable: Bool
   ) async {
@@ -1520,12 +1740,36 @@ final class DictationCoordinator {
     }
     guard var activeCapture = capture, activeCapture.id == id else { return }
     recordMeasurement(.routingRequested, at: clock.now(), captureID: id)
-    let routingTask = Task { [router] in
-      await router.route(
-        transcript: text,
-        candidates: candidates,
-        inboxID: inbox?.destination.noteID
-      )
+    let routingTask = Task { @MainActor [router, clock, routingBudget] in
+      let shortlist = RoutingShortlist()
+      let started = clock.now()
+      let routingDeadline = started.advanced(by: routingBudget)
+      do {
+        let decision = try await runWithinDictationDeadline(routingDeadline, clock: clock) {
+          await RecognizedCapture.$text.withValue(record.rawTranscript) {
+            await SpokenViewRouting.route(
+              router: router,
+              transcript: text,
+              vocabularySwaps: vocabularySwaps,
+              protectedDictionaryForms: protectedDictionaryForms,
+              candidates: candidates,
+              inboxID: inbox?.destination.noteID,
+              onShortlist: { if !Task.isCancelled { shortlist.choices = $0 } }
+            )
+          }
+        }
+        DictationRoutingDiagnostics.log(
+          decision: decision, candidates: candidates.count, hasInbox: inbox != nil,
+          elapsed: started.duration(to: clock.now()), failure: nil
+        )
+        return decision
+      } catch {
+        DictationRoutingDiagnostics.log(
+          decision: nil, candidates: candidates.count, hasInbox: inbox != nil,
+          elapsed: started.duration(to: clock.now()), failure: error
+        )
+        return .ambiguous(shortlist.choices)
+      }
     }
     activeCapture.routingTask = routingTask
     capture = activeCapture
@@ -1536,14 +1780,14 @@ final class DictationCoordinator {
     }
     guard await continueCapture(id) else { return }
     recordMeasurement(.routingDecision, at: clock.now(), captureID: id)
-    let suggestedChoices: [DictationRoutingChoice]?
-    let destinationID: UUID?
+    var suggestedChoices: [DictationRoutingChoice]?
+    var destinationID: UUID?
     let filingPlan: DictationFilingPlan?
     switch routingDecision {
     case .filing(let plan)
       where plan.text.utf8.elementsEqual(text.utf8) && plan.isValid(against: candidates):
       filingPlan = plan
-      destinationID = plan.outputs.first?.destinationID
+      destinationID = plan.reviewInboxID ?? plan.outputs.first?.destinationID
       suggestedChoices = nil
     case .resolved(let routedID)
       where routedID != inbox?.destination.noteID
@@ -1565,43 +1809,82 @@ final class DictationCoordinator {
       filingPlan = nil
     }
 
+    if filingPlan == nil, let targetID = destinationID, targetID != inbox?.destination.noteID,
+      !saver.activeDestinations().contains(where: { current in
+        current.destination.noteID == targetID && candidates.contains(current)
+      })
+    {
+      destinationID = nil
+      suggestedChoices = []
+    }
+
     do {
       // A receipt is the save commit boundary: a later cancellation must compensate it.
+      let savedDeferred = replayingPendingDictationID == id
+        || pendingDictations?.isCheckpointed(id) == true
+      if savedDeferred {
+        replayCommitInFlight = true
+      }
+      defer { replayCommitInFlight = false }
       publishSaveContext(captureID: id)
       let receipt: DictationInsertionReceipt
       if let filingPlan {
-        receipt = try await saver.saveSmartFiling(filingPlan, captureID: id)
+        do {
+          receipt = try await saver.saveSmartFiling(filingPlan, captureID: id)
+        } catch DictationFilingSaveError.invalidPlan {
+          guard await continueCapture(id) else { return }
+          destinationID = nil
+          suggestedChoices = []
+          receipt = try await saveSingleSmartCapture(text: text, id: id, destinationID: nil)
+        }
       } else {
-        receipt = try await saver.saveSmartCapture(
-          text: text,
-          captureID: id,
-          destinationID: destinationID
-        )
+        receipt = try await saveSingleSmartCapture(text: text, id: id, destinationID: destinationID)
       }
       let saveCompletedAt = clock.now()
       recordMeasurement(.insertionCommitted, at: saveCompletedAt, captureID: id)
       recordMeasurement(.persistenceCompleted, at: saveCompletedAt, captureID: id)
       record.insertionOutcome = .saved
-      let createdInbox = destinationID == nil
+      let didCreateInbox = receipt.filing == nil
+        ? destinationID == nil
+        : filingPlan?.newInboxID == receipt.noteID
+      let createdInbox = didCreateInbox
         ? DictationDestination(noteID: receipt.noteID, title: "Inbox")
         : nil
-      record.destination = candidates.first {
+      let destinationSnapshot = saver.activeDestinations()
+      record.destination = destinationSnapshot.first {
         $0.destination.noteID == receipt.noteID
-      }?.destination ?? createdInbox
+      }?.destination ?? createdInbox ?? candidates.first {
+        $0.destination.noteID == receipt.noteID
+      }?.destination
+      if let filing = receipt.filing {
+        let names = destinationSnapshot.map(\.destination) + candidates.map(\.destination)
+          + [createdInbox].compactMap { $0 }
+        record.filedDestinations = filedDestinations(for: filing, names: names)
+      }
+      let reviewText = receipt.filing != nil && filingPlan?.reviewInboxID == receipt.noteID
+        ? filingPlan?.reviewText
+        : nil
+      let hasUnresolvedInbox = reviewText != nil || (suggestedChoices != nil
+        && (receipt.noteID == inbox?.destination.noteID || createdInbox != nil))
+      let needsReview = offersInboxReview && hasUnresolvedInbox
+      record.requiresInboxReview = needsReview ? true : nil
       if isCancellationRequested(id) {
         await cancelCommittedSmartCapture(
           id,
           record: record,
           text: text,
           receipt: receipt,
-          candidates: candidates,
           savesHistory: savesHistory
         )
         return
       }
       guard isActive(id) else { return }
-      recoveryReceipt = receipt
-      recoveryAction = .undo
+      let keepsReviewOnScreen = replayingPendingDictationID == id && pendingRoutingAmbiguity != nil
+      if !keepsReviewOnScreen {
+        recoveryReceipt = receipt
+        recoveryAction = .undo
+        filedCapture = receipt.noteID == inbox?.destination.noteID || createdInbox != nil ? nil : (id, text)
+      }
       if savesHistory {
         _ = await historyController.save(record)
       }
@@ -1611,17 +1894,22 @@ final class DictationCoordinator {
           record: record,
           text: text,
           receipt: receipt,
-          candidates: candidates,
           savesHistory: savesHistory
         )
         return
       }
       guard isActive(id) else { return }
-      if let suggestedChoices,
-        receipt.noteID == (inbox?.destination.noteID ?? createdInbox?.noteID)
-      {
+      if needsReview && !keepsReviewOnScreen {
+        discardLocalCorrectionsIfHistoryDisabled()
+        let rankedSuggestions = localCorrections.prioritize(
+          suggestedChoices ?? [],
+          transcript: reviewText ?? text,
+          candidates: saver.activeDestinations(),
+          history: historyController.records,
+          now: clock.now()
+        )
         let choices = destinationChoices(
-          suggested: suggestedChoices,
+          suggested: rankedSuggestions,
           candidates: candidates,
           inboxID: receipt.noteID
         )
@@ -1634,7 +1922,8 @@ final class DictationCoordinator {
           receipt: receipt,
           record: record,
           inboxID: receipt.noteID,
-          savesHistory: savesHistory
+          savesHistory: savesHistory,
+          reviewText: reviewText
         )
         routingAmbiguity = ambiguity
         recordMeasurement(.ambiguityPresented, at: clock.now(), captureID: id)
@@ -1662,6 +1951,40 @@ final class DictationCoordinator {
           )
         )
       }
+      let startsInboxAdvice: (@MainActor (DictationInsertionReceipt) -> Void)?
+      if needsReview, !keepsReviewOnScreen, let suggestedChoices {
+        startsInboxAdvice = { [weak self] current in
+          self?.beginInboxAdvice(
+            receipt: current, transcript: text, suggested: suggestedChoices,
+            evidenceCandidates: candidates, vocabularySwaps: vocabularySwaps
+          )
+        }
+      } else {
+        startsInboxAdvice = nil
+        if needsReview {
+          reportInboxAdvice(
+            stage: "admission", result: "skipped",
+            reason: (keepsReviewOnScreen
+              ? InboxAdviceReason.reviewOwned : InboxAdviceReason.noChoices).rawValue,
+            candidates: nil, since: clock.now()
+          )
+        }
+      }
+      let startedNoteClean = beginNoteClean(
+        id,
+        receipt: receipt,
+        rawText: text,
+        dictatedText: dictatedText,
+        protectedForms: protectedDictionaryForms,
+        destinationTitle: hasUnresolvedInbox || receipt.noteID == inbox?.destination.noteID
+          ? nil
+          : candidates.first { $0.destination.noteID == receipt.noteID }?.destination.title,
+        savesHistory: savesHistory,
+        ownsPresentation: !keepsReviewOnScreen,
+        eligible: filingPlan == nil && receipt.filing == nil,
+        afterwards: { startsInboxAdvice?($0) }
+      )
+      if !startedNoteClean { startsInboxAdvice?(receipt) }
     } catch {
       guard await continueCapture(id) else { return }
       record.insertionOutcome = .unsaved
@@ -1686,11 +2009,12 @@ final class DictationCoordinator {
     failureProvenance: DictationFailureProvenance? = nil
   ) async {
     guard let capture, capture.id == id else { return }
-    if historyIsDurable {
-      recoveryAction = .openHistory
-    } else {
-      copyableTranscript = text
-      recoveryAction = .copy
+    let preservesPreviousUndo = replayingPendingDictationID == id && recoveryAction == .undo
+      && recoveryReceipt.map { $0.captureID != id } == true
+    copyableTranscript = text
+    copyableTranscriptCaptureID = id
+    if !preservesPreviousUndo {
+      recoveryAction = historyIsDurable ? .openHistory : .copy
     }
     await terminate(
       id,
@@ -1742,22 +2066,32 @@ final class DictationCoordinator {
       .lowercased()
   }
 
+  private func filedDestinations(
+    for filing: DictationFilingCommit,
+    names: [DictationDestination]
+  ) -> [DictationDestination] {
+    var seen = Set<UUID>()
+    return filing.insertions.compactMap { insertion in
+      guard seen.insert(insertion.noteID).inserted else { return nil }
+      return names.first { $0.noteID == insertion.noteID }
+    }
+  }
+
   private func preserveFailedUndoRecovery(
     _ id: UUID,
     record: DictationHistoryRecord,
     text: String,
     receipt: DictationInsertionReceipt,
-    candidates: [DictationRoutingCandidate],
     savesHistory: Bool
   ) async {
     guard let capture, capture.id == id, !capture.isTerminating else { return }
     var record = record
     record.insertionOutcome = .saved
-    record.destination = candidates.first { $0.destination.noteID == receipt.noteID }?.destination
     if savesHistory { await historyController.save(record) }
     guard self.capture?.id == id else { return }
     recoveryReceipt = receipt
     copyableTranscript = text
+    copyableTranscriptCaptureID = id
     recoveryAction = .openDestination(receipt.noteID)
     await terminate(
       id,
@@ -1772,7 +2106,6 @@ final class DictationCoordinator {
     record: DictationHistoryRecord,
     text: String,
     receipt: DictationInsertionReceipt,
-    candidates: [DictationRoutingCandidate],
     savesHistory: Bool
   ) async {
     guard isCancellationRequested(id) else { return }
@@ -1788,7 +2121,6 @@ final class DictationCoordinator {
         record: record,
         text: text,
         receipt: receipt,
-        candidates: candidates,
         savesHistory: savesHistory
       )
     }
@@ -1883,7 +2215,7 @@ final class DictationCoordinator {
     var terminalDiagnosticFailure = diagnosticFailure
     var terminalFailureStage = failureStage
     var terminalFailureProvenance = failureProvenance
-    if deleteHistory, !(await historyController.delete(id)) {
+    if deleteHistory, !(await historyController.deleteTranscript(id)) {
       let message = "Dictation cancellation could not remove its History transcript."
       recoveryAction = .openHistory
       terminalPhase = .failed(message)
@@ -1905,6 +2237,15 @@ final class DictationCoordinator {
       failureProvenance: terminalFailureProvenance
     )
     let resolvedOutcome = terminalOutcome ?? inferredTerminalOutcome(for: terminalPhase)
+    if let pendingDictations, pendingDictations.isCheckpointed(id) {
+      if case .cancelled = resolvedOutcome,
+        current.cancellationOrigin == .shutdown, current.mode == .smartCapture
+      {
+        await pendingDictations.releaseCheckpoint(id, outcome: nil)
+      } else {
+        await pendingDictations.releaseCheckpoint(id, outcome: resolvedOutcome)
+      }
+    }
     resolveMeasurements(
       outcome: resolvedOutcome,
       diagnosticFailure: terminalDiagnosticFailure,
@@ -2116,20 +2457,451 @@ final class DictationCoordinator {
     return text
   }
 
+  private func saveSingleSmartCapture(
+    text: String, id: UUID, destinationID: UUID?
+  ) async throws -> DictationInsertionReceipt {
+    if replayingPendingDictationID == id || pendingDictations?.isCheckpointed(id) == true {
+      return try await saver.saveDeferredSmartCapture(
+        text: text, captureID: id, destinationID: destinationID
+      )
+    }
+    return try await saver.saveSmartCapture(text: text, captureID: id, destinationID: destinationID)
+  }
+
+  private func recoverUntranscribedRecording(
+    _ recording: UntranscribedDictationRecording, captureID: UUID
+  ) async {
+    guard let capture, capture.id == captureID else { return }
+    if replayingPendingDictationID == captureID {
+      await terminate(captureID, phase: .idle, cancelEditor: false)
+      return
+    }
+    if let pendingDictations, pendingDictations.isCheckpointed(captureID) {
+      await pendingDictations.releaseCheckpoint(captureID, outcome: nil)
+      await terminate(captureID, phase: .idle, cancelEditor: capture.mode == .focused)
+      return
+    }
+    if let pendingDictations,
+      await pendingDictations.persist(
+        recording, id: captureID, capturedAt: capture.startedAt,
+        automaticallyFiles: capture.mode == .smartCapture
+      )
+    {
+      await terminate(
+        captureID,
+        phase: .idle,
+        cancelEditor: capture.mode == .focused,
+        failureStage: .capture
+      )
+      return
+    }
+    let record = DictationHistoryRecord(
+      id: captureID,
+      mode: capture.mode,
+      engine: capture.selectedEngine,
+      startedAt: capture.startedAt,
+      completedAt: Date(),
+      rawTranscript: "",
+      cleanupOutcome: .failed,
+      insertionOutcome: .unsaved
+    )
+    historyController.recoverRecording(recording, as: record)
+    recoveryAction = .openHistory
+    let message = pendingDictations == nil
+      ? "Transcription did not finish. Export or delete the recording in Dictation History before dictating again."
+      : "Fleck could not save the recording to disk. Export it from Dictation History before quitting."
+    await terminate(captureID, phase: .failed(message), cancelEditor: capture.mode == .focused, failureStage: .capture)
+  }
+
+  func replayPendingDictation(
+    id: UUID, audioDuration: Duration
+  ) async -> PendingDictationReplayResult {
+    await waitForPendingNoteClean()
+    await waitForPostSaveAdviceToSettle()
+    guard !isShuttingDown, canConfigureShortcut, historyController.temporaryRecoveryRecord == nil,
+      pendingRecognitionRetry == nil,
+      recoveryAction == nil || recoveryAction == .undo
+    else {
+      return .notStarted
+    }
+    replayingPendingDictationID = id
+    defer { replayingPendingDictationID = nil }
+    lastTerminalOutcome = nil
+    replayAwaitingModel = false
+    guard reserveCapture(
+      id: id,
+      mode: .smartCapture,
+      editor: nil,
+      destination: nil,
+      physicalGesture: .absent,
+      selectedEngine: .enhancedLocal,
+      clearsPreviousPresentation: false
+    ) else { return .notStarted }
+    await startReservedCapture(id)
+    if capture?.id == id {
+      if pendingDictations?.hasUnconsumedReplayAudio == true {
+        await cancel()
+      } else {
+        await finish(stopOrigin: .storedAudio(clock.now(), duration: audioDuration))
+      }
+      await waitForTerminal()
+    }
+    if replayAwaitingModel { return .awaitingModel }
+    guard let last = lastTerminalOutcome, last.id == id else { return .notStarted }
+    return .finished(last.outcome)
+  }
+
+  private func deferUnavailableReplay(_ error: Error, id: UUID) async -> Bool {
+    guard replayingPendingDictationID == id, error is PendingDictationReplayModelUnavailable
+    else { return false }
+    guard await continueCapture(id) else { return true }
+    replayAwaitingModel = true
+    await terminate(id, phase: .idle, cancelEditor: false)
+    return true
+  }
+
+  private func installRecognitionRecovery(
+    _ id: UUID,
+    draft: String?,
+    retry: DictationRecognitionRetry?
+  ) -> String? {
+    if let draft {
+      copyableTranscript = draft
+      copyableTranscriptCaptureID = id
+      recoveryAction = .copy
+      return "Transcription is incomplete. Copy the draft or dictate again; nothing was saved."
+    }
+    if let retry, retry.audio.isAvailable, let current = capture, current.id == id {
+      pendingRecognitionRetry = (contextForCapture(current, failureStage: .capture), retry)
+      return "Transcription did not finish. Try again to recover this recording."
+    }
+    return nil
+  }
+
+  func discardRecognitionRetry() {
+    pendingRecognitionRetry?.retry.audio.discard()
+    pendingRecognitionRetry = nil
+    activeRecognitionRetry?.cancel()
+  }
+
+  func retryRecognition(captureID: UUID) async -> Bool {
+    guard canConfigureShortcut, let pending = pendingRecognitionRetry,
+      pending.context.sessionID == captureID
+    else { return false }
+    guard pending.retry.audio.isAvailable else {
+      discardRecognitionRetry()
+      return false
+    }
+    guard pending.retry.canStart else { return true }
+    pendingRecognitionRetry = nil
+    recoveryOperationInFlight = true
+    let task = Task { @MainActor in try await pending.retry.run() }
+    activeRecognitionRetry = task
+    let text = try? await task.value
+    activeRecognitionRetry = nil
+    recoveryOperationInFlight = false
+    guard !task.isCancelled else { return true }
+    if let text = nonempty(text) {
+      copyableTranscript = text
+      copyableTranscriptCaptureID = captureID
+      recoveryAction = .copy
+      phase = .failed("Recovered transcription. Copy the text; nothing was saved.")
+    } else {
+      phase = .failed("Could not recover this recording. Nothing was saved.")
+    }
+    eventObserver?(.init(phase: phase, terminal: nil, context: pending.context))
+    return true
+  }
+
+  private func beginNoteClean(
+    _ id: UUID,
+    receipt: DictationInsertionReceipt,
+    rawText: String,
+    dictatedText: String,
+    protectedForms: [String],
+    destinationTitle: String?,
+    savesHistory: Bool,
+    ownsPresentation: Bool,
+    eligible: Bool,
+    afterwards: @escaping @MainActor (DictationInsertionReceipt) -> Void
+  ) -> Bool {
+    guard let noteCleaner else { return false }
+    guard eligible, nonempty(rawText) != nil,
+      !ownsPresentation || (recoveryReceipt == receipt && recoveryAction == .undo)
+    else {
+      reportNoteClean(id, replaced: false, reason: .unsupported, since: clock.now())
+      return false
+    }
+    if !ownsPresentation, pendingNoteClean?.ownsPresentation == true {
+      reportNoteClean(id, replaced: false, reason: .superseded, since: clock.now())
+      return false
+    }
+    finishNoteClean(reason: .superseded)
+    let startedAt = clock.now()
+    let request = NoteCleanupRequest(
+      rawText: rawText, protectedForms: protectedForms, destinationTitle: destinationTitle,
+      dictatedText: dictatedText
+    )
+    let timeout = noteCleanTimeout
+    let task = Task { @MainActor [weak self] in
+      var decision: NoteCleanupDecision?
+      var failure: NoteCleanOutcome.Reason?
+      do {
+        decision = try await runWithinDictationDeadline(after: timeout) {
+          try await noteCleaner.clean(request)
+        }
+      } catch is CancellationError {
+        return
+      } catch DictationDeadlineExceeded.expired {
+        failure = .timeout
+      } catch {
+        failure = .error
+      }
+      guard !Task.isCancelled, let self else { return }
+      await self.completeNoteClean(id, decision: decision, failure: failure)
+    }
+    pendingNoteClean = PendingNoteClean(
+      captureID: id,
+      receipt: receipt,
+      rawText: rawText,
+      startedAt: startedAt,
+      savesHistory: savesHistory,
+      ownsPresentation: ownsPresentation,
+      task: task,
+      afterwards: afterwards
+    )
+    return true
+  }
+
+  private func waitForPendingNoteClean() async {
+    while pendingNoteClean != nil {
+      await withCheckedContinuation { noteCleanWaiters.append($0) }
+    }
+  }
+
+  private func resumeNoteCleanWaiters() {
+    let waiters = noteCleanWaiters
+    noteCleanWaiters = []
+    for waiter in waiters { waiter.resume() }
+  }
+
+  /// A parked capture replays the moment the previous one returns from its save, but that capture's
+  /// note clean and post-save advice are still deciding. Reserving presentation cancels them, so the
+  /// saved capture loses the move and Undo it was about to get; let the advice settle first.
+  private func waitForPostSaveAdviceToSettle() async {
+    guard automaticallyMovesInboxAdvice else { return }
+    guard !postSaveAdviceCaptures.isEmpty || inboxAdviceTask != nil else { return }
+    let startedAt = clock.now()
+    while !postSaveAdviceCaptures.isEmpty {
+      await withCheckedContinuation { postSaveAdviceWaiters.append($0) }
+    }
+    if let task = inboxAdviceTask { await task.value }
+    reportInboxAdvice(
+      stage: "replay", result: "settled", reason: InboxAdviceReason.none.rawValue,
+      candidates: nil, since: startedAt
+    )
+  }
+
+  private func resumePostSaveAdviceWaiters() {
+    let waiters = postSaveAdviceWaiters
+    postSaveAdviceWaiters = []
+    for waiter in waiters { waiter.resume() }
+  }
+
+  private static let noteCleanLogger = Logger(subsystem: "com.harryjin.fleck", category: "NoteClean")
+
+  private func reportNoteClean(
+    _ id: UUID,
+    replaced: Bool,
+    reason: NoteCleanOutcome.Reason,
+    since startedAt: ContinuousClock.Instant
+  ) {
+    let elapsed = startedAt.duration(to: clock.now())
+    let milliseconds = max(0, Int(elapsed.components.seconds) * 1_000
+      + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+    let outcome = NoteCleanOutcome(
+      captureID: id, replaced: replaced, reason: reason, milliseconds: milliseconds
+    )
+    Self.noteCleanLogger.notice(
+      "note-clean outcome=\(replaced ? "replaced" : "kept-raw", privacy: .public) reason=\(reason.rawValue, privacy: .public) ms=\(milliseconds, privacy: .public)"
+    )
+    #if DEBUG
+      if ProcessInfo.processInfo.environment["FLECK_DEBUG_CLEANUP_TIMING"] == "1" {
+        print(outcome.line)
+      }
+    #endif
+    noteCleanObserver?(outcome)
+  }
+
+  @discardableResult
+  private func finishNoteClean(
+    reason: NoteCleanOutcome.Reason,
+    replaced: Bool = false,
+    cancelsTask: Bool = true
+  ) -> PendingNoteClean? {
+    guard let pending = pendingNoteClean else { return nil }
+    if pending.isSwapping {
+      pendingNoteClean?.supersededDuringSwap = true
+      return pending
+    }
+    pendingNoteClean = nil
+    if cancelsTask { pending.task?.cancel() }
+    reportNoteClean(pending.captureID, replaced: replaced, reason: reason, since: pending.startedAt)
+    return pending
+  }
+
+  private func completeNoteClean(
+    _ id: UUID,
+    decision: NoteCleanupDecision?,
+    failure: NoteCleanOutcome.Reason?
+  ) async {
+    guard let pending = pendingNoteClean, pending.captureID == id else { return }
+    postSaveAdviceCaptures.insert(id)
+    defer {
+      postSaveAdviceCaptures.remove(id)
+      resumePostSaveAdviceWaiters()
+    }
+    func keepRaw(_ reason: NoteCleanOutcome.Reason) {
+      finishNoteClean(reason: reason, cancelsTask: false)
+      guard pending.ownsPresentation else {
+        return reportInboxAdviceSuppression(.notPresenting, since: pending.startedAt)
+      }
+      guard let receipt = recoveryReceipt, receipt.captureID == id else {
+        return reportInboxAdviceSuppression(.receiptChanged, since: pending.startedAt)
+      }
+      pending.afterwards(receipt)
+    }
+    if let failure { return keepRaw(failure) }
+    let cleaned: String
+    switch decision {
+    case .accepted(let text):
+      cleaned = text
+    case .helperCold:
+      return keepRaw(.cold)
+    case .rejected, nil:
+      return keepRaw(.rejected)
+    }
+    guard nonempty(cleaned) != nil else { return keepRaw(.rejected) }
+    guard cleaned != pending.rawText else { return keepRaw(.identical) }
+    guard capture == nil, shortcutID == nil, !recoveryOperationInFlight,
+      let receipt = pending.ownsPresentation ? recoveryReceipt : pending.receipt,
+      receipt.captureID == id, receipt.filing == nil,
+      !pending.ownsPresentation || recoveryAction == .undo
+    else { return keepRaw(.superseded) }
+
+    pendingNoteClean?.isSwapping = true
+    noteCleanSwapInFlight = true
+    let replaced = await saver.replaceSmartCapture(
+      receipt, replacing: pending.rawText, with: cleaned
+    )
+    noteCleanSwapInFlight = false
+    let superseded = pendingNoteClean?.captureID != id
+      || pendingNoteClean?.supersededDuringSwap == true
+    if pendingNoteClean?.captureID == id { pendingNoteClean?.isSwapping = false }
+    guard let replaced else {
+      let reason: NoteCleanOutcome.Reason = superseded ? .superseded : .edited
+      guard pendingNoteClean?.captureID == id else {
+        return reportNoteClean(id, replaced: false, reason: reason, since: pending.startedAt)
+      }
+      return keepRaw(reason)
+    }
+
+    let priorRecord = latestHistoryRecord(id)
+      ?? pendingRoutingAmbiguity.flatMap { $0.record.id == id ? $0.record : nil }
+    if pendingNoteClean?.captureID == id { pendingNoteClean = nil }
+    if !superseded, pending.ownsPresentation {
+      adoptNoteCleanReceipt(replaced, cleanedTranscript: cleaned, outcome: .cleaned)
+    }
+    if pending.savesHistory, var record = priorRecord {
+      record.cleanedTranscript = cleaned
+      record.cleanupOutcome = .cleaned
+      _ = await historyController.save(record)
+    }
+    reportNoteClean(id, replaced: true, reason: .accepted, since: pending.startedAt)
+    guard !superseded, pendingNoteClean == nil else {
+      return reportInboxAdviceSuppression(.stale, since: pending.startedAt)
+    }
+    guard pending.ownsPresentation else {
+      return reportInboxAdviceSuppression(.notPresenting, since: pending.startedAt)
+    }
+    guard capture == nil, shortcutID == nil else {
+      return reportInboxAdviceSuppression(.captureActive, since: pending.startedAt)
+    }
+    guard !recoveryOperationInFlight else {
+      return reportInboxAdviceSuppression(.recoveryActive, since: pending.startedAt)
+    }
+    guard !adviceMoveInFlight else {
+      return reportInboxAdviceSuppression(.moveInFlight, since: pending.startedAt)
+    }
+    guard recoveryReceipt == replaced else {
+      return reportInboxAdviceSuppression(.receiptChanged, since: pending.startedAt)
+    }
+    guard recoveryAction == .undo else {
+      return reportInboxAdviceSuppression(.notUndo, since: pending.startedAt)
+    }
+    pending.afterwards(replaced)
+  }
+
+  private func latestHistoryRecord(_ id: UUID) -> DictationHistoryRecord? {
+    historyController.records.first { $0.id == id }
+  }
+
+  private func adoptNoteCleanReceipt(
+    _ receipt: DictationInsertionReceipt,
+    cleanedTranscript: String?,
+    outcome: DictationCleanupOutcome?
+  ) {
+    func adopting(_ pending: PendingRoutingAmbiguity?) -> PendingRoutingAmbiguity? {
+      guard var ambiguity = pending, ambiguity.receipt.captureID == receipt.captureID else {
+        return pending
+      }
+      ambiguity.receipt = receipt
+      if ambiguity.filedTranscript == nil {
+        ambiguity.filedTranscript = ambiguity.record.cleanedTranscript ?? ambiguity.record.rawTranscript
+      }
+      ambiguity.record.cleanedTranscript = cleanedTranscript
+      if let outcome { ambiguity.record.cleanupOutcome = outcome }
+      return ambiguity
+    }
+    recoveryReceipt = receipt
+    pendingRoutingAmbiguity = adopting(pendingRoutingAmbiguity)
+    if var active = capture, let previous = active.previousPresentation,
+      previous.recoveryReceipt?.captureID == receipt.captureID
+    {
+      active.previousPresentation = PreviousPresentation(
+        copyableTranscript: previous.copyableTranscript,
+        copyableTranscriptCaptureID: previous.copyableTranscriptCaptureID,
+        recoveryReceipt: receipt,
+        recoveryAction: previous.recoveryAction,
+        pendingRoutingAmbiguity: adopting(previous.pendingRoutingAmbiguity),
+        routingAmbiguity: previous.routingAmbiguity
+      )
+      capture = active
+    }
+  }
+
   func performRecoveryAction() async -> DictationRecoveryResult? {
-    guard canConfigureShortcut, let action = recoveryAction else { return nil }
+    guard canConfigureShortcut, !adviceMoveInFlight, let action = recoveryAction else { return nil }
     recoveryOperationInFlight = true
     recoveryAction = nil
     defer { recoveryOperationInFlight = false }
     switch action {
     case .undo:
+      cancelInboxAdvice()
       guard let receipt = recoveryReceipt else { return nil }
+      if let move = automaticAdviceMove, move.captureID == receipt.captureID {
+        return await undoAutomaticAdviceMove(move, receipt: receipt)
+      }
+      finishNoteClean(reason: .undone)
+      localCorrections.remove(receipt.captureID)
       if await saver.undoSmartCapture(receipt) {
+        if let filedCapture, filedCapture.id == receipt.captureID { onFilingUndone?(filedCapture.id, filedCapture.text) }
         recordMeasurement(.compensationCompleted, at: clock.now(), captureID: receipt.captureID)
         recoveryReceipt = nil
         copyableTranscript = nil
+        copyableTranscriptCaptureID = nil
         clearRoutingAmbiguity(captureID: receipt.captureID)
-        guard await historyController.delete(receipt.captureID) else {
+        guard await historyController.deleteTranscript(receipt.captureID) else {
           recoveryAction = .openHistory
           return .openHistory
         }
@@ -2147,23 +2919,543 @@ final class DictationCoordinator {
     }
   }
 
+  private func undoAutomaticAdviceMove(
+    _ move: AutomaticAdviceMove,
+    receipt: DictationInsertionReceipt
+  ) async -> DictationRecoveryResult? {
+    automaticAdviceMove = nil
+    var restoredReceipt = receipt
+    if receipt.noteID != move.inboxID {
+      guard let movedBack = await saver.moveSmartCapture(receipt, to: move.inboxID),
+        movedBack.captureID == move.captureID,
+        movedBack.noteID == move.inboxID,
+        receipt.filing == nil || movedBack.filing != nil
+      else {
+        automaticAdviceMove = move
+        recoveryAction = .undo
+        return nil
+      }
+      recordMeasurement(.ambiguityMoved, at: clock.now(), captureID: move.captureID)
+      restoredReceipt = movedBack
+    }
+    var record = move.preMoveRecord
+    record.destination = move.inboxDestination
+    record.requiresInboxReview = true
+    let historyIsDurable = move.savesHistory ? await historyController.save(record) : true
+    guard historyIsDurable else {
+      recoveryReceipt = restoredReceipt
+      recoveryAction = .openHistory
+      return .openHistory
+    }
+    let restored = PendingRoutingAmbiguity(
+      ambiguity: move.ambiguity,
+      receipt: restoredReceipt,
+      record: record,
+      inboxID: move.inboxID,
+      savesHistory: move.savesHistory,
+      reviewText: move.reviewText
+    )
+    recoveryReceipt = restoredReceipt
+    recoveryAction = .undo
+    pendingRoutingAmbiguity = restored
+    routingAmbiguity = move.ambiguity
+    copyableTranscript = nil
+    copyableTranscriptCaptureID = nil
+    setPhase(.saved(move.inboxDestination))
+    inboxAdviceObserver?()
+    return nil
+  }
+
+  var inboxDestinationReview: (ambiguity: DictationRoutingAmbiguity, inboxID: UUID)? {
+    inboxDestinationSnapshot(prioritizingAdvice: false)
+  }
+
+  func inboxDestinationMenuSnapshot() -> (
+    ambiguity: DictationRoutingAmbiguity, inboxID: UUID, currentDestinationID: UUID
+  )? {
+    if let review = inboxDestinationSnapshot(prioritizingAdvice: true) {
+      return (review.ambiguity, review.inboxID, review.inboxID)
+    }
+    guard canConfigureShortcut, let pending = pendingRoutingAmbiguity,
+      pending.receipt == recoveryReceipt, pending.receipt.noteID != pending.inboxID,
+      pending.savesHistory, let destination = pending.record.destination,
+      destination.noteID == pending.receipt.noteID
+    else { return nil }
+    let retry = DictationRoutingAmbiguity(
+      captureID: pending.receipt.captureID,
+      choices: [.init(destination: destination, contextHint: "")]
+    )
+    return (retry, pending.inboxID, destination.noteID)
+  }
+
+  private func inboxDestinationSnapshot(
+    prioritizingAdvice: Bool
+  ) -> (ambiguity: DictationRoutingAmbiguity, inboxID: UUID)? {
+    guard canConfigureShortcut, let pending = pendingRoutingAmbiguity,
+      pending.receipt == recoveryReceipt, pending.receipt.noteID == pending.inboxID
+    else { return nil }
+    let destinations = saver.activeDestinations()
+    guard let inbox = destinations.first(where: { $0.destination.noteID == pending.inboxID })
+    else { return nil }
+    guard prioritizingAdvice, let advice = pending.advisory,
+      Self.inboxAdviceIsCurrent(advice, inbox: inbox, destinations: destinations),
+      let selected = pending.ambiguity.choices.first(where: { $0.destination.noteID == advice.noteID })
+    else { return (pending.ambiguity, pending.inboxID) }
+    let choices = [selected] + pending.ambiguity.choices.filter { $0.destination.noteID != advice.noteID }
+    return (.init(captureID: pending.ambiguity.captureID, choices: choices), pending.inboxID)
+  }
+
+  private static func inboxAdviceIsCurrent(
+    _ advice: InboxAdvice,
+    inbox: DictationRoutingCandidate,
+    destinations: [DictationRoutingCandidate]
+  ) -> Bool {
+    advice.inboxRevision == inbox.contentRevision && advice.candidates.allSatisfy { candidate in
+      destinations.contains {
+        $0.destination == candidate.destination && $0.contentRevision == candidate.contentRevision
+      }
+    }
+  }
+
+  private enum InboxAdviceReason: String {
+    case none = "-"
+    case noAdvisor = "no-advisor"
+    case notReady = "not-ready"
+    case noReview = "no-review"
+    case reviewOwned = "review-owned"
+    case receiptChanged = "receipt-changed"
+    case notInbox = "not-inbox"
+    case transcriptUnusable = "transcript-unusable"
+    case noInbox = "no-inbox"
+    case noChoices = "no-choices"
+    case noCandidates = "no-candidates"
+    case deadlineExpired = "deadline"
+    case stale = "stale"
+    case noAnswer = "no-answer"
+    case cancelled = "cancelled"
+    case notPresenting = "not-presenting"
+    case notUndo = "not-undo"
+    case advisoryOnly = "advisory-only"
+    case reviewOpen = "review-open"
+    case moveInFlight = "move-in-flight"
+    case recoveryActive = "recovery-active"
+    case noteCleanActive = "note-clean-active"
+    case captureActive = "capture-active"
+    case replayActive = "replay-active"
+    case filing = "filing"
+    case reviewText = "review-text"
+    case singleOption = "single-option"
+    case noCue = "no-cue"
+    case cueMismatch = "cue-mismatch"
+    case lexicalSupport = "lexical-support"
+    case noLexicalSupport = "no-lexical-support"
+    case competingNote = "competing-note"
+    case multipleTopics = "multiple-topics"
+    case noDestination = "no-destination"
+    case writeFailed = "write-failed"
+  }
+
+  private enum AutomaticAdviceMoveDecision {
+    case allowed(InboxAdviceReason)
+    case refused(InboxAdviceReason)
+  }
+
+  private static let inboxAdviceLogger = Logger(
+    subsystem: "com.harryjin.fleck", category: "InboxAdvice"
+  )
+
+  private func reportInboxAdvice(
+    stage: String,
+    result: String,
+    reason: String,
+    candidates: Int?,
+    since startedAt: ContinuousClock.Instant
+  ) {
+    let elapsed = startedAt.duration(to: clock.now())
+    let milliseconds = max(0, Int(elapsed.components.seconds) * 1_000
+      + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+    let count = candidates.map { String($0) } ?? "-"
+    Self.inboxAdviceLogger.notice(
+      "inbox-advice stage=\(stage, privacy: .public) result=\(result, privacy: .public) reason=\(reason, privacy: .public) candidates=\(count, privacy: .public) ms=\(milliseconds, privacy: .public)"
+    )
+  }
+
+  private func reportInboxAdviceAdmission(
+    _ reason: InboxAdviceReason,
+    candidates: Int?,
+    since startedAt: ContinuousClock.Instant
+  ) {
+    reportInboxAdvice(
+      stage: "admission", result: "skipped", reason: reason.rawValue,
+      candidates: candidates, since: startedAt
+    )
+  }
+
+  private func reportInboxAdviceDrop(
+    _ reason: InboxAdviceReason,
+    candidates: Int,
+    since startedAt: ContinuousClock.Instant
+  ) {
+    reportInboxAdvice(
+      stage: "result", result: "dropped", reason: reason.rawValue,
+      candidates: candidates, since: startedAt
+    )
+  }
+
+  private func reportInboxAdviceSuppression(
+    _ reason: InboxAdviceReason,
+    since startedAt: ContinuousClock.Instant
+  ) {
+    reportInboxAdvice(
+      stage: "callback", result: "suppressed", reason: reason.rawValue,
+      candidates: nil, since: startedAt
+    )
+  }
+
+  private func beginInboxAdvice(
+    receipt: DictationInsertionReceipt,
+    transcript: String,
+    suggested: [DictationRoutingChoice],
+    evidenceCandidates: [DictationRoutingCandidate],
+    vocabularySwaps: [VocabularySwap]
+  ) {
+    let startedAt = clock.now()
+    guard let inboxAdvisor else {
+      return reportInboxAdviceAdmission(.noAdvisor, candidates: nil, since: startedAt)
+    }
+    guard canConfigureShortcut else {
+      return reportInboxAdviceAdmission(.notReady, candidates: nil, since: startedAt)
+    }
+    guard let pending = pendingRoutingAmbiguity, pending.receipt == receipt else {
+      return reportInboxAdviceAdmission(.noReview, candidates: nil, since: startedAt)
+    }
+    guard receipt == recoveryReceipt else {
+      return reportInboxAdviceAdmission(.receiptChanged, candidates: nil, since: startedAt)
+    }
+    guard receipt.noteID == pending.inboxID else {
+      return reportInboxAdviceAdmission(.notInbox, candidates: nil, since: startedAt)
+    }
+    guard !transcript.isEmpty, transcript.utf8.count <= 16 * 1_024,
+      CleanupLexeme.tokenCount(transcript) <= 80
+    else {
+      return reportInboxAdviceAdmission(.transcriptUnusable, candidates: nil, since: startedAt)
+    }
+
+    let active = saver.activeDestinations()
+    guard let inbox = active.first(where: { $0.destination.noteID == pending.inboxID })
+    else {
+      return reportInboxAdviceAdmission(.noInbox, candidates: nil, since: startedAt)
+    }
+    var seen = Set<UUID>()
+    let candidates = Array(suggested.compactMap { choice -> DictationInboxAdviceCandidate? in
+      guard choice.destination.noteID != pending.inboxID,
+        pending.ambiguity.choices.contains(where: { $0.destination == choice.destination }),
+        let current = active.first(where: { $0.destination == choice.destination }),
+        evidenceCandidates.contains(where: {
+          $0.destination == current.destination && $0.contentRevision == current.contentRevision
+        }),
+        seen.insert(choice.destination.noteID).inserted
+      else { return nil }
+      return .init(
+        destination: current.destination,
+        contentRevision: current.contentRevision,
+        contextHint: DictationRoutingChoice.boundedContextHint(from: choice.contextHint)
+      )
+    }.prefix(4))
+    guard !candidates.isEmpty else {
+      return reportInboxAdviceAdmission(.noCandidates, candidates: 0, since: startedAt)
+    }
+    reportInboxAdvice(
+      stage: "admission", result: "started", reason: InboxAdviceReason.none.rawValue,
+      candidates: candidates.count, since: startedAt
+    )
+    let deadline = clock.now().advanced(
+      by: automaticallyMovesInboxAdvice ? automaticInboxAdviceBudget : inboxAdviceBudget
+    )
+    let eligible = active.filter { $0.destination.noteID != pending.inboxID }
+    let spoken = vocabularySwaps.isEmpty
+      ? transcript
+      : VocabularySwap.spokenText(of: transcript, swaps: vocabularySwaps)
+    let inspectImplicit = automaticallyMovesInboxAdvice && automaticallyMovesImplicitInboxAdvice && candidates.count > 1
+      && SpokenTopicRouting(spoken, candidates: eligible).unresolvedForCueShortlist() == nil
+    let lexicalGuard = inboxAdviceLexicalGuard
+    let clock = clock
+    inboxAdviceRevision &+= 1
+    let revision = inboxAdviceRevision
+    inboxAdviceTask = Task { @MainActor [weak self] in
+      defer {
+        if self?.inboxAdviceRevision == revision {
+          self?.inboxAdviceTask = nil
+        }
+        self?.resumePostSaveAdviceWaiters()
+      }
+      let noteID = try? await runWithinDictationDeadline(deadline, clock: clock) {
+        await inboxAdvisor.suggest(transcript: transcript, candidates: candidates, deadline: deadline)
+      }
+      let adviceArrivedInTime = clock.now() < deadline
+      let lexicalVerdict: InboxAdviceLexicalGuard.Verdict?
+      if inspectImplicit, adviceArrivedInTime,
+        let noteID, candidates.contains(where: { $0.destination.noteID == noteID })
+      {
+        lexicalVerdict = try? await runWithinDictationDeadline(deadline, clock: clock) {
+          await lexicalGuard.evaluate(
+            noteID: noteID, spoken: spoken, transcript: transcript, candidates: eligible
+          )
+        }
+      } else {
+        lexicalVerdict = nil
+      }
+      guard !Task.isCancelled else {
+        self?.reportInboxAdviceDrop(
+          .cancelled, candidates: candidates.count, since: startedAt
+        )
+        return
+      }
+      guard let self else { return }
+      guard self.inboxAdviceRevision == revision else {
+        return self.reportInboxAdviceDrop(.stale, candidates: candidates.count, since: startedAt)
+      }
+      guard adviceArrivedInTime else {
+        return self.reportInboxAdviceDrop(
+          .deadlineExpired, candidates: candidates.count, since: startedAt
+        )
+      }
+      guard let noteID, candidates.contains(where: { $0.destination.noteID == noteID })
+      else {
+        return self.reportInboxAdviceDrop(.noAnswer, candidates: candidates.count, since: startedAt)
+      }
+      guard self.canConfigureShortcut else {
+        return self.reportInboxAdviceDrop(.notReady, candidates: candidates.count, since: startedAt)
+      }
+      guard self.recoveryReceipt == receipt else {
+        return self.reportInboxAdviceDrop(
+          .receiptChanged, candidates: candidates.count, since: startedAt
+        )
+      }
+      guard self.pendingRoutingAmbiguity?.receipt == receipt else {
+        return self.reportInboxAdviceDrop(.noReview, candidates: candidates.count, since: startedAt)
+      }
+      let advice = InboxAdvice(
+        noteID: noteID, inboxRevision: inbox.contentRevision, candidates: candidates
+      )
+      let current = self.saver.activeDestinations()
+      guard let currentInbox = current.first(where: { $0.destination == inbox.destination }),
+        Self.inboxAdviceIsCurrent(advice, inbox: currentInbox, destinations: current),
+        let pending = self.pendingRoutingAmbiguity, pending.receipt == receipt
+      else {
+        return self.reportInboxAdviceDrop(.stale, candidates: candidates.count, since: startedAt)
+      }
+      switch self.automaticAdviceMoveDecision(
+        advice: advice, pending: pending, spoken: spoken, active: current,
+        lexicalVerdict: lexicalVerdict, lexicalCandidates: eligible, deadline: deadline
+      ) {
+      case .allowed(let reason):
+        self.reportInboxAdvice(
+          stage: "result", result: "moving", reason: reason.rawValue,
+          candidates: candidates.count, since: startedAt
+        )
+        await self.performAutomaticAdviceMove(
+          advice: advice, pending: pending, revision: revision
+        )
+      case .refused(let reason):
+        self.pendingRoutingAmbiguity?.advisory = advice
+        self.reportInboxAdvice(
+          stage: "result", result: "advisory", reason: reason.rawValue,
+          candidates: candidates.count, since: startedAt
+        )
+        self.inboxAdviceObserver?()
+      }
+    }
+  }
+
+  private func cancelInboxAdvice() {
+    inboxAdviceRevision &+= 1
+    inboxAdviceTask?.cancel()
+    inboxAdviceTask = nil
+    pendingRoutingAmbiguity?.advisory = nil
+  }
+
+  private func automaticAdviceMoveDecision(
+    advice: InboxAdvice,
+    pending: PendingRoutingAmbiguity,
+    spoken: String,
+    active: [DictationRoutingCandidate],
+    lexicalVerdict: InboxAdviceLexicalGuard.Verdict?,
+    lexicalCandidates: [DictationRoutingCandidate],
+    deadline: ContinuousClock.Instant
+  ) -> AutomaticAdviceMoveDecision {
+    guard automaticallyMovesInboxAdvice else { return .refused(.advisoryOnly) }
+    guard clock.now() < deadline else { return .refused(.deadlineExpired) }
+    guard !inboxReviewPresented else { return .refused(.reviewOpen) }
+    guard !adviceMoveInFlight else { return .refused(.moveInFlight) }
+    guard !recoveryOperationInFlight else { return .refused(.recoveryActive) }
+    guard !noteCleanSwapInFlight, pendingNoteClean == nil else { return .refused(.noteCleanActive) }
+    guard capture == nil, shortcutID == nil else { return .refused(.captureActive) }
+    if let replayID = replayingPendingDictationID, replayID != pending.receipt.captureID {
+      return .refused(.replayActive)
+    }
+    guard pending.receipt.filing == nil else { return .refused(.filing) }
+    guard pending.reviewText == nil else { return .refused(.reviewText) }
+    guard advice.candidates.count > 1 else { return .refused(.singleOption) }
+    let eligible = active.filter { $0.destination.noteID != pending.inboxID }
+    if let cue = SpokenTopicRouting(spoken, candidates: eligible).unresolvedForCueShortlist() {
+      guard cue.hasPayload else { return .refused(.noCue) }
+      guard Set(cue.noteIDs) == Set(advice.candidates.map(\.destination.noteID)) else {
+        return .refused(.cueMismatch)
+      }
+      return .allowed(.none)
+    }
+    switch lexicalVerdict {
+    case .supported:
+      guard eligible.count == lexicalCandidates.count,
+        zip(eligible, lexicalCandidates).allSatisfy({
+          $0.0.destination == $0.1.destination && $0.0.contentRevision == $0.1.contentRevision
+        })
+      else { return .refused(.stale) }
+      return .allowed(.lexicalSupport)
+    case .competingNote: return .refused(.competingNote)
+    case .multipleTopics: return .refused(.multipleTopics)
+    case .insufficientSupport: return .refused(.noLexicalSupport)
+    case .explicitIntent, nil: return .refused(.noCue)
+    }
+  }
+
+  private func performAutomaticAdviceMove(
+    advice: InboxAdvice,
+    pending: PendingRoutingAmbiguity,
+    revision: UInt64
+  ) async {
+    guard let choice = pending.ambiguity.choices.first(where: {
+      $0.destination.noteID == advice.noteID
+    }), let inbox = saver.activeDestinations().first(where: {
+      $0.destination.noteID == pending.inboxID
+    }) else {
+      reportInboxAdvice(
+        stage: "result", result: "move-failed",
+        reason: InboxAdviceReason.noDestination.rawValue, candidates: nil, since: clock.now()
+      )
+      return
+    }
+    let receipt = pending.receipt
+    adviceMoveInFlight = true
+    defer { adviceMoveInFlight = false }
+    let destinationID = choice.destination.noteID
+    let write = Task { @MainActor [weak self] in
+      await self?.saver.moveSmartCapture(receipt, to: destinationID)
+    }
+    guard let movedReceipt = await write.value,
+      movedReceipt.captureID == receipt.captureID,
+      movedReceipt.noteID == destinationID,
+      receipt.filing == nil || movedReceipt.filing != nil
+    else {
+      reportInboxAdvice(
+        stage: "result", result: "move-failed",
+        reason: InboxAdviceReason.writeFailed.rawValue, candidates: nil, since: clock.now()
+      )
+      guard inboxAdviceIsLive(revision), recoveryReceipt == receipt,
+        self.pendingRoutingAmbiguity?.receipt == receipt
+      else { return }
+      pendingRoutingAmbiguity?.advisory = advice
+      inboxAdviceObserver?()
+      return
+    }
+    recordMeasurement(.ambiguityMoved, at: clock.now(), captureID: receipt.captureID)
+    var record = pending.record
+    record.destination = choice.destination
+    record.requiresInboxReview = nil
+    if let filing = movedReceipt.filing {
+      let names = saver.activeDestinations().map(\.destination) + [choice.destination]
+        + (record.filedDestinations ?? [])
+      record.filedDestinations = filedDestinations(for: filing, names: names)
+    }
+    automaticAdviceMove = AutomaticAdviceMove(
+      captureID: receipt.captureID,
+      inboxID: pending.inboxID,
+      inboxDestination: inbox.destination,
+      preMoveReceipt: receipt,
+      preMoveRecord: pending.record,
+      ambiguity: pending.ambiguity,
+      reviewText: pending.reviewText,
+      savesHistory: pending.savesHistory
+    )
+    adoptAutomaticAdviceReceipt(movedReceipt, replacing: receipt)
+    let historyIsDurable = pending.savesHistory ? await historyController.save(record) : true
+    let isCurrent = inboxAdviceIsLive(revision)
+    if historyIsDurable {
+      if pendingRoutingAmbiguity?.receipt == receipt {
+        pendingRoutingAmbiguity = nil
+        routingAmbiguity = nil
+      }
+      if isCurrent, capture == nil { setPhase(.saved(choice.destination)) }
+      reportInboxAdvice(
+        stage: "result", result: "moved", reason: InboxAdviceReason.none.rawValue,
+        candidates: nil, since: clock.now()
+      )
+    } else if var retry = pendingRoutingAmbiguity, retry.receipt == receipt {
+      retry.receipt = movedReceipt
+      retry.record = record
+      retry.advisory = nil
+      pendingRoutingAmbiguity = retry
+      routingAmbiguity = retry.ambiguity
+      recoveryAction = .undo
+    }
+    inboxAdviceObserver?()
+  }
+
+  private func inboxAdviceIsLive(_ revision: UInt64) -> Bool {
+    inboxAdviceRevision == revision && !Task.isCancelled
+  }
+
+  private func adoptAutomaticAdviceReceipt(
+    _ movedReceipt: DictationInsertionReceipt,
+    replacing receipt: DictationInsertionReceipt
+  ) {
+    if recoveryReceipt == receipt {
+      recoveryReceipt = movedReceipt
+      recoveryAction = .undo
+    }
+    if var active = capture, let previous = active.previousPresentation,
+      previous.recoveryReceipt == receipt
+    {
+      active.previousPresentation = PreviousPresentation(
+        copyableTranscript: previous.copyableTranscript,
+        copyableTranscriptCaptureID: previous.copyableTranscriptCaptureID,
+        recoveryReceipt: movedReceipt,
+        recoveryAction: .undo,
+        pendingRoutingAmbiguity: nil,
+        routingAmbiguity: nil
+      )
+      capture = active
+    }
+  }
+
   func chooseDestination(
     captureID: UUID,
     noteID: UUID?
   ) async -> DictationDestinationChoiceResult? {
-    guard canConfigureShortcut,
+    guard canConfigureShortcut, !adviceMoveInFlight,
       var pending = pendingRoutingAmbiguity,
       pending.ambiguity.captureID == captureID,
       pending.receipt.captureID == captureID,
       recoveryReceipt == pending.receipt
     else { return nil }
 
+    cancelInboxAdvice()
+    pending.advisory = nil
     recoveryOperationInFlight = true
     defer { recoveryOperationInFlight = false }
 
+    if pending.receipt.noteID != pending.inboxID {
+      guard noteID == pending.receipt.noteID else { return nil }
+      return await finishDestinationReview(pending)
+    }
+
     guard let noteID else {
-      guard pending.receipt.noteID == pending.inboxID else { return nil }
-      clearRoutingAmbiguity(captureID: captureID)
+      pending.record.requiresInboxReview = nil
+      if pending.savesHistory, !(await historyController.save(pending.record)) {
+        return .failed(status: "Inbox saved", message: "This dictation is still saved in Inbox. Could not clear its review status in Dictation History.")
+      }
+      clearRoutingAmbiguity(captureID: captureID, wakeReplay: false)
       return .completed
     }
     guard let requestedChoice = pending.ambiguity.choices.first(where: {
@@ -2187,25 +3479,14 @@ final class DictationCoordinator {
     let visibleSavedSummary = pending.record.cleanupOutcome == .cleaned
       ? "\(currentTitle) saved"
       : "\(currentTitle) saved raw"
-    let canKeepCurrent = pending.receipt.noteID == pending.inboxID
     guard let choice = activeChoices.first(where: {
       $0.destination == requestedChoice.destination
     }) else {
       let hasAlternative = !activeChoices.isEmpty
-      let recovery: String
-      let visibleRecovery: String
-      if hasAlternative {
-        recovery = canKeepCurrent
-          ? "Choose another note or keep this dictation in Inbox."
-          : "Choose another note."
-        visibleRecovery = "retry"
-      } else if canKeepCurrent {
-        recovery = "Keep this dictation in Inbox or use Undo."
-        visibleRecovery = "keep/undo"
-      } else {
-        recovery = "Use Undo to recover this dictation."
-        visibleRecovery = "undo"
-      }
+      let recovery = hasAlternative
+        ? "Choose another note or keep this dictation in Inbox."
+        : "Keep this dictation in Inbox or use Undo."
+      let visibleRecovery = hasAlternative ? "retry" : "keep/undo"
       return .failed(
         status: "\(visibleSavedSummary) · \(visibleRecovery)",
         message: "\(savedSummary) \(requestedChoice.destination.title) is no longer available. \(recovery)"
@@ -2217,49 +3498,81 @@ final class DictationCoordinator {
         pending.receipt,
         to: noteID
       ), movedReceipt.captureID == captureID,
-        movedReceipt.noteID == noteID
+        movedReceipt.noteID == noteID,
+        pending.receipt.filing == nil || movedReceipt.filing != nil
       else {
-        let recovery = canKeepCurrent
-          ? "Choose a destination to retry or keep this dictation in Inbox."
-          : "Choose a destination to retry."
         return .failed(
           status: "\(visibleSavedSummary) · retry",
-          message: "\(savedSummary) Could not move to \(choice.destination.title). \(recovery)"
+          message: "\(savedSummary) Could not move to \(choice.destination.title). Choose a destination to retry or keep this dictation in Inbox."
         )
       }
       recordMeasurement(.ambiguityMoved, at: clock.now(), captureID: captureID)
       pending.receipt = movedReceipt
       pending.record.destination = choice.destination
+      pending.record.requiresInboxReview = nil
+      if let filing = movedReceipt.filing {
+        let names = saver.activeDestinations().map(\.destination) + [choice.destination]
+          + (pending.record.filedDestinations ?? [])
+        pending.record.filedDestinations = filedDestinations(for: filing, names: names)
+      }
       pendingRoutingAmbiguity = pending
       recoveryReceipt = movedReceipt
       recoveryAction = .undo
       setPhase(.saved(choice.destination))
     }
 
+    return await finishDestinationReview(pending)
+  }
+
+  private func finishDestinationReview(
+    _ pending: PendingRoutingAmbiguity
+  ) async -> DictationDestinationChoiceResult {
     if pending.savesHistory,
       !(await historyController.save(pending.record))
     {
       pendingRoutingAmbiguity = pending
       routingAmbiguity = pending.ambiguity
+      let title = pending.record.destination?.title ?? "Inbox"
       let movedSummary = pending.record.cleanupOutcome == .cleaned
-        ? "Still saved to \(choice.destination.title)."
-        : "Still saved to \(choice.destination.title) without cleanup."
+        ? "Still saved to \(title)."
+        : "Still saved to \(title) without cleanup."
       let visibleMovedSummary = pending.record.cleanupOutcome == .cleaned
-        ? "\(choice.destination.title) saved"
-        : "\(choice.destination.title) saved raw"
+        ? "\(title) saved"
+        : "\(title) saved raw"
       return .failed(
         status: "\(visibleMovedSummary) · retry",
-        message: "\(movedSummary) Dictation History could not be updated. Retry \(choice.destination.title) or choose another note."
+        message: "\(movedSummary) Dictation History could not be updated. Retry \(title) in Dictation History."
       )
     }
-    clearRoutingAmbiguity(captureID: captureID)
+    if pending.savesHistory, historyEnabled(), pending.receipt.noteID != pending.inboxID,
+      let destination = saver.activeDestinations().first(where: {
+        $0.destination.noteID == pending.receipt.noteID
+      })
+    {
+      var correction = pending.record
+      if let reviewText = pending.reviewText {
+        correction.rawTranscript = reviewText
+        correction.cleanedTranscript = nil
+      } else if let filed = pending.filedTranscript {
+        correction.cleanedTranscript = filed
+      }
+      localCorrections.remember(correction, destination: destination, now: clock.now())
+    }
+    clearRoutingAmbiguity(captureID: pending.receipt.captureID, wakeReplay: false)
     return .completed
   }
 
-  private func clearRoutingAmbiguity(captureID: UUID) {
+  private func clearRoutingAmbiguity(captureID: UUID, wakeReplay: Bool = true) {
     guard pendingRoutingAmbiguity?.ambiguity.captureID == captureID else { return }
+    cancelInboxAdvice()
     pendingRoutingAmbiguity = nil
     routingAmbiguity = nil
+    if wakeReplay, let pendingDictations, pendingDictations.hasPending {
+      Task { @MainActor [weak self] in
+        guard let self, !recoveryOperationInFlight else { return }
+        await pendingDictations.drain()
+      }
+    }
   }
 
   private func recordMeasurement(
@@ -2374,6 +3687,12 @@ final class DictationCoordinator {
     if case StreamingDictationProcessorError.noSpeech = error {
       return "No speech detected."
     }
+    if case StreamingDictationProcessorError.finalizationTimedOut = error {
+      return "Transcription timed out. Nothing was saved."
+    }
+    if case StreamingDictationProcessorError.incompleteTranscript = error {
+      return "Transcription did not finish. Nothing was saved."
+    }
     return (error as NSError).localizedDescription
   }
 
@@ -2406,6 +3725,9 @@ final class DictationCoordinator {
     context: DictationCoordinatorContext? = nil
   ) {
     self.phase = phase
+    if let id = context?.sessionID {
+      lastTerminalOutcome = (id, outcome)
+    }
     eventObserver?(DictationCoordinatorEvent(
       phase: phase,
       terminal: outcome,

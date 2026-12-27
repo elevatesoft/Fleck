@@ -18,11 +18,15 @@ import Testing
   )
   for required in [
     "NotesPanel(",
+    "ModelLibraryCatalog.entry(",
+    "ModelInstallReviewSheet(",
+    "AgentSettingsView(showsConnectedProfiles: false)",
+    "OnboardingKeyboard(",
+    "FleckPillCanvas(",
     "DictationModifierKey",
     "displayName",
-    "DictationCompatibilityPresentation",
   ] {
-    #expect(source.contains(required), Comment(rawValue: required))
+    #expect(allSources.contains(required), Comment(rawValue: required))
   }
   for forbidden in [
     "$2.99",
@@ -38,33 +42,10 @@ import Testing
   ] {
     #expect(!allSources.contains(forbidden), Comment(rawValue: forbidden))
   }
-  for required in [
-    "UnavailableFleckAccessActions",
-    "localizedLifetimePrice",
-    "No credit card",
-    "No Apple purchase sheet",
-    "not be charged automatically",
-    "Settings → Dictation",
-  ] {
-    #expect(allSources.contains(required), Comment(rawValue: required))
-  }
-  #expect(source.contains("sizing: .container"))
+  #expect(allSources.contains("sizing: .container"))
   #expect(notesPanelSource.contains("enum NotesPanelSizing"))
   #expect(notesPanelSource.contains("sizing: NotesPanelSizing = .storedPreferences"))
-  for required in [
-    "GeometryReader",
-    "OnboardingLayoutPresentation(",
-    "liveEditorCanvas(layout:",
-    "ViewThatFits(in: .vertical)",
-    ".layoutPriority(1)",
-  ] {
-    #expect(source.contains(required), Comment(rawValue: required))
-  }
-  #expect(source.components(separatedBy: "private func liveCanvas").count - 1 == 0)
-  #expect(
-    source.components(separatedBy: ".fixedSize(horizontal: false, vertical: true)").count - 1
-      >= 7
-  )
+  #expect(source.contains("OnboardingLayout(size:"))
 }
 
 @Test func pinnedWindowUsesNativeCompletedSizingAndResizePersistence() throws {
@@ -80,8 +61,8 @@ import Testing
     "pinnedPanelWidth",
     "pinnedPanelHeight",
     "completedMinimumSize = NSSize(width: 480, height: 320)",
-    "defaultSize = NSSize(width: 1_080, height: 700)",
-    "minimumSize = NSSize(width: 760, height: 520)",
+    "defaultSize = NSSize(width: 1_280, height: 800)",
+    "minimumSize = NSSize(width: 960, height: 600)",
     "NSWindow.didEndLiveResizeNotification",
     "appliedState == .complete",
     "contentMinSize",
@@ -125,8 +106,9 @@ private func onboardingSources() -> String {
   let directory = onboardingSourceURL().deletingLastPathComponent()
   return [
     "OnboardingView.swift",
+    "OnboardingStage.swift",
+    "OnboardingThemeSwitch.swift",
     "OnboardingCoordinator.swift",
-    "FleckAccessActions.swift",
     "OnboardingWindowPresenter.swift",
   ]
   .compactMap {

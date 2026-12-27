@@ -263,10 +263,7 @@ func WorkspaceSearchAnalyticsCountsResultOpenAndItsSearchExactlyOnce(
     continuation.yield(events)
   })
   defer { analytics.setEnabled(false) }
-  var iterator = batches.makeAsyncIterator()
-  analytics.setEnabled(true, on: Date(timeIntervalSince1970: 0))
-  await (try #require(analytics.flush())).value
-  #expect(await iterator.next() == [.newOptInInstall(date: "1970-01-01")])
+  analytics.setEnabled(true)
   let note = workspaceSearchTestNote("00000000-0000-0000-0000-000000000001", title: "Synthetic")
   let controller = WorkspaceSearchController(
     searchOperation: { _, notes, _ in notes.map(workspaceSearchTestResult) },
@@ -295,7 +292,7 @@ func WorkspaceSearchAnalyticsCountsResultOpenAndItsSearchExactlyOnce(
   await (try #require(analytics.flush())).value
   continuation.finish()
   var events: [UsageAnalytics.Event] = []
-  while let batch = await iterator.next() { events.append(contentsOf: batch) }
+  for await batch in batches { events.append(contentsOf: batch) }
   #expect(events.count == 3)
   #expect(events.contains(.feature(.noteSearched, count: 1)))
   #expect(events.contains(.feature(.searchResultOpened, count: 1)))

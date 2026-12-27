@@ -985,16 +985,14 @@
     let sizing: NotesPanelSizing
     @State private var editorCommands: EditorCommands
     @State private var searchController: WorkspaceSearchController
-    @State private var isWorkspaceSearchPresented: Bool
+    @State private var presentedPanel: NotesPanelKind?
     @StateObject private var noteLinkPickerController: NoteLinkPickerController
     @StateObject private var backlinkController: BacklinkController
     @State private var isImporting = false
     @State private var isExporting = false
-    @State private var isShowingTrash = false
     @State private var isShowingDictationHistory = false
     @State private var whatsNewNotes: BundledReleaseNotes?
-    @State private var isShowingAgentActivity = false
-    @State private var isShowingActivityInbox = false
+    @State private var newFolderRequest: UInt64 = 0
     @State private var notePendingDeletion: Note?
     @State private var folderPendingDeletion: Folder?
     @State private var dontAskAgainForDeletion = false
@@ -1035,7 +1033,7 @@
       self.sizing = sizing
       _editorCommands = State(initialValue: editorCommands ?? EditorCommands())
       _searchController = State(initialValue: searchController)
-      _isWorkspaceSearchPresented = State(initialValue: searchController.isPresented)
+      _presentedPanel = State(initialValue: searchController.isPresented ? searchController.kind : nil)
       _noteLinkPickerController = StateObject(wrappedValue: noteLinkPickerController)
       _backlinkController = StateObject(wrappedValue: backlinkController ?? BacklinkController())
       self.filePicker = filePicker
@@ -1093,6 +1091,12 @@
       return solidChrome.paint?.apply(to: base) ?? base
     }
 
+    private var usesPinnedHeaderPaint: Bool {
+      isPinned && notesBaseTheme.appearance == .dark
+        && notesBaseTheme.notesSolidTheme == nil && notesBaseTheme.colorTheme == .monochrome
+        && appState.preferences.chromeAppearance == .solid && backgroundPhoto == nil
+    }
+
     private var navigationDivider: some View {
       Group {
         if backgroundPhoto != nil {
@@ -1107,7 +1111,7 @@
     }
 
     var body: some View {
-      ZStack {
+      let content = ZStack {
         if isPinned && glassSurface == nil && backgroundPhoto == nil {
           PinnedWritingSurface(color: theme.nsColor(.editorOpaque))
             .accessibilityHidden(true)
@@ -1119,129 +1123,17 @@
             if isPinned {
               pinnedNavigationChrome
             } else {
-              header
-              folderNavigator
-              tabStrip
-              navigationDivider
+              navigationChrome
             }
-            if let updateController {
-              AppUpdateBanner(controller: updateController)
-                .padding(solidChrome.windowEdgePadding(
-                  horizontal: 10, after: menuPanelResizePaintInsets
-                ))
-            }
-            #if !FLECK_APPLE_DICTATION_ONLY
-            if let failure = dictationRuntime.captureFailure {
-              let occurrence = NotesPanelBannerOccurrence.captureFailure(
-                message: failure.message,
-                actionPanes: failure.actions.map(\.pane)
-              )
-              if bannerDismissalState.isPresented(occurrence) {
-                if solidChrome.isActive {
-                  darkSolidCaptureFailure(failure, occurrence: occurrence)
-                  .padding(solidChrome.windowEdgePadding(
-                    horizontal: 11, after: menuPanelResizePaintInsets
-                  ))
-                  .padding(.vertical, 7)
-                } else {
-                  HStack(spacing: 8) {
-                    Label(failure.message, systemImage: "exclamationmark.triangle")
-                      .fleckUIFont(.caption)
-                    Spacer()
-                    ForEach(failure.actions, id: \.pane) { action in
-                      Button(action.title) {
-                        dictationRuntime.openSystemSettings(action)
-                      }
-                      .accessibilityLabel(action.title)
-                    }
-                    NotesPanelBannerCloseButton(
-                      label: "dictation capture failure",
-                      action: { dismissBanner(occurrence) }
-                    )
-                  }
-                  .padding(.horizontal, 10)
-                  .padding(.vertical, 7)
-                  .foregroundStyle(theme.color(.textPrimary))
-                  .background(theme.color(.raised))
-                  .accessibilityElement(children: .contain)
-                  .accessibilityLabel("Dictation unavailable")
-                }
-              }
-            }
-            #endif
-            if !solidChrome.isActive || !isEditorVisible {
-              agentUpdateBanner
-            }
-            scopedEditor
-              .frame(minHeight: 80)
-              .layoutPriority(1)
-            if let error = appState.saveError,
-              !(solidChrome.isActive && isShowingTrash && appState.trashUpdateError != nil)
-            {
-              if solidChrome.isActive {
-                paperSaveError(error)
-              } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                  Text("Could not save: \(error)")
-                    .fleckUIFont(.caption)
-                    .foregroundStyle(solidChrome.paint?.saveErrorInk ?? theme.color(.error))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                  if appState.canRetryPersistenceSave {
-                    Button {
-                      appState.retryPersistenceSave()
-                    } label: {
-                      Text("Retry").foregroundColor(solidChrome.paint?.saveRetryInk)
-                    }
-                    .buttonStyle(.link)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("save-error-retry-button")
-                    .help("Try saving these changes again")
-                  }
-                }
-                .padding(8)
-                .background(solidChrome.paint?.saveErrorSurface ?? .clear)
-              }
-            }
-            if let error = appState.noteFileReferenceError {
-              if solidChrome.isActive {
-                NotesBannerNotice(icon: .system("paperclip"), message: error, isError: true)
-                  .padding(solidChrome.windowEdgePadding(
-                    horizontal: 11, bottom: 4, after: menuPanelResizePaintInsets
-                  ))
-              } else {
-                Text(error)
-                  .fleckUIFont(.caption)
-                  .foregroundStyle(theme.color(.error))
-                  .padding(8)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-              }
-            }
+            editorSurface
           }
         }
-        .allowsHitTesting(!searchController.isPresented)
         .allowsHitTesting(!isBlockingOverlayPresented)
-        .disabled(searchController.isPresented)
         .disabled(isBlockingOverlayPresented)
-        .accessibilityHidden(searchController.isPresented)
         .accessibilityHidden(isBlockingOverlayPresented)
       }
       .overlay {
         ZStack {
-          if isShowingTrash {
-            TrashPanelOverlay(
-              onDone: { isShowingTrash = false }
-            )
-            .transition(
-              .opacity.combined(
-                with: .scale(scale: reduceMotion ? 1 : 0.985)
-              )
-            )
-          }
-
-          if !isPinned && isShowingAgentActivity {
-            agentActivityOverlay
-          }
-
           if let folderPendingDeletion {
             FolderDeleteConfirmationOverlay(
               folder: folderPendingDeletion,
@@ -1276,26 +1168,157 @@
             AppWhatsNewPanelOverlay(notes: whatsNewNotes, onDone: { self.whatsNewNotes = nil })
           }
         }
-        .animation(motion.standard, value: isShowingTrash)
         .animation(motion.standard, value: folderPendingDeletion?.id)
         .animation(motion.standard, value: notePendingDeletion?.id)
       }
+      return notesPanelModifiers(content)
+    }
+
+    private var editorSurface: some View {
+      VStack(spacing: 0) {
+        if let updateController {
+          AppUpdateBanner(controller: updateController)
+            .padding(solidChrome.windowEdgePadding(
+              horizontal: 10, after: menuPanelResizePaintInsets
+            ))
+        }
+        UsageReportsDefaultOnNotice(
+          usageAnalytics: .shared,
+          isSolid: solidChrome.isActive,
+          edgePadding: solidChrome.windowEdgePadding(
+            horizontal: 11, after: menuPanelResizePaintInsets
+          ),
+          openSettings: { presentPersistentWindow { openSettings() } }
+        )
+        #if !FLECK_APPLE_DICTATION_ONLY
+        if let failure = dictationRuntime.captureFailure {
+          let occurrence = NotesPanelBannerOccurrence.captureFailure(
+            message: failure.message,
+            actionPanes: failure.actions.map(\.pane)
+          )
+          if bannerDismissalState.isPresented(occurrence) {
+            if solidChrome.isActive {
+              darkSolidCaptureFailure(failure, occurrence: occurrence)
+              .padding(solidChrome.windowEdgePadding(
+                horizontal: 11, after: menuPanelResizePaintInsets
+              ))
+              .padding(.vertical, 7)
+            } else {
+              HStack(spacing: 8) {
+                Label(failure.message, systemImage: "exclamationmark.triangle")
+                  .fleckUIFont(.caption)
+                Spacer()
+                ForEach(failure.actions, id: \.pane) { action in
+                  Button(action.title) {
+                    dictationRuntime.openSystemSettings(action)
+                  }
+                  .accessibilityLabel(action.title)
+                }
+                NotesPanelBannerCloseButton(
+                  label: "dictation capture failure",
+                  action: { dismissBanner(occurrence) }
+                )
+              }
+              .padding(.horizontal, 10)
+              .padding(.vertical, 7)
+              .foregroundStyle(theme.color(.textPrimary))
+              .background(theme.color(.raised))
+              .accessibilityElement(children: .contain)
+              .accessibilityLabel("Dictation unavailable")
+            }
+          }
+        }
+        #endif
+        if !solidChrome.isActive || !isEditorVisible {
+          agentUpdateBanner
+        }
+        scopedEditor
+          .frame(minHeight: 80)
+          .layoutPriority(1)
+        vocabularySuggestion
+        if let error = appState.saveError,
+          !(solidChrome.isActive && isShowingTrash && appState.trashUpdateError != nil)
+        {
+          if solidChrome.isActive {
+            paperSaveError(error)
+          } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text("Could not save: \(error)")
+                .fleckUIFont(.caption)
+                .foregroundStyle(solidChrome.paint?.saveErrorInk ?? theme.color(.error))
+                .frame(maxWidth: .infinity, alignment: .leading)
+              if appState.canRetryPersistenceSave {
+                Button {
+                  appState.retryPersistenceSave()
+                } label: {
+                  Text("Retry").foregroundColor(solidChrome.paint?.saveRetryInk)
+                }
+                .buttonStyle(.link)
+                .controlSize(.small)
+                .accessibilityIdentifier("save-error-retry-button")
+                .help("Try saving these changes again")
+              }
+            }
+            .padding(8)
+            .background(solidChrome.paint?.saveErrorSurface ?? .clear)
+          }
+        }
+        if let error = appState.noteFileReferenceError {
+          if solidChrome.isActive {
+            NotesBannerNotice(icon: .system("paperclip"), message: error, isError: true)
+              .padding(solidChrome.windowEdgePadding(
+                horizontal: 11, bottom: 4, after: menuPanelResizePaintInsets
+              ))
+          } else {
+            Text(error)
+              .fleckUIFont(.caption)
+              .foregroundStyle(theme.color(.error))
+              .padding(8)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+        }
+      }
+    }
+
+    @ViewBuilder
+    private var vocabularySuggestion: some View {
+      if let vocabularyLearning = appState.vocabularyLearning {
+        VocabularySuggestionBanner(
+          monitor: vocabularyLearning,
+          commands: editorCommands,
+          noteID: visibleSelectedNote?.id,
+          revision: visibleSelectedNote?.revision ?? 0,
+          blocked: blocksVocabularySuggestion,
+          edgePadding: solidChrome.windowEdgePadding(
+            horizontal: 11, bottom: 11, after: menuPanelResizePaintInsets
+          ),
+          onError: { appState.saveError = $0 }
+        )
+      }
+    }
+
+    /// Dictation, save errors and agent updates go before a suggestion.
+    private var blocksVocabularySuggestion: Bool {
+      #if FLECK_APPLE_DICTATION_ONLY
+      if dictationRuntime.phase != .idle { return true }
+      #else
+      switch dictationRuntime.phase {
+      case .idle, .saved, .failed: break
+      case .arming, .listening, .finalizing, .cleaning, .routing: return true
+      }
+      if dictationRuntime.captureFailure != nil { return true }
+      #endif
+      return isShowingTrash || presentedPanel == .activity || appState.saveError != nil
+        || appState.noteFileReferenceError != nil || presentedAgentBannerOccurrence != nil
+    }
+
+    private func notesPanelModifiers<Content: View>(_ content: Content) -> some View {
+      content
       .overlay {
         ZStack {
           if searchController.isPresented && !noteLinkPickerController.isPresented {
-            WorkspaceSearchView(
-              controller: searchController,
-              notes: appState.workspace.notes,
-              accent: theme.color(.accent),
-              presentationID: searchController.presentationID,
-              reduceMotion: reduceMotion,
-              currentNoteIDs: {
-                Set(appState.workspace.notes.map(\.id))
-              },
-              onActivate: activateWorkspaceSearchResult,
-              onDismiss: dismissWorkspaceSearch
-            )
-            .id(searchController.presentationID)
+            notesQueryPanel
+              .id(searchController.presentationID)
             .zIndex(2)
             .transition(workspaceSearchPresentationTransition)
           }
@@ -1429,7 +1452,7 @@
       )
       .modifier(MenuWindowDropInstallation(
         coordinator: menuWindowDrop,
-        enabled: !isPinned
+        enabled: !isPinned && !isEmbedded
       ))
       .onChange(of: activeBannerOccurrences, initial: true) { _, occurrences in
         bannerDismissalState.reconcile(activeOccurrences: occurrences)
@@ -1492,14 +1515,16 @@
           history: dictationRuntime.historyController,
           notesChrome: solidChrome,
           liveNoteIDs: Set(appState.workspace.notes.map(\.id)),
+          inboxChooser: dictationRuntime.inboxChooser,
+          onChooseInboxDestination: { [dictationRuntime] presentedChooser, noteID in
+            Task { @MainActor in
+              await dictationRuntime.chooseInboxDestination(presentedChooser, noteID: noteID)
+            }
+          },
           onOpenDestination: openHistoryDestination
         )
       }
       #endif
-      .sheet(isPresented: agentActivitySheetPresentation) {
-        agentActivityContent
-          .frame(minWidth: 520, minHeight: 380)
-      }
       .onAppear { UsageAnalytics.shared.record(.notesViewed) }
       #if !FLECK_APPLE_DICTATION_ONLY
       .onAppear {
@@ -1533,14 +1558,18 @@
           backlinkController.refresh(liveNotes: notes)
         }
       }
-      .onReceive(searchController.$isPresented.removeDuplicates()) { isPresented in
-        isWorkspaceSearchPresented = isPresented
+      .onReceive(
+        searchController.$isPresented.combineLatest(searchController.$kind)
+          .map { isPresented, kind in isPresented ? kind : nil }
+          .removeDuplicates()
+      ) { panel in
+        presentedPanel = panel
       }
-      .onChange(of: isWorkspaceSearchPresented) { _, isPresented in
-        if !isPresented {
+      .onChange(of: presentedPanel) { _, panel in
+        if panel == nil {
           searchPointerActivationPending = false
         }
-        if isPresented, noteLinkPickerController.isPresented {
+        if panel != nil, noteLinkPickerController.isPresented {
           dismissWorkspaceSearch()
         }
       }
@@ -1555,6 +1584,9 @@
         else { return }
         self.activeFolderID = nil
       }
+      .onChange(of: appState.selectedNoteRevealCount) { _, _ in
+        activeFolderID = appState.folderScopeForSelectedNote()
+      }
       .onChange(of: appState.workspace.selectedNoteID) { oldID, newID in
         guard isShowingTrash, oldID != newID else { return }
         if let newID {
@@ -1566,15 +1598,18 @@
     }
 
     private var pinnedNavigationChrome: some View {
+      navigationChrome.modifier(PinnedNavigationChromeSurface(
+        showsSeparateSurface: glassSurface == nil && backgroundPhoto == nil
+      ))
+    }
+
+    private var navigationChrome: some View {
       VStack(spacing: 0) {
         header
         folderNavigator
         tabStrip
         navigationDivider
       }
-      .modifier(PinnedNavigationChromeSurface(
-        showsSeparateSurface: glassSurface == nil && backgroundPhoto == nil
-      ))
     }
 
     #if !FLECK_APPLE_DICTATION_ONLY
@@ -1750,10 +1785,26 @@
       .accessibilityLabel("Fleck data migration requires attention")
     }
 
+    private var toolbarHeight: CGFloat {
+      isPinned || solidChrome.isActive ? 40 : 50
+    }
+
     private var header: some View {
       let backlinkEntries = backlinkController.incoming(to: appState.workspace.selectedNoteID)
+      let usesPinnedHeaderPaint = self.usesPinnedHeaderPaint
       return HStack(spacing: 4) {
-        if solidChrome.isActive {
+        if isPinned {
+          HStack(spacing: 18) {
+            Color.clear.frame(width: 59, height: 13)
+            if case .image(let mark) = FleckMark.load(template: true) {
+              Image(nsImage: mark)
+                .resizable()
+                .frame(width: 18, height: 18)
+                .foregroundStyle(usesPinnedHeaderPaint ? PinnedNotesHeaderPaint.brightInk : theme.color(.textPrimary))
+            }
+          }
+          .accessibilityHidden(true)
+        } else if solidChrome.isActive {
           if case .image(let mark) = FleckMark.load(template: true) {
             Image(nsImage: mark)
               .frame(width: 18, height: 18)
@@ -1761,7 +1812,7 @@
           }
         } else {
           AgentActivityIndicator(presentation: appState.agentActivityIndicator) {
-            isShowingAgentActivity = true
+            presentPanel(.activity)
           }
         }
         Spacer()
@@ -1777,7 +1828,7 @@
           agentActivityInboxButton
         }
         Button {
-          backlinkController.toggleDisclosure()
+          presentPanel(.backlinks)
         } label: {
           notesHeaderIcon(systemName: "link", paperGlyph: .backlinks)
             .frame(width: 28, height: 28)
@@ -1791,24 +1842,6 @@
         )
         .accessibilityHint("Show notes linking here")
         .help("Backlinks")
-        .notesAnchoredPanel(isPresented: backlinksPopoverPresentation, chrome: solidChrome, theme: theme) {
-          BacklinksView(
-            entries: backlinkEntries,
-            foldersByID: folderNamesByID,
-            usesSolidNotesChrome: solidChrome.isActive,
-            onOpen: { noteID in
-              if backlinkController.isExpanded {
-                backlinkController.toggleDisclosure()
-              }
-              openNoteLink(noteID)
-            }
-          )
-          .frame(
-            width: 320,
-            height: solidChrome.isActive && backlinkEntries.isEmpty ? 76 : nil,
-            alignment: .topLeading
-          )
-        }
         Button {
           let pointerActivation = searchPointerActivationPending
           searchPointerActivationPending = false
@@ -1816,12 +1849,11 @@
           Task { @MainActor in
             await Task.yield()
             guard !searchController.isPresented else { return }
-            presentWorkspaceSearch(activation: .keyboard)
+            presentPanel(.search, activation: .keyboard)
           }
         } label: {
           notesHeaderIcon(systemName: "magnifyingglass", paperGlyph: .search)
             .frame(width: 28, height: 28)
-            .opacity(searchController.isPresented ? 0 : 1)
             .accessibilityHidden(true)
         }
         .keyboardShortcut("f", modifiers: .command)
@@ -1832,7 +1864,7 @@
           TapGesture().onEnded {
             guard !noteLinkPickerController.isPresented else { return }
             searchPointerActivationPending = true
-            presentWorkspaceSearch(activation: .pointer)
+            presentPanel(.search)
           }
         )
         Button {
@@ -1849,17 +1881,16 @@
           Button {
             dismissWindow(id: "pinned-notes")
           } label: {
-            Image(systemName: "pin.fill")
+            pinnedPinIcon
               .frame(width: 28, height: 28)
-              .foregroundStyle(.tint)
           }
           .accessibilityLabel("Unpin Notes window")
           .accessibilityValue("Pinned")
           .help("Unpin and close this window")
         } else if isPinned {
-          Image(systemName: "pin.fill")
+          pinnedPinIcon
             .frame(width: 28, height: 28)
-            .foregroundStyle(.tint)
+            .accessibilityHidden(false)
             .accessibilityLabel("Pinned")
             .help("This window stays open until you close it")
         } else {
@@ -1918,15 +1949,30 @@
         .accessibilityLabel("Customize")
         .help("Customize")
       }
-      .buttonStyle(FleckQuietButtonStyle(cornerRadius: 6))
+      .buttonStyle(FleckQuietButtonStyle(cornerRadius: isPinned ? 5 : 6, usesPinnedHeaderPaint: usesPinnedHeaderPaint))
       .focusEffectDisabled(!solidChrome.isActive)
-      .padding(.horizontal, solidChrome.isActive ? 15 : 14)
-      .padding(.top, solidChrome.isActive ? 7 : 11)
-      .padding(.bottom, solidChrome.isActive ? 5 : 11)
+      .padding(.leading, isPinned ? 12 : solidChrome.isActive ? 15 : 14)
+      .padding(.trailing, isPinned ? 16 : solidChrome.isActive ? 15 : 14)
+      .padding(.top, isPinned ? 0 : solidChrome.isActive ? 7 : 11)
+      .padding(.bottom, isPinned ? 0 : solidChrome.isActive ? 5 : 11)
+      .frame(height: toolbarHeight)
+      .background {
+        if usesPinnedHeaderPaint { PinnedNotesHeaderPaint.surface }
+        if isPinned { PinnedNotesNativeControls().accessibilityHidden(true) }
+      }
     }
 
     private func notesHeaderIcon(systemName: String, paperGlyph: NotesPaperIcon.Glyph) -> some View {
       NotesPaperIcon(glyph: paperGlyph)
+        .environment(\.usesPinnedNotesHeaderPaint, usesPinnedHeaderPaint)
+    }
+
+    private var pinnedPinIcon: some View {
+      Image(systemName: "pin.fill")
+        .foregroundStyle(
+          usesPinnedHeaderPaint && !theme.increasedContrast
+            ? PinnedNotesHeaderPaint.pinInk : theme.color(.accent)
+        )
     }
 
     private var folderNavigator: some View {
@@ -1935,17 +1981,19 @@
         folders: appState.workspace.folders,
         noteCounts: scopeProjection.counts(for: appState.workspace.notes),
         trashCount: appState.trashedNotes.count,
+        isTrashOpen: isShowingTrash,
         isUnfiledCompact: appState.preferences.isUnfiledCompact,
         chromeAppearance: appState.preferences.chromeAppearance,
         draggedSource: $noteDropSource,
         dragSession: $reorderDragSession,
-        menuWindowDrop: isPinned ? nil : menuWindowDrop,
+        menuWindowDrop: isPinned || isEmbedded ? nil : menuWindowDrop,
         usesDirectNoteDrop: isPinned || isEmbedded || sizing == .storedPreferences,
         activeFolderID: activeFolderID,
         dragRenderRevision: reorderDragSession?.isDragging == true || noteDropSource != nil ? UUID() : nil,
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
-        onOpenTrash: { isShowingTrash = true }
+        onOpenTrash: { presentPanel(.trash) },
+        newFolderRequest: newFolderRequest
       )
       .equatable()
     }
@@ -2022,7 +2070,6 @@
         GeometryReader { proxy in
           let medium = tabFont.textMeasurer(size: 13, weight: .medium)
           let regular = tabFont.textMeasurer(size: 13, weight: .regular)
-          let shared = notes.map { sharedNoteIDs.contains($0.id) }
           var titles: [Int: String] = [:]
           let layout = NoteTabCompression.layout(
             count: notes.count, selectedIndex: selectedIndex, availableWidth: proxy.size.width
@@ -2043,7 +2090,7 @@
             let title = titles[index] ?? note.displayTitle
             let titleWidth = NoteTabCompression.titleWidth(tabWidth: width, pinned: note.isPinned)
             let measurer = index == selectedIndex ? medium : regular
-            return TabSlot(note: note, shared: shared[index], width: width, title: title,
+            return TabSlot(note: note, shared: sharedNoteIDs.contains(note.id), width: width, title: title,
               fittedTitle: measurer.tailTruncated(title, to: titleWidth))
           }
           HStack(spacing: NoteTabCompression.spacing) {
@@ -2146,7 +2193,7 @@
             _ = appState.moveNote(id, inFolderID: note.folderID, toVisibleIndex: localDestination)
           }, finish: { if noteDropSource == source { noteDropSource = nil } },
           spacing: NoteTabCompression.spacing)
-        if !isPinned {
+        if !isPinned && !isEmbedded {
           menuWindowDrop.activate(
             source: source,
             session: session,
@@ -2157,7 +2204,7 @@
           FolderDragPayload.notePasteboardItem(source: source), { operation in
           session.end(operation: operation)
           fluidTabDrag.ended(sessionID: session.id, operation: operation)
-          if !isPinned { menuWindowDrop.deactivate(sessionID: session.id) }
+          if !isPinned && !isEmbedded { menuWindowDrop.deactivate(sessionID: session.id) }
           if noteDropSource == source { noteDropSource = nil }
         })
       }, began: { point in fluidTabDrag.began(at: point) }, moved: { point in fluidTabDrag.moved(to: point) },
@@ -2256,7 +2303,9 @@
       }
     }
 
-    private func presentWorkspaceSearch(activation: WorkspaceSearchActivation) {
+    private func presentPanel(
+      _ kind: NotesPanelKind, activation: WorkspaceSearchActivation = .pointer
+    ) {
       guard !noteLinkPickerController.isPresented else { return }
       let presentation = WorkspaceSearchPresentationKind.resolve(
         activation: activation,
@@ -2265,19 +2314,22 @@
       withAnimation(
         motion.presentationAnimation(for: presentation.interactionSource)
       ) {
-        if presentation == .instant {
-          searchController.present(for: appState.workspace.selectedNoteID)
-        } else {
-          searchController.present(
-            for: appState.workspace.selectedNoteID,
-            presentation: presentation
-          )
-        }
+        searchController.present(
+          for: appState.workspace.selectedNoteID,
+          presentation: presentation,
+          kind: kind
+        )
       }
     }
 
     private func dismissWorkspaceSearch() {
       guard searchController.isPresented else { return }
+      // Opening a result has already changed the note in this event. A second animation
+      // transaction for the dismissal leaves the panel on screen.
+      guard !searchController.hasActivatedCurrentPresentation else {
+        searchController.dismiss()
+        return
+      }
       withAnimation(
         searchController.presentationKind.usesAnimatedDismissal ? motion.quick : nil
       ) {
@@ -2314,14 +2366,70 @@
       return window.firstResponder === textView
     }
 
-    private var backlinksPopoverPresentation: Binding<Bool> {
-      Binding(
-        get: { backlinkController.isExpanded },
-        set: { isPresented in
-          guard backlinkController.isExpanded != isPresented else { return }
-          backlinkController.toggleDisclosure()
+    @ViewBuilder
+    private var notesQueryPanel: some View {
+      let presentationID = searchController.presentationID
+      switch searchController.kind {
+      case .search:
+        WorkspaceSearchView(
+          controller: searchController,
+          notes: appState.workspace.notes,
+          folders: appState.workspace.folders,
+          shortcuts: appState.preferences.shortcuts,
+          presentationID: presentationID,
+          currentNoteIDs: {
+            Set(appState.workspace.notes.map(\.id))
+          },
+          onActivate: activateWorkspaceSearchResult,
+          onCommand: runWorkspaceSearchCommand,
+          onDismiss: dismissWorkspaceSearch
+        )
+      case .backlinks:
+        BacklinksView(
+          controller: searchController,
+          noteTitle: appState.workspace.notes
+            .first { $0.id == appState.workspace.selectedNoteID }?.displayTitle ?? "this note",
+          entries: backlinkController.incoming(to: appState.workspace.selectedNoteID),
+          foldersByID: folderNamesByID,
+          presentationID: presentationID,
+          onOpen: openNoteLink,
+          onDismiss: dismissWorkspaceSearch
+        )
+      case .activity:
+        ActivityPanelView(
+          controller: searchController,
+          presentationID: presentationID,
+          onOpenNote: { activateNoteAndScope($0) },
+          onDismiss: dismissWorkspaceSearch
+        )
+        .environmentObject(appState)
+      case .trash:
+        TrashPanelOverlay(controller: searchController, onDone: dismissWorkspaceSearch)
+          .environmentObject(appState)
+      }
+    }
+
+    private func runWorkspaceSearchCommand(_ command: WorkspaceSearchCommand) -> UUID? {
+      switch command {
+      case .newNote(let title):
+        let noteID = appState.addNote(inFolderID: activeFolderID)
+        if let title {
+          appState.updateSelected(title: title)
         }
-      )
+        return noteID
+      case .newFolder:
+        Task { @MainActor in
+          await Task.yield()
+          newFolderRequest &+= 1
+        }
+        return nil
+      case .openSettings:
+        presentPersistentWindow { openSettings() }
+        return nil
+      case .openFolder(let folderID):
+        selectFolder(folderID)
+        return appState.workspace.selectedNoteID
+      }
     }
 
     private func tabColor(for note: Note, opacity: Double) -> Color {
@@ -2485,7 +2593,9 @@
       } label: {
         notesHeaderIcon(systemName: "ellipsis.circle", paperGlyph: .options)
           .frame(width: 28, height: 28)
-          .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), isAllowed: solidChrome.isActive)
+          .modifier(PinnedNotesHeaderHover(active: usesPinnedHeaderPaint))
+          .fleckHoverFill(in: RoundedRectangle(cornerRadius: isPinned ? 5 : 6),
+            isAllowed: solidChrome.isActive && !usesPinnedHeaderPaint)
       }
       .menuStyle(.button)
       .menuIndicator(.hidden)
@@ -2511,12 +2621,12 @@
         NotesMenuAction(title: "Export Plain Text…") { startExport(.plainText) },
         NotesMenuAction(title: "Export Rich Text…") { startExport(.richText) },
         nil,
-        NotesMenuAction(title: "Trash…", symbol: "trash") { isShowingTrash = true },
+        NotesMenuAction(title: "Trash…", symbol: "trash") { presentPanel(.trash) },
       ]
       #if !FLECK_APPLE_DICTATION_ONLY
       actions.append(NotesMenuAction(title: "Dictation History", symbol: "waveform") { isShowingDictationHistory = true })
       #endif
-      actions.append(NotesMenuAction(title: "Agent Activity", symbol: "clock.arrow.circlepath") { isShowingAgentActivity = true })
+      actions.append(NotesMenuAction(title: "Agent Activity", symbol: "clock.arrow.circlepath") { presentPanel(.activity) })
       return actions
     }
 
@@ -2640,10 +2750,10 @@
 
     private var isNonPickerBlockingOverlayPresented: Bool {
       searchController.isPresented
-        || notePendingDeletion != nil || folderPendingDeletion != nil || isShowingTrash
-        || isShowingAgentActivity
-        || whatsNewNotes != nil
+        || notePendingDeletion != nil || folderPendingDeletion != nil || whatsNewNotes != nil
     }
+
+    private var isShowingTrash: Bool { presentedPanel == .trash }
 
     private var allowsMenuPanelResize: Bool {
       !isBlockingOverlayPresented
@@ -2673,88 +2783,10 @@
     }
 
     private var agentActivityInboxButton: some View {
-      let theme = self.theme
-      let glass = resolveGlassSurface(for: theme)
-      let chrome = solidChrome
-      return AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true) {
-        isShowingActivityInbox.toggle()
-      }
-      .notesAnchoredPanel(
-        isPresented: $isShowingActivityInbox, chrome: chrome, theme: theme,
-        glassSurface: glass, glassFill: .surface,
-        surfaceColor: glass == nil ? nil : AgentActivityInboxView.surface(chrome)
-      ) {
-        AgentActivityInboxView(
-          chrome: chrome,
-          drawsSurface: glass == nil,
-          onOpenHistory: {
-            isShowingActivityInbox = false
-            isShowingAgentActivity = true
-          },
-          onOpenNote: { noteID in
-            if activateNoteAndScope(noteID) {
-              isShowingActivityInbox = false
-            }
-          }
-        )
-        .environmentObject(appState)
-      }
-      .onDisappear { isShowingActivityInbox = false }
-    }
-
-    private var agentActivitySheetPresentation: Binding<Bool> {
-      Binding(
-        get: { isPinned && isShowingAgentActivity },
-        set: { isShowingAgentActivity = $0 }
-      )
-    }
-
-    private var agentActivityContent: some View {
-      agentActivityContent(glassSurface: nil)
-    }
-
-    private func agentActivityContent(glassSurface: FleckGlassSurface?) -> some View {
-      AgentActivityView(
-        notesChrome: solidChrome.isActive ? solidChrome : nil,
-        glassSurface: glassSurface,
-        onOpenNote: { noteID in
-          if activateNoteAndScope(noteID) {
-            isShowingAgentActivity = false
-          }
-        },
-        onDismiss: { isShowingAgentActivity = false }
-      )
-      .environmentObject(appState)
-      .environment(\.fleckThemeSnapshot, theme)
-    }
-
-    private var agentActivityOverlay: some View {
-      let chrome = solidChrome
-      let shape = RoundedRectangle(cornerRadius: 14)
-      return ZStack {
-        Color.black.opacity(0.28)
-          .ignoresSafeArea()
-          .accessibilityHidden(true)
-
-        agentActivityContent(glassSurface: glassSurface)
-          .frame(maxWidth: 520, maxHeight: 400)
-          .background {
-            if !chrome.isActive {
-              RoundedRectangle(cornerRadius: 14, style: .continuous).fill(theme.color(.card))
-            }
-          }
-          .clipShape(shape)
-          .overlay {
-            if chrome.isActive {
-              shape.strokeBorder(chrome.outline, lineWidth: 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-          }
-          .shadow(radius: 20, y: 8)
-          .accessibilityElement(children: .contain)
-          .accessibilityLabel("Agent Activity")
-          .padding(8)
+      AgentActivityIndicator(presentation: appState.agentActivityIndicator, usesBell: true,
+        isPinnedHeader: isPinned, usesPinnedHeaderPaint: usesPinnedHeaderPaint,
+        isActivityOpen: presentedPanel == .activity) {
+        presentPanel(.activity)
       }
     }
 
@@ -2958,7 +2990,7 @@
           ? (toolbarDirectlyAboveEditor ? 4 : 12) : 10
         VStack(spacing: 0) {
           #if !FLECK_APPLE_DICTATION_ONLY
-          if let mode = DictationShortcutHelpMode.resolve(
+          if !isEmbedded, let mode = DictationShortcutHelpMode.resolve(
             isReady: modifierShortcutPresentation.isReady,
             isCaptureActive: dictationRuntime.canCancel,
             showsGuide: appState.preferences.showDictationShortcutGuide
@@ -3266,6 +3298,7 @@
     private let folders: [Folder]
     private let noteCounts: [UUID?: Int]
     private let trashCount: Int
+    private let isTrashOpen: Bool
     private let isUnfiledCompact: Bool
     private let chromeAppearance: FleckChromeAppearance
     @FleckReduceMotion private var reduceMotion
@@ -3336,12 +3369,14 @@
     let onSelect: (UUID?) -> Void
     let onDelete: (Folder) -> Void
     let onOpenTrash: () -> Void
+    let newFolderRequest: UInt64
 
     init(
       appState: AppState,
       folders: [Folder],
       noteCounts: [UUID?: Int],
       trashCount: Int,
+      isTrashOpen: Bool,
       isUnfiledCompact: Bool,
       chromeAppearance: FleckChromeAppearance,
       draggedSource: Binding<NoteDropSource?>,
@@ -3352,12 +3387,14 @@
       dragRenderRevision: UUID?,
       onSelect: @escaping (UUID?) -> Void,
       onDelete: @escaping (Folder) -> Void,
-      onOpenTrash: @escaping () -> Void
+      onOpenTrash: @escaping () -> Void,
+      newFolderRequest: UInt64
     ) {
       self.appState = appState
       self.folders = folders
       self.noteCounts = noteCounts
       self.trashCount = trashCount
+      self.isTrashOpen = isTrashOpen
       self.isUnfiledCompact = isUnfiledCompact
       self.chromeAppearance = chromeAppearance
       self._draggedSource = draggedSource
@@ -3369,14 +3406,17 @@
       self.onSelect = onSelect
       self.onDelete = onDelete
       self.onOpenTrash = onOpenTrash
+      self.newFolderRequest = newFolderRequest
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.appState === rhs.appState
         && lhs.menuWindowDrop === rhs.menuWindowDrop
         && lhs.folders == rhs.folders
+        && lhs.newFolderRequest == rhs.newFolderRequest
         && lhs.noteCounts == rhs.noteCounts
         && lhs.trashCount == rhs.trashCount
+        && lhs.isTrashOpen == rhs.isTrashOpen
         && lhs.isUnfiledCompact == rhs.isUnfiledCompact
         && lhs.chromeAppearance == rhs.chromeAppearance
         && lhs.usesDirectNoteDrop == rhs.usesDirectNoteDrop
@@ -3434,8 +3474,13 @@
       .onPreferenceChange(FolderContentWidthKey.self) { folderContentWidth = $0 }
       .onPreferenceChange(FolderBandWidthKey.self) { preTrashBandWidth = $0 }
       .onPreferenceChange(FolderRowFrameKey.self) { rowFrames = $0 }
-      .onChange(of: focusedRow) { _, row in
-        if row != pointerFocusedRow { pointerFocusedRow = nil }
+      .onChange(of: focusedRow) { previous, row in
+        if previous == nil, row == .unfiled, NSApp.currentEvent?.type != .keyDown {
+          // The window focuses its first control when it opens. Nobody pressed a key.
+          pointerFocusedRow = row
+        } else if row != pointerFocusedRow {
+          pointerFocusedRow = nil
+        }
       }
       .onChange(of: isUnfiledCompact) { _, _ in
         if isCreatingFolder { frozenUnfiledDisclosure = nil }
@@ -3476,6 +3521,7 @@
           cancelFolderEditing()
         }
       }
+      .onChange(of: newFolderRequest) { _, _ in beginNewFolder(source: .keyboard) }
       .onDisappear { folderReorder = nil }
       .onExitCommand {
         guard !isFolderTextInputActive else { return }
@@ -3877,7 +3923,7 @@
           systemImage: "trash",
           paperGlyph: .folderTrash,
           count: trashCount,
-          isSelected: false,
+          isSelected: isTrashOpen,
           isEmpty: trashCount == 0,
           isFocused: solidChrome.isActive && focusedRow == .trash
         )
@@ -3890,6 +3936,7 @@
       .focused($focusedRow, equals: .trash)
       .focusable()
       .accessibilityLabel("Trash")
+      .accessibilityAddTraits(isTrashOpen ? .isSelected : [])
       .accessibilityIdentifier("folder-trash")
       .accessibilityValue(
         trashCount == 0
@@ -4622,58 +4669,20 @@
   }
 
   struct TrashPanelOverlay: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.fleckChromeAppearance) private var appearance
+    var controller: WorkspaceSearchController? = nil
     let onDone: () -> Void
     var now: () -> Date = { Date() }
+    @StateObject private var standaloneController = WorkspaceSearchController()
 
     var body: some View {
-      let solidChrome = NotesSolidChrome(theme: theme, appearance: appearance)
-      ZStack {
-        Color.black.opacity(0.28)
-          .ignoresSafeArea()
-          .accessibilityHidden(true)
-
-        TrashView(onDone: onDone, now: now)
-          .frame(maxWidth: 520, maxHeight: solidChrome.isActive ? 360 : 400)
-          .background {
-            if solidChrome.isActive {
-              solidChrome.dialogSurface
-            }
-          }
-          .modifier(TrashLegacySurface(enabled: !solidChrome.isActive))
-          .clipShape(RoundedRectangle(cornerRadius: 14))
-          .overlay {
-            if solidChrome.isActive {
-              RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(solidChrome.outline, lineWidth: 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-          }
-          .shadow(radius: 20, y: 8)
-          .accessibilityElement(children: .contain)
-          .accessibilityLabel("Trash")
-          .padding(8)
-
-        Button("Close Trash", action: onDone)
-          .keyboardShortcut(.cancelAction)
-          .frame(width: 0, height: 0)
-          .opacity(0)
-          .accessibilityHidden(true)
-      }
-    }
-  }
-
-  private struct TrashLegacySurface: ViewModifier {
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-      if enabled {
-        content.fleckThemedSurface(cornerRadius: 14)
-      } else {
-        content
-      }
+      let controller = controller ?? standaloneController
+      TrashView(
+        controller: controller,
+        presentationID: controller.presentationID,
+        onDone: onDone,
+        now: now
+      )
+      .onAppear { controller.present(kind: .trash) }
     }
   }
 
@@ -4816,7 +4825,7 @@
             .foregroundStyle(theme.color(.caption))
           if let detail = presentation.detailCopy {
             Text(detail)
-              .fleckUIFont(.caption2)
+              .fleckUIFont(.caption)
               .foregroundStyle(theme.color(.caption))
           }
           if mode != .recovery {
@@ -4842,7 +4851,7 @@
                 .padding(12)
               }
             }
-            .fleckUIFont(.caption2)
+            .fleckUIFont(.caption)
             .foregroundStyle(theme.color(.caption))
           }
         }
@@ -6497,7 +6506,8 @@
     }
 
     private var fontSizeDisplay: String {
-      guard !commands.isFontSizeMixed, let size = commands.currentFontSize else { return "" }
+      let current = commands.textView == nil ? appState.preferences.fontSize : commands.currentFontSize.map(Double.init)
+      guard !commands.isFontSizeMixed, let size = current else { return "" }
       return String(format: "%.2f", size).replacingOccurrences(of: #"\.00$"#, with: "", options: .regularExpression)
     }
 
@@ -6627,6 +6637,7 @@
       if isFontTitleTarget {
         return appState.selectedNote?.titleFontFamily ?? appState.preferences.fontFamily
       }
+      if commands.textView == nil { return appState.preferences.fontFamily }
       return commands.currentFontFamily
     }
 
@@ -7522,6 +7533,7 @@
       didSet {
         if oldValue !== dropRegion {
           installSelectionLayer()
+          keepDropRegionBehindTabs()
           selectionTargetFrame = nil
           if !selectionLayoutPending { syncSelectionFrame(animated: false) }
         }
@@ -7649,6 +7661,14 @@
       layer.insertSublayer(selectionHighlightLayer, at: 0)
     }
 
+    private func keepDropRegionBehindTabs() {
+      var view = dropRegion
+      while let current = view, current !== self {
+        if current.layer?.zPosition != -1 { current.layer?.zPosition = -1 }
+        view = current.superview
+      }
+    }
+
     func updateSelection(noteID: UUID?, color: NSColor?, reduceMotion: Bool, capsuleOutset: CGFloat = 0) {
       installSelectionLayer()
       let changed = selectedID != noteID
@@ -7684,6 +7704,7 @@
         if let interval { signposter.endInterval(FleckPerformanceSignposts.noteTabLayout, interval) }
       }
       super.layout()
+      keepDropRegionBehindTabs()
       let animated = selectionLayoutPending && animatesPendingSelection && !reduceMotion
       selectionLayoutPending = false
       syncSelectionFrame(animated: animated)
@@ -7985,14 +8006,10 @@
     var noteID: UUID? = nil
     var tabLabel: NoteTabLabelState? = nil
     var folderLabel: FolderChipHostState? = nil
-    var displacement: CGFloat? = nil
-    var animatesDisplacement = false
 
     func body(content: Content) -> some View {
       let host = ReorderDragHost(content: content, begin: begin, began: began, moved: moved,
-        activate: activate, noteID: noteID, tabLabel: tabLabel, folderLabel: folderLabel,
-        displacement: displacement,
-        animatesDisplacement: animatesDisplacement)
+        activate: activate, noteID: noteID, tabLabel: tabLabel, folderLabel: folderLabel)
       if noteID != nil {
         host.accessibilityRepresentation { content }
       } else {
@@ -8010,8 +8027,6 @@
     let noteID: UUID?
     let tabLabel: NoteTabLabelState?
     let folderLabel: FolderChipHostState?
-    let displacement: CGFloat?
-    let animatesDisplacement: Bool
 
     func makeNSView(context: Context) -> ReorderSourceHostingView {
       let view = ReorderSourceHostingView(rootView: AnyView(EmptyView()))
@@ -8606,6 +8621,7 @@
             .accessibilityRepresentation { Image(systemName: systemImage) }
         } else {
           Image(systemName: systemImage)
+            .foregroundStyle(isActive ? theme.color(.textPrimary) : NotesPaperIcon.ink(theme: theme, appearance: appearance))
         }
       }
       .frame(width: 28, height: NotesSolidChrome(theme: theme, appearance: appearance).isActive ? 28 : 26)
@@ -8634,6 +8650,7 @@
           .font(.system(size: 8, weight: .semibold))
           .accessibilityHidden(true)
       }
+      .foregroundStyle(NotesPaperIcon.ink(theme: theme, appearance: appearance))
       .padding(.horizontal, solid ? 5 : 0)
       .contentShape(Rectangle())
       .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), isAllowed: solid, opacity: 0.10)

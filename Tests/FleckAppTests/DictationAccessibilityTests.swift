@@ -129,6 +129,26 @@ private func brightPixelBounds(
 }
 
 @MainActor
+private func opaquePixelBounds(
+  in host: NSView,
+  alphaThreshold: CGFloat = 0.5
+) throws -> CGRect? {
+  let imageRep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+  host.cacheDisplay(in: host.bounds, to: imageRep)
+  let scaleX = CGFloat(imageRep.pixelsWide) / host.bounds.width
+  let scaleY = CGFloat(imageRep.pixelsHigh) / host.bounds.height
+  var bounds: CGRect?
+  for y in 0..<imageRep.pixelsHigh {
+    for x in 0..<imageRep.pixelsWide {
+      guard let color = imageRep.colorAt(x: x, y: y), color.alphaComponent > alphaThreshold else { continue }
+      let pixel = CGRect(x: CGFloat(x) / scaleX, y: CGFloat(y) / scaleY, width: 1 / scaleX, height: 1 / scaleY)
+      bounds = bounds?.union(pixel) ?? pixel
+    }
+  }
+  return bounds
+}
+
+@MainActor
 private func nativePixelBounds<Content: View>(
   of content: Content,
   size: CGSize,
@@ -223,8 +243,8 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
     ),
     (.noSpeech, CGSize(width: 192, height: 36), "No speech heard"),
     (.repairingModel, CGSize(width: 224, height: 36), "Repairing enhanced model"),
-    (.failed("Microphone unavailable"), CGSize(width: 264, height: 36), "Dictation failed"),
-    (.failed("save failed"), CGSize(width: 264, height: 36), "Dictation failed"),
+    (.failed("Microphone unavailable"), CGSize(width: 264, height: 36), "Couldn’t transcribe"),
+    (.failed("save failed"), CGSize(width: 264, height: 36), "Couldn’t transcribe"),
   ]
 
   for (status, size, visibleText) in expected {
@@ -262,7 +282,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
     } else {
       #expect(failure.measuredWidth < DictationCapsuleController.failureSize.width)
     }
-    #expect(failure.visibleText == "Dictation failed")
+    #expect(failure.visibleText == "Couldn’t transcribe")
   }
   #expect(DictationCapsulePresentation.actionDividerSize == CGSize(width: 1, height: 16))
 }
@@ -477,7 +497,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
       failureStage: .capture
     )
   )
-  #expect(captureFailure.visibleText == "Dictation failed")
+  #expect(captureFailure.visibleText == "Couldn’t transcribe")
   #expect(captureFailure.voiceOverText.contains("unrelated capture detail"))
 
   let microphoneFailure = DictationCapsulePresentation(
@@ -489,7 +509,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
       failureKind: .microphoneAccess
     )
   )
-  #expect(microphoneFailure.visibleText == "Microphone access needed")
+  #expect(microphoneFailure.visibleText == "Microphone blocked")
   #expect(microphoneFailure.voiceOverText.contains("unrelated microphone detail"))
 
   let saveFailure = DictationCapsulePresentation(
@@ -501,7 +521,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
       failureKind: .save
     )
   )
-  #expect(saveFailure.visibleText == "Couldn't save")
+  #expect(saveFailure.visibleText == "Couldn’t save")
   #expect(saveFailure.voiceOverText.contains("unrelated capture detail"))
 
   let modelRepairFailure = DictationCapsulePresentation(
@@ -524,7 +544,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
       failureStage: nil
     )
   )
-  #expect(unknownFailure.visibleText == "Dictation failed")
+  #expect(unknownFailure.visibleText == "Couldn’t transcribe")
   #expect(unknownFailure.voiceOverText.contains("permission denied"))
 }
 
@@ -677,7 +697,14 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
     return image
   }
   let panel = DictationCapsulePanel()
-  let controller = DictationCapsuleController(panel: panel, markLoader: markLoader)
+  let controller = DictationCapsuleController(
+    panel: panel,
+    theme: .resolve(colorTheme: .monochrome, mode: .dark, systemAppearance: .dark,
+      reduceTransparency: true, increasedContrast: false),
+    markLoader: markLoader
+  )
+  controller.setPanelVisibilitySuppressedForTesting(true)
+  controller.setAccessibilityEnvironmentOverridesForTesting(reduceTransparency: true)
   defer { controller.dismiss() }
 
   func probeFrame(_ identifier: String, size: CGSize) -> CGRect? {
@@ -702,9 +729,11 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   #expect(controller.fleckPillModel.frame.expansion == 0)
   #expect(standbyGeometry.width == 43.5)
   #expect(standbyGeometry.height == 9)
+  let unshiftedColors = FleckRailColors(theme: .resolve(colorTheme: .capy, mode: .dark,
+    systemAppearance: .dark, reduceTransparency: true, increasedContrast: false))
   let standbyPixels = try #require(
     try nativePixelBounds(
-      of: FleckPillCanvas(frame: controller.fleckPillModel.frame),
+      of: FleckPillCanvas(frame: controller.fleckPillModel.frame, colors: unshiftedColors),
       size: DictationCapsuleController.livePillHostSize,
       alphaThreshold: 0.001
     )
@@ -728,20 +757,33 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   )
   let activePixels = try #require(
     try nativePixelBounds(
-      of: FleckPillCanvas(frame: activeFrame),
+      of: FleckPillCanvas(frame: activeFrame, colors: unshiftedColors),
       size: DictationCapsuleController.livePillHostSize,
       alphaThreshold: 0.001
     )
   )
   #expect(abs(activePixels.minX - 6) < 1.5)
   #expect(abs(activePixels.maxX - 174) < 1.5)
+  let monoStandbyPixels = try #require(try nativePixelBounds(
+    of: FleckPillCanvas(frame: controller.fleckPillModel.frame),
+    size: DictationCapsuleController.livePillHostSize, alphaThreshold: 0.001
+  ))
+  #expect(abs(monoStandbyPixels.midX - 90) < 1)
+  #expect(abs(monoStandbyPixels.width - 34) < 1)
+  #expect(abs(monoStandbyPixels.maxY - DictationCapsuleController.livePillHostSize.height) < 1)
+  let monoActivePixels = try #require(try nativePixelBounds(
+    of: FleckPillCanvas(frame: activeFrame),
+    size: DictationCapsuleController.livePillHostSize, alphaThreshold: 0.001
+  ))
+  #expect(abs(monoActivePixels.minX - 18) < 1.5)
+  #expect(abs(monoActivePixels.maxX - 162) < 1.5)
 
   #expect(controller.fleckPillModel.state == .standby)
   #expect(controller.fleckPillModel.usesFixedHost)
   controller.render(.idle)
   let standbyHost = try #require(panel.contentView)
   standbyHost.layoutSubtreeIfNeeded()
-  let standbyPainted = try #require(try brightPixelBounds(in: standbyHost))
+  let standbyPainted = try #require(try opaquePixelBounds(in: standbyHost))
   #expect(controller.fleckPillModel.state == .standby)
   #expect(panel.frame.size == DictationCapsuleController.livePillHostSize)
   #expect(standbyHost.bounds.size == DictationCapsuleController.livePillHostSize)
@@ -749,6 +791,14 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   #expect(standbyPainted.width < standbyHost.bounds.width / 2)
   #expect(standbyPainted.minY >= standbyHost.bounds.height - 14)
   #expect(standbyPainted.maxY >= standbyHost.bounds.height - 1)
+  func standbyHit(atArtworkY y: CGFloat) -> NSView? {
+    let local = NSPoint(x: standbyHost.bounds.midX,
+      y: standbyHost.isFlipped ? standbyHost.bounds.minY + y : standbyHost.bounds.maxY - y)
+    return standbyHost.hitTest(standbyHost.convert(local, to: standbyHost.superview))
+  }
+  #expect(standbyHit(atArtworkY: 30.25) == nil)
+  let standbyReceiver = try #require(standbyHost.subviews.first)
+  #expect(standbyHit(atArtworkY: 30.75) === standbyReceiver)
 
   let listening = DictationCapsuleContext(
     status: .listening,
@@ -1048,7 +1098,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   #expect(source.components(separatedBy: "FleckRailIdentityMark(").count - 1 == 1)
   #expect(source.contains("FleckMark.load(template: true)"))
   #expect(source.contains("private var identityMark"))
-  #expect(source.contains("private var railMark"))
+  #expect(source.contains("private var progressMark"))
 }
 
 @Test func DictationAccessibilityFailedTileUsesColorAndShape() {
@@ -1058,74 +1108,72 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   #expect(!FleckRailStageTreatment.pending.usesDiagonal)
 }
 
-@Test @MainActor func DictationAccessibilityPersistentHostLeavesGestureRoutingToDescendants() {
+@Test @MainActor func DictationAccessibilityPersistentHostLeavesGestureRoutingToDescendants() throws {
   let panel = DictationCapsulePanel()
   let controller = DictationCapsuleController(
     panel: panel, monotonicNow: { 10 }, automaticallyAdvancesLivePill: false
   )
-  var actions = 0
+  defer { controller.dismiss() }
+  var recoveredCaptures: [UUID] = []
+  controller.setPanelVisibilitySuppressedForTesting(true)
+  controller.configureInteraction(
+    onPrimaryClick: {}, onStop: {}, onCancel: {}, onOpenFleck: {}, onOpenHistory: {},
+    onOpenSettings: {}, onDismiss: {}, onRecovery: {}, onErrorRecovery: { [weak controller] token in
+      if let captureID = controller?.errorPresentationModel.presentation(forActionToken: token)?.sessionID {
+        recoveredCaptures.append(captureID)
+      }
+    }
+  )
   controller.presentIdle(
     dock: .bottom,
     onOpenFleck: {},
     onDockChanged: { _ in }
   )
   let captureID = UUID()
-  let chooser = DictationCapsuleChooser(ambiguity: .init(captureID: captureID, choices: []))
   controller.render(
     .init(
-      status: .routingFailure(status: "Needs attention", message: "Synthetic routing failure"),
-      sessionID: captureID
-    ),
-    action: .copy,
-    chooser: chooser,
-    onAction: { actions += 1 }
+      status: .failed("Synthetic save failure"),
+      sessionID: captureID,
+      failureStage: .save,
+      failureKind: .save
+    )
   )
   controller.fleckPillModel.tick(at: 11, displayedEnergy: 0)
   #expect(!controller.fleckPillModel.isVisible)
-  #expect(controller.currentChooser?.captureID == captureID)
-  #expect(controller.errorPresentationModel.presentation == nil)
+  let error = try #require(controller.errorPresentationModel.presentation)
+  #expect(error.sessionID == captureID)
+  #expect(error.kind == .save)
+  #expect(error.actionTitle == "Copy")
+  #expect(controller.currentChooser == nil)
 
-  panel.setFrame(CGRect(x: 0, y: 0, width: 264, height: 36), display: false)
-  panel.contentView?.frame = CGRect(x: 0, y: 0, width: 264, height: 36)
-  panel.contentView?.layoutSubtreeIfNeeded()
-  let host = panel.contentView!
-  let descendant = host.subviews.first
-  let hit = host.hitTest(NSPoint(x: host.bounds.midX, y: host.bounds.midY))
-
-  #expect(descendant != nil)
-  #expect(hit != nil)
-  #expect(hit !== host)
-  if let descendant {
-    #expect(hit === descendant || hit?.isDescendant(of: descendant) == true)
-  }
+  let host = try #require(panel.contentView)
   host.layoutSubtreeIfNeeded()
-  let performClick = #selector(NSButton.performClick(_:))
-  guard let actionButton = descendants(of: host)
-    .first(where: { $0.responds(to: performClick) })
-  else {
-    Issue.record("Expected the rendered Copy recovery action button to be discoverable")
-    controller.dismiss()
-    return
-  }
+  let descendant = try #require(controller.recoveryActionReceiverForTesting)
+  let hit = try #require(host.hitTest(
+    host.convert(NSPoint(x: host.bounds.midX, y: host.bounds.midY), to: host.superview)
+  ))
+  #expect(hit !== host)
+  #expect(hit === descendant || hit.isDescendant(of: descendant))
+  #expect(host.hitTest(host.convert(
+    NSPoint(x: host.bounds.minX + 1, y: host.bounds.midY), to: host.superview
+  )) == nil)
+  let actionButton = try #require(renderedView(with: "fleck-rail-recovery", in: host))
   let actionFrame = actionButton.convert(actionButton.bounds, to: host)
-  let actionHit = host.hitTest(NSPoint(x: actionFrame.midX, y: actionFrame.midY))
-  #expect(actionHit != nil)
+  let actionHit = try #require(host.hitTest(
+    host.convert(NSPoint(x: actionFrame.midX, y: actionFrame.midY), to: host.superview)
+  ))
   #expect(actionHit !== host)
-  #expect(
-    actionHit === actionButton
-      || actionHit?.isDescendant(of: actionButton) == true
-      || actionButton.isDescendant(of: actionHit ?? host)
-  )
-  #expect(actionButton.responds(to: performClick))
-  #expect(actions == 0)
-  _ = actionButton.perform(performClick, with: nil)
-  #expect(actions == 1)
-  controller.dismiss()
+  #expect(actionHit === descendant || actionHit.isDescendant(of: descendant))
+  let menu = try #require(host.menu)
+  let actionIndex = menu.indexOfItem(withTitle: "Copy")
+  try #require(actionIndex >= 0)
+  #expect(recoveredCaptures.isEmpty)
+  menu.performActionForItem(at: actionIndex)
+  #expect(recoveredCaptures == [captureID])
 }
 
 @Test @MainActor func DictationAccessibilityAdaptiveActionContentFitsHostedControllerFrames() throws
 {
-  let visibleFrame = CGRect(x: 100, y: 200, width: 1_000, height: 800)
   let mark = try #require(canonicalFleckMarkImage())
   let panel = DictationCapsulePanel()
   let controller = DictationCapsuleController(panel: panel, automaticallyAdvancesLivePill: false,
@@ -1135,7 +1183,10 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   let nativeFrameControl = NSPanel(contentRect: .zero, styleMask: panel.styleMask,
     backing: .buffered, defer: true)
   nativeFrameControl.isReleasedWhenClosed = false
-  defer { nativeFrameControl.close() }
+  defer {
+    nativeFrameControl.close()
+    controller.dismiss()
+  }
 
   controller.presentIdle(
     dock: .bottom,
@@ -1145,31 +1196,28 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
 
   func assertActionFits(
     context: DictationCapsuleContext,
-    action: DictationCapsuleAction,
-    chooser: DictationCapsuleChooser
-  ) {
-    panel.orderOut(nil)
-    controller.render(context, action: action, chooser: chooser)
-    let presentation = DictationCapsulePresentation(status: context.status, action: action,
-      chooser: chooser, context: context)
-    let frame = DictationCapsuleController.frame(
+    message: String,
+    actionTitle: String
+  ) throws -> CGFloat {
+    controller.render(context)
+    let error = try #require(controller.errorPresentationModel.presentation)
+    let expectedLayout = FleckErrorLayout.paperV6(message: message, action: actionTitle)
+    let screen = try #require(panel.screen ?? NSScreen.main ?? NSScreen.screens.first)
+    let frame = DictationCapsuleController.errorSurfaceFrame(
       for: .bottom,
-      status: context.status,
-      measuredWidth: presentation.measuredWidth,
-      in: visibleFrame
+      in: screen.visibleFrame,
+      layout: expectedLayout
     )
-    let requestedFrame = CGRect(origin: .zero, size: frame.size)
-    nativeFrameControl.setFrame(requestedFrame, display: false)
-    panel.setFrame(requestedFrame, display: false)
-    panel.contentView?.frame = CGRect(origin: .zero, size: panel.frame.size)
-    panel.contentView?.layoutSubtreeIfNeeded()
-    guard let host = panel.contentView, let actionButton = renderedActionButton(in: host) else {
-      Issue.record("Expected the rendered action button in the hosted \(context.status) result")
-      return
-    }
-    #expect(controller.errorPresentationModel.presentation == nil)
-    #expect(controller.presentationModel.action?.accessibilityLabel == action.title)
-    #expect(controller.currentChooser?.captureID == context.sessionID)
+    nativeFrameControl.setFrame(frame, display: false)
+    let host = try #require(panel.contentView)
+    host.layoutSubtreeIfNeeded()
+    let actionButton = try #require(renderedView(with: "fleck-rail-recovery", in: host))
+    #expect(error.sessionID == context.sessionID)
+    #expect(error.message == message)
+    #expect(error.actionTitle == actionTitle)
+    #expect(error.layout == expectedLayout)
+    #expect(host.menu?.item(withTitle: actionTitle) != nil)
+    #expect(controller.currentChooser == nil)
     let actionFrame = actionButton.convert(actionButton.bounds, to: host)
     #expect(panel.frame == nativeFrameControl.frame)
     #expect(host.bounds.size == panel.frame.size)
@@ -1177,20 +1225,24 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
     #expect(host.convertToBacking(host.bounds).size
       == nativeFrameControl.convertToBacking(CGRect(origin: .zero, size: nativeFrameControl.frame.size)).size)
     #expect(actionFrame.width > 0)
-    #expect(actionFrame.width <= DictationCapsulePresentation.actionWidth(for: action))
+    #expect(actionFrame.width <= expectedLayout.buttonWidth + 1 / panel.backingScaleFactor)
+    #expect(abs(actionFrame.height - expectedLayout.buttonHeight) <= 1 / panel.backingScaleFactor)
     #expect(actionFrame.minX >= host.bounds.minX)
     #expect(actionFrame.maxX <= host.bounds.maxX)
     #expect(actionFrame.minY >= host.bounds.minY)
     #expect(actionFrame.maxY <= host.bounds.maxY)
+    return host.bounds.width
   }
 
-  let captureID = UUID()
-  assertActionFits(context: .init(
-    status: .routingFailure(status: "Needs attention", message: "Synthetic routing failure"),
-    sessionID: captureID
-  ), action: .copy, chooser: DictationCapsuleChooser(
-    ambiguity: .init(captureID: captureID, choices: []), allowsKeepInInbox: true
-  ))
+  let copyWidth = try assertActionFits(context: .init(
+    status: .failed("Synthetic save failure"), sessionID: UUID(), failureStage: .save,
+    failureKind: .save
+  ), message: "Couldn’t save", actionTitle: "Copy")
+  let retryWidth = try assertActionFits(context: .init(
+    status: .failed("Synthetic transcription failure"), sessionID: UUID(), failureStage: .capture,
+    failureKind: .transcription
+  ), message: "Couldn’t transcribe", actionTitle: "Try again")
+  #expect(retryWidth > copyWidth)
   controller.render(.saved(destination: String(repeating: "Long destination ", count: 20)),
     action: .undo)
   let host = try #require(panel.contentView)
@@ -1205,11 +1257,9 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   #expect(renderedActionButton(in: host) == nil)
   #expect(renderedView(with: "fleck-rail-recovery", in: host) == nil)
   #expect(panel.contentView?.menu?.items.contains(where: { $0.title == "Undo" }) == false)
-  controller.dismiss()
 }
 
 @Test @MainActor func DictationAccessibilityRecoveryActionsFitFailureFramesOnEveryDock() throws {
-  let visibleFrame = CGRect(x: 100, y: 200, width: 1_000, height: 800)
   let mark = try #require(canonicalFleckMarkImage())
   let panel = DictationCapsulePanel()
   let controller = DictationCapsuleController(panel: panel, automaticallyAdvancesLivePill: false,
@@ -1219,7 +1269,10 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   let nativeFrameControl = NSPanel(contentRect: .zero, styleMask: panel.styleMask,
     backing: .buffered, defer: true)
   nativeFrameControl.isReleasedWhenClosed = false
-  defer { nativeFrameControl.close() }
+  defer {
+    nativeFrameControl.close()
+    controller.dismiss()
+  }
 
   controller.presentIdle(
     dock: .bottom,
@@ -1237,48 +1290,44 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
     failureStage: .save,
     failureKind: .save
   )
-  let requiredFailureCopies = [
-    DictationCapsulePresentation(
-      status: .failed("microphone detail"),
-      context: DictationCapsuleContext(
-        status: .failed("microphone detail"),
-        failureStage: .capture,
-        failureKind: .microphoneAccess
-      )
-    ).visibleText,
-    DictationCapsulePresentation(
-      status: failureContext.status,
-      context: failureContext
-    ).visibleText,
+  let microphoneContext = DictationCapsuleContext(
+    status: .failed("microphone detail"),
+    sessionID: UUID(),
+    failureStage: .capture,
+    failureKind: .microphoneAccess
+  )
+  let cases: [(DictationCapsuleContext, FleckErrorKind, String, String)] = [
+    (failureContext, .save, "Couldn’t save", "Copy"),
+    (microphoneContext, .microphone, "Microphone blocked", "Settings"),
   ]
-  #expect(requiredFailureCopies == ["Microphone access needed", "Couldn't save"])
 
   for dock in [DictationCapsuleDock.bottom, .left, .right] {
-    for action in [DictationCapsuleAction.openHistory, .openDestination] {
+    for (context, kind, message, actionTitle) in cases {
       controller.setDock(dock)
-      controller.render(failureContext, action: action)
+      controller.render(context)
       let presentation = DictationCapsulePresentation(
-        status: failureContext.status,
-        action: action,
-        context: failureContext
+        status: context.status,
+        context: context
       )
+      let screen = try #require(panel.screen ?? NSScreen.main ?? NSScreen.screens.first)
       let frame = DictationCapsuleController.errorSurfaceFrame(
         for: .bottom,
-        in: visibleFrame
+        in: screen.visibleFrame,
+        layout: .paperV6(message: message, action: actionTitle)
       )
       nativeFrameControl.setFrame(frame, display: false)
-      panel.setFrame(frame, display: false)
-      panel.contentView?.frame = CGRect(origin: .zero, size: panel.frame.size)
-      panel.contentView?.layoutSubtreeIfNeeded()
-      guard let host = panel.contentView else {
-        Issue.record("Expected the persistent hosted failure frame")
-        continue
-      }
+      let host = try #require(panel.contentView)
+      host.layoutSubtreeIfNeeded()
       let error = try #require(controller.errorPresentationModel.presentation)
       #expect(controller.currentDock == .bottom)
-      #expect(error.message == presentation.visibleText)
-      #expect(error.recoveryAction == action)
-      #expect(error.actionTitle == action.buttonTitle)
+      #expect(error.kind == kind)
+      #expect(error.sessionID == context.sessionID)
+      #expect(presentation.visibleText == message)
+      #expect(error.message == message)
+      #expect(error.actionTitle == actionTitle)
+      #expect(host.menu?.item(withTitle: actionTitle) != nil)
+      #expect(host.menu?.item(withTitle: "Dictation History") != nil)
+      #expect(host.menu?.item(withTitle: "Open Destination") == nil)
       #expect(controller.errorPresentationModel.canBeginAction)
       #expect(panel.frame == nativeFrameControl.frame)
       #expect(host.bounds.size == panel.frame.size)
@@ -1293,7 +1342,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
       ] {
         #expect(descendants(of: host).filter { $0.identifier?.rawValue == identifier }.count == 1)
         guard let rendered = renderedView(with: identifier, in: host) else {
-          Issue.record("Expected rendered \(identifier) for \(action) at \(dock)")
+          Issue.record("Expected rendered \(identifier) for \(actionTitle) at \(dock)")
           continue
         }
         let renderedFrame = rendered.convert(rendered.bounds, to: host)
@@ -1305,12 +1354,10 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
         #expect(renderedFrame.maxY <= host.bounds.maxY)
       }
       #expect(presentation.measuredWidth < DictationCapsuleController.failureSize.width)
-      #expect(action.title == action.accessibilityLabel)
-      #expect(DictationCapsulePresentation.actionWidth(for: action) < 100)
-      #expect(action.accessibilityLabel.contains("Open"))
+      #expect(error.layout.buttonWidth < 100)
+      #expect(error.accessibilityHint == kind.accessibilityHint)
     }
   }
-  controller.dismiss()
 }
 
 @Test @MainActor func DictationAccessibilityNoSpeechWithoutActionFitsHostedFrame() throws {
@@ -1324,12 +1371,15 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   let nativeFrameControl = NSPanel(contentRect: .zero, styleMask: panel.styleMask,
     backing: .buffered, defer: true)
   nativeFrameControl.isReleasedWhenClosed = false
-  defer { nativeFrameControl.close() }
+  defer {
+    nativeFrameControl.close()
+    controller.dismiss()
+  }
 
   controller.render(.noSpeech, action: nil)
   let screen = try #require(panel.screen ?? NSScreen.main ?? NSScreen.screens.first)
   let logicalFrame = DictationCapsuleController.errorSurfaceFrame(for: .bottom,
-    in: screen.visibleFrame)
+    in: screen.visibleFrame, layout: .paperV6(message: "No speech heard", action: "Try again"))
   nativeFrameControl.setFrame(logicalFrame, display: false)
   #expect(panel.frame == nativeFrameControl.frame)
   #expect(panel.frame.width <= nativeFrameControl.frame.width)
@@ -1344,12 +1394,7 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
   #expect(error.dismissal == 0)
   #expect(controller.errorPresentationModel.canBeginAction)
 
-  guard let host = panel.contentView else {
-    Issue.record("Expected the persistent no-speech host")
-    controller.dismiss()
-    return
-  }
-  host.frame = CGRect(origin: .zero, size: panel.frame.size)
+  let host = try #require(panel.contentView)
   host.layoutSubtreeIfNeeded()
   #expect(host.bounds.size == panel.frame.size)
   #expect(panel.backingScaleFactor == nativeFrameControl.backingScaleFactor)
@@ -1390,7 +1435,6 @@ private func renderedPixels(with identifier: String, in host: NSView) throws -> 
     actionHit === actionReceiver
       || actionHit.isDescendant(of: actionReceiver)
   )
-  controller.dismiss()
 }
 
 @Test func DictationAccessibilityResolvesContrastSafeFleckColorsForEveryPalette() {
@@ -2153,97 +2197,144 @@ private actor AccessibilitySleepGate {
   controller.dismiss()
 }
 
-@Test @MainActor func DictationAccessibilityChooserRemainsCaptureBoundAndNonactivating() {
-  let panel = DictationCapsulePanel()
-  let controller = DictationCapsuleController(panel: panel)
+@Test @MainActor func DictationAccessibilityChooserRemainsCaptureBoundAndNonactivating() async throws {
   let firstCaptureID = UUID()
   let secondCaptureID = UUID()
   let noteID = UUID()
-  var selections: [(UUID, UUID?)] = []
-  let chooser = DictationCapsuleChooser(
-    ambiguity: .init(
-      captureID: firstCaptureID,
-      choices: [
-        .init(
-          destination: .init(noteID: noteID, title: "Projects"),
-          contextHint: "Roadmap"
-        )
-      ]
+  let choice = DictationRoutingChoice(
+    destination: .init(noteID: noteID, title: "Projects"), contextHint: "Roadmap"
+  )
+  let inbox = DictationDestination(noteID: UUID(), title: "Inbox")
+  let records = [firstCaptureID, secondCaptureID].map { captureID in
+    var record = DictationHistoryRecord(
+      id: captureID, mode: .smartCapture, engine: .standard,
+      startedAt: Date(timeIntervalSince1970: 1), completedAt: Date(timeIntervalSince1970: 2),
+      rawTranscript: "Synthetic saved dictation", cleanupOutcome: .usedRaw,
+      destination: inbox, insertionOutcome: .saved
     )
+    record.requiresInboxReview = true
+    return record
+  }
+  let history = DictationHistoryController(
+    records: records, load: { records }, save: { _ in }, delete: { _ in }, clear: {}
   )
-
-  controller.render(
-    DictationCapsuleContext(
-      status: .routingFailure(status: "Needs attention", message: "Synthetic first route failure"),
-      sessionID: firstCaptureID
-    ),
-    chooser: chooser,
-    onChoice: { selections.append(($0, $1)) }
+  var selections: [DictationCapsuleChooser] = []
+  var notes: [UUID?] = []
+  func view(_ chooser: DictationCapsuleChooser) -> DictationHistoryView {
+    DictationHistoryView(history: history,
+      notesChrome: NotesSolidChrome(theme: .initial, appearance: .solid), inboxChooser: chooser,
+      onChooseInboxDestination: { presentedChooser, noteID in
+        selections.append(presentedChooser)
+        notes.append(noteID)
+      }, onOpenDestination: { _ in })
+  }
+  let first = DictationCapsuleChooser(ambiguity: .init(captureID: firstCaptureID, choices: [choice]))
+  let second = DictationCapsuleChooser(ambiguity: .init(captureID: secondCaptureID, choices: [choice]))
+  let retry = DictationCapsuleChooser(
+    ambiguity: .init(captureID: secondCaptureID, choices: [choice]),
+    currentDestinationID: noteID, allowsKeepInInbox: false
   )
+  let firstRecord = try #require(records.first)
+  let secondRecord = try #require(records.last)
+  #expect(DictationHistoryInboxReview.chooser(first, for: secondRecord) == nil)
+  #expect(DictationHistoryInboxReview.chooser(second, for: firstRecord) == nil)
 
-  #expect(panel.allowsActions)
-  #expect(!panel.canBecomeKey)
-  #expect(!panel.canBecomeMain)
-  controller.selectRoutingChoice(captureID: firstCaptureID, noteID: noteID)
-  controller.selectRoutingChoice(captureID: firstCaptureID, noteID: nil)
-  #expect(selections.count == 2)
-  #expect(selections[0].0 == firstCaptureID)
-  #expect(selections[0].1 == noteID)
-  #expect(selections[1].0 == firstCaptureID)
-  #expect(selections[1].1 == nil)
-
-  controller.render(
-    DictationCapsuleContext(
-      status: .routingFailure(status: "Needs attention", message: "Synthetic second route failure"),
-      sessionID: secondCaptureID
-    ),
-    chooser: .init(
-      ambiguity: .init(captureID: secondCaptureID, choices: chooser.choices.map {
-        .init(
-          destination: .init(noteID: $0.id, title: $0.title),
-          contextHint: $0.contextHint
-        )
-      })
-    ),
-    onChoice: { selections.append(($0, $1)) }
+  let app = NSApplication.shared
+  let enhancedUI = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousEnhancedUI = app.accessibilityAttributeValue(enhancedUI)
+  app.accessibilitySetValue(true, forAttribute: enhancedUI)
+  let host = NSHostingView(rootView: view(first))
+  let window = NSWindow(
+    contentRect: CGRect(x: 0, y: 0, width: 720, height: 510), styleMask: [.titled],
+    backing: .buffered, defer: false
   )
-  controller.selectRoutingChoice(captureID: firstCaptureID, noteID: noteID)
-  #expect(selections.count == 2)
-  controller.selectRoutingChoice(captureID: secondCaptureID, noteID: noteID)
-  #expect(selections.last?.0 == secondCaptureID)
+  window.isReleasedWhenClosed = false
+  defer {
+    window.close()
+    app.accessibilitySetValue(previousEnhancedUI, forAttribute: enhancedUI)
+  }
+  window.contentView = host
+  window.center()
+  window.makeKeyAndOrderFront(nil)
 
-  controller.render(
-    DictationCapsuleContext(
-      status: .routingFailure(status: "Needs attention", message: "Synthetic moved route failure"),
-      sessionID: secondCaptureID
-    ),
-    chooser: .init(
-      ambiguity: .init(
-        captureID: secondCaptureID,
-        choices: [
-          .init(
-            destination: .init(noteID: noteID, title: "Projects"),
-            contextHint: "Roadmap"
-          )
-        ]
-      ),
-      currentDestinationID: noteID,
-      currentDestinationTitle: "Projects",
-      allowsKeepInInbox: false
-    ),
-    onChoice: { selections.append(($0, $1)) }
-  )
-  let movedSelectionCount = selections.count
-  controller.selectRoutingChoice(captureID: secondCaptureID, noteID: nil)
-  #expect(selections.count == movedSelectionCount)
+  func settle() async throws {
+    for _ in 0..<4 {
+      host.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
+  func elements(_ value: String, attribute: String, in root: NSObject) -> [NSObject] {
+    let getter = NSSelectorFromString(attribute)
+    let children = NSSelectorFromString("accessibilityChildren")
+    var seen: Set<ObjectIdentifier> = []
+    func visit(_ element: NSObject) -> [NSObject] {
+      guard seen.insert(ObjectIdentifier(element)).inserted else { return [] }
+      let matches = element.responds(to: getter)
+        && element.perform(getter)?.takeUnretainedValue() as? String == value
+      let descendants = element.responds(to: children)
+        ? element.perform(children)?.takeUnretainedValue() as? [Any] : nil
+      let children = (descendants ?? []) + NSAccessibility.unignoredChildren(from: descendants ?? [])
+      return (matches ? [element] : []) + children.compactMap { $0 as? NSObject }.flatMap(visit)
+    }
+    return visit(root)
+  }
+
+  func openDropdown() async throws -> NSWindow {
+    try await settle()
+    let mainWindow = app.mainWindow
+    let buttons = elements(DictationHistoryInboxReview.chooseNoteIdentifier,
+      attribute: "accessibilityIdentifier", in: host)
+    #expect(buttons.count == 1)
+    let button = try #require(buttons.first)
+    #expect(button.value(forKey: "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue)
+    try #require(performSettingsAccessibilityPress(button))
+    try await settle()
+    let dropdown = try #require(window.childWindows?.first)
+    #expect(dropdown.styleMask.contains(.nonactivatingPanel))
+    #expect(!dropdown.canBecomeMain)
+    #expect(app.mainWindow === mainWindow)
+    return dropdown
+  }
+
+  func selectByKey(_ character: String, keyCode: UInt16, in dropdown: NSWindow) async throws {
+    for (characters, code) in [(character, keyCode), ("\r", UInt16(36))] {
+      let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: dropdown.windowNumber,
+        context: nil, characters: characters, charactersIgnoringModifiers: characters,
+        isARepeat: false, keyCode: code))
+      dropdown.sendEvent(event)
+      try await settle()
+    }
+    #expect(window.childWindows?.isEmpty != false)
+  }
+
+  try await selectByKey("p", keyCode: 35, in: openDropdown())
+  try await selectByKey("k", keyCode: 40, in: openDropdown())
+  #expect(selections == [first, first])
+  #expect(notes == [noteID, nil])
+
+  host.rootView = view(second)
+  try await selectByKey("p", keyCode: 35, in: openDropdown())
+  #expect(selections == [first, first, second])
+  #expect(notes == [noteID, nil, noteID])
+
+  host.rootView = view(retry)
+  let dropdown = try await openDropdown()
+  let dropdownContent = try #require(dropdown.contentView)
+  #expect(elements("Keep in Inbox", attribute: "accessibilityLabel", in: dropdownContent).isEmpty)
+  try await selectByKey("r", keyCode: 15, in: dropdown)
+  #expect(selections == [first, first, second, retry])
+  #expect(notes == [noteID, nil, noteID, noteID])
 }
 
-@Test @MainActor func DictationAccessibilityChooserSurvivesDockReinstallationWithUndo() {
+@Test @MainActor func DictationAccessibilityChooserSurvivesDockReinstallationWithUndo() throws {
   let panel = DictationCapsulePanel()
-  let controller = DictationCapsuleController(panel: panel)
+  let controller = DictationCapsuleController(panel: panel, automaticallyAdvancesLivePill: false)
+  controller.setPanelVisibilitySuppressedForTesting(true)
+  defer { controller.dismiss() }
   let captureID = UUID()
   let noteID = UUID()
-  var selectedCaptureID: UUID?
   let chooser = DictationCapsuleChooser(
     ambiguity: .init(
       captureID: captureID,
@@ -2255,6 +2346,13 @@ private actor AccessibilitySleepGate {
       ]
     )
   )
+  var chosen: [DictationCapsuleChooser] = []
+  var destinations: [UUID?] = []
+  let items = DictationHistoryInboxReview.items(for: chooser) { snapshot, noteID in
+    chosen.append(snapshot)
+    destinations.append(noteID)
+  }
+  let destination = try #require(items.first)
 
   controller.render(
     DictationCapsuleContext(
@@ -2262,16 +2360,37 @@ private actor AccessibilitySleepGate {
       sessionID: captureID
     ),
     action: .undo,
-    chooser: chooser,
-    onChoice: { captureID, _ in selectedCaptureID = captureID }
+    chooser: chooser
   )
+  let host = try #require(panel.contentView)
   controller.setDock(.left)
-  controller.selectRoutingChoice(captureID: captureID, noteID: noteID)
 
-  #expect(panel.allowsActions)
-  #expect(selectedCaptureID == captureID)
+  #expect(panel.contentView === host)
+  #expect(!panel.allowsActions)
+  #expect(controller.currentContext == .init(status: .idle, sessionID: captureID))
+  #expect(host.menu?.item(withTitle: "Undo") == nil)
+  #expect(host.menu?.item(withTitle: chooser.menuTitle) == nil)
   #expect(!panel.canBecomeKey)
   #expect(!panel.canBecomeMain)
+  destination.action()
+  #expect(chosen == [chooser])
+  #expect(destinations == [noteID])
+
+  if #available(macOS 14.4, *) {
+    let commandMenu = NSHostingMenu(rootView: DictationChooserItems(chooser: chooser) { snapshot, noteID in
+      chosen.append(snapshot)
+      destinations.append(noteID)
+    })
+    let note = try #require(chooser.choices.first)
+    commandMenu.update()
+    let item = commandMenu.indexOfItem(withTitle: note.menuTitle)
+    let keep = commandMenu.indexOfItem(withTitle: chooser.keepInboxTitle)
+    try #require(item >= 0 && keep > item)
+    commandMenu.performActionForItem(at: item)
+    commandMenu.performActionForItem(at: keep)
+    #expect(chosen == [chooser, chooser, chooser])
+    #expect(destinations == [noteID, noteID, nil])
+  }
 }
 
 @Test func DictationAccessibilityRecoveryActionsHaveKeyboardAndVoiceOverLabels() {
@@ -2460,7 +2579,8 @@ private actor AccessibilitySleepGate {
     onDismiss: {},
     onRecovery: {}
   )
-  controller.render(.failed("Unable to save dictation."), action: .copy)
+  controller.render(.init(status: .failed("Unable to save dictation."),
+    failureStage: .save, failureKind: .save))
 
   #expect(panel.contentView?.menu?.items.map(\.title) == [
     "Open Fleck",
@@ -2841,11 +2961,7 @@ private actor AccessibilitySleepGate {
   controller.fleckPillModel.tick(at: now, displayedEnergy: 0)
   #expect(controller.fleckPillModel.frame.expansion == 1)
   #expect(controller.fleckPillModel.needsAnimation)
-  let processingSamples = sampleCount
-  for _ in 0..<20 where sampleCount == processingSamples {
-    try await Task.sleep(for: .milliseconds(20))
-  }
-  #expect(sampleCount > processingSamples)
+  #expect(controller.fleckPillModel.schedule.sweepStart != nil)
 
   let host = try #require(panel.contentView)
   for _ in 0..<5 { await Task.yield() }
@@ -2969,6 +3085,13 @@ private actor AccessibilitySleepGate {
     )
   )
   controller.updateAudioLevel(0.20)
+  let energyDeadline = ProcessInfo.processInfo.systemUptime + 0.3
+  while controller.fleckPillModel.frame.energy == 0,
+    ProcessInfo.processInfo.systemUptime < energyDeadline
+  {
+    try await Task.sleep(for: .milliseconds(5))
+    await Task.yield()
+  }
   #expect(controller.fleckPillModel.frame.energy > 0)
   #expect(panel.isVisible)
   #expect(controller.fleckPillModel.state == .listening)
@@ -3261,8 +3384,22 @@ private actor AccessibilitySleepGate {
   #expect(
     DictationCapsuleFailureKind.resolve(
       message: DictationFailure.permissionDenied.localizedDescription,
-      failureStage: .capture
+      failureStage: .capture,
+      permissionDenial: .microphone
     ) == .microphoneAccess
+  )
+  #expect(
+    DictationCapsuleFailureKind.resolve(
+      message: DictationFailure.permissionDenied.localizedDescription,
+      failureStage: .capture,
+      permissionDenial: .speechRecognition
+    ) == .speechRecognitionAccess
+  )
+  #expect(
+    DictationCapsuleFailureKind.resolve(
+      message: DictationFailure.permissionDenied.localizedDescription,
+      failureStage: .capture
+    ) == .generic
   )
   #expect(
     DictationCapsuleFailureKind.resolve(
@@ -3281,79 +3418,59 @@ private actor AccessibilitySleepGate {
     DictationCapsuleFailureKind.resolve(
       message: "A technical detail",
       failureStage: .capture
-    ) == nil
+    ) == .transcription
+  )
+  #expect(
+    DictationCapsuleFailureKind.resolve(
+      message: DictationFailure.unavailable.localizedDescription,
+      failureStage: .capture
+    ) == .speechUnavailable
+  )
+  #expect(
+    DictationCapsuleFailureKind.resolve(
+      message: DictationFailure.interrupted.localizedDescription,
+      failureStage: .capture
+    ) == .interrupted
   )
 }
 
 @Test func DictationAccessibilityPersonalDictionaryExposesSearchRowsTransfersAndPreviewActions()
   throws
 {
-  let repository = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-    .deletingLastPathComponent()
-  let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
-    encoding: .utf8
-  )
-  let viewModelSource = try String(
-    contentsOf: repository.appendingPathComponent(
-      "Sources/FleckApp/PersonalDictionarySettingsViewModel.swift"
-    ),
-    encoding: .utf8
-  )
+  let pageSource = try vocabularyPageSource()
 
   for label in [
     "Add a new vocabulary word or phrase",
     "Search vocabulary",
     "Clear vocabulary search",
+    "Import or export",
+    "Copy \\(entry.preferredForm)",
     "Edit \\(entry.preferredForm)",
+    "Delete \\(entry.preferredForm)",
     "Approve \\(suggestion.preferredForm)",
-    "Edit and approve \\(suggestion.preferredForm)",
     "Dismiss \\(suggestion.preferredForm)",
-    "Export complete personal dictionary",
-    "Export visible entries as CSV",
-    "Import personal dictionary",
     "Confirm dictionary import",
     "Cancel dictionary import",
   ] {
-    #expect(settingsSource.contains("accessibilityLabel(\"\(label)\")"))
+    #expect(pageSource.contains("accessibilityLabel(\"\(label)\")"))
   }
-  let headerStart = try #require(
-    settingsSource.range(of: "private var suggestionsHeaderAction: some View")
-  )
-  let searchTriggerStart = try #require(
-    settingsSource.range(
-      of: "private var searchTrigger: some View",
-      range: headerStart.upperBound..<settingsSource.endIndex
-    )
-  )
-  let headerSource = settingsSource[headerStart.lowerBound..<searchTriggerStart.lowerBound]
-  #expect(headerSource.contains("if let title = viewModel.suggestionsHeaderActionTitle"))
-  #expect(headerSource.contains("Button(opensReview ?"))
-  #expect(headerSource.contains("showsSuggestionsReview = true"))
-  #expect(headerSource.contains("viewModel.filter = viewModel.filter == .suggestions ? .all : .suggestions"))
-  #expect(headerSource.contains(".accessibilityLabel(title)"))
-  #expect(headerSource.contains("Opens the review queue for pending suggestions"))
-  #expect(headerSource.contains("Returns to all dictionary entries"))
-  #expect(viewModelSource.contains("if filter == .suggestions { return \"Back to words\" }"))
-  #expect(viewModelSource.contains("return \"Review suggestions (\\(suggestions.count))\""))
-  #expect(settingsSource.contains("Toggle(\"Use in dictation\", isOn: $isEnabled)"))
-  #expect(settingsSource.contains("accessibilityLabel(\"Use in dictation\")"))
-  #expect(settingsSource.contains(
-    ".accessibilityHint(\"Keeps this vocabulary entry active for dictation\")"
-  ))
-  #expect(settingsSource.contains("accessibilityLabel(\"Word or phrase\")"))
-  #expect(settingsSource.contains("accessibilityLabel(\"Replace this\")"))
-  #expect(settingsSource.contains("paperField(\"Replace this\", text: $aliases, field: .correction,"))
-  #expect(settingsSource.contains("accessibilityLabel(\"Delete vocabulary word\")"))
-  #expect(settingsSource.contains("accessibilityHint(\"Searches saved words and corrections\")"))
-  #expect(!settingsSource.contains(".searchable("))
-  #expect(settingsSource.contains(".accessibilityValue("))
-  #expect(settingsSource.contains(".accessibilityHint("))
-  #expect(settingsSource.contains(".focusable()"))
-  #expect(settingsSource.contains(".keyboardShortcut(.defaultAction)"))
-  #expect(settingsSource.contains("accessibilityImportLabel"))
+  #expect(pageSource.contains("label: \"Edit and approve \\(suggestion.preferredForm)\""))
+  #expect(pageSource.contains("title: \"Export Vocabulary Backup…\""))
+  #expect(pageSource.contains("title: \"Export Visible Entries as CSV…\""))
+  #expect(pageSource.contains("title: \"Import Vocabulary…\""))
+  #expect(pageSource.contains(".accessibilityAddTraits(selected ? .isSelected : [])"))
+  #expect(pageSource.contains("value.append(entry.isEnabled ? \"Enabled\" : \"Disabled\")"))
+  #expect(pageSource.contains("Button(entry.isEnabled ? \"Disable\" : \"Enable\")"))
+  #expect(pageSource.contains(".accessibilityLabel(title)"))
+  #expect(pageSource.contains(".accessibilityHint(help)"))
+  #expect(pageSource.contains("accessibilityHint(\"Asks for confirmation before deleting this entry\")"))
+  #expect(pageSource.contains("accessibilityHint(\"Searches saved words and corrections\")"))
+  #expect(!pageSource.contains(".searchable("))
+  #expect(pageSource.contains(".accessibilityValue("))
+  #expect(pageSource.contains(".accessibilityHint("))
+  #expect(pageSource.contains(".focusable()"))
+  #expect(pageSource.contains(".keyboardShortcut(.defaultAction)"))
+  #expect(pageSource.contains("accessibilityImportLabel"))
 }
 
 @Test func DictationAccessibilityImportPreviewExposesStatusAndErrorInsideTheSheet() throws {
@@ -3365,18 +3482,24 @@ private actor AccessibilitySleepGate {
   #expect(previewSource.contains("accessibilityLabel(\"Dictionary import status\")"))
 }
 
-@Test func DictationAccessibilitySuggestionEditExposesStatusAndErrorInsideTheSheet() throws {
-  let settingsSource = try settingsViewSource()
-  let editSource = try personalDictionarySuggestionEditSource(settingsSource)
+@Test func DictationAccessibilitySuggestionEditExposesStatusAndErrorInsideTheEditor() throws {
+  let pageSource = try vocabularyPageSource()
+  let start = try #require(
+    pageSource.range(of: "private func editor<Details: View, Leading: View>(")
+  )
+  let end = try #require(pageSource.range(
+    of: "private func editorField(",
+    range: start.upperBound..<pageSource.endIndex
+  ))
+  let editSource = pageSource[start.lowerBound..<end.lowerBound]
 
-  #expect(settingsSource.contains("errorMessage: viewModel.errorMessage"))
-  #expect(settingsSource.contains("statusMessage: viewModel.statusMessage"))
-  #expect(editSource.contains("if let errorMessage"))
-  #expect(editSource.contains("else if let statusMessage"))
-  #expect(editSource.contains("accessibilityLabel(\"Suggestion edit error\")"))
-  #expect(editSource.contains("accessibilityLabel(\"Suggestion edit status\")"))
-  #expect(editSource.contains("accessibilityValue(errorMessage)"))
-  #expect(editSource.contains("accessibilityValue(statusMessage)"))
+  #expect(pageSource.contains("messageName: \"Suggestion edit\""))
+  #expect(pageSource.contains("messageName: \"Word edit\""))
+  #expect(editSource.contains("viewModel.errorMessage ?? viewModel.statusMessage"))
+  #expect(editSource.contains(
+    "accessibilityLabel(\"\\(messageName) \\(viewModel.errorMessage == nil ? \"status\" : \"error\")\")"
+  ))
+  #expect(editSource.contains(".accessibilityValue(message)"))
 }
 
 @Test func DictationAccessibilityImportPreviewRendersConflictsOutsideTheChangeBranch() throws {
@@ -3398,38 +3521,28 @@ private actor AccessibilitySleepGate {
 }
 
 private func personalDictionaryImportPreviewSource() throws -> String {
-  let settingsSource = try settingsViewSource()
-  let start = try #require(settingsSource.range(
+  let pageSource = try vocabularyPageSource()
+  let start = try #require(pageSource.range(
     of: "private struct PersonalDictionaryImportPreviewSheet"
   ))
-  let end = try #require(settingsSource.range(
+  let end = try #require(pageSource.range(
     of: "private struct PersonalDictionaryTransferDocument",
-    range: start.upperBound..<settingsSource.endIndex
+    range: start.upperBound..<pageSource.endIndex
   ))
-  return String(settingsSource[start.lowerBound..<end.lowerBound])
+  return String(pageSource[start.lowerBound..<end.lowerBound])
 }
 
-private func personalDictionarySuggestionEditSource(_ settingsSource: String) throws -> String {
-  let start = try #require(settingsSource.range(
-    of: "private struct PersonalDictionarySuggestionEditSheet"
-  ))
-  let end = try #require(settingsSource.range(
-    of: "private struct PersonalDictionaryImportPreviewSheet",
-    range: start.upperBound..<settingsSource.endIndex
-  ))
-  return String(settingsSource[start.lowerBound..<end.lowerBound])
-}
-
-private func settingsViewSource() throws -> String {
+private func vocabularyPageSource() throws -> String {
   let repository = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
   return try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
 }
+
 
 
 @Test @MainActor func DictationAccessibilitySavedInputsClearControlsAndReturnToStandby() throws {

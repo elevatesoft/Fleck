@@ -163,7 +163,8 @@ import Testing
           chooser: routeChooser, context: context)
         let expected: CGRect
         if isRecovery {
-          expected = DictationCapsuleController.errorSurfaceFrame(for: .bottom, in: screen.visibleFrame)
+          expected = DictationCapsuleController.errorSurfaceFrame(for: .bottom, in: screen.visibleFrame,
+            layout: controller.errorPresentationModel.presentation?.layout ?? .approved)
         } else if controller.fleckPillModel.usesFixedHost {
           expected = DictationCapsuleController.livePillFrame(in: screen.visibleFrame)
         } else {

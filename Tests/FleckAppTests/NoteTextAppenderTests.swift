@@ -350,3 +350,47 @@ private func attributedString(from rtf: Data) throws -> NSAttributedString {
   #expect(firstStyle.tailIndent == 0)
   #expect(relativeStyle.tailIndent == -8)
 }
+
+@Test @MainActor func noteTextAppenderReplacesOnlyTheDictatedTailAndKeepsEarlierRuns() throws {
+  let source = NSMutableAttributedString(string: "Bold")
+  source.addAttribute(
+    .underlineStyle, value: NSUnderlineStyle.single.rawValue,
+    range: NSRange(location: 0, length: source.length)
+  )
+  let sourceRTF = try source.data(
+    from: NSRange(location: 0, length: source.length),
+    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+  )
+  let note = Note(body: "Bold", richTextRTF: sourceRTF)
+  let appended = NoteTextAppender.appending("um buy tea", to: note)
+  let dictated = Note(body: appended.body, richTextRTF: appended.richTextRTF)
+
+  let replaced = try #require(NoteTextAppender.replacingTail(
+    "um buy tea", of: appended.insertedSuffix, with: "Buy tea.", in: dictated,
+    defaults: NoteTextAppendDefaults()
+  ))
+
+  #expect(replaced.body == "Bold\n\nBuy tea.")
+  #expect(replaced.insertedSuffix == "\n\nBuy tea.")
+  let attributed = try attributedString(from: replaced.richTextRTF)
+  #expect(attributed.string == replaced.body)
+  #expect(attributed.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int
+    == NSUnderlineStyle.single.rawValue)
+  #expect((attributed.attribute(.underlineStyle, at: 8, effectiveRange: nil) as? Int ?? 0) == 0)
+}
+
+@Test @MainActor func noteTextAppenderRefusesToReplaceATailThatNoLongerMatches() {
+  let appended = NoteTextAppender.appending("um buy tea", to: Note(body: "Existing"))
+  let edited = Note(body: appended.body + " later", richTextRTF: nil)
+  let defaults = NoteTextAppendDefaults()
+
+  #expect(NoteTextAppender.replacingTail(
+    "um buy tea", of: appended.insertedSuffix, with: "Buy tea.", in: edited, defaults: defaults
+  ) == nil)
+  #expect(NoteTextAppender.replacingTail(
+    "buy tea", of: appended.insertedSuffix, with: "", in: Note(body: appended.body), defaults: defaults
+  ) == nil)
+  #expect(NoteTextAppender.replacingTail(
+    "other", of: appended.insertedSuffix, with: "x", in: Note(body: appended.body), defaults: defaults
+  ) == nil)
+}

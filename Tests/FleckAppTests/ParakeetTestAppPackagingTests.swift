@@ -134,9 +134,19 @@ private func makeFakeFixture(
     [.posixPermissions: NSNumber(value: 0o755)],
     ofItemAtPath: identityTool.path
   )
+  let changelogTool = scripts.appendingPathComponent("generate-changelog-resource.py")
+  try fileManager.copyItem(
+    at: sourceRoot.appendingPathComponent("Scripts/generate-changelog-resource.py"),
+    to: changelogTool
+  )
+  try fileManager.createDirectory(
+    at: sources.appendingPathComponent("FleckChangelogMedia", isDirectory: true),
+    withIntermediateDirectories: true
+  )
   try Data("1.0.0-beta.1\n".utf8).write(to: root.appendingPathComponent("VERSION"))
-  try Data("# Changelog\n\n## [1.0.0-beta.1] - 2026-09-11\n".utf8)
+  try Data("# Changelog\n\n## [1.0.0-beta.1] - 2026-09-11\n\n### Changes\n\n- Packaging fixture.\n".utf8)
     .write(to: root.appendingPathComponent("CHANGELOG.md"))
+  try runFixtureCommand("/usr/bin/python3", [changelogTool.path], currentDirectory: root)
   try Data("fleck-build-identity-test-fixture-v1\n".utf8)
     .write(to: root.appendingPathComponent(".fleck-build-identity-test-fixture"))
   try Data(#"""
@@ -823,7 +833,8 @@ private func launchPackager(
   escapingRpathSurvives: Bool = false,
   failAfterResult: Bool = false,
   reportedSDKVersion: String? = nil,
-  useHostBash: Bool = false
+  useHostBash: Bool = false,
+  packageArguments: [String] = []
 ) throws -> RunningPackager {
   let standardError = Pipe()
   let canonicalBuild = try runFixtureCommand("/bin/pwd", ["-P"], currentDirectory: fixture.build)
@@ -833,9 +844,8 @@ private func launchPackager(
   process.executableURL = useHostBash
     ? URL(fileURLWithPath: "/bin/bash")
     : fixture.appScript
-  process.arguments = useHostBash
-    ? [fixture.appScript.path, "--result-file", resultFile.path]
-    : ["--result-file", resultFile.path]
+  process.arguments = (useHostBash ? [fixture.appScript.path] : [])
+    + ["--result-file", resultFile.path] + packageArguments
   process.currentDirectoryURL = fixture.root
   process.environment = environment(
     for: fixture,
@@ -955,6 +965,34 @@ func parakeetTestAppPackagingScriptUsesContentsResourcesBundle() {
   #expect(source.contains("--disable-automatic-resolution"))
   #expect(!source.contains("admitted Enhanced Local Parakeet model"))
   #expect(source.contains("pinned experimental Parakeet candidate"))
+}
+
+@Test
+func parakeetPrivateReleaseOmitsCleanupRuntimeAndModelManifest() throws {
+  let fixture = try makeFakeFixture()
+  defer { try? fileManager.removeItem(at: fixture.root) }
+  try fileManager.removeItem(at: fixture.holdFile)
+
+  let running = try launchPackager(
+    fixture: fixture,
+    runID: "no-cleanup-runtime",
+    gemmaBuildFails: true,
+    packageArguments: ["--configuration", "Release", "--cleanup-runtime", "none"]
+  )
+  waitForExit(running)
+  try #require(running.process.terminationStatus == 0, Comment(rawValue: output(from: running.standardError)))
+  #expect(!fileManager.fileExists(atPath: fixture.xcodeBuildEntered.path))
+
+  let app = try publishedApp(from: running)
+  let contents = try #require(fileManager.subpaths(atPath: app.path))
+  #expect(contents.contains("Contents/MacOS/Fleck"))
+  #expect(contents.contains("Contents/SharedSupport/fleck-agent"))
+  #expect(contents.contains("Contents/Frameworks/libswiftCompatibilitySpan.dylib"))
+  #expect(!contents.contains { $0.contains("gemma-cleanup-helper")
+    || $0.contains("mlx-swift_Cmlx") || $0.hasSuffix(".metallib") })
+  let resources = app.appendingPathComponent("Contents/Resources/Fleck_FleckApp.bundle")
+  #expect(try fileManager.contentsOfDirectory(atPath: resources.path).sorted()
+    == ["EnhancedModelManifest.json", "GemmaCleanupNotice.md", "ThirdPartyNotices.md"])
 }
 
 @Test

@@ -8,7 +8,8 @@
     _ text: String,
     query: String,
     accent: Color,
-    underlineMatches: Bool = false
+    underlineMatches: Bool = false,
+    matchFont: Font? = nil
   ) -> AttributedString {
     let ranges = workspaceSearchHighlightRanges(in: text, query: query)
     guard !ranges.isEmpty else { return AttributedString(text) }
@@ -22,6 +23,9 @@
       }
       var match = AttributedString(String(text[range]))
       match.foregroundColor = accent
+      if let matchFont {
+        match.font = matchFont
+      }
       if underlineMatches {
         match.underlineStyle = .single
       }
@@ -32,24 +36,6 @@
       highlighted.append(AttributedString(String(text[cursor...])))
     }
     return highlighted
-  }
-
-  private struct WorkspaceSearchHighlightedText: View, Equatable {
-    let text: String
-    let query: String
-    let accent: Color
-    let underlineMatches: Bool
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-      lhs.query == rhs.query && lhs.accent == rhs.accent && lhs.underlineMatches == rhs.underlineMatches
-        && WorkspaceSearchInput.sameText(lhs.text, rhs.text)
-    }
-
-    var body: some View {
-      Text(workspaceSearchHighlightedAttributedString(
-        text, query: query, accent: accent, underlineMatches: underlineMatches
-      ))
-    }
   }
 
   private func workspaceSearchHighlightRanges(
@@ -148,11 +134,18 @@
     }
 
     @Published private(set) var isPresented = false
+    @Published private(set) var kind = NotesPanelKind.search
+    @Published private(set) var category = NotesPanelCategory.allID
+    @Published var expandedRowID: String?
     @Published private(set) var presentationKind: WorkspaceSearchPresentationKind = .instant
     @Published private(set) var presentationID: UInt64 = 0
     @Published var query = ""
     @Published private(set) var results: [WorkspaceSearchResult] = []
-    @Published private(set) var highlightedNoteID: UUID?
+    @Published private(set) var highlightedRowID: String?
+
+    var highlightedNoteID: UUID? {
+      kind == .search ? highlightedRowID.flatMap(UUID.init(uuidString:)) : nil
+    }
 
     private let searchOperation: SearchOperation?
     private var searchIndex: WorkspaceSearchIndex?
@@ -161,6 +154,7 @@
     private var searchGeneration: UInt64 = 0
     @Published private var resultGeneration: UInt64?
     private(set) var resultsQuery: String?
+    private(set) var resultSnippets: [UUID: String] = [:]
     private weak var hostingWindow: NSWindow?
     private var attachedPresentationID: UInt64?
     private var focusOrigin: WorkspaceSearchFocusOrigin?
@@ -168,7 +162,7 @@
     private var focusRestoreGeneration: UInt64 = 0
     private var focusRestoreAction: (@MainActor () -> Bool)?
     private var activationFocusRestore: (@MainActor () -> Bool)?
-    private var hasActivatedCurrentPresentation = false
+    private(set) var hasActivatedCurrentPresentation = false
     private let usageAnalytics: UsageAnalytics?
     private var searchReport: SearchReport?
     private var retryBurst = UsageAnalytics.RetryBurst()
@@ -209,7 +203,7 @@
     }
 
     var isUpdatingResults: Bool {
-      isPresented && hasQuery && !resultsAreCurrent
+      isPresented && kind == .search && hasQuery && !resultsAreCurrent
     }
 
     var resultsAreCurrent: Bool {
@@ -218,27 +212,37 @@
 
     func present(
       for noteID: UUID? = nil,
-      presentation: WorkspaceSearchPresentationKind = .instant
+      presentation: WorkspaceSearchPresentationKind = .instant,
+      kind: NotesPanelKind = .search
     ) {
-      guard !isPresented else { return }
-      cancelFocusRestore()
+      guard !isPresented || kind != self.kind else { return }
       cancelSearch()
-      searchIndex = searchOperation == nil ? WorkspaceSearchIndex() : nil
+      if !isPresented {
+        cancelFocusRestore()
+        focusOrigin = WorkspaceSearchFocusOrigin.capture(
+          preferredWindow: hostingWindow,
+          noteID: noteID
+        )
+      }
+      self.kind = kind
+      searchIndex = kind == .search && searchOperation == nil ? WorkspaceSearchIndex() : nil
       searchGeneration &+= 1
       presentationID &+= 1
-      focusOrigin = WorkspaceSearchFocusOrigin.capture(
-        preferredWindow: hostingWindow,
-        noteID: noteID
-      )
-      query = ""
-      results = []
-      highlightedNoteID = nil
-      resultGeneration = nil
-      resultsQuery = nil
-      hasActivatedCurrentPresentation = false
+      resetPanelState()
       presentationKind = presentation
       isPresented = true
       attachedPresentationID = nil
+    }
+
+    private func resetPanelState() {
+      query = ""
+      results = []
+      category = NotesPanelCategory.allID
+      highlightedRowID = nil
+      expandedRowID = nil
+      resultGeneration = nil
+      resultsQuery = nil
+      hasActivatedCurrentPresentation = false
     }
 
     func dismiss(ifPresentationID presentationID: UInt64) {
@@ -255,12 +259,7 @@
       focusRestoreGeneration &+= 1
       let restoreGeneration = focusRestoreGeneration
       isPresented = false
-      query = ""
-      results = []
-      highlightedNoteID = nil
-      resultGeneration = nil
-      resultsQuery = nil
-      hasActivatedCurrentPresentation = false
+      resetPanelState()
       let activationRestore = activationFocusRestore
       activationFocusRestore = nil
       let origin = focusOrigin
@@ -360,12 +359,12 @@
       resultGeneration = nil
       let requestQuery = query
 
-      guard isPresented else { return }
+      guard isPresented, kind == .search else { return }
       scheduledInput = (requestQuery, input)
       guard hasQuery else {
         resultsQuery = nil
         results = []
-        highlightedNoteID = nil
+        highlightedRowID = nil
         if let searchIndex {
           searchTask = Task {
             _ = await searchIndex.search(query: "", in: notes)
@@ -401,6 +400,13 @@
         self.searchReport = measurement.map {
           SearchReport(measurement: $0, endedAt: endedAt, hasResults: !results.isEmpty)
         }
+        let found = Set(results.prefix(50).map(\.noteID))
+        let notesByID = Dictionary(
+          uniqueKeysWithValues: notes.lazy.filter { found.contains($0.id) }.map { ($0.id, $0) }
+        )
+        self.resultSnippets = Dictionary(uniqueKeysWithValues: results.prefix(50).map {
+          ($0.noteID, NotesQueryPanelChrome.snippet(for: $0, in: notesByID[$0.noteID]))
+        })
         self.apply(results, generation: generation, query: requestQuery)
         guard measurement != nil else { return }
         do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
@@ -432,31 +438,74 @@
 
     func moveHighlight(_ direction: HighlightDirection) {
       guard resultsAreCurrent, !results.isEmpty else { return }
-
-      guard let highlightedNoteID,
-        let currentIndex = results.firstIndex(where: { $0.noteID == highlightedNoteID })
-      else {
-        self.highlightedNoteID = direction == .up ? results.last?.noteID : results.first?.noteID
+      let rows = results.map(\.noteID.uuidString)
+      guard let highlightedRowID, rows.contains(highlightedRowID) else {
+        self.highlightedRowID = direction == .up ? rows.last : rows.first
         return
       }
+      moveHighlight(direction, in: rows)
+    }
 
-      let nextIndex: Int
-      switch direction {
-      case .up:
-        nextIndex = max(0, currentIndex - 1)
-      case .down:
-        nextIndex = min(results.count - 1, currentIndex + 1)
-      }
-      self.highlightedNoteID = results[nextIndex].noteID
+    func moveHighlight(_ direction: HighlightDirection, in rows: [String]) {
+      guard !isUpdatingResults,
+        let current = selection(in: rows),
+        let index = rows.firstIndex(of: current)
+      else { return }
+      highlightedRowID = rows[direction == .up ? max(0, index - 1) : min(rows.count - 1, index + 1)]
+    }
+
+    func selection(in rows: [String]) -> String? {
+      highlightedRowID.flatMap { rows.contains($0) ? $0 : nil } ?? rows.first
     }
 
     func highlight(_ noteID: UUID) {
       guard results.contains(where: { $0.noteID == noteID }) else { return }
-      highlightedNoteID = noteID
+      highlightedRowID = noteID.uuidString
+    }
+
+    func highlight(row id: String) {
+      guard highlightedRowID != id else { return }
+      highlightedRowID = id
     }
 
     func isHighlighted(_ noteID: UUID) -> Bool {
       highlightedNoteID == noteID
+    }
+
+    func selectCategory(_ id: String) {
+      guard category != id else { return }
+      category = id
+      highlightedRowID = nil
+      expandedRowID = nil
+    }
+
+    func moveCategory(by offset: Int, in ids: [String]) {
+      guard !ids.isEmpty else { return }
+      let index = ids.firstIndex(of: category) ?? 0
+      selectCategory(ids[min(ids.count - 1, max(0, index + offset))])
+    }
+
+    @discardableResult
+    func activateRow(
+      restoringFocus: Bool = true,
+      onDismiss: (() -> Void)? = nil,
+      run: () -> UUID?
+    ) -> Bool {
+      guard isPresented, !hasActivatedCurrentPresentation, !isUpdatingResults else { return false }
+      hasActivatedCurrentPresentation = true
+      if !restoringFocus {
+        focusOrigin = nil
+        activationFocusRestore = nil
+      }
+      if let noteID = run() {
+        focusOrigin?.markActivated(noteID)
+      }
+      if let onDismiss {
+        onDismiss()
+      } else {
+        dismiss()
+      }
+      return true
     }
 
     @discardableResult
@@ -555,9 +604,9 @@
       if let previousHighlight,
         results.contains(where: { $0.noteID == previousHighlight })
       {
-        highlightedNoteID = previousHighlight
+        highlightedRowID = previousHighlight.uuidString
       } else {
-        highlightedNoteID = results.first?.noteID
+        highlightedRowID = results.first?.noteID.uuidString
       }
     }
 
@@ -837,8 +886,6 @@
 
     private static let surface = Color(nsColor: NSColor(hex: "#202123")!)
     private static let outline = Color(nsColor: NSColor(hex: "#3F4042")!)
-    static let searchPrompt = Color(nsColor: NSColor(hex: "#97999F")!)
-    static let searchSelection = Color(nsColor: NSColor(hex: "#3C3E42")!)
     static let linkSelection = Color(nsColor: NSColor(hex: "#383B3D")!)
 
     func body(content: Content) -> some View {
@@ -860,11 +907,188 @@
         }
     }
 
-    static func snippet(for result: WorkspaceSearchResult, in note: Note?) -> String {
-      guard result.match.field == .title, let note else { return result.snippet }
-      let prefix = note.body.drop(while: \.isWhitespace).prefix(121)
-      let preview = prefix.prefix(120).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-      return prefix.count > 120 ? preview + "…" : preview
+    nonisolated static func snippet(for result: WorkspaceSearchResult, in note: Note?) -> String {
+      guard let note else { return result.snippet }
+      return NotePreview.text(
+        of: note.body, title: result.displayTitle,
+        around: result.match.field == .body ? result.match.location : nil
+      )
+    }
+  }
+
+  enum WorkspaceSearchCommand: Equatable {
+    case newNote(title: String?)
+    case newFolder
+    case openSettings
+    case openFolder(UUID)
+  }
+
+  enum WorkspaceSearchPanelModel {
+    static let categories = [
+      NotesPanelCategory.all,
+      NotesPanelCategory(id: "notes", title: "Notes"),
+      NotesPanelCategory(id: "folders", title: "Folders"),
+      NotesPanelCategory(id: "actions", title: "Actions"),
+    ]
+
+    private static let newNoteID = "action:new-note"
+    private static let newTitledNoteID = "action:new-titled-note"
+    private static let newFolderID = "action:new-folder"
+    private static let settingsID = "action:open-settings"
+    private static let folderPrefix = "folder:"
+
+    static func content(
+      query: String,
+      category: String,
+      notes: [Note],
+      results: [WorkspaceSearchResult],
+      snippets: [UUID: String] = [:],
+      isUpdating: Bool,
+      highlight: String? = nil,
+      folders: [Folder],
+      shortcuts: [Shortcut]
+    ) -> NotesPanelContent {
+      let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      let folderNames = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0.name) })
+      var content = NotesPanelContent(
+        icon: .search,
+        title: "Search",
+        field: .init(
+          placeholder: "Search notes, folders, actions…",
+          label: "Search notes",
+          hint: "Search note titles and bodies"
+        ),
+        closeLabel: "Close search",
+        categories: categories
+      )
+      content.isUpdating = isUpdating
+      content.highlight = highlight ?? term
+      let includes = { (id: String) in category == NotesPanelCategory.allID || category == id }
+
+      let newNoteKey = shortcuts.first { $0.action == .newNote && $0.isEnabled }
+        .map { ShortcutEventNormalizer.displayLabel(for: $0) }
+      let actions = [
+        actionRow(newNoteID, icon: .plus, title: "New note", key: newNoteKey),
+        actionRow(newFolderID, icon: .folder, title: "New folder"),
+        actionRow(settingsID, icon: .sliders, title: "Open Settings", key: "⌘,"),
+      ]
+
+      guard !term.isEmpty else {
+        if includes("notes") {
+          var recent: [Note] = []
+          for note in notes where recent.count < 3 || note.modifiedAt > recent[2].modifiedAt {
+            recent.insert(
+              note, at: recent.firstIndex { $0.modifiedAt < note.modifiedAt } ?? recent.endIndex
+            )
+            if recent.count > 3 { recent.removeLast() }
+          }
+          content.sections.append(.init(title: "Recent", rows: recent.map { note in
+            let folder = note.folderID.flatMap { folderNames[$0] }
+            return NotesPanelRow(
+              id: note.id.uuidString,
+              title: note.displayTitle,
+              trailing: folder.map { .text($0) } ?? .none,
+              accessibilityLabel: [note.displayTitle, folder].compactMap { $0 }.joined(separator: ", ")
+            )
+          }))
+        }
+        if category == "folders" {
+          content.sections.append(.init(title: "Folders", rows: folders.map(folderRow)))
+        }
+        if includes("actions") {
+          content.sections.append(.init(title: "Actions", rows: actions))
+        }
+        content.sections.removeAll { $0.rows.isEmpty }
+        return content
+      }
+
+      let notesByID = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+      var noteRows: [NotesPanelRow] = []
+      if includes("notes") {
+        noteRows = results.map { result in
+          let note = notesByID[result.noteID]
+          let snippet = snippets[result.noteID] ?? NotesQueryPanelChrome.snippet(for: result, in: note)
+          let folder = note?.folderID.flatMap { folderNames[$0] }
+          return NotesPanelRow(
+            id: result.noteID.uuidString,
+            layout: .result,
+            title: result.displayTitle,
+            snippet: snippet,
+            trailing: folder.map { .text($0) } ?? .none,
+            accessibilityLabel: snippet.isEmpty ? result.displayTitle : "\(result.displayTitle), \(snippet)"
+          )
+        }
+      }
+      let folderRows = includes("folders")
+        ? folders.filter { $0.name.localizedStandardContains(term) }.map(folderRow) : []
+      var actionRows = includes("actions")
+        ? actions.filter { $0.title.localizedStandardContains(term) } : []
+
+      let foundNothing = noteRows.isEmpty && folderRows.isEmpty && actionRows.isEmpty
+      if foundNothing, !isUpdating {
+        content.noResults = category == "folders"
+          ? .init(title: "No folders match “\(term)”")
+          : .init(
+            title: "No notes match “\(term)”",
+            detail: "Search looks at titles, folders and note text."
+          )
+      }
+      if category != "folders" {
+        var createRow = actionRow(newTitledNoteID, icon: .plus, title: "New note called “\(term)”")
+        createRow.highlightsTitle = false
+        actionRows.append(createRow)
+      }
+      if !noteRows.isEmpty { content.sections.append(.init(title: "Notes", rows: noteRows)) }
+      if !folderRows.isEmpty { content.sections.append(.init(title: "Folders", rows: folderRows)) }
+      if !actionRows.isEmpty {
+        content.sections.append(.init(title: content.noResults == nil ? "Actions" : nil, rows: actionRows))
+      }
+      if !noteRows.isEmpty {
+        content.footerLeading = noteRows.count == 1 ? "1 note" : "\(noteRows.count) notes"
+      }
+      return content
+    }
+
+    static func hints(
+      for content: NotesPanelContent, query: String, selectedID: String?
+    ) -> [NotesPanelHint] {
+      var hints: [NotesPanelHint] = []
+      if query.isEmpty { hints.append(.category) }
+      if content.rowIDs.count > 1 { hints.append(.move) }
+      if let selectedID {
+        hints.append(.activate(
+          selectedID == newTitledNoteID || selectedID == newNoteID && !query.isEmpty ? "Create" : "Open"
+        ))
+      }
+      return hints
+    }
+
+    static func command(for rowID: String, query: String) -> WorkspaceSearchCommand? {
+      switch rowID {
+      case newNoteID: return .newNote(title: nil)
+      case newTitledNoteID: return .newNote(title: query.trimmingCharacters(in: .whitespacesAndNewlines))
+      case newFolderID: return .newFolder
+      case settingsID: return .openSettings
+      default:
+        guard rowID.hasPrefix(folderPrefix) else { return nil }
+        return UUID(uuidString: String(rowID.dropFirst(folderPrefix.count))).map { .openFolder($0) }
+      }
+    }
+
+    private static func actionRow(
+      _ id: String, icon: NotesPanelIcon, title: String, key: String? = nil
+    ) -> NotesPanelRow {
+      NotesPanelRow(
+        id: id, icon: icon, title: title, trailing: key.map { .key($0) } ?? .none,
+        accessibilityLabel: title
+      )
+    }
+
+    private static func folderRow(_ folder: Folder) -> NotesPanelRow {
+      NotesPanelRow(
+        id: folderPrefix + folder.id.uuidString, icon: .folder, title: folder.name,
+        accessibilityLabel: "\(folder.name), folder"
+      )
     }
   }
 
@@ -874,338 +1098,82 @@
       let input: WorkspaceSearchInput
     }
 
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.fleckChromeAppearance) private var appearance
     @ObservedObject var controller: WorkspaceSearchController
     let notes: [Note]
-    let accent: Color
+    var folders: [Folder] = []
+    var shortcuts = Shortcut.defaults
     let presentationID: UInt64
-    let reduceMotion: Bool
     let currentNoteIDs: () -> Set<UUID>
     let onActivate: (UUID) -> Void
+    var onCommand: (WorkspaceSearchCommand) -> UUID? = { _ in nil }
     let onDismiss: () -> Void
-    @FocusState private var isQueryFocused: Bool
-    @State private var resultsHeight: CGFloat = 220
 
     var body: some View {
-      let solid = NotesSolidChrome(theme: theme, appearance: appearance)
-      let compact = solid.isActive
-      let paint = solid.paint
-      let detailInk = paint.map { _ in AnyShapeStyle(theme.color(.caption)) }
-        ?? AnyShapeStyle(HierarchicalShapeStyle.secondary)
-      let matchInk = paint.map { _ in
-        Color(nsColor: FleckColorContrast.accessibleForeground(
-          theme.nsColor(.accent), against: theme.nsColor(.card)
-        ))
-      } ?? accent
-      ZStack(alignment: .topTrailing) {
-        Color.clear
-          .contentShape(Rectangle())
-          .onTapGesture {
-            onDismiss()
-          }
-
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(spacing: 8) {
-            HStack(spacing: 8) {
-              Image(systemName: "magnifyingglass")
-                .font(compact ? .system(size: 12) : nil)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-              let prompt = compact ? Text("Search notes").foregroundColor(
-                paint == nil ? NotesQueryPanelChrome.searchPrompt : theme.color(.caption)
-              ) : nil
-              TextField("Search notes", text: $controller.query, prompt: prompt)
-                .font(compact ? .system(size: 14) : nil)
-                .textFieldStyle(.plain)
-                .frame(minHeight: 17)
-                .focusEffectDisabled()
-                .focused($isQueryFocused)
-                .accessibilityLabel("Search notes")
-                .accessibilityHint("Search note titles and bodies")
-                .fleckEditableTextPointer()
-                .onKeyPress(.upArrow) {
-                  _ = controller.handleKey(
-                    .upArrow,
-                    currentNoteIDs: currentNoteIDs(),
-                    activate: onActivate,
-                    onDismiss: onDismiss
-                  )
-                  return .handled
-                }
-                .onKeyPress(.downArrow) {
-                  _ = controller.handleKey(
-                    .downArrow,
-                    currentNoteIDs: currentNoteIDs(),
-                    activate: onActivate,
-                    onDismiss: onDismiss
-                  )
-                  return .handled
-                }
-                .onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in
-                  _ = controller.handleKey(
-                    .return,
-                    isInitialPress: press.phase == .down,
-                    currentNoteIDs: currentNoteIDs(),
-                    activate: onActivate,
-                    onDismiss: onDismiss
-                  )
-                  return .handled
-                }
-                .onKeyPress(.escape) {
-                  _ = controller.handleKey(
-                    .escape,
-                    currentNoteIDs: currentNoteIDs(),
-                    activate: onActivate,
-                    onDismiss: onDismiss
-                  )
-                  return .handled
-                }
-              if !controller.query.isEmpty {
-                Button(action: clearQuery) {
-                  Text("Clear")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 6)
-                    .frame(minWidth: 38, minHeight: 24)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(FleckQuietButtonStyle())
-                .accessibilityLabel("Clear search")
-                .help("Clear search")
-                .modifier(WorkspaceSearchArrowPointer())
-                .focusable(interactions: .edit)
-                .onKeyPress(keys: [.space, .return], phases: .down) { press in
-                  guard press.modifiers.isEmpty else { return .ignored }
-                  clearQuery()
-                  return .handled
-                }
-                .onKeyPress(.escape) {
-                  onDismiss()
-                  return .handled
-                }
-              }
-            }
-            .padding(.horizontal, 6)
-            .frame(minHeight: 26)
-            .overlay {
-              RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(theme.color(.border).opacity(solid.increasedContrast ? 1 : 0.55))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            .fleckNeutralControlOutline(
-              isFocused: compact && solid.increasedContrast && isQueryFocused,
-              cornerRadius: 6
-            )
-
-            Button(action: onDismiss) {
-              Image(systemName: "xmark")
-                .font(.system(size: 10, weight: .medium))
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(FleckQuietButtonStyle())
-            .accessibilityLabel("Close search")
-            .help("Close search")
-            .modifier(WorkspaceSearchArrowPointer())
-            .focusable(interactions: .edit)
-            .onKeyPress(keys: [.space, .return], phases: .down) { press in
-              guard press.modifiers.isEmpty else { return .ignored }
-              onDismiss()
-              return .handled
-            }
-            .onKeyPress(.escape) {
-              onDismiss()
-              return .handled
-            }
-          }
-
-          Text(
-            compact && controller.isUpdatingResults ? "Updating search results"
-              : compact && (!controller.hasQuery || controller.results.isEmpty) ? "0 results"
-              : controller.resultCountAccessibilityValue
-          )
-            .font(compact ? .system(size: 11) : .caption)
-            .foregroundStyle(detailInk)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Search result count")
-            .accessibilityValue(controller.resultCountAccessibilityValue)
-
-          if !controller.hasQuery || controller.results.isEmpty {
-            Text(controller.hasQuery ? "No matching notes" : "Type to search notes")
-              .font(compact ? .system(size: 14) : .callout)
-              .foregroundStyle(detailInk)
-              .padding(.vertical, 8)
-              .opacity(controller.isUpdatingResults ? 0 : 1)
-              .accessibilityHidden(controller.isUpdatingResults)
-          } else {
-            let resultsAreCurrent = controller.resultsAreCurrent
-            let resultQuery = controller.resultsQuery ?? ""
-            let notesByID = compact ? Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) }) : [:]
-            ScrollViewReader { scrollProxy in
-              ScrollView(.vertical) {
-                LazyVStack(spacing: 2) {
-                  ForEach(controller.results) { result in
-                    let isSelected = controller.isHighlighted(result.noteID)
-                    let snippet = compact
-                      ? NotesQueryPanelChrome.snippet(for: result, in: notesByID[result.noteID])
-                      : result.snippet
-                    Button {
-                      _ = controller.activateResult(
-                        result.noteID,
-                        currentNoteIDs: currentNoteIDs(),
-                        activate: onActivate,
-                        onDismiss: onDismiss
-                      )
-                    } label: {
-                      VStack(alignment: .leading, spacing: 2) {
-                        WorkspaceSearchHighlightedText(
-                          text: result.displayTitle,
-                          query: resultQuery,
-                          accent: isSelected ? theme.color(.selectionText) : matchInk,
-                          underlineMatches: isSelected
-                        )
-                          .equatable()
-                          .font(compact ? .system(size: 14, weight: .medium) : .body.weight(.semibold))
-                          .foregroundStyle(
-                            isSelected ? theme.color(.selectionText) : theme.color(.textPrimary)
-                          )
-                          .lineLimit(1)
-                        WorkspaceSearchHighlightedText(
-                          text: snippet,
-                          query: resultQuery,
-                          accent: compact || paint != nil ? theme.color(.caption)
-                            : isSelected ? theme.color(.selectionText) : accent,
-                          underlineMatches: isSelected
-                        )
-                          .equatable()
-                          .font(compact ? .system(size: 11) : .caption)
-                          .foregroundStyle(
-                            isSelected && !compact && paint == nil
-                              ? theme.color(.selectionText) : theme.color(.caption)
-                          )
-                          .lineLimit(2)
-                      }
-                      .frame(maxWidth: .infinity, alignment: .leading)
-                      .padding(.horizontal, 8)
-                      .padding(.vertical, compact ? 9 : 6)
-                      .frame(minHeight: compact ? 50 : nil, alignment: .leading)
-                      .background {
-                        if isSelected {
-                          RoundedRectangle(cornerRadius: 6).fill(
-                            compact && paint == nil
-                              ? NotesQueryPanelChrome.searchSelection : theme.color(.selectionFill)
-                          )
-                        }
-                      }
-                      .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .focusable(resultsAreCurrent)
-                    .id(result.noteID)
-                    .accessibilityLabel(snippet.isEmpty ? result.displayTitle : "\(result.displayTitle), \(snippet)")
-                    .accessibilityValue(isSelected ? "Selected" : "Not selected")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .accessibilityHint(resultsAreCurrent ? "" : "Updating search results")
-                    .disabled(!resultsAreCurrent)
-                    .opacity(resultsAreCurrent || compact ? 1 : 0.65)
-                    .onKeyPress(.upArrow) {
-                      controller.moveHighlight(.up)
-                      return .handled
-                    }
-                    .onKeyPress(.downArrow) {
-                      controller.moveHighlight(.down)
-                      return .handled
-                    }
-                    .onKeyPress(.escape) {
-                      onDismiss()
-                      return .handled
-                    }
-                  }
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                  if compact && height > 0 { resultsHeight = height }
-                }
-              }
-              .frame(maxHeight: compact && controller.results.count <= 3 ? min(220, resultsHeight) : 220)
-              .onChange(of: controller.highlightedNoteID) { _, noteID in
-                guard let noteID else { return }
-                scrollProxy.scrollTo(noteID, anchor: .center)
-              }
-            }
-          }
-        }
-        .padding(12)
-        .frame(maxWidth: 360, alignment: .leading)
-        .modifier(NotesQueryPanelChrome(
-          solid: solid, cornerRadius: 10, idleOutline: paint?.searchOutline
-        ))
-        .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-      .background(
-        WorkspaceSearchAttachmentReader(
-          controller: controller,
-          presentationID: presentationID
-        )
-        .frame(width: 0, height: 0)
+      var content = WorkspaceSearchPanelModel.content(
+        query: controller.query,
+        category: controller.category,
+        notes: notes,
+        results: controller.hasQuery ? controller.results : [],
+        snippets: controller.resultSnippets,
+        isUpdating: controller.isUpdatingResults,
+        highlight: controller.isUpdatingResults && !controller.results.isEmpty
+          ? controller.resultsQuery : nil,
+        folders: folders,
+        shortcuts: shortcuts
       )
-      .onMoveCommand { direction in
-        switch direction {
-        case .up:
-          controller.moveHighlight(.up)
-        case .down:
-          controller.moveHighlight(.down)
-        default:
-          break
-        }
-      }
-      .onExitCommand {
-        onDismiss()
-      }
-      .task(id: presentationID) {
-        await Task.yield()
-        guard !Task.isCancelled, controller.isPresented, controller.presentationID == presentationID else { return }
-        isQueryFocused = true
-      }
+      let selectedID = controller.selection(in: content.rowIDs)
+      content.hints = WorkspaceSearchPanelModel.hints(
+        for: content, query: controller.query, selectedID: selectedID
+      )
+      content.footerAccessibility = ("Search result count", controller.resultCountAccessibilityValue)
+      return NotesSearchPanel(
+        controller: controller,
+        content: content,
+        presentationID: presentationID,
+        onKey: { key in
+          guard case .activate(let isInitialPress) = key else { return false }
+          if controller.isUpdatingResults {
+            _ = controller.handleKey(.return, isInitialPress: isInitialPress)
+          } else if isInitialPress, let selectedID {
+            activate(selectedID)
+          }
+          return true
+        },
+        onActivate: activate,
+        onDismiss: onDismiss
+      )
       .onChange(
         of: SearchRequest(query: controller.query, input: WorkspaceSearchInput(notes)),
         initial: true
       ) { old, new in
         controller.refresh(in: new.input.notes, recordsUsage: old.query != new.query)
       }
-      .onDisappear {
-        controller.dismiss(ifPresentationID: presentationID)
-      }
     }
 
-    private func clearQuery() {
-      controller.query = ""
-      isQueryFocused = true
-    }
-  }
-
-  private struct WorkspaceSearchArrowPointer: ViewModifier {
-    func body(content: Content) -> some View {
-      if #available(macOS 15.0, *) {
-        content.pointerStyle(.default)
-      } else {
-        content.background { WorkspaceSearchArrowCursor() }
-      }
-    }
-  }
-
-  private struct WorkspaceSearchArrowCursor: NSViewRepresentable {
-    func makeNSView(context: Context) -> CursorView { CursorView() }
-    func updateNSView(_ view: CursorView, context: Context) {}
-
-    final class CursorView: NSView {
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-      override func resetCursorRects() {
-        addCursorRect(visibleRect, cursor: .arrow)
+    private func activate(_ rowID: String) {
+      if let command = WorkspaceSearchPanelModel.command(for: rowID, query: controller.query) {
+        let restoringFocus: Bool
+        switch command {
+        case .newFolder, .openSettings: restoringFocus = false
+        case .newNote, .openFolder: restoringFocus = true
+        }
+        controller.activateRow(restoringFocus: restoringFocus, onDismiss: onDismiss) {
+          onCommand(command)
+        }
+      } else if let noteID = UUID(uuidString: rowID) {
+        if controller.hasQuery {
+          controller.activateResult(
+            noteID,
+            currentNoteIDs: currentNoteIDs(),
+            activate: onActivate,
+            onDismiss: onDismiss
+          )
+        } else if currentNoteIDs().contains(noteID) {
+          controller.activateRow(onDismiss: onDismiss) {
+            onActivate(noteID)
+            return noteID
+          }
+        }
       }
     }
   }

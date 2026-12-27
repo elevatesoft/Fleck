@@ -77,14 +77,13 @@ func WorkspaceSearchFieldUsesNeutralKeyboardFocusStyling() throws {
     .deletingLastPathComponent()
     .deletingLastPathComponent()
   let searchView = try String(
-    contentsOf: root.appendingPathComponent("Sources/FleckApp/WorkspaceSearchView.swift"),
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesSearchPanel.swift"),
     encoding: .utf8
   )
 
-  #expect(searchView.contains(".textFieldStyle(.plain)"))
-  #expect(searchView.contains(".focusEffectDisabled()"))
-  #expect(searchView.contains(".focused($isQueryFocused)"))
-  #expect(searchView.contains("isQueryFocused = true"))
+  #expect(searchView.contains("view.focusRingType = .none"))
+  #expect(searchView.contains("view.isBezeled = false"))
+  #expect(searchView.contains("window.makeFirstResponder(view)"))
   #expect(!searchView.contains(".textFieldStyle(.roundedBorder)"))
 }
 
@@ -135,9 +134,7 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       let search = WorkspaceSearchView(
         controller: controller,
         notes: [note],
-        accent: theme.color(.accent),
         presentationID: controller.presentationID,
-        reduceMotion: false,
         currentNoteIDs: { [note.id] },
         onActivate: { _ in },
         onDismiss: {}
@@ -216,7 +213,7 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
       try captureGeometry("before-focus")
       try #require(window.makeFirstResponder(queryField))
       let queryFieldEditor = try #require(queryField.currentEditor() as? NSTextView)
-      _ = try await waitForWorkspaceSearchActivationRestore(timeout: .seconds(5)) {
+      _ = try await waitForWorkspaceSearchActivationRestore {
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         host.displayIfNeeded()
@@ -251,24 +248,18 @@ func WorkspaceSearchSelectedResultUsesPalettePairedTextAcrossThemes() async thro
         try #require(image.representation(using: .png, properties: [:])).write(to: captureURL)
       }
 
-      #expect(
-        FleckColorContrast.contrastRatio(
-          theme.nsColor(.selectionText),
-          against: theme.nsColor(.selectionFill)
-        ) >= 4.5
-      )
-      #expect(
-        workspaceSearchThemePixelCount(in: image, matching: theme.nsColor(.selectionFill)) > 40
-      )
-      #expect(
-        workspaceSearchThemePixelCount(in: image, matching: theme.nsColor(.selectionText)) > 0
-      )
+      let panelPalette = NotesPanelPalette.resolve(theme)
+      let selectionFill = NSColor(panelPalette.selection)
+      let selectionInk = NSColor(panelPalette.selectedPrimary)
+      #expect(FleckColorContrast.contrastRatio(selectionInk, against: selectionFill) >= 4.5)
+      #expect(workspaceSearchThemePixelCount(in: image, matching: selectionFill) > 40)
+      #expect(workspaceSearchThemePixelCount(in: image, matching: selectionInk) > 0)
     }
   }
 }
 
 @Test @MainActor
-func WorkspaceSearchHostingUsesACompactTrailingSurfaceAt640Points() async throws {
+func WorkspaceSearchHostingCentersThePanelAt640Points() async throws {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("workspace-search-compact-640-" + UUID().uuidString, isDirectory: true)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -299,21 +290,145 @@ func WorkspaceSearchHostingUsesACompactTrailingSurfaceAt640Points() async throws
   await settleWorkspaceSearchHost(host)
   let queryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   let queryFrame = queryField.convert(queryField.bounds, to: host)
 
-  #expect(queryFrame.width <= 320)
-  #expect(queryFrame.minX >= host.bounds.maxX - 370)
-  #expect(queryFrame.maxX <= host.bounds.maxX - 10)
+  #expect(abs(queryFrame.minX - (40 + 18 + 16 + 11)) <= 3)
+  #expect(queryFrame.width > 400)
+  #expect(queryFrame.maxX <= 600 - 18)
 
   window.contentView = nil
   window.orderOut(nil)
   await runtime.shutdown()
 }
 
+@Test(arguments: [WorkspaceSearchPresentationKind.instant, .inline]) @MainActor
+func WorkspaceSearchHostingRemovesThePanelAfterOpeningAnotherNote(
+  presentation: WorkspaceSearchPresentationKind
+) async throws {
+  let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent("workspace-search-open-" + UUID().uuidString, isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let state = AppState(store: LocalStore(rootURL: root), saveOperation: { _, _, _ in })
+  await state.waitUntilInitialLoad()
+  let folder = try Folder(name: "Other")
+  let current = Note(title: "Current", body: "Open now")
+  let target = Note(title: "Target", body: "Open next", folderID: folder.id)
+  state.workspace = Workspace(
+    notes: [current, target], selectedNoteID: current.id, folders: [folder])
+  let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+  let searchController = WorkspaceSearchController()
+  let host = NSHostingView(
+    rootView: NotesPanel(
+      dictationRuntime: runtime, sizing: .container, searchController: searchController
+    )
+    .environmentObject(state)
+  )
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 800, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.contentView = host
+  window.makeKeyAndOrderFront(nil)
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+  }
+  await settleWorkspaceSearchHost(host)
+
+  func queryField() -> NSTextField? {
+    hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
+      .first { $0.identifier == NotesPanelQueryField.identifier }
+  }
+  func waitUntil(_ condition: () -> Bool) async {
+    for _ in 0..<100 where !condition() {
+      try? await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  searchController.present(for: current.id, presentation: presentation)
+  await waitUntil { queryField()?.currentEditor() != nil }
+  let editor = try #require(queryField()?.currentEditor() as? NSTextView)
+  editor.insertText("Target", replacementRange: editor.selectedRange())
+  await waitUntil { searchController.resultsAreCurrent && !searchController.results.isEmpty }
+  await settleWorkspaceSearchHost(host)
+  editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+
+  await waitUntil { state.workspace.selectedNoteID == target.id && queryField() == nil }
+  #expect(state.workspace.selectedNoteID == target.id)
+  #expect(queryField() == nil)
+  await runtime.shutdown()
+}
+
 @Test @MainActor
-func WorkspaceSearchHostingKeepsCompactSurfaceInsideMinimumWidth() async throws {
+func WorkspaceSearchHostingRedrawsRecentNotesAsSearchResults() async throws {
+  let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+  let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
+  NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+  defer { NSApp.accessibilitySetValue(previousAX, forAttribute: enhancedAX) }
+  let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent("workspace-search-recent-" + UUID().uuidString, isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let state = AppState(store: LocalStore(rootURL: root), saveOperation: { _, _, _ in })
+  await state.waitUntilInitialLoad()
+  let notes = [
+    Note(title: "Retry budget", body: "Spend it slowly"),
+    Note(
+      title: "Webhook retries",
+      body: "Back off each time. " + String(repeating: "Wait a little longer. ", count: 20) + "zebra"
+    ),
+  ]
+  state.workspace = Workspace(notes: notes, selectedNoteID: notes[0].id, folders: [])
+  let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+  let searchController = WorkspaceSearchController()
+  let host = NSHostingView(
+    rootView: NotesPanel(
+      dictationRuntime: runtime, sizing: .container, searchController: searchController
+    )
+    .environmentObject(state)
+  )
+  let window = NSWindow(
+    contentRect: NSRect(x: 137, y: 211, width: 800, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  try await withHostedNotesFixture(window: window, runtime: runtime) {
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    await settleWorkspaceSearchHost(host)
+
+    searchController.present(presentation: .instant)
+    let showsRecent = try await waitForHostedNotesState(host) {
+      hostedNotesAccessibilityFrame(labeled: "Open Settings", in: host) != nil
+        && notes.allSatisfy { hostedNotesAccessibilityFrame(labeled: $0.title, in: host) != nil }
+    }
+    try #require(showsRecent, "The Recent rows did not appear")
+    await settleWorkspaceSearchHost(host)
+
+    searchController.query = "retr"
+    let showsPreviews = try await waitForHostedNotesState(host) {
+      notes.allSatisfy { note in
+        searchController.resultSnippets[note.id].map {
+          hostedNotesAccessibilityFrame(labeled: "\(note.title), \($0)", in: host) != nil
+        } ?? false
+      }
+    }
+    #expect(showsPreviews, "Recent rows kept their old content after a search")
+
+    // A row that stays a result still has to show its new preview.
+    let oldPreview = searchController.resultSnippets[notes[1].id]
+    searchController.query = "zebra"
+    let showsNewPreview = try await waitForHostedNotesState(host) {
+      guard let preview = searchController.resultSnippets[notes[1].id], preview != oldPreview
+      else { return false }
+      return hostedNotesAccessibilityFrame(labeled: "\(notes[1].title), \(preview)", in: host) != nil
+    }
+    #expect(showsNewPreview, "A result kept its old preview after the search changed")
+  }
+}
+
+@Test @MainActor
+func WorkspaceSearchHostingKeepsThePanelInsideMinimumWidth() async throws {
   let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
   let previousAX = NSApp.accessibilityAttributeValue(enhancedAX)
   NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
@@ -348,18 +463,18 @@ func WorkspaceSearchHostingKeepsCompactSurfaceInsideMinimumWidth() async throws 
     searchController.present(presentation: .inline)
     let ready = try await waitForHostedNotesState(host) {
       hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-        .contains { $0.placeholderString == "Search notes" }
+        .contains { $0.identifier == NotesPanelQueryField.identifier }
         && hostedNotesAccessibilityFrame(labeled: "Close search", in: host) != nil
     }
     try #require(ready, "The compact search query and close controls did not mount")
     let queryField = try #require(
       hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-        .first { $0.placeholderString == "Search notes" }
+        .first { $0.identifier == NotesPanelQueryField.identifier }
     )
     let queryFrame = queryField.convert(queryField.bounds, to: host)
 
     #expect(queryFrame.width <= 320)
-    #expect(queryFrame.minX >= 10)
+    #expect(queryFrame.minX >= 16 + 18)
     #expect(queryFrame.maxX <= host.bounds.maxX - 10)
 
     let closeFrame = host.convert(
@@ -368,7 +483,8 @@ func WorkspaceSearchHostingKeepsCompactSurfaceInsideMinimumWidth() async throws 
     )
     #expect(host.bounds.insetBy(dx: 10, dy: 0).contains(closeFrame))
     #expect(closeFrame.minX >= queryFrame.maxX)
-    #expect(closeFrame.midX >= host.bounds.maxX - 40)
+    #expect(closeFrame.maxX <= host.bounds.maxX - 16 - 17)
+    #expect(closeFrame.maxX >= host.bounds.maxX - 16 - 20)
     let dismissPoint = NSPoint(x: closeFrame.midX, y: closeFrame.midY)
     try clickHostedNotesControl(atWindowPoint: host.convert(dismissPoint, to: nil), in: window)
     let dismissed = try await waitForHostedNotesState(host) {
@@ -615,6 +731,12 @@ func WorkspaceSearchDismissalsUseNotesPanelAnimationContract() throws {
 
   #expect(notesPanel.contains("onDismiss: dismissWorkspaceSearch"))
   #expect(notesPanel.contains("searchController.presentationKind.usesAnimatedDismissal"))
+  let dismissal = try #require(
+    notesPanel.components(separatedBy: "private func dismissWorkspaceSearch() {").last?
+      .components(separatedBy: "withAnimation(").first
+  )
+  #expect(dismissal.contains("guard !searchController.hasActivatedCurrentPresentation else {"))
+  #expect(dismissal.contains("searchController.dismiss()"))
   #expect(notesPanel.contains("motion.presentationAnimation(for: presentation.interactionSource)"))
   #expect(!notesPanel.contains("value: searchController.isPresented"))
   #expect(searchView.contains("let onDismiss: () -> Void"))
@@ -688,7 +810,7 @@ func WorkspaceSearchHostingPointerDismissRestoresEditorFocus() async throws {
     guard presented, searchController.presentationKind == .inline else { return }
     let searchHasFocus = try await waitForHostedNotesState(host) {
       hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self).contains { field in
-        field.placeholderString == "Search notes"
+        field.identifier == NotesPanelQueryField.identifier
           && field.currentEditor().map { $0 === window.firstResponder } == true
       }
     }
@@ -814,7 +936,7 @@ func WorkspaceSearchHostingImmediateReopenKeepsQueryFocusAfterOldRestoreRetry()
   await settleWorkspaceSearchHost(host)
   let firstQueryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(window.makeFirstResponder(firstQueryField))
 
@@ -824,7 +946,7 @@ func WorkspaceSearchHostingImmediateReopenKeepsQueryFocusAfterOldRestoreRetry()
   for _ in 0..<8 {
     host.layoutSubtreeIfNeeded()
     reopenedField = hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
     if reopenedField != nil { break }
     await Task.yield()
   }
@@ -1151,7 +1273,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextAfterCrossNoteActivation()
 
   let queryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(window.makeFirstResponder(queryField))
   sendWorkspaceSearchReturn(to: window)
@@ -1284,7 +1406,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextInTheCurrentNote()
 
   let queryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(window.makeFirstResponder(queryField))
   sendWorkspaceSearchReturn(to: window)
@@ -1322,7 +1444,7 @@ func WorkspaceSearchHostingRevealsTheMatchingBodyTextInTheCurrentNote()
   )
   let titleQueryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(window.makeFirstResponder(titleQueryField))
   sendWorkspaceSearchReturn(to: window)
@@ -1607,7 +1729,7 @@ func WorkspaceSearchHostingRestoresTitleFieldEditorAndIsolatesUnderlyingControls
 
   let queryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(hostedWorkspaceSearchDescendant(in: host, as: ListAwareTextView.self) === editor)
   #expect(!titleField.isEnabled)
@@ -1894,7 +2016,7 @@ func WorkspaceSearchHostingActivatesNamedFolderResultThroughProductionScope()
   #expect(searchController.results.map(\.noteID) == [target.id])
   let queryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(window.makeFirstResponder(queryField))
   let returnEvent = try #require(
@@ -2035,7 +2157,7 @@ func WorkspaceSearchActivationReclaimsFocusDroppedDuringRestore() async throws {
   )
   let queryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(window.makeFirstResponder(queryField))
   window.sendEvent(
@@ -2131,7 +2253,7 @@ func WorkspaceSearchHostingBlocksEveryShortcutWhilePresented() async throws {
   await settleWorkspaceSearchHost(host)
   let queryField = try #require(
     hostedWorkspaceSearchDescendants(in: host, as: NSTextField.self)
-      .first { $0.placeholderString == "Search notes" }
+      .first { $0.identifier == NotesPanelQueryField.identifier }
   )
   #expect(window.makeFirstResponder(queryField))
   let queryFieldEditor = try #require(window.firstResponder as? NSTextView)
@@ -2527,9 +2649,7 @@ private struct WorkspaceSearchAttachmentFixture: View {
         WorkspaceSearchView(
           controller: controller,
           notes: [],
-          accent: accent,
           presentationID: controller.presentationID,
-          reduceMotion: true,
           currentNoteIDs: { [] },
           onActivate: { _ in },
           onDismiss: {}

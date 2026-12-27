@@ -18,8 +18,34 @@ import Testing
 }
 
 @Test func OnboardingWindowDeclaresDefaultAndMinimumResponsiveSizes() {
-  #expect(OnboardingWindowPresenter.defaultSize == NSSize(width: 1_080, height: 700))
-  #expect(OnboardingWindowPresenter.minimumSize == NSSize(width: 760, height: 520))
+  #expect(OnboardingWindowPresenter.defaultSize == NSSize(width: 1_280, height: 800))
+  #expect(OnboardingWindowPresenter.minimumSize == NSSize(width: 960, height: 600))
+}
+
+@Test @MainActor func onboardingWindowFitsTheScreenAndRestoresItsChrome() {
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+    styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+  )
+  let visibleFrame = NSRect(x: 0, y: 0, width: 1_100, height: 700)
+  let coordinator = OnboardingWindowPresenter.Coordinator(visibleFrameProvider: { _ in visibleFrame })
+  coordinator.apply(
+    gateState: .required, completedSize: NSSize(width: 640, height: 430),
+    onCompletedResize: { _ in }, to: window
+  )
+  defer { window.orderOut(nil) }
+  #expect(visibleFrame.contains(window.frame))
+  #expect(window.styleMask.contains(.fullSizeContentView))
+  #expect(window.standardWindowButton(.miniaturizeButton)?.isEnabled == false)
+  #expect(window.standardWindowButton(.zoomButton)?.isEnabled == false)
+
+  coordinator.apply(
+    gateState: .complete, completedSize: NSSize(width: 640, height: 430),
+    onCompletedResize: { _ in }, to: window
+  )
+  #expect(window.toolbar == nil)
+  #expect(window.standardWindowButton(.miniaturizeButton)?.isEnabled == true)
+  #expect(window.standardWindowButton(.zoomButton)?.isEnabled == true)
 }
 
 @Test @MainActor func completedLiveResizeClampsAndPersistsTheContentMinimum() {

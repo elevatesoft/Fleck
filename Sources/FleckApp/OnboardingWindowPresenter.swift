@@ -31,6 +31,19 @@
   }
 
   #if !FLECK_APPLE_DICTATION_ONLY
+  struct OnboardingLaunch: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    let onboarding: OnboardingCoordinator
+
+    func body(content: Content) -> some View {
+      content.task {
+        await onboarding.bootstrap()
+        guard onboarding.gateState == .required else { return }
+        openWindow(id: OnboardingWindowPresenter.windowIdentifier)
+      }
+    }
+  }
+
   struct FleckMenuBarRoot: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.openWindow) private var openWindow
@@ -85,7 +98,7 @@
     var body: some View {
       Group {
         #if FLECK_APPLE_DICTATION_ONLY
-        NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+        pinnedNotes
         #else
         switch FleckRootPresentation.pinned(for: onboarding.gateState) {
         case .loading:
@@ -97,9 +110,9 @@
             dictationRuntime: dictationRuntime
           )
         case .notes:
-          NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+          pinnedNotes
         case .blocked:
-          NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+          pinnedNotes
         case .resumeOnboarding:
           EmptyView()
         }
@@ -128,6 +141,11 @@
         await onboarding.bootstrap()
       }
       #endif
+    }
+
+    private var pinnedNotes: some View {
+      NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+        .ignoresSafeArea(.container, edges: .top)
     }
 
     private var gateState: OnboardingGateState {
@@ -161,8 +179,8 @@
     nonisolated static let windowIdentifier = "pinned-notes"
     nonisolated static let onboardingTitle = "Welcome to Fleck"
     nonisolated static let completedTitle = "Fleck"
-    nonisolated static let defaultSize = NSSize(width: 1_080, height: 700)
-    nonisolated static let minimumSize = NSSize(width: 760, height: 520)
+    nonisolated static let defaultSize = NSSize(width: 1_280, height: 800)
+    nonisolated static let minimumSize = NSSize(width: 960, height: 600)
     nonisolated static let completedMinimumSize = NSSize(width: 480, height: 320)
 
     let gateState: OnboardingGateState
@@ -246,19 +264,56 @@
         appliedState = gateState
         switch gateState {
         case .required:
+          configurePinnedTitlebar(for: window)
+          setOnboardingChrome(for: window, enabled: true)
           window.title = OnboardingWindowPresenter.onboardingTitle
-          window.contentMinSize = OnboardingWindowPresenter.minimumSize
-          window.setContentSize(OnboardingWindowPresenter.defaultSize)
+          applyOnboardingBounds(to: window)
           NSApp.activate(ignoringOtherApps: true)
           window.makeKeyAndOrderFront(nil)
         case .complete:
+          setOnboardingChrome(for: window, enabled: false)
+          configurePinnedTitlebar(for: window)
           window.title = OnboardingWindowPresenter.completedTitle
           window.contentMinSize = OnboardingWindowPresenter.completedMinimumSize
           window.styleMask.insert(.resizable)
           applyCompletedBounds(to: window, requestedSize: completedSize)
-        case .loading, .blocked:
+        case .blocked:
+          configurePinnedTitlebar(for: window)
+        case .loading:
           break
         }
+      }
+
+      private func setOnboardingChrome(for window: NSWindow, enabled: Bool) {
+        window.standardWindowButton(.miniaturizeButton)?.isEnabled = !enabled
+        window.standardWindowButton(.zoomButton)?.isEnabled = !enabled
+      }
+
+      private func applyOnboardingBounds(to window: NSWindow) {
+        let visibleFrame = visibleFrameProvider(window)
+        let available = visibleFrame.size
+        let minimum = OnboardingWindowPresenter.minimumSize
+        window.contentMinSize = NSSize(
+          width: min(minimum.width, available.width), height: min(minimum.height, available.height)
+        )
+        let preferred = OnboardingWindowPresenter.defaultSize
+        let size = NSSize(
+          width: min(preferred.width, available.width), height: min(preferred.height, available.height)
+        )
+        window.setFrame(
+          NSRect(
+            x: visibleFrame.midX - size.width / 2, y: visibleFrame.midY - size.height / 2,
+            width: size.width, height: size.height
+          ),
+          display: true
+        )
+      }
+
+      private func configurePinnedTitlebar(for window: NSWindow) {
+        window.styleMask.insert(.fullSizeContentView)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
       }
 
       private func observe(

@@ -239,9 +239,15 @@
 
   struct FleckQuietButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 5
+    var usesPinnedHeaderPaint = false
 
     func makeBody(configuration: Configuration) -> some View {
-      FleckQuietButtonBody(configuration: configuration, cornerRadius: cornerRadius)
+      if usesPinnedHeaderPaint {
+        configuration.label
+          .modifier(PinnedNotesHeaderHover(active: true, pressed: configuration.isPressed))
+      } else {
+        FleckQuietButtonBody(configuration: configuration, cornerRadius: cornerRadius)
+      }
     }
   }
 

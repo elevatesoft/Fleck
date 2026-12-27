@@ -3,7 +3,9 @@
 This file records the third-party boundaries for the source tree at the pinned
 dependency revisions. It is an engineering inventory, not a substitute for
 the exact license and NOTICE files required with a binary distribution.
-Package lockfiles remain authoritative for resolved revisions.
+Package lockfiles remain authoritative for resolved revisions. The
+[pinned native notice corpus](docs/licenses/native/README.md) is an input to
+release packaging, not an inventory of an already qualified full-edition app.
 
 Fleck's MPL-2.0 license applies only to covered Fleck-owned source and
 documentation in the current tree. It does not relicense any dependency,
@@ -84,8 +86,10 @@ The ordinary `Fleck` application is first-party Swift/AppKit code. The bundled
 `fleck-agent` links the Model Context Protocol Swift SDK's `MCP` library; that
 library in turn uses Swift System, SwiftLog, and EventSource. The Apple Speech
 Release helper's link map also records EventSource's SwiftNIO dependency and
-its Swift Atomics and Swift Collections dependencies. The release packager
-checks those linked modules and bundles the exact pinned notices below.
+its Swift Atomics and Swift Collections dependencies. At the ordinary
+EventSource pin, NIOCore is required even with the AsyncHTTPClient trait off.
+The Apple Speech release packager checks those linked modules and bundles
+their pinned notices; that does not qualify a full-edition binary.
 
 | Component | Pin | Terms and exact evidence |
 | --- | --- | --- |
@@ -119,11 +123,11 @@ evidence that any specific release artifact has been qualified.
 compiler validation only. It excludes the real adapter and Sparkle API from
 that validation and is not evidence of updater delivery or framework embedding.
 
-## Enhanced candidate and Gemma helper graph
+## Enhanced candidate and cleanup helper graph
 
 The enhanced route is compile-gated and is not an ordinary shipping feature.
-It adds FluidAudio and, for the Gemma cleanup helper, the following exact
-locked graph. These packages are permissively licensed, but any distributed
+It adds FluidAudio. The following exact locked graph belongs to a separate
+cleanup helper that is not part of the public build. These packages are permissively licensed, but any distributed
 enhanced binary still needs the applicable verbatim license and NOTICE files.
 
 | Component | Pin | License | License SHA-256 | Additional NOTICE SHA-256 |
@@ -146,7 +150,17 @@ enhanced binary still needs the applicable verbatim license and NOTICE files.
 Swift ASN.1's NOTICE identifies derivations of scripts from SwiftNIO and Swift
 OpenAPI Generator. Swift Crypto's NOTICE identifies Google Wycheproof test
 vectors and derivations from SwiftNIO. Those notices must accompany a
-distribution when they pertain to the shipped payload.
+distribution when they pertain to the shipped payload. FluidAudio's
+`ThirdPartyLicenses` includes fastcluster (BSD 2-Clause-style, Daniel Müllner
+and Google) and vbx (Apache-2.0). MLX Swift includes mlx
+(`ce45c52505c8158ea48d2a54e8caae05efd86bfe`) and mlx-c
+(`0726ca922fc902c4c61ef9c27d94132be418e945`) as git submodules, and vendors
+nlohmann/json, {fmt}, and metal-cpp. The MLX acknowledgments include
+PocketFFT and metal-cpp. The corpus records their exact texts and sources.
+The full-edition release packager resolves the link graph and stages the
+applicable notices for the app, helper and embedded frameworks. The
+cleanup helper is not part of the 2.0.0 full edition; its dependency texts
+remain in `docs/licenses/native/` for a future build that includes it.
 
 ## Historical website runtime
 
@@ -215,15 +229,56 @@ Please cite the source dataset as supplied by its pinned dataset card:
 No model weights are tracked in this repository. Model metadata and source
 links do not place a model under Fleck's MPL.
 
-- Parakeet TDT 0.6B V2 Core ML is an external CC-BY-4.0 model candidate. Its
-  base-model terms, attribution placement, modification statement, and release
-  approval remain separate gates.
-- Gemma 3 1B is external and subject to the custom Gemma Terms of Use. See
-  `Sources/FleckApp/Resources/GemmaCleanupNotice.md`.
+- Parakeet TDT 0.6B V2 Core ML: NVIDIA created the
+  [base model](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2);
+  FluidInference converted it to Core ML and supplied the Swift integration.
+  The [pinned conversion card](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml/blob/ee09c569f73759e6d44c9bd16766f477b2b36d39/README.md)
+  and the NVIDIA card declare CC BY 4.0. The conversion is the upstream
+  modification; Fleck does not distribute its own model modification. The
+  conversion card references a `LICENSE` file absent at that revision.
+- Content filing models: the 2.0.0 full edition bundles the Core ML model graphs
+  for E5-small-v2 (`intfloat/e5-small-v2` at
+  `ffb93f3bd4047442299a41ebb6fa998a38507c52`, MIT, initialized from MiniLM) and
+  ms-marco-MiniLM-L6-v2 (`cross-encoder/ms-marco-MiniLM-L6-v2` at
+  `233902d25c440f23af6f7d6e94d2946bac0bee0a`, Apache-2.0, from the Sentence
+  Transformers cross-encoder project) plus the BERT base uncased `vocab.txt`
+  (Apache-2.0) in `Contents/Resources/FilingModelSource`; the weight files are
+  downloaded from the publishers on the user's Mac. Their license texts are in
+  `Contents/Resources/Licenses` and `docs/licenses/models/filing/`; the app's
+  `ThirdPartyNotices.md` records the pins, changes and attribution. Both
+  models were trained with MS MARCO data; whether Microsoft's non-commercial
+  research terms for that dataset carry to the trained weights remains open.
 - Qwen, Whisper, and Nemotron entries under `Tools/` are developer research or
   benchmark candidates. Their metadata does not authorize redistributing
   weights, converted archives, runtimes, or transitive native components.
 
-Do not distribute or enable a model route until its exact payload, complete
-terms and attribution, required modification notices, and product release gate
-have been reviewed.
+The Parakeet install flow requests files directly from the pinned upstream
+repository; apart from the joint network below, Fleck does not mirror those
+weights.
+
+The 2.0.0 full edition includes `RNNTJointLogits.mlmodelc` in
+`Contents/Resources/VocabularyJoint` for the Vocabulary audio check. It is
+NVIDIA's Parakeet TDT 0.6B v2 joint network (`RNNTJoint.mlmodelc` from the
+pinned upstream repository), changed by Fleck: in `model.mil`, the `logits`
+output now returns the values before softmax and log. The weights are
+unchanged. It remains under CC BY 4.0, with the license text in
+`Contents/Resources/Licenses/CC-BY-4.0-legalcode.txt`, and is provided without
+warranties. NVIDIA and FluidInference do not endorse Fleck.
+
+The 2.0.0 full edition also includes a cleanup helper and a cleanup adapter.
+The app downloads `mlx-community/Qwen3-1.7B-4bit` (revision
+`3b1b1768f8f8cf8351c712464f906e86c2b8269e`), a conversion of Qwen3-1.7B,
+Copyright 2024 Alibaba Cloud, Apache License 2.0, and applies Fleck's adapter
+to it. The notice and the license texts for the helper's libraries are in
+`Contents/Resources/Licenses`; see also
+[`docs/licenses/native`](docs/licenses/native/README.md).
+
+The 2.0.0 full
+edition bundles the filing model graphs and vocabulary listed above in
+`Contents/Resources/FilingModelSource` with their license texts in
+`Contents/Resources/Licenses`. The
+[model terms references](docs/licenses/models/README.md) document the
+instruments and verification scope; they do not resolve pin-specific issues
+or classify the in-app download flow. Do not release or publicly enable a
+model route until its exact payload, complete terms and attribution,
+required modification notices, and product release gate have been reviewed.

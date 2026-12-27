@@ -14,10 +14,12 @@
       0.32, 0.54, 0.43, 0.76, 0.62, 0.88, 1.0,
       0.88, 0.62, 0.76, 0.43, 0.54, 0.32
     ]
-    static let noiseFloorDecibels: CGFloat = -50
+    static let noiseFloorDecibels: CGFloat = -53
     static let fullScaleDecibels: CGFloat = -12
-    static let attackSmoothing: CGFloat = 0.65
-    static let releaseSmoothing: CGFloat = 0.18
+    static let levelFloor: CGFloat = 0.035
+    static let levelSpan: CGFloat = 0.90
+    static let attackTimeConstant: TimeInterval = 0.035
+    static let releaseTimeConstant: TimeInterval = 0.240
     static let staleGracePeriod: TimeInterval = 0.12
     static let staleDecayDuration: TimeInterval = 0.30
     static let reducedAmplitudeScale: CGFloat = 0.72
@@ -92,6 +94,7 @@
       {
         return false
       }
+      let sampleInterval = lastSampledLevelTime.map { time - $0 } ?? Self.refreshInterval(reduceMotion: reduceMotion)
       lastSampledLevelTime = time
       let previousEnergy = lastAcceptedLevelTime == nil
         ? energy
@@ -108,8 +111,12 @@
         1
       )
       if normalized > 0 { lastAcceptedLevelTime = time }
-      let smoothing = normalized > previousEnergy ? Self.attackSmoothing : Self.releaseSmoothing
-      let nextEnergy = min(max(previousEnergy + (normalized - previousEnergy) * smoothing, 0), 1)
+      let target = min(max((normalized - Self.levelFloor) / Self.levelSpan, 0), 1)
+      let timeConstant = target > previousEnergy
+        ? Self.attackTimeConstant
+        : Self.releaseTimeConstant
+      let smoothing = CGFloat(1 - exp(-max(sampleInterval, 0) / timeConstant))
+      let nextEnergy = min(max(previousEnergy + (target - previousEnergy) * smoothing, 0), 1)
       if nextEnergy != energy { energy = nextEnergy }
       return normalized > 0
     }

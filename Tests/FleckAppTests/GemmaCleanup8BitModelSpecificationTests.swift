@@ -192,7 +192,7 @@ func settingsLabelsAreBoundToRecognizedModelIDs() throws {
   ))
   let gemma4Bit = try AdmittedModelDescriptor(validating: TestDescriptors.make(
     fixture,
-    modelID: "mlx-community/gemma-3-1b-it-qat-4bit",
+    modelID: "mlx-community/gemma-3-4b-it-qat-4bit",
     role: .cleanup
   ))
   let gemma8Bit = try AdmittedModelDescriptor(
@@ -214,7 +214,7 @@ func settingsLabelsAreBoundToRecognizedModelIDs() throws {
   }
 
   #expect(modelLabel(parakeet, context: .dictation) == "Parakeet TDT 0.6B v2")
-  #expect(modelLabel(gemma4Bit, context: .cleanup(fallbackLabel: "Fallback")) == "Gemma 3 1B")
+  #expect(modelLabel(gemma4Bit, context: .cleanup(fallbackLabel: "Fallback")) == "Gemma 3 4B")
   #expect(modelLabel(gemma8Bit, context: .cleanup(fallbackLabel: "Fallback")) == "Gemma 3 1B (8-bit)")
   #expect(
     modelLabel(fixture, context: .dictation) == "example/tiny"
@@ -346,7 +346,7 @@ func pendingGemmaRequestUsesLegacyDefaultUnlessSyntheticQualificationIsComplete(
     pendingModelID: "unknown/model",
     qualification: qualification
   )
-  #expect(unqualified.rawDescriptor.modelID == "mlx-community/gemma-3-1b-it-qat-4bit")
+  #expect(unqualified.rawDescriptor.modelID == "mlx-community/gemma-3-4b-it-qat-4bit")
   #expect(noPendingSelection.rawDescriptor.modelID == unqualified.rawDescriptor.modelID)
   #expect(unknownPendingSelection.rawDescriptor.modelID == unqualified.rawDescriptor.modelID)
   let unqualifiedInstaller = makeAdmittedModelInstaller(
@@ -358,7 +358,7 @@ func pendingGemmaRequestUsesLegacyDefaultUnlessSyntheticQualificationIsComplete(
     context: .cleanup(fallbackLabel: "Faithful Local Fallback")
   )
   #expect(
-    unqualifiedViewModel.presentation.identity == .some("mlx-community/gemma-3-1b-it-qat-4bit")
+    unqualifiedViewModel.presentation.identity == .some("mlx-community/gemma-3-4b-it-qat-4bit")
   )
   #expect(unqualifiedViewModel.presentation.primaryAction == .some(.install))
   #expect(preferences.pendingCleanupModelID == pendingAtStartup)
@@ -369,7 +369,7 @@ func pendingGemmaRequestUsesLegacyDefaultUnlessSyntheticQualificationIsComplete(
   )
   let startupIdentity = selected.manager.admittedArtifactIdentity.immutableIdentity
   let startupModelID = selected.rawDescriptor.modelID
-  preferences.pendingCleanupModelID = "mlx-community/gemma-3-1b-it-qat-4bit"
+  preferences.pendingCleanupModelID = "mlx-community/gemma-3-4b-it-qat-4bit"
 
   #expect(selected.rawDescriptor.modelID == GemmaCleanup8BitModelSpecification.modelID)
   #expect(
@@ -390,7 +390,7 @@ func pendingGemmaRequestUsesLegacyDefaultUnlessSyntheticQualificationIsComplete(
   cleanupViewModel.perform(.install)
   await installProbe.waitUntilInstalled()
   #expect(installProbe.installCount == 1)
-  #expect(preferences.pendingCleanupModelID == "mlx-community/gemma-3-1b-it-qat-4bit")
+  #expect(preferences.pendingCleanupModelID == "mlx-community/gemma-3-4b-it-qat-4bit")
   #expect(selected.manager.admittedArtifactIdentity.immutableIdentity == startupIdentity)
   #expect(selected.rawDescriptor.modelID == startupModelID)
 
@@ -401,6 +401,6 @@ func pendingGemmaRequestUsesLegacyDefaultUnlessSyntheticQualificationIsComplete(
     speechViewModel: speechViewModel,
     cleanupViewModel: cleanupViewModel
   ).isEmpty)
-  #expect(preferences.pendingCleanupModelID == "mlx-community/gemma-3-1b-it-qat-4bit")
+  #expect(preferences.pendingCleanupModelID == "mlx-community/gemma-3-4b-it-qat-4bit")
 }
 #endif

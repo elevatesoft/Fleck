@@ -8,15 +8,23 @@ struct DynamicCleanupGenerator: BoundedCleanupGenerating {
   private let foundationIsAvailable: @Sendable () -> Bool
   private let foundationGenerator: any BoundedCleanupGenerating
   private let gemmaGate: GemmaCleanupLeaseGate
+  private let leavesGemmaToNoteCleanup: Bool
 
   init(
     foundationIsAvailable: @escaping @Sendable () -> Bool,
     foundationGenerator: any BoundedCleanupGenerating,
-    gemmaGate: GemmaCleanupLeaseGate
+    gemmaGate: GemmaCleanupLeaseGate,
+    leavesGemmaToNoteCleanup: Bool = false
   ) {
     self.foundationIsAvailable = foundationIsAvailable
     self.foundationGenerator = foundationGenerator
     self.gemmaGate = gemmaGate
+    self.leavesGemmaToNoteCleanup = leavesGemmaToNoteCleanup
+  }
+
+  var readiness: CleanupModelReadiness {
+    if foundationIsAvailable() { return foundationGenerator.readiness }
+    return leavesGemmaToNoteCleanup ? .unavailable : gemmaGate.readiness
   }
 
   func start(
@@ -29,18 +37,46 @@ struct DynamicCleanupGenerator: BoundedCleanupGenerating {
         maximumOutputTokens: maximumOutputTokens
       )
     }
+    guard !leavesGemmaToNoteCleanup else {
+      throw DynamicCleanupGeneratorError.gemmaUnavailable
+    }
     return try gemmaGate.start(
       request,
       maximumOutputTokens: maximumOutputTokens
     )
   }
 }
-final class GemmaCleanupLeaseGate: GemmaRouteGenerating, @unchecked Sendable {
+protocol GemmaAdvisoryRouteGenerating: Sendable {
+  func startAdvisoryRoute(
+    baseline: String,
+    plainPrompt: String,
+    deadline: ContinuousClock.Instant,
+    maximumOutputTokens: Int
+  ) async -> (any CleanupGenerationSession)?
+
+  func isIdle() -> Bool
+}
+
+private enum GemmaAdvisoryAdmission {
+  case unavailable
+  case busy
+  case prepared(UUID, any CleanupGenerationSession)
+  case startFailed
+}
+
+final class GemmaCleanupLeaseGate: GemmaRouteGenerating, GemmaAdvisoryRouteGenerating,
+  @unchecked Sendable
+{
   private let lock = NSLock()
   private var generator: (any BoundedCleanupGenerating)?
   private var routeGenerator: (any GemmaRouteGenerating)?
-  private var leases: Set<UUID> = []
+  private var cleanupLeases: Set<UUID> = []
+  private var advisoryLeases: Set<UUID> = []
   private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+
+  var readiness: CleanupModelReadiness {
+    lock.withLock { generator?.readiness ?? .unavailable }
+  }
 
   func enable(_ generator: any BoundedCleanupGenerating) {
     lock.withLock {
@@ -61,7 +97,7 @@ final class GemmaCleanupLeaseGate: GemmaRouteGenerating, @unchecked Sendable {
       let resumeImmediately = lock.withLock {
         generator = nil
         routeGenerator = nil
-        guard !leases.isEmpty else { return true }
+        guard !cleanupLeases.isEmpty || !advisoryLeases.isEmpty else { return true }
         drainWaiters.append(continuation)
         return false
       }
@@ -69,6 +105,55 @@ final class GemmaCleanupLeaseGate: GemmaRouteGenerating, @unchecked Sendable {
         continuation.resume()
       }
     }
+  }
+
+  func isIdle() -> Bool {
+    lock.withLock { cleanupLeases.isEmpty && advisoryLeases.isEmpty }
+  }
+
+  func startAdvisoryRoute(
+    baseline: String,
+    plainPrompt: String,
+    deadline: ContinuousClock.Instant,
+    maximumOutputTokens: Int
+  ) async -> (any CleanupGenerationSession)? {
+    while !Task.isCancelled {
+      let admission = lock.withLock { () -> GemmaAdvisoryAdmission in
+        guard let routeGenerator else { return .unavailable }
+        guard cleanupLeases.isEmpty, advisoryLeases.isEmpty else { return .busy }
+        let leaseID = UUID()
+        advisoryLeases.insert(leaseID)
+        do {
+          let session = try routeGenerator.startRoute(
+            baseline: baseline,
+            plainPrompt: plainPrompt,
+            deadline: deadline,
+            maximumOutputTokens: maximumOutputTokens
+          )
+          return .prepared(leaseID, session)
+        } catch {
+          advisoryLeases.remove(leaseID)
+          return .startFailed
+        }
+      }
+      switch admission {
+      case .unavailable, .startFailed:
+        return nil
+      case .busy:
+        guard ContinuousClock.now < deadline else { return nil }
+        do {
+          try await Task.sleep(for: .milliseconds(25))
+        } catch {
+          return nil
+        }
+      case .prepared(let leaseID, let session):
+        return GemmaLeasedCleanupSession(
+          inner: session,
+          releaseLease: { [self] in release(leaseID) }
+        )
+      }
+    }
+    return nil
   }
 
   func startRoute(
@@ -121,7 +206,7 @@ final class GemmaCleanupLeaseGate: GemmaRouteGenerating, @unchecked Sendable {
         throw DynamicCleanupGeneratorError.gemmaUnavailable
       }
       let leaseID = UUID()
-      leases.insert(leaseID)
+      cleanupLeases.insert(leaseID)
       return (leaseID, generator)
     }
   }
@@ -132,14 +217,16 @@ final class GemmaCleanupLeaseGate: GemmaRouteGenerating, @unchecked Sendable {
         throw DynamicCleanupGeneratorError.gemmaUnavailable
       }
       let leaseID = UUID()
-      leases.insert(leaseID)
+      cleanupLeases.insert(leaseID)
       return (leaseID, routeGenerator)
     }
   }
 
   private func release(_ leaseID: UUID) {
     let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-      guard leases.remove(leaseID) != nil, leases.isEmpty else { return [] }
+      cleanupLeases.remove(leaseID)
+      advisoryLeases.remove(leaseID)
+      guard cleanupLeases.isEmpty, advisoryLeases.isEmpty else { return [] }
       let waiters = drainWaiters
       drainWaiters = []
       return waiters

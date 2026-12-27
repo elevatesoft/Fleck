@@ -107,8 +107,10 @@ func activationConstructionFailureReturnsSafeAppleSpeechFallback() {
   #expect(!message.contains(root.path))
 }
 
-@Test @MainActor
-func activationRefreshLoadsAndCalibratesThenReleasesInferenceResources() async throws {
+@Test(arguments: [true, false]) @MainActor
+func activationRefreshCanAdmitVerifiedRepositoryWithoutBlockingOnInference(
+  runsStartupAndCalibration: Bool
+) async throws {
   let descriptor = TestDescriptors.tinyAdmittedASR
   let fixture = try TestManagers.manager(
     descriptor: descriptor,
@@ -134,7 +136,8 @@ func activationRefreshLoadsAndCalibratesThenReleasesInferenceResources() async t
         calibrate: hooks.calibrate
       )
     },
-    makeInference: { probe }
+    makeInference: { probe },
+    refreshRunsStartupAndCalibration: runsStartupAndCalibration
   )
 
   await activation.installer.refresh()
@@ -142,10 +145,19 @@ func activationRefreshLoadsAndCalibratesThenReleasesInferenceResources() async t
   #expect(
     activation.installer.snapshot.phase == AdmittedModelInstallPhase.installed
   )
-  #expect(probe.loadedRepositories.count == 2)
-  #expect(probe.transcribedSamples.count == 1)
-  #expect(probe.transcribedSamples[0].count == 4_800)
-  #expect(probe.releaseCount == 2)
+  if runsStartupAndCalibration {
+    #expect(probe.loadedRepositories.count == 2)
+    #expect(probe.transcribedSamples.map(\.count) == [4_800])
+    #expect(probe.releaseCount == 2)
+  } else {
+    #expect(probe.loadedRepositories.isEmpty)
+    #expect(probe.transcribedSamples.isEmpty)
+    #expect(probe.releaseCount == 0)
+    guard case .ready = activation.manager.verifiedLoadState else {
+      Issue.record("Expected refresh to verify the repository before publishing .installed")
+      return
+    }
+  }
 }
 
 @Test @MainActor

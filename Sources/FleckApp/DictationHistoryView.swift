@@ -1,7 +1,9 @@
 #if os(macOS)
   import AppKit
+  import AVFAudio
   import SwiftUI
   import FleckCore
+  import UniformTypeIdentifiers
 
   enum DictationHistoryConfirmation: Equatable {
     case clear
@@ -16,6 +18,9 @@
     typealias ClearOperation = @Sendable () async throws -> Void
 
     @Published private(set) var records: [DictationHistoryRecord]
+    @Published private(set) var temporaryRecoveryRecord: DictationHistoryRecord?
+    @Published private(set) var pendingRecords: [DictationHistoryRecord] = []
+    private(set) var pendingExportReasons: [UUID: PendingDictationExportReason] = [:]
     @Published var errorMessage: String?
     @Published private(set) var generation = 0
 
@@ -24,6 +29,24 @@
     private let deleteOperation: DeleteOperation
     private let clearOperation: ClearOperation
     private var writeTail: Task<Void, Never>?
+    private var temporaryRecording: UntranscribedDictationRecording?
+    private var pendingRecording: (@MainActor (UUID) async -> UntranscribedDictationRecording?)?
+    private var pendingRawRecording: (@MainActor (UUID) async -> Data?)?
+    private var discardPending: (@MainActor (UUID) async -> Bool)?
+    private var discardAllPending: (@MainActor () async -> Void)?
+
+    var visibleRecords: [DictationHistoryRecord] {
+      if temporaryRecoveryRecord == nil, pendingRecords.isEmpty { return records }
+      let pending = (temporaryRecoveryRecord.map { [$0] } ?? []) + pendingRecords
+      let pendingIDs = Set(pending.map(\.id))
+      let transcripts = Dictionary(
+        records.lazy.filter { pendingIDs.contains($0.id) && !$0.rawTranscript.isEmpty }
+          .map { ($0.id, $0) },
+        uniquingKeysWith: { first, _ in first }
+      )
+      return pending.map { transcripts[$0.id] ?? $0 }
+        + records.filter { !pendingIDs.contains($0.id) }
+    }
 
     init(
       records: [DictationHistoryRecord] = [],
@@ -46,6 +69,40 @@
         delete: { try await store.delete(id: $0) },
         clear: { try await store.clear() }
       )
+    }
+
+    func configurePendingRecordings(
+      recording: @escaping @MainActor (UUID) async -> UntranscribedDictationRecording?,
+      rawRecording: @escaping @MainActor (UUID) async -> Data? = { _ in nil },
+      discard: @escaping @MainActor (UUID) async -> Bool,
+      discardAll: @escaping @MainActor () async -> Void
+    ) {
+      pendingRecording = recording
+      pendingRawRecording = rawRecording
+      discardPending = discard
+      discardAllPending = discardAll
+    }
+
+    func setPendingDictations(_ entries: [PendingDictation]) {
+      pendingExportReasons = Dictionary(uniqueKeysWithValues: entries.compactMap { entry in
+        entry.exportReason.map { (entry.id, $0) }
+      })
+      pendingRecords = entries.reversed().map { entry in
+        DictationHistoryRecord(
+          id: entry.id,
+          mode: entry.automaticallyFiles ? .smartCapture : .focused,
+          engine: .enhancedLocal,
+          startedAt: entry.capturedAt,
+          completedAt: entry.capturedAt,
+          rawTranscript: "",
+          cleanupOutcome: .failed,
+          insertionOutcome: .unsaved
+        )
+      }
+    }
+
+    func canExportRecording(_ id: UUID) -> Bool {
+      temporaryRecoveryRecord?.id == id || pendingRecords.contains { $0.id == id }
     }
 
     func load() async {
@@ -81,6 +138,19 @@
 
     @discardableResult
     func delete(_ id: UUID) async -> Bool {
+      if temporaryRecoveryRecord?.id == id {
+        discardTemporaryRecording()
+        return true
+      }
+      if pendingRecords.contains(where: { $0.id == id }) {
+        guard await discardPending?(id) == true else { return false }
+        if !records.contains(where: { $0.id == id }) { return true }
+      }
+      return await deleteTranscript(id)
+    }
+
+    @discardableResult
+    func deleteTranscript(_ id: UUID) async -> Bool {
       var deleted = false
       await enqueue {
         let previous = self.records
@@ -98,6 +168,10 @@
     }
 
     func clear() async {
+      discardTemporaryRecording()
+      if !pendingRecords.isEmpty {
+        await discardAllPending?()
+      }
       await enqueue {
         let previous = self.records
         self.records.removeAll()
@@ -113,6 +187,86 @@
 
     func waitForPendingWrites() async {
       await writeTail?.value
+    }
+
+    func recoverRecording(
+      _ recording: UntranscribedDictationRecording,
+      as record: DictationHistoryRecord
+    ) {
+      guard temporaryRecoveryRecord == nil else { return }
+      temporaryRecording = recording
+      temporaryRecoveryRecord = record
+    }
+
+    private func discardTemporaryRecording() {
+      temporaryRecording = nil
+      temporaryRecoveryRecord = nil
+    }
+
+    func exportRecording(_ id: UUID) {
+      guard canExportRecording(id) else { return }
+      let exportsRaw = pendingExportReasons[id] == .unreadable
+      let panel = NSSavePanel()
+      panel.allowedContentTypes = exportsRaw ? [.data] : [.wav]
+      panel.nameFieldStringValue = exportsRaw ? "Dictation Recording.f32" : "Dictation Recording.wav"
+      panel.begin { [weak self] response in
+        guard response == .OK, let destination = panel.url else { return }
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          if exportsRaw {
+            do {
+              guard let data = await pendingRawRecording?(id) else {
+                throw CocoaError(.fileReadUnknown)
+              }
+              try await Task.detached(priority: .utility) { try data.write(to: destination) }.value
+              errorMessage = nil
+            } catch {
+              errorMessage = "Could not export the recording: \(error.localizedDescription)"
+            }
+            return
+          }
+          let recording: UntranscribedDictationRecording?
+          if temporaryRecoveryRecord?.id == id {
+            recording = temporaryRecording
+          } else {
+            recording = await pendingRecording?(id)
+          }
+          guard let recording else { return }
+          do {
+            try await Task.detached(priority: .utility) {
+              try Self.writeRecording(recording, to: destination)
+            }.value
+            if temporaryRecoveryRecord?.id == id { discardTemporaryRecording() }
+            errorMessage = nil
+          } catch {
+            errorMessage = "Could not export the recording: \(error.localizedDescription)"
+          }
+        }
+      }
+    }
+
+    private nonisolated static func writeRecording(
+      _ recording: UntranscribedDictationRecording, to url: URL
+    ) throws {
+      guard let format = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: Double(recording.sampleRate),
+        channels: 1, interleaved: false
+      ), let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000),
+        let channel = buffer.floatChannelData?[0]
+      else { throw CocoaError(.fileWriteUnknown) }
+      let file = try AVAudioFile(
+        forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32,
+        interleaved: false
+      )
+      try recording.samples.withUnsafeBufferPointer { samples in
+        guard let source = samples.baseAddress else { return }
+        for offset in stride(from: 0, to: samples.count, by: Int(buffer.frameCapacity)) {
+          let count = min(Int(buffer.frameCapacity), samples.count - offset)
+          buffer.frameLength = AVAudioFrameCount(count)
+          channel.update(from: source.advanced(by: offset), count: count)
+          try file.write(from: buffer)
+        }
+      }
     }
 
     private func enqueue(_ operation: @escaping @MainActor () async -> Void) async {
@@ -173,7 +327,9 @@
         rawTranscript = record.rawTranscript
         canCopyClean = true
       } else {
-        primaryTitle = "Raw fallback"
+        primaryTitle = record.vocabularyUnavailable == true
+          ? "Raw fallback · Vocabulary unavailable"
+          : "Raw fallback"
         primaryTranscript = record.rawTranscript
         rawTranscript = nil
         canCopyClean = false
@@ -194,6 +350,9 @@
     @FocusState private var headerFocus: HeaderAction?
     private let notesChrome: NotesSolidChrome?
     private let liveNoteIDs: Set<UUID>?
+    private let inboxChooser: DictationCapsuleChooser?
+    private let onChooseInboxDestination: ((DictationCapsuleChooser, UUID?) -> Void)?
+    private let onDone: (() -> Void)?
     let onOpenDestination: (UUID) -> Void
 
     private enum HeaderAction { case clear, done, cancelClear, confirmClear }
@@ -206,12 +365,18 @@
       history: DictationHistoryController,
       notesChrome: NotesSolidChrome? = nil,
       liveNoteIDs: Set<UUID>? = nil,
+      inboxChooser: DictationCapsuleChooser? = nil,
+      onChooseInboxDestination: ((DictationCapsuleChooser, UUID?) -> Void)? = nil,
+      onDone: (() -> Void)? = nil,
       onOpenDestination: @escaping (UUID) -> Void
     ) {
       _model = StateObject(wrappedValue: DictationHistoryViewModel(controller: history))
       _history = ObservedObject(wrappedValue: history)
       self.notesChrome = notesChrome?.isActive == true ? notesChrome : nil
       self.liveNoteIDs = liveNoteIDs
+      self.inboxChooser = inboxChooser
+      self.onChooseInboxDestination = onChooseInboxDestination
+      self.onDone = onDone
       self.onOpenDestination = onOpenDestination
     }
 
@@ -223,13 +388,14 @@
               Text("Dictation History")
                 .font(.system(size: 20, weight: .medium))
                 .tracking(0.35)
-                .foregroundStyle(paperInk("#ECEEF1"))
+                .foregroundStyle(notesChrome.paint?.primaryInk ?? paperInk("#ECEEF1"))
                 .frame(height: 20)
                 .accessibilityAddTraits(.isHeader)
               Text("Local transcripts · Kept for 30 days")
                 .font(.system(size: 12))
-                .foregroundStyle(paperInk("#B1B6BF"))
+                .foregroundStyle(notesChrome.paint?.secondaryInk ?? paperInk("#B1B6BF"))
                 .frame(height: 20)
+                .accessibilityIdentifier("fleck-history-retention")
             }
             .padding(.top, 19)
             Spacer(minLength: 8)
@@ -257,44 +423,23 @@
           Divider()
         }
 
-        if history.records.isEmpty {
-          if notesChrome != nil {
-            VStack(spacing: 0) {
-              Image(systemName: "waveform")
-                .font(.system(size: 36))
-                .foregroundStyle(theme.color(.textSecondary))
-                .frame(width: 48, height: 48)
-                .accessibilityHidden(true)
-              Text("No Dictation History")
-                .font(.system(size: 20, weight: .medium))
-                .tracking(0.35)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, 16)
-              Text("Successful captures kept for recovery appear here for 30 days.")
-                .font(.system(size: 14))
-                .foregroundStyle(theme.color(.textSecondary))
-                .lineSpacing(3)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 270)
-                .padding(.top, 16)
-            }
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-          } else {
-            ContentUnavailableView(
-              "No Dictation History",
-              systemImage: "waveform",
-              description: Text("Successful captures kept for recovery appear here for 30 days.")
-            )
-          }
+        if history.visibleRecords.isEmpty {
+          SettingsInlineEmptyState(
+            symbol: "mic",
+            title: "No dictation history",
+            detail: "Your dictations will appear here."
+          )
+          .padding(.horizontal, notesChrome == nil ? 16 : 23)
+          .padding(.top, 12)
+          .frame(maxHeight: .infinity, alignment: .top)
         } else if let notesChrome {
           let dateFormatter = paperDateFormatter
           ScrollView {
             LazyVStack(spacing: 0) {
-              ForEach(history.records) { record in
+              ForEach(history.visibleRecords) { record in
                 historyRow(record, paperDateFormatter: dateFormatter)
                   .overlay(alignment: .bottom) {
-                    if record.id != history.records.last?.id {
+                    if record.id != history.visibleRecords.last?.id {
                       Rectangle().fill(notesChrome.historySeparator).frame(height: 1)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -305,7 +450,7 @@
             .padding(.horizontal, 23)
           }
         } else {
-          List(history.records) { record in
+          List(history.visibleRecords) { record in
             historyRow(record)
           }
           .listStyle(.inset)
@@ -336,7 +481,7 @@
       .onChange(of: showsPaperClear) { _, isPresented in
         headerFocus = isPresented ? .cancelClear : .clear
       }
-      .onChange(of: history.records.isEmpty) { _, isEmpty in
+      .onChange(of: history.visibleRecords.isEmpty) { _, isEmpty in
         if isEmpty && headerFocus == .clear { headerFocus = .done }
       }
       .task {
@@ -373,20 +518,30 @@
       }
     }
 
+    private func closeHistory() {
+      if let onDone { onDone() } else { dismiss() }
+    }
+
     @ViewBuilder
     private var headerActions: some View {
-      let isEmpty = history.records.isEmpty
+      let isEmpty = history.visibleRecords.isEmpty
       if let notesChrome {
         Button(role: .destructive, action: model.requestClear) { paperActionLabel("Clear History") }
           .buttonStyle(NotesSolidActionStyle(
-            width: 116, height: 32, ink: paperInk(isEmpty ? "#858B95" : "#FF969B")
+            width: 116, height: 32,
+            ink: isEmpty ? notesChrome.paint?.secondaryInk ?? paperInk("#858B95")
+              : notesChrome.paint?.saveErrorInk ?? paperInk("#FF969B")
           ))
           .focused($headerFocus, equals: .clear)
           .fleckNeutralControlOutline(isFocused: headerFocus == .clear, cornerRadius: 6)
           .disabled(isEmpty)
-        Button(action: { dismiss() }) { paperActionLabel("Done") }
+        let primary = SettingsPaperStyle.primaryButtonColors(
+          notesChrome.paint?.apply(to: theme) ?? theme, highlighted: false, pressed: false)
+        Button(action: closeHistory) { paperActionLabel("Done") }
           .buttonStyle(NotesSolidActionStyle(
-            width: 66, height: 32, ink: theme.color(.accentText), surface: notesChrome.historyDone
+            width: 66, height: 32,
+            ink: Color(nsColor: primary.ink),
+            surface: Color(nsColor: primary.fill), prominent: true
           ))
           .focused($headerFocus, equals: .done)
           .fleckNeutralControlOutline(isFocused: headerFocus == .done, cornerRadius: 6)
@@ -394,7 +549,7 @@
       } else {
         Button("Clear History", role: .destructive, action: model.requestClear)
           .disabled(isEmpty)
-        Button("Done") { dismiss() }
+        Button("Done", action: closeHistory)
           .keyboardShortcut(.defaultAction)
       }
     }
@@ -475,9 +630,16 @@
       _ record: DictationHistoryRecord, paperDateFormatter: DateFormatter? = nil
     ) -> some View {
       HistoryRow(
-        record: record, paperDateFormatter: paperDateFormatter, liveNoteIDs: liveNoteIDs,
+        record: record, paperDateFormatter: paperDateFormatter, paint: notesChrome?.paint,
+        liveNoteIDs: liveNoteIDs,
         onOpenDestination: onOpenDestination,
-        onDelete: { model.requestDelete(record.id) }
+        onExportRecording: history.canExportRecording(record.id)
+          ? { history.exportRecording(record.id) } : nil,
+        isPendingRecording: history.pendingRecords.contains { $0.id == record.id },
+        pendingExportReason: history.pendingExportReasons[record.id],
+        onDelete: { model.requestDelete(record.id) },
+        inboxChooser: DictationHistoryInboxReview.chooser(inboxChooser, for: record),
+        onChooseInboxDestination: onChooseInboxDestination
       )
     }
 
@@ -506,29 +668,123 @@
     private var confirmationMessage: String {
       switch model.pendingConfirmation {
       case .delete:
-        "This removes the local transcript record. This cannot be undone."
+        "This removes the local History item and any recording it contains. This cannot be undone."
       case .clear:
-        "This removes all local transcript records. This cannot be undone."
+        "This removes all local History items and their recordings. This cannot be undone."
       case nil:
         ""
       }
     }
   }
 
+  enum DictationHistoryInboxReview {
+    static let chooseNoteTitle = "Choose Note"
+    static let chooseNoteIdentifier = "fleck-history-choose-note"
+
+    static func chooser(
+      _ chooser: DictationCapsuleChooser?,
+      for record: DictationHistoryRecord
+    ) -> DictationCapsuleChooser? {
+      guard let chooser, chooser.displaysMenu, chooser.captureID == record.id,
+        record.requiresInboxReview == true, record.insertionOutcome == .saved
+      else { return nil }
+      return chooser
+    }
+
+    static func items(
+      for chooser: DictationCapsuleChooser,
+      choose: @escaping (DictationCapsuleChooser, UUID?) -> Void
+    ) -> [SettingsDropdownItem] {
+      var items = chooser.choices.map { choice in
+        let title = choice.isCurrentDestination && !chooser.allowsKeepInInbox
+          ? "Retry \(choice.title)" : choice.menuTitle
+        return SettingsDropdownItem(title: title) { choose(chooser, choice.id) }
+      }
+      if chooser.allowsKeepInInbox {
+        items.append(SettingsDropdownItem(title: chooser.keepInboxTitle) { choose(chooser, nil) })
+      }
+      return items
+    }
+  }
+
   private struct HistoryRow: View {
     @Environment(\.fleckThemeSnapshot) private var theme
+    @State private var chooseNoteAnchor = SettingsDropdownAnchor()
     let record: DictationHistoryRecord
     let paperDateFormatter: DateFormatter?
+    let paint: NotesSolidPaint?
     let liveNoteIDs: Set<UUID>?
     let onOpenDestination: (UUID) -> Void
+    let onExportRecording: (() -> Void)?
+    let isPendingRecording: Bool
+    let pendingExportReason: PendingDictationExportReason?
     let onDelete: () -> Void
+    var inboxChooser: DictationCapsuleChooser? = nil
+    var onChooseInboxDestination: ((DictationCapsuleChooser, UUID?) -> Void)? = nil
+
+    private func presentInboxChooser() {
+      guard let inboxChooser, let onChooseInboxDestination else { return }
+      let items = DictationHistoryInboxReview.items(for: inboxChooser, choose: onChooseInboxDestination)
+      let anchor = chooseNoteAnchor
+      DispatchQueue.main.async { anchor.present(items, edge: .leading) }
+    }
+
+    @ViewBuilder
+    private func chooseNoteButton<Content: View>(
+      @ViewBuilder _ button: (Button<Text>) -> Content
+    ) -> some View {
+      if let inboxChooser, onChooseInboxDestination != nil {
+        button(Button(action: presentInboxChooser) { Text(DictationHistoryInboxReview.chooseNoteTitle) })
+          .background(SettingsDropdownAnchorView(anchor: chooseNoteAnchor).accessibilityHidden(true))
+          .accessibilityIdentifier(DictationHistoryInboxReview.chooseNoteIdentifier)
+          .accessibilityHint(inboxChooser.menuAccessibilityHint)
+      }
+    }
 
     var body: some View {
       let presentation = DictationHistoryRowPresentation(record: record)
-      if let paperDateFormatter {
+      if let onExportRecording {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(record.completedAt.formatted(date: .abbreviated, time: .shortened))
+            .font(.caption)
+          if isPendingRecording {
+            Text(pendingRecordingStatus)
+            if !record.rawTranscript.isEmpty {
+              transcript(presentation.primaryTitle, text: presentation.primaryTranscript)
+              if let raw = presentation.rawTranscript {
+                transcript("Raw", text: raw)
+              }
+            }
+          } else {
+            Text("Not transcribed. Export or delete this recording before starting another dictation. It is only kept while Fleck is open.")
+          }
+          HStack {
+            Button("Export Recording…", action: onExportRecording)
+            Button("Delete", role: .destructive, action: onDelete)
+          }
+        }
+        .padding(.vertical, 12)
+      } else if let paperDateFormatter {
         paperRow(presentation, dateFormatter: paperDateFormatter)
       } else {
         standardRow(presentation)
+      }
+    }
+
+    private var pendingRecordingStatus: String {
+      switch pendingExportReason {
+      case .expired:
+        return "Automatic retry expired. You can still export this recording."
+      case .noSpeech:
+        return "Enhanced did not detect speech. You can still export this recording."
+      case .unreadable:
+        return "Fleck could not read this recording. You can export the original audio file."
+      case .cancelled:
+        return "Transcription was cancelled. You can still export this recording."
+      case nil:
+        return record.mode == .smartCapture
+          ? "Pending transcription. Fleck will try again when Enhanced is ready."
+          : "The original editor is no longer active. Export this recording to keep it."
       }
     }
 
@@ -558,10 +814,11 @@
             copy(record.rawTranscript)
           }
           Button("Open Destination") {
-            guard let id = record.destination?.noteID else { return }
-            onOpenDestination(id)
+            guard canOpenDestination, let savedDestination else { return }
+            onOpenDestination(savedDestination.noteID)
           }
-          .disabled(record.destination == nil || record.insertionOutcome != .saved)
+          .disabled(!canOpenDestination)
+          chooseNoteButton { $0.buttonStyle(.borderless) }
           Spacer()
           Button("Delete", role: .destructive, action: onDelete)
         }
@@ -573,7 +830,7 @@
     private func paperRow(
       _ presentation: DictationHistoryRowPresentation, dateFormatter: DateFormatter
     ) -> some View {
-      let metadata = paperInk("#B9BEC6")
+      let metadata = paint?.secondaryInk ?? paperInk("#B9BEC6")
       let showsRawComparison = presentation.rawTranscript != nil
       return VStack(alignment: .leading, spacing: 0) {
         Text(dateFormatter.string(from: record.completedAt))
@@ -589,19 +846,22 @@
             .font(.system(size: 10))
             .frame(width: 14, height: 14)
             .accessibilityHidden(true)
-          if let savedDestination {
+          if let destinations = record.filedDestinations, destinations.count > 1 {
+            Text("Saved to \(destinationTitle)")
+              .fixedSize(horizontal: false, vertical: true)
+          } else if let savedDestination {
             HStack(spacing: 0) {
               Text("Saved to ")
-              if canOpenPaperDestination {
+              if canOpenDestination {
                 Button {
                   onOpenDestination(savedDestination.noteID)
                 } label: {
-                  Text(savedDestination.title).underline()
+                  Text(destinationTitle).underline()
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Open the destination note")
               } else {
-                Text(savedDestination.title)
+                Text(destinationTitle)
               }
             }
           } else {
@@ -623,13 +883,14 @@
           }
           .buttonStyle(paperAction(width: presentation.canCopyClean ? 82 : 90))
           Button {
-            guard canOpenPaperDestination, let savedDestination else { return }
+            guard canOpenDestination, let savedDestination else { return }
             onOpenDestination(savedDestination.noteID)
           } label: {
             paperActionLabel("Open Destination")
           }
-          .buttonStyle(paperAction(width: 140, disabled: !canOpenPaperDestination))
-          .disabled(!canOpenPaperDestination)
+          .buttonStyle(paperAction(width: 140, disabled: !canOpenDestination))
+          .disabled(!canOpenDestination)
+          chooseNoteButton { $0.font(.system(size: 13)).buttonStyle(paperAction(width: 104)) }
           Spacer(minLength: 0)
           Button(role: .destructive, action: onDelete) { paperActionLabel("Delete") }
             .buttonStyle(paperAction(width: 70, destructive: true))
@@ -644,13 +905,14 @@
       VStack(alignment: .leading, spacing: isSecondary ? 5 : 4) {
         Text(title)
           .font(.system(size: 12))
-          .foregroundStyle(paperInk("#B9BEC6"))
+          .foregroundStyle(paint?.secondaryInk ?? paperInk("#B9BEC6"))
         Text(text)
           .font(.system(
             size: isSecondary ? 14 : 16, weight: theme.increasedContrast ? .regular : .light
           ))
           .tracking(0.3)
-          .foregroundStyle(paperInk(isSecondary ? "#CDD1D7" : "#ECEEF1"))
+          .foregroundStyle(isSecondary ? paint?.secondaryInk ?? paperInk("#CDD1D7")
+            : paint?.primaryInk ?? paperInk("#ECEEF1"))
           .lineSpacing(4)
           .textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -661,7 +923,7 @@
       record.insertionOutcome == .saved ? record.destination : nil
     }
 
-    private var canOpenPaperDestination: Bool {
+    private var canOpenDestination: Bool {
       guard let savedDestination else { return false }
       return liveNoteIDs?.contains(savedDestination.noteID) ?? true
     }
@@ -673,17 +935,23 @@
     private func paperAction(
       width: CGFloat, disabled: Bool = false, destructive: Bool = false
     ) -> NotesSolidActionStyle {
-      let red = paperInk("#FF969B")
+      let red = paint?.saveErrorInk ?? paperInk("#FF969B")
+      let ink = disabled ? paint?.secondaryInk : paint?.primaryInk
       return NotesSolidActionStyle(
         width: width, height: 32,
-        ink: destructive ? red : paperInk(disabled ? "#858B95" : "#ECEEF1"),
-        surface: destructive ? red.opacity(13.0 / 255) : paperInk(disabled ? "#292C31" : "#35383E"),
-        outline: destructive ? red.opacity(40.0 / 255) : paperInk(disabled ? "#34373D" : "#464A51")
+        ink: destructive ? red : ink ?? paperInk(disabled ? "#858B95" : "#ECEEF1"),
+        surface: destructive ? red.opacity(13.0 / 255)
+          : paint?.toolbarField ?? paperInk(disabled ? "#292C31" : "#35383E"),
+        outline: destructive ? red.opacity(40.0 / 255)
+          : paint?.outline ?? paperInk(disabled ? "#34373D" : "#464A51")
       )
     }
 
     private var destinationTitle: String {
       guard record.insertionOutcome == .saved else { return "Unsaved" }
+      if let destinations = record.filedDestinations, destinations.count > 1 {
+        return destinations.map(\.title).joined(separator: ", ")
+      }
       return record.destination?.title ?? "Unsaved"
     }
 

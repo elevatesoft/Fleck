@@ -371,14 +371,15 @@
     let appState: AppState
     let inputs: SettingsAppearanceInputs
     let glassSurface: FleckGlassSurface?
+    let shellAppearance: FleckChromeAppearance
     let searchRequest: SettingsSearchRequest?
     let onChooseBackground: () -> Void
+    let onCropBackground: () -> Void
     let onBackgroundRemovalError: () -> Void
-    let onCropBackground: (NotesBackgroundCropRequest) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.appState === rhs.appState && lhs.inputs == rhs.inputs
-        && lhs.glassSurface == rhs.glassSurface
+        && lhs.glassSurface == rhs.glassSurface && lhs.shellAppearance == rhs.shellAppearance
         && lhs.searchRequest == rhs.searchRequest
     }
 
@@ -404,6 +405,7 @@
       VStack(alignment: .leading, spacing: 18) {
         SettingsPaneRows(title: "Display", darkSolid: true) {
           appearanceMode
+          SettingsPaperRowSeparator(preservesLayout: true)
           SettingsAppearanceToggleValue(appState: appState, keyPath: \.reduceMotionInFleck) { isOn in
             SettingsToggleRow(
               title: "Reduce motion in Fleck",
@@ -570,13 +572,21 @@
               Spacer(minLength: 4)
               NotesPaperIcon(glyph: .fontDisclosure).accessibilityHidden(true)
             }
-            .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)))
-            .foregroundStyle(chrome.popoverInk)
-            .padding(.horizontal, 8)
-            .frame(width: uiFont.pointSize(SettingsPaperStyle.scaled(110, for: typeSize)))
+            .font(uiFont.font(size: SettingsPaperStyle.scaled(12.5, for: typeSize)))
+            .foregroundStyle(SettingsDropdownStyle.ink(theme))
+            .padding(.leading, 11)
+            .padding(.trailing, 10)
+            .frame(width: uiFont.pointSize(SettingsPaperStyle.scaled(120, for: typeSize)))
             .frame(minHeight: 28)
-            .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5))
-            .background(chrome.toolbarField, in: RoundedRectangle(cornerRadius: 5))
+            .fleckHoverFill(in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(
+              SettingsDropdownStyle.field(theme), in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(SettingsDropdownStyle.edge(theme))
+                .allowsHitTesting(false)
+            }
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
@@ -665,15 +675,19 @@
       SettingsPaperRowSeparator(preservesLayout: true)
       notesBackgroundSlider("Image blur", detail: "Soften busy detail behind your notes.",
         value: \.blur)
+        .settingsSearchAnchor(.appearanceImageBlur, request: searchRequest)
       SettingsPaperRowSeparator(preservesLayout: true)
       notesBackgroundSlider("Image dimming",
         detail: "Darkens the photo in Dark mode and lightens it in Light mode.",
         value: \.dim)
+        .settingsSearchAnchor(.appearanceImageDimming, request: searchRequest)
       SettingsPaperRowSeparator(preservesLayout: true)
       notesBackgroundSlider("Image fade", detail: "Fade the photo out toward the bottom of the window.",
         value: \.fade)
+        .settingsSearchAnchor(.appearanceImageFade, request: searchRequest)
       SettingsPaperRowSeparator(preservesLayout: true)
       notesBackgroundGrainRow
+        .settingsSearchAnchor(.appearanceImageGrain, request: searchRequest)
     }
 
     private var notesBackgroundAdjustmentsDisabled: Bool {
@@ -721,18 +735,12 @@
           notesBackgroundThumbnail
             .padding(.trailing, 6)
           if hasImage {
-            notesBackgroundIconButton("crop", label: "Crop background image") {
-              Task {
-                guard let source = await appState.notesGlassBackgroundCropSource() else { return }
-                onCropBackground(NotesBackgroundCropRequest(image: source.image, crop: source.crop))
-              }
-            }
+            notesBackgroundIconButton("crop", label: "Crop background image", action: onCropBackground)
           }
           notesBackgroundIconButton(
-            "square.and.pencil", label: hasImage ? "Replace background image" : "Choose background image"
-          ) {
-            onChooseBackground()
-          }
+            "square.and.pencil", label: hasImage ? "Replace background image" : "Choose background image",
+            action: onChooseBackground
+          )
           if hasImage {
             notesBackgroundIconButton("trash", label: "Remove background image") {
               Task {
@@ -752,12 +760,10 @@
 
     private var notesBackgroundThumbnail: some View {
       let shape = RoundedRectangle(cornerRadius: 7)
-      let image = inputs.image
-      return Button {
-        onChooseBackground()
-      } label: {
+      let label = inputs.image == nil ? "Choose background image" : "Replace background image"
+      return Button(action: onChooseBackground) {
         ZStack {
-          if let image {
+          if let image = inputs.image {
             Image(decorative: image, scale: 1)
               .resizable()
               .interpolation(.medium)
@@ -775,8 +781,8 @@
         .contentShape(shape)
       }
       .buttonStyle(.plain)
-      .help(image == nil ? "Choose background image" : "Replace background image")
-      .accessibilityLabel(image == nil ? "Choose background image" : "Replace background image")
+      .help(label)
+      .accessibilityLabel(label)
     }
 
     private func notesBackgroundIconButton(

@@ -142,17 +142,28 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     @ObservedObject var presentation: AgentActivityIndicatorPresentation
     var usesBell = false
+    var isPinnedHeader = false
+    var usesPinnedHeaderPaint = false
+    var isActivityOpen = false
     let action: () -> Void
 
     var body: some View {
       let button = Button(action: action) {
         if usesBell {
-          NotesPaperIcon(glyph: .bell)
+          NotesPaperIcon(glyph: .bell, strokeInk: isActivityOpen ? theme.color(.textPrimary) : nil)
+            .environment(\.usesPinnedNotesHeaderPaint, usesPinnedHeaderPaint)
             .frame(width: 28, height: 28)
+            .background {
+              if isActivityOpen {
+                RoundedRectangle(cornerRadius: 6)
+                  .fill(theme.color(theme.appearance == .light ? .selectionFill : .raised))
+              }
+            }
             .overlay(alignment: .topTrailing) {
               if presentation.state == .working {
                 Circle()
-                  .fill(Color(nsColor: NSColor(hex: "#E5E9ED")!))
+                  .fill(theme.appearance == .light
+                    ? theme.color(.textPrimary) : Color(nsColor: NSColor(hex: "#E5E9ED")!))
                   .frame(width: 5, height: 5)
                   .padding(2)
                   .accessibilityHidden(true)
@@ -165,6 +176,7 @@
               }
             }
             .contentShape(Rectangle())
+            .modifier(PinnedNotesHeaderHover(active: usesPinnedHeaderPaint))
         } else {
           HStack(spacing: 4) {
             switch FleckMark.load(template: true) {
@@ -186,7 +198,8 @@
         }
       }
       .buttonStyle(.plain)
-      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), isAllowed: usesBell)
+      .fleckHoverFill(in: RoundedRectangle(cornerRadius: isPinnedHeader ? 5 : 6),
+        isAllowed: usesBell && !usesPinnedHeaderPaint)
 
       return Group {
         if usesBell && presentation.state == .idle {

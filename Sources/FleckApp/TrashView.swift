@@ -1,234 +1,129 @@
 #if os(macOS)
-  import SwiftUI
   import FleckCore
+  import SwiftUI
 
   struct TrashView: View {
-    private enum Focus: Hashable {
-      case done
-      case restore(UUID)
-    }
-
     @EnvironmentObject private var appState: AppState
-    @FleckReduceMotion private var reduceMotion
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.fleckChromeAppearance) private var appearance
-    @Environment(\.locale) private var locale
-    @FocusState private var focus: Focus?
+    @Environment(\.calendar) private var calendar
+    @ObservedObject var controller: WorkspaceSearchController
+    let presentationID: UInt64
     let onDone: () -> Void
     var now: () -> Date = { Date() }
 
-    private var solidChrome: NotesSolidChrome {
-      NotesSolidChrome(theme: theme, appearance: appearance)
+    static func daysRemaining(for trashedNote: TrashedNote, now: Date) -> Int {
+      let expiry = trashedNote.deletedAt.addingTimeInterval(30 * 24 * 60 * 60)
+      return max(0, Int(ceil(expiry.timeIntervalSince(now) / (24 * 60 * 60))))
+    }
+
+    static func content(
+      trashed: [TrashedNote],
+      query: String,
+      error: String?,
+      now: Date,
+      calendar: Calendar
+    ) -> NotesPanelContent {
+      var content = NotesPanelContent(
+        icon: .trash,
+        title: "Trash",
+        field: .init(placeholder: "Search Trash", label: "Search Trash", hint: "Search deleted notes"),
+        closeLabel: "Close Trash"
+      )
+      content.error = error.map { ("Could not update Trash: \($0)", "notes-trash-error") }
+      guard !trashed.isEmpty else {
+        content.empty = .init(title: "Trash is empty", detail: "Deleted notes stay here for 30 days.")
+        return content
+      }
+      let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      content.highlight = term
+      let week = calendar.dateInterval(of: .weekOfYear, for: now)
+      var thisWeek: [NotesPanelRow] = []
+      var earlier: [NotesPanelRow] = []
+      for entry in trashed {
+        let title = entry.note.displayTitle
+        guard term.isEmpty || title.localizedStandardContains(term)
+          || entry.note.body.localizedStandardContains(term)
+        else { continue }
+        let preview = NotePreview.text(of: entry.note.body, title: title)
+        let days = daysRemaining(for: entry, now: now)
+        let remaining = days == 1 ? "1 day left" : "\(days) days left"
+        let row = NotesPanelRow(
+          id: entry.id.uuidString,
+          layout: .result,
+          title: title,
+          snippet: preview,
+          trailing: days <= 3 ? .warning(remaining) : .text(remaining),
+          buttonTitle: "Restore",
+          accessibilityLabel: [title, preview, remaining].filter { !$0.isEmpty }.joined(separator: ", ")
+        )
+        if let week, week.start <= entry.deletedAt, entry.deletedAt < week.end {
+          thisWeek.append(row)
+        } else {
+          earlier.append(row)
+        }
+      }
+      content.sections = [
+        NotesPanelSection(title: "Deleted this week", rows: thisWeek),
+        NotesPanelSection(title: "Deleted earlier", rows: earlier),
+      ].filter { !$0.rows.isEmpty }
+      if content.sections.isEmpty {
+        content.noResults = .init(title: "No notes match “\(term)”")
+      }
+      content.footerLeading = "Notes are deleted for good after 30 days"
+      let count = content.rowIDs.count
+      if count > 0 {
+        content.hints = (count > 1 ? [.move] : []) + [.activate("Restore")]
+      }
+      return content
+    }
+
+    private var currentContent: NotesPanelContent {
+      var content = Self.content(
+        trashed: appState.trashedNotes,
+        query: controller.query,
+        error: appState.trashUpdateError,
+        now: now(),
+        calendar: calendar
+      )
+      for section in content.sections.indices {
+        for index in content.sections[section].rows.indices {
+          let id = content.sections[section].rows[index].id
+          content.sections[section].rows[index].menu = [.init(title: "Restore") { restore(id) }]
+        }
+      }
+      return content
     }
 
     var body: some View {
-      Group {
-        if solidChrome.isActive {
-          solidTrash
-        } else {
-          legacyTrash
-        }
-      }
+      let content = currentContent
+      let selectedID = controller.selection(in: content.rowIDs)
+      NotesSearchPanel(
+        controller: controller,
+        content: content,
+        presentationID: presentationID,
+        onKey: { key in
+          guard case .activate(let isInitialPress) = key else { return false }
+          if isInitialPress, let selectedID { restore(selectedID) }
+          return true
+        },
+        onActivate: { controller.highlight(row: $0) },
+        onRowButton: restore,
+        onDismiss: onDone
+      )
       .task {
         await appState.refreshTrash()
       }
     }
 
-    private var solidTrash: some View {
-      VStack(spacing: 0) {
-        HStack {
-          VStack(alignment: .leading, spacing: 3) {
-            Text("Trash")
-              .font(.system(size: 20, weight: .semibold))
-              .accessibilityAddTraits(.isHeader)
-            Text("Deleted notes are kept on this Mac for 30 days.")
-              .font(.system(size: 12))
-              .foregroundStyle(theme.color(.caption))
-          }
-          Spacer(minLength: 12)
-          Button(action: onDone) {
-            trashButtonLabel("Done", width: 58, prominent: true)
-          }
-          .focused($focus, equals: .done)
-          .fleckNeutralControlOutline(isFocused: focus == .done, cornerRadius: 6)
-          .keyboardShortcut(.defaultAction)
-          .accessibilityIdentifier("notes-trash-done")
-        }
-        .padding(.horizontal, 19)
-        .frame(height: 82)
-        .background(solidChrome.dialogHeader)
-        .overlay(alignment: .bottom) { trashSeparator }
-
-        if appState.trashedNotes.isEmpty {
-          VStack(spacing: 12) {
-            Image(systemName: "trash")
-              .font(.system(size: 25))
-              .foregroundStyle(theme.color(.caption))
-              .accessibilityHidden(true)
-            Text("Trash is Empty")
-              .font(.system(size: 17, weight: .semibold))
-              .accessibilityAddTraits(.isHeader)
-            Text("Notes you delete will appear here for 30 days.")
-              .font(.system(size: 12))
-              .foregroundStyle(theme.color(.caption))
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-          ScrollView {
-            LazyVStack(spacing: 0) {
-              ForEach(appState.trashedNotes) { trashedNote in
-                HStack(spacing: 12) {
-                  VStack(alignment: .leading, spacing: 5) {
-                    Text(trashedNote.note.displayTitle)
-                      .font(.system(size: 14, weight: .semibold))
-                      .lineLimit(1)
-                    Text(deletionDescription(for: trashedNote))
-                      .font(.system(size: 11))
-                      .foregroundStyle(theme.color(.caption))
-                      .lineLimit(1)
-                  }
-                  Spacer(minLength: 0)
-                  Button {
-                    restoreInPlace(trashedNote)
-                  } label: {
-                    trashButtonLabel("Restore", width: 68)
-                  }
-                  .focused($focus, equals: .restore(trashedNote.id))
-                  .fleckNeutralControlOutline(
-                    isFocused: focus == .restore(trashedNote.id), cornerRadius: 6
-                  )
-                  .accessibilityLabel("Restore \(trashedNote.note.displayTitle)")
-                  .accessibilityIdentifier("notes-trash-restore-\(trashedNote.id.uuidString)")
-                }
-                .frame(height: 66)
-                .overlay(alignment: .bottom) { trashSeparator }
-              }
-            }
-            .padding(.horizontal, 19)
-            .padding(.vertical, 6)
-            .animation(motion.standard, value: appState.trashedNotes.map(\.id))
-          }
-        }
-
-        if let error = appState.trashUpdateError {
-          Text("Could not update Trash: \(error)")
-            .font(.system(size: 12))
-            .foregroundStyle(theme.color(.error))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 19)
-            .padding(.bottom, 16)
-            .accessibilityIdentifier("notes-trash-error")
-        }
+    private func restore(_ rowID: String) {
+      let rows = currentContent.rowIDs
+      guard let entry = appState.trashedNotes.first(where: { $0.id.uuidString == rowID }),
+        appState.restore(entry, selectsRestoredNote: false) != nil
+      else { return }
+      guard let index = rows.firstIndex(of: rowID) else { return }
+      let remaining = rows.filter { $0 != rowID }
+      if !remaining.isEmpty {
+        controller.highlight(row: remaining[min(index, remaining.count - 1)])
       }
-      .buttonStyle(.plain)
-    }
-
-    private func restoreInPlace(_ trashedNote: TrashedNote) {
-      let notes = appState.trashedNotes
-      guard let index = notes.firstIndex(where: { $0.id == trashedNote.id }) else { return }
-      let neighbor = index + 1 < notes.count ? notes[index + 1] : (index > 0 ? notes[index - 1] : nil)
-      guard appState.restore(trashedNote, selectsRestoredNote: false) != nil else { return }
-      if focus == .restore(trashedNote.id) { focus = neighbor.map { .restore($0.id) } ?? .done }
-    }
-
-    private var trashSeparator: some View {
-      Rectangle()
-        .fill(solidChrome.dialogSeparator)
-        .frame(height: 1)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func trashButtonLabel(_ title: String, width: CGFloat, prominent: Bool = false) -> some View {
-      Text(title)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(theme.color(prominent ? .accentText : .textPrimary))
-        .frame(width: width, height: 28)
-        .background {
-          RoundedRectangle(cornerRadius: 6)
-            .fill(prominent ? theme.color(.accent) : solidChrome.toolbarField)
-            .overlay {
-              RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(solidChrome.outline, lineWidth: 1)
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
-    private var legacyTrash: some View {
-      VStack(spacing: 0) {
-        HStack {
-          VStack(alignment: .leading, spacing: 3) {
-            Text("Trash")
-              .font(.title2.weight(.semibold))
-            Text("Deleted notes are kept on this Mac for 30 days.")
-              .font(.callout)
-              .foregroundStyle(theme.color(.textSecondary))
-          }
-          Spacer()
-          Button("Done", action: onDone)
-          .keyboardShortcut(.defaultAction)
-        }
-        .padding()
-
-        Divider()
-
-        if appState.trashedNotes.isEmpty {
-          ContentUnavailableView(
-            "Trash is Empty",
-            systemImage: "trash",
-            description: Text("Notes you delete will appear here for 30 days.")
-          )
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-          List(appState.trashedNotes) { trashedNote in
-            HStack(spacing: 12) {
-              VStack(alignment: .leading, spacing: 4) {
-                Text(trashedNote.note.displayTitle)
-                  .font(.headline)
-                  .lineLimit(1)
-                Text(deletionDescription(for: trashedNote))
-                  .font(.caption)
-                  .foregroundStyle(theme.color(.textSecondary))
-              }
-              Spacer()
-              Button("Restore") {
-                appState.restore(trashedNote)
-              }
-            }
-            .padding(.vertical, 4)
-            .transition(
-              .opacity.combined(
-                with: .offset(x: motion.offset)
-              )
-            )
-          }
-          .animation(motion.standard, value: appState.trashedNotes.map(\.id))
-        }
-
-        if let error = appState.saveError {
-          Text("Could not update Trash: \(error)")
-            .font(.caption)
-            .foregroundStyle(theme.color(.error))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal)
-            .padding(.bottom, 10)
-        }
-      }
-    }
-
-    private var motion: AppMotion {
-      AppMotion(reduceMotion: reduceMotion)
-    }
-
-    private func deletionDescription(for trashedNote: TrashedNote) -> String {
-      let deletionDate = trashedNote.deletedAt.formatted(
-        Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale)
-      )
-      let expiry = trashedNote.deletedAt.addingTimeInterval(30 * 24 * 60 * 60)
-      let daysRemaining = max(0, Int(ceil(expiry.timeIntervalSince(now()) / (24 * 60 * 60))))
-      let dayLabel = daysRemaining == 1 ? "day" : "days"
-      return "Deleted \(deletionDate) · \(daysRemaining) \(dayLabel) remaining"
     }
   }
 #endif

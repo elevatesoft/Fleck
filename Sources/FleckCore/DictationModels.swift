@@ -17,6 +17,11 @@ public enum DictationMode: String, Codable, Sendable {
   case smartCapture
 }
 
+public enum DictationCapturePreference: String, Codable, CaseIterable, Sendable {
+  case automatic
+  case smartCapture
+}
+
 public enum DictationSpeechEngine: String, Codable, CaseIterable, Sendable {
   case standard
   case enhancedLocal
@@ -100,6 +105,9 @@ public struct DictationHistoryRecord: Identifiable, Codable, Equatable, Sendable
   public var cleanupOutcome: DictationCleanupOutcome
   public var destination: DictationDestination?
   public var insertionOutcome: DictationInsertionOutcome
+  public var filedDestinations: [DictationDestination]?
+  public var requiresInboxReview: Bool?
+  public var vocabularyUnavailable: Bool?
 
   public init(
     id: UUID,

@@ -76,6 +76,7 @@ import Testing
     panel: DictationCapsulePanel(),
     automaticallyAdvancesLivePill: false
   )
+  controller.setPanelVisibilitySuppressedForTesting(true)
   defer { controller.dismiss() }
   var selections = 0
 
@@ -89,33 +90,30 @@ import Testing
       }
     )
 
-    let withChooser = DictationCapsulePresentation(
-      status: context.status,
-      action: .undo,
-      chooser: chooser,
-      context: context
+    let presentation = DictationCapsulePresentation(
+      status: controller.currentContext.status,
+      action: controller.presentationModel.action,
+      chooser: controller.currentChooser,
+      context: controller.currentContext
     )
-    let withoutChooser = DictationCapsulePresentation(
-      status: context.status,
-      action: .undo,
-      context: context
-    )
-    let needsRoutingRecovery: Bool = if case .routingFailure = context.status { true } else { false }
-    #expect(controller.currentContext.status == (needsRoutingRecovery ? context.status : .idle))
-    #expect(controller.currentChooser == (needsRoutingRecovery ? chooser : nil))
-    #expect(controller.presentationModel.chooser == (needsRoutingRecovery ? chooser : nil))
-    #expect(controller.panel.allowsActions == needsRoutingRecovery)
+    #expect(controller.currentContext == .init(status: .idle, sessionID: captureID))
+    #expect(controller.currentChooser == nil)
+    #expect(controller.presentationModel.chooser == nil)
+    #expect(!controller.panel.allowsActions)
     #expect(controller.errorPresentationModel.presentation == nil)
-    if needsRoutingRecovery {
-      #expect(withChooser.widthCeiling > withoutChooser.widthCeiling)
-    } else {
-      #expect(withChooser.widthCeiling == withoutChooser.widthCeiling)
-      #expect(withChooser.visibleText == nil)
-    }
+    #expect(controller.panel.frame.size == DictationCapsuleController.livePillHostSize)
+    #expect(presentation.visibleText == nil)
+    #expect(presentation.voiceOverText == "Fleck dictation ready")
     controller.presentationModel.choiceHandler(captureID, noteID)
   }
 
-  #expect(selections == 1)
+  #expect(selections == 0)
+  var reviewSelections: [(UUID, UUID?)] = []
+  DictationHistoryInboxReview.items(for: chooser) { snapshot, id in
+    reviewSelections.append((snapshot.captureID, id))
+  }.forEach { $0.action() }
+  #expect(reviewSelections.map { $0.0 } == [captureID, captureID])
+  #expect(reviewSelections.map { $0.1 } == [noteID, nil])
 }
 
 @Test @MainActor func FleckCapsuleRejectsStaleChooserAndKeepsUsedOriginalFallbackVisible() {
@@ -265,16 +263,23 @@ import Testing
   let sessionID = UUID()
   model.presentArming(sessionID: sessionID, at: 10, reduceMotion: false)
 
-  model.tick(at: 10.16, displayedEnergy: 0)
+  let open = FleckPillLivePresentationModel.openDuration
+  let close = FleckPillLivePresentationModel.closeDuration
+  model.tick(at: 10 + open / 2, displayedEnergy: 0)
   #expect(abs(model.frame.expansion - 0.5) < 0.000001)
-  model.tick(at: 10.32, displayedEnergy: 0)
+  model.tick(at: 10 + open, displayedEnergy: 0)
   #expect(model.frame.expansion == 1)
 
-  model.presentStandby(at: 10.32, renderedFrame: model.frame, animated: true, reduceMotion: false)
+  model.presentStandby(
+    at: 10 + open,
+    renderedFrame: model.frame,
+    animated: true,
+    reduceMotion: false
+  )
   #expect(model.state == .closing)
-  model.tick(at: 10.48, displayedEnergy: 0)
+  model.tick(at: 10 + open + close / 2, displayedEnergy: 0)
   #expect(abs(model.frame.expansion - 0.5) < 0.000001)
-  model.tick(at: 10.65, displayedEnergy: 0)
+  model.tick(at: 10 + open + close + 0.01, displayedEnergy: 0)
 
   #expect(model.state == .standby)
   #expect(model.frame.expansion == 0)
@@ -427,8 +432,10 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   )
   var frameCount = 0
   var publicationCount = 0
-  let frameObservation = model.$frame.dropFirst().sink { _ in frameCount += 1 }
-  let objectObservation = model.objectWillChange.sink { publicationCount += 1 }
+  var rootPublicationCount = 0
+  let frameObservation = model.frames.$frame.dropFirst().sink { _ in frameCount += 1 }
+  let objectObservation = model.frames.objectWillChange.sink { publicationCount += 1 }
+  let rootObservation = model.objectWillChange.sink { rootPublicationCount += 1 }
   let initialGeneration = model.renderGeneration
 
   for index in 1...120 {
@@ -437,9 +444,11 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
 
   #expect(frameCount == 120)
   #expect(publicationCount == 120)
+  #expect(rootPublicationCount == 0)
   #expect(model.renderGeneration == initialGeneration + 120)
   withExtendedLifetime(frameObservation) {}
   withExtendedLifetime(objectObservation) {}
+  withExtendedLifetime(rootObservation) {}
 }
 
 @Test @MainActor func FleckPillWavePhasePausesAtSettledSilenceAndResumesContinuously() {
@@ -455,12 +464,12 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   model.tick(at: 10.1, displayedEnergy: 0.5)
   #expect(model.frame.phase == 0)
   model.tick(at: 10.2, displayedEnergy: 0.5)
-  #expect(abs(model.frame.phase - 0.6075) < 0.000001)
+  #expect(abs(model.frame.phase - FleckPillMotion.liveWavePhaseRate * 0.1) < 0.000001)
   model.tick(at: 10.3, displayedEnergy: 0.5)
   let phaseBeforeSilence = model.frame.phase
   model.tick(at: 10.4, displayedEnergy: 0)
   let settledPhase = model.frame.phase
-  #expect(abs(settledPhase - phaseBeforeSilence - 0.6075) < 0.000001)
+  #expect(abs(settledPhase - phaseBeforeSilence - FleckPillMotion.liveWavePhaseRate * 0.1) < 0.000001)
   #expect(model.frame.energy == 0)
   #expect(!model.needsAnimation)
 
@@ -473,7 +482,7 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   model.tick(at: 30.1, displayedEnergy: 0.5)
   #expect(model.frame.phase == settledPhase)
   model.tick(at: 30.2, displayedEnergy: 0.5)
-  #expect(abs(model.frame.phase - settledPhase - 0.6075) < 0.000001)
+  #expect(abs(model.frame.phase - settledPhase - FleckPillMotion.liveWavePhaseRate * 0.1) < 0.000001)
 }
 
 @Test @MainActor func FleckPillLivePhaseMatches6_075AcrossTickCadences() {
@@ -493,10 +502,10 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
 
   let sixtyFPSPhase = phaseAfterTicks(interval: 1.0 / 60, count: 24)
   let thirtyFPSPhase = phaseAfterTicks(interval: 1.0 / 30, count: 12)
-  let expectedPhase = 6.075 * 0.4
+  let expectedPhase = 13.5 * 0.4
 
   #expect(FleckPillMotion.wavePhaseRate == 2.7)
-  #expect(FleckPillMotion.liveWavePhaseRate == 6.075)
+  #expect(FleckPillMotion.liveWavePhaseRate == 13.5)
   #expect(abs(sixtyFPSPhase - expectedPhase) < 0.000000001)
   #expect(abs(thirtyFPSPhase - expectedPhase) < 0.000000001)
   #expect(abs(sixtyFPSPhase - thirtyFPSPhase) < 0.000000001)
@@ -612,7 +621,7 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   #expect(model.frame.signalOpacity == consumedFrame.signalOpacity)
   #expect(model.frame.processingMix == consumedFrame.processingMix)
 
-  model.tick(at: 30.4, displayedEnergy: 0.1)
+  model.tick(at: 30.1 + FleckPillLivePresentationModel.flattenDuration + 0.001, displayedEnergy: 0.1)
   #expect(model.frame.energy == consumedFrame.energy)
   #expect(model.frame.phase == consumedFrame.phase)
   #expect(model.frame.processingMix == 1)
@@ -720,24 +729,24 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   #expect(!controller.fleckPillModel.isVisible)
   #expect(!controller.fleckPillModel.needsAnimation)
   #expect(!controller.fleckPillModel.usesFixedHost)
-  #expect(controller.errorPresentationModel.presentation?.kind == .dictation)
+  #expect(controller.errorPresentationModel.presentation?.kind == .transcription)
   #expect(!panel.hasShadow)
-  #expect(failedPresentation.visibleText == "Dictation failed")
-  #expect(controller.presentationModel.voiceOverLabel == "Dictation failed: capture failed")
+  #expect(failedPresentation.visibleText == "Couldn’t transcribe")
+  #expect(controller.presentationModel.voiceOverLabel == "Couldn’t transcribe: capture failed")
 
   let visibleFrame = try #require(
     panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame
   )
-  let expectedErrorFrame = DictationCapsuleController.errorSurfaceFrame(for: .bottom, in: visibleFrame)
+  let layout = try #require(FleckErrorKind.transcription.paperLayout)
+  let expectedErrorFrame = DictationCapsuleController.errorSurfaceFrame(
+    for: .bottom, in: visibleFrame, layout: layout
+  )
   let host = try #require(panel.contentView)
   host.layoutSubtreeIfNeeded()
-  let expectedIntegerPanelWidth = CGFloat(
-    Int(FleckErrorLayout.approved.canvasWidth.rounded(.up))
-  )
-  #expect(expectedIntegerPanelWidth == 404)
-  #expect(abs(panel.frame.width - expectedIntegerPanelWidth) <= 0.5)
+  #expect(expectedErrorFrame.height == 56)
+  #expect(abs(panel.frame.width - expectedErrorFrame.width) <= 1)
   #expect(abs(panel.frame.height - expectedErrorFrame.height) < 0.5)
-  #expect(abs(host.bounds.width - expectedIntegerPanelWidth) <= 0.5)
+  #expect(abs(host.bounds.width - expectedErrorFrame.width) <= 1)
   #expect(abs(host.bounds.height - expectedErrorFrame.height) < 0.5)
 
   let hiddenGeneration = controller.fleckPillModel.renderGeneration
@@ -758,8 +767,12 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   #expect(!controller.fleckPillModel.needsAnimation)
   #expect(!controller.fleckPillModel.usesFixedHost)
   #expect(!panel.hasShadow)
-  #expect(abs(panel.frame.width - expectedIntegerPanelWidth) <= 0.5)
+  #expect(abs(panel.frame.width - expectedErrorFrame.width) <= 1)
   #expect(abs(panel.frame.height - expectedErrorFrame.height) < 0.5)
+
+  controller.setDock(.left)
+  #expect(controller.fleckPillModel.state == .hidden)
+  #expect(!controller.fleckPillModel.usesFixedHost)
 
   let routingContext = DictationCapsuleContext(
     status: .routingFailure(status: "Routing failed", message: "Destination could not be reached."),
@@ -767,25 +780,20 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
     failureStage: .organize,
     failureKind: .generic
   )
-  controller.render(routingContext)
-  let routingPresentation = try #require(controller.errorPresentationModel.presentation)
-  #expect(routingPresentation.kind == .attention)
-  #expect(routingPresentation.message == "Routing failed")
-  #expect(routingPresentation.actionTitle == nil)
+  controller.render(
+    routingContext,
+    chooser: DictationCapsuleChooser(ambiguity: .init(captureID: sessionID, choices: []))
+  )
+  #expect(controller.currentContext == .init(status: .idle, sessionID: sessionID))
+  #expect(controller.errorPresentationModel.presentation == nil)
   #expect(controller.presentationModel.action == nil)
-  #expect(FleckErrorLayout.approved.visibleWidth == 384)
-  #expect(FleckErrorLayout.approved.visibleHeight == 44)
   #expect(!panel.hasShadow)
   let routingHost = try #require(panel.contentView)
   routingHost.layoutSubtreeIfNeeded()
-  #expect(abs(panel.frame.width - expectedIntegerPanelWidth) <= 0.5)
-  #expect(abs(panel.frame.height - expectedErrorFrame.height) < 0.5)
-  #expect(abs(routingHost.bounds.width - expectedIntegerPanelWidth) <= 0.5)
-  #expect(abs(routingHost.bounds.height - expectedErrorFrame.height) < 0.5)
-
-  controller.setDock(.left)
-  #expect(controller.fleckPillModel.state == .hidden)
-  #expect(!controller.fleckPillModel.usesFixedHost)
+  let idleHostSize = DictationCapsuleController.livePillHostSize
+  #expect(panel.frame.size == idleHostSize)
+  #expect(routingHost.bounds.size == idleHostSize)
+  #expect(controller.fleckPillModel.state == .standby)
 
   let earlyReleaseSessionID = UUID()
   let earlyReleaseContext = DictationCoordinatorContext(

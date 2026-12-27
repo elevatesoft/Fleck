@@ -18,6 +18,12 @@
     }
   }
 
+  private extension NSTextField {
+    var isModelsSearchField: Bool {
+      (placeholderString ?? placeholderAttributedString?.string) == "Search models"
+    }
+  }
+
   private struct ModelsMonitoredEvent: @unchecked Sendable {
     let event: NSEvent
   }
@@ -118,7 +124,7 @@
         if event.type == .keyDown, event.keyCode == 53, !isModalPresented {
           if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
             guard let field = activeTextField(in: window),
-              field.placeholderString == "Search models"
+              field.isModelsSearchField
             else {
               return false
             }
@@ -139,7 +145,7 @@
 
         guard event.type == .leftMouseDown,
           let field = activeTextField(in: window),
-          field.placeholderString == "Search models",
+          field.isModelsSearchField,
           !field.convert(field.bounds, to: nil).contains(event.locationInWindow)
         else {
           return false
@@ -163,7 +169,7 @@
       private func resignSearchField(in window: NSWindow?) {
         guard let window,
           let field = activeTextField(in: window),
-          field.placeholderString == "Search models"
+          field.isModelsSearchField
         else {
           return
         }
@@ -187,14 +193,15 @@
   struct ModelsBrowserView: View {
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @FleckReduceMotion private var reduceMotion
     @ObservedObject private var speechViewModel: AdmittedModelSettingsViewModel
     @ObservedObject private var cleanupViewModel: AdmittedModelSettingsViewModel
+    private let includesCleanupModels: Bool
     @Binding private var pinnedModelKeys: Set<String>
+    private let contentWidth: CGFloat
     @SceneStorage("models.search") private var storedSearchQuery = ""
     @SceneStorage("models.provider") private var providerFilter = "all"
     @SceneStorage("models.type") private var modelTypeFilter = ModelLibraryTypeFilter.all.rawValue
-    @SceneStorage("models.sort.ascending") private var storedSortAscending = true
-    @State private var sortAscending = true
     @SceneStorage("models.selectedID") private var sceneSelectedModelID: String?
     private let selectedModelIDOverride: Binding<String?>?
     @SceneStorage("models.visibleID") private var visibleModelID: String?
@@ -203,21 +210,28 @@
     @State private var hoveredModelID: String?
     @State private var pendingRemoval: ModelLibraryEntry?
     @State private var pendingInstallReview: PendingModelInstallReview?
-    @State private var attributionIsExpanded = false
+    @State private var filingModels: [BundledFilingModel] = []
+    private let filingModelsDirectory: URL?
+    private static let creditsID = "credits"
     private let searchQueryOverride: Binding<String>?
     private let typeFilterOverride: Binding<ModelLibraryTypeFilter>?
 
     init(
       speechViewModel: AdmittedModelSettingsViewModel,
-      cleanupViewModel: AdmittedModelSettingsViewModel,
+      cleanupViewModel: AdmittedModelSettingsViewModel? = nil,
       pinnedModelKeys: Binding<Set<String>>,
+      contentWidth: CGFloat = .infinity,
       selectedModelID: Binding<String?>? = nil,
       searchQuery: Binding<String>? = nil,
-      typeFilter: Binding<ModelLibraryTypeFilter>? = nil
+      typeFilter: Binding<ModelLibraryTypeFilter>? = nil,
+      filingModelsDirectory: URL? = nil
     ) {
+      self.filingModelsDirectory = filingModelsDirectory
       _speechViewModel = ObservedObject(wrappedValue: speechViewModel)
-      _cleanupViewModel = ObservedObject(wrappedValue: cleanupViewModel)
+      _cleanupViewModel = ObservedObject(wrappedValue: cleanupViewModel ?? speechViewModel)
+      includesCleanupModels = cleanupViewModel != nil
       _pinnedModelKeys = pinnedModelKeys
+      self.contentWidth = contentWidth
       selectedModelIDOverride = selectedModelID
       searchQueryOverride = searchQuery
       typeFilterOverride = typeFilter
@@ -241,9 +255,10 @@
     private var modelTypeFilterBinding: Binding<ModelLibraryTypeFilter> {
       Binding(
         get: {
-          typeFilterOverride?.wrappedValue
+          let type = typeFilterOverride?.wrappedValue
             ?? ModelLibraryTypeFilter(rawValue: modelTypeFilter)
             ?? .all
+          return type
         },
         set: { value in
           if let typeFilterOverride {
@@ -255,31 +270,11 @@
       )
     }
 
-    private var entries: [ModelLibraryEntry] {
-      ModelLibraryCatalog.entries(
-        speechViewModel: speechViewModel,
-        cleanupViewModel: cleanupViewModel
+    private func providerBinding(_ providers: [ModelLibraryProvider]) -> Binding<String> {
+      Binding(
+        get: { providers.contains { $0.rawValue == providerFilter } ? providerFilter : "all" },
+        set: { providerFilter = $0 }
       )
-    }
-
-    private var visibleEntries: [ModelLibraryEntry] {
-      ModelLibraryCatalog.filtered(
-        entries,
-        searchQuery: searchQuery,
-        provider: providerFilter,
-        type: modelTypeFilterBinding.wrappedValue,
-        pins: pinnedModelKeys,
-        ascending: sortAscending
-      )
-    }
-
-    private var providerOptions: [ModelLibraryProvider] {
-      ModelLibraryCatalog.providers(in: entries)
-    }
-
-    private var selectedEntry: ModelLibraryEntry? {
-      guard let selectedModelID else { return nil }
-      return visibleEntries.first { $0.id == selectedModelID }
     }
 
     private var selectedModelID: String? {
@@ -298,7 +293,9 @@
     }
 
     private var unavailableDetails: [String] {
-      [speechViewModel.presentation, cleanupViewModel.presentation]
+      (includesCleanupModels
+        ? [speechViewModel.presentation, cleanupViewModel.presentation]
+        : [speechViewModel.presentation])
         .filter { $0.descriptor == nil && $0.showsDetail }
         .map(\.detail)
     }
@@ -315,40 +312,88 @@
     }
 
     var body: some View {
-      GeometryReader { geometry in
-        VStack(alignment: .leading, spacing: geometry.size.width < 680 ? 10 : 16) {
-          header
-          filters
-          GeometryReader { contentGeometry in
-            content(width: contentGeometry.size.width)
-          }
-          .frame(minHeight: 0)
-        }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      let admitted = ModelLibraryCatalog.entries(
+        speechViewModel: speechViewModel,
+        cleanupViewModel: includesCleanupModels ? cleanupViewModel : nil
+      )
+      let items = admitted.map(ModelLibraryItem.admitted) + filingModels.map(ModelLibraryItem.filing)
+      let providers = ModelLibraryCatalog.providers(in: items)
+      let filtered = ModelLibraryCatalog.filtered(
+        items,
+        searchQuery: searchQuery,
+        provider: providerBinding(providers).wrappedValue,
+        type: modelTypeFilterBinding.wrappedValue,
+        pins: pinnedModelKeys,
+        ascending: true
+      )
+      let grouped = [ModelLibraryTypeFilter.voice, .cleanup, .filing].flatMap { category in
+        filtered.filter { $0.category == category }
       }
-      .background(theme.color(.window))
+      let visibleItems = grouped.filter { pinnedModelKeys.contains($0.id) }
+        + grouped.filter { !pinnedModelKeys.contains($0.id) }
+      let selectedItem = selectedModelID.flatMap { id in visibleItems.first { $0.id == id } }
+      let showsCredits = selectedModelID == Self.creditsID
+      return Group {
+        if showsCredits {
+          ModelCreditsPage(items: items, contentWidth: contentWidth, onBack: closeDetails)
+        } else if let selectedItem {
+          detailView(selectedItem)
+        } else {
+          VStack(alignment: .leading, spacing: 18) {
+            header
+            filters(providers: providers)
+            content(hasEntries: !items.isEmpty, visibleItems: visibleItems)
+          }
+          .frame(maxWidth: contentWidth)
+          .padding(.horizontal, SettingsPaperStyle.paneInset)
+        }
+      }
+      .padding(.bottom, 20)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .background(
+        ModelsSearchFocusResigner(
+          isFocused: searchIsFocused,
+          hasDetails: selectedItem != nil || showsCredits,
+          isModalPresented: pendingRemoval != nil || pendingInstallReview != nil,
+          onFocusLoss: { searchIsFocused = false },
+          onCloseDetails: closeDetails
+        )
+      )
       .background(ModelsAccessibilityProbe(identifier: "models-browser"))
       .accessibilityIdentifier("models-browser")
-      .onChange(of: entries.map(\.id)) { _, availableIDs in
-        guard let selectedModelID, !availableIDs.contains(selectedModelID) else { return }
+      .onChange(of: items.map(\.id)) { _, availableIDs in
+        guard let selectedModelID, selectedModelID != Self.creditsID,
+          !availableIDs.contains(selectedModelID)
+        else { return }
         setSelectedModelID(nil)
         focusedModelID = nil
       }
-      .onChange(of: visibleEntries.map(\.id)) { _, matchingIDs in
-        guard let selectedModelID, !matchingIDs.contains(selectedModelID) else { return }
+      .onChange(of: visibleItems.map(\.id)) { _, matchingIDs in
+        guard let selectedModelID, selectedModelID != Self.creditsID,
+          !matchingIDs.contains(selectedModelID)
+        else { return }
         setSelectedModelID(nil)
       }
-      .onAppear {
-        sortAscending = storedSortAscending
-      }
-      .onChange(of: sortAscending) { _, value in
-        storedSortAscending = value
+      .onReceive(NotificationCenter.default.publisher(for: .fleckFilingModelsChanged)) { _ in
+        filingModels = BundledFilingModel.models(in: filingModelsDirectory)
       }
       .task {
+        filingModels = BundledFilingModel.models(in: filingModelsDirectory)
+        if !includesCleanupModels {
+          if modelTypeFilter == ModelLibraryTypeFilter.cleanup.rawValue {
+            modelTypeFilter = ModelLibraryTypeFilter.all.rawValue
+          }
+          if providerFilter == ModelLibraryProvider.google.rawValue { providerFilter = "all" }
+          if selectedModelID?.hasPrefix("cleanup:") == true { setSelectedModelID(nil) }
+          if visibleModelID?.hasPrefix("cleanup:") == true { visibleModelID = nil }
+          let search = storedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          if search == "gemma" || search.hasPrefix("gemma ")
+            || ["google", "mlx-community", "cleanup", "text cleanup", "cleanup model"].contains(search) {
+            storedSearchQuery = ""
+          }
+        }
         await speechViewModel.refresh()
-        await cleanupViewModel.refresh()
+        if includesCleanupModels { await cleanupViewModel.refresh() }
       }
       .confirmationDialog(
         removalDialogTitle,
@@ -366,7 +411,7 @@
       } message: {
         if let pendingRemoval {
           Text(
-            "Fleck will remove this model from this Mac and return to \(pendingRemoval.fallbackName). Pinning and viewing a model never change which engine is used."
+            "Fleck will remove \(pendingRemoval.descriptor.filingCompanion == nil ? "this model" : "this model and the two filing models") from this Mac and return to \(pendingRemoval.fallbackName). Pinning and viewing a model never change which engine is used."
           )
         }
       }
@@ -382,127 +427,113 @@
     }
 
     private var header: some View {
-      VStack(alignment: .leading, spacing: 14) {
-        SettingsPageHeader(
-          section: .models,
-          title: "Models",
-          description:
-            "Optional models run locally on this Mac. Fleck returns to its built-in local paths whenever a model is not installed and healthy.",
-          searchRequest: nil
-        )
-        searchField
-      }
+      let paint = ModelsPaint(theme: theme)
+      return SettingsPageHeader(
+        section: .models,
+        title: "Models",
+        description: "Models run on this Mac. If you remove one, Fleck uses what’s built in instead.",
+        searchRequest: nil,
+        titleColor: paint.title,
+        descriptionColor: paint.secondary
+      )
     }
 
     private var searchField: some View {
-      let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-      return HStack(spacing: 8) {
+      let paint = ModelsPaint(theme: theme)
+      let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+      return HStack(spacing: 7) {
         Image(systemName: "magnifyingglass")
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(theme.color(.textSecondary))
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(paint.searchIcon)
+          .frame(width: 13)
           .accessibilityHidden(true)
 
-        TextField("Search models", text: searchQueryBinding)
+        TextField(
+          "Search models", text: searchQueryBinding,
+          prompt: Text("Search models").foregroundStyle(paint.placeholder)
+        )
           .textFieldStyle(.plain)
+          .foregroundStyle(paint.title)
           .focused($searchIsFocused)
           .accessibilityLabel("Search models")
           .accessibilityValue(searchQuery.isEmpty ? "No search" : searchQuery)
           .accessibilityHint("Filters the available optional models.")
           .accessibilityIdentifier("models-search-field")
       }
+      .font(.system(size: 12))
       .frame(maxWidth: .infinity)
       .padding(.horizontal, 10)
-      .frame(minHeight: 34, maxHeight: 34)
-      .background(theme.color(.card), in: shape)
-      .overlay {
-        shape.strokeBorder(
-          theme.color(.border).opacity(theme.increasedContrast ? 0.85 : 0.4),
-          lineWidth: 1
-        )
-      }
-      .fleckNeutralControlOutline(isFocused: searchIsFocused, cornerRadius: 7)
+      .frame(minHeight: 28, maxHeight: 28)
+      .background(paint.card, in: shape)
+      .overlay { shape.strokeBorder(paint.cardEdge, lineWidth: 1) }
+      .fleckNeutralControlOutline(isFocused: searchIsFocused, cornerRadius: 6)
       .accessibilityElement(children: .contain)
-      .background(
-        ModelsSearchFocusResigner(
-          isFocused: searchIsFocused,
-          hasDetails: selectedModelID != nil,
-          isModalPresented: pendingRemoval != nil || pendingInstallReview != nil,
-          onFocusLoss: { searchIsFocused = false },
-          onCloseDetails: closeDetails
-        )
-      )
     }
 
-    private var filters: some View {
-      HStack(spacing: 12) {
-        SettingsPaperMenuSelector(
-          title: "Provider",
-          selection: $providerFilter,
-          options: [("all", "All providers")] + providerOptions.map { ($0.rawValue, $0.rawValue) },
-          maximumLabelWidth: 110
+    private func filters(providers: [ModelLibraryProvider]) -> some View {
+      HStack(spacing: 8) {
+        searchField
+        SettingsPaperSegmentPicker(
+          title: "Model type",
+          selection: modelTypeFilterBinding,
+          options: ModelLibraryTypeFilter.allCases.map {
+            let width: CGFloat = switch $0 {
+            case .all: 54
+            case .voice: 68
+            case .cleanup: 62
+            case .filing: 56
+            }
+            return ($0, $0.rawValue, width)
+          },
+          raisesSelection: true
         )
-        .accessibilityIdentifier("models-provider-filter")
-
-        Picker(
-          "Model type",
-          selection: modelTypeFilterBinding
-        ) {
-          ForEach(ModelLibraryTypeFilter.allCases) { type in
-            Text(type.rawValue).tag(type)
-          }
-        }
-        .pickerStyle(.segmented)
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize()
         .accessibilityIdentifier("models-type-filter")
 
-        Spacer(minLength: 0)
+        ModelsProviderSelector(
+          selection: providerBinding(providers),
+          options: [("all", "All providers")] + providers.map { ($0.rawValue, $0.rawValue) }
+        )
+        .fixedSize()
+        .accessibilityIdentifier("models-provider-filter")
       }
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("models-filters")
     }
 
     @ViewBuilder
-    private func content(width: CGFloat) -> some View {
-      if entries.isEmpty {
-        emptyState
-      } else if unavailableDetails.isEmpty {
-        admittedContent(width: width)
+    private func content(hasEntries: Bool, visibleItems: [ModelLibraryItem]) -> some View {
+      if !hasEntries {
+        emptyState(unavailableDetails)
       } else {
         VStack(alignment: .leading, spacing: 12) {
-          unavailableDetailsView(centered: false)
-          admittedContent(width: width)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      }
-    }
-
-    @ViewBuilder
-    private func admittedContent(width: CGFloat) -> some View {
-      if visibleEntries.isEmpty {
-        noMatchesState
-      } else if let selectedEntry {
-        if ModelLibraryLayout.stacksDetails(width: width, dynamicTypeSize: dynamicTypeSize) {
-          detailView(selectedEntry)
-        } else {
-          HStack(alignment: .top, spacing: 20) {
-            compactList(visibleEntries)
-              .frame(width: 292)
-            Rectangle()
-              .fill(theme.color(.border))
-              .frame(width: 1)
-            detailView(selectedEntry)
-              .frame(maxWidth: .infinity)
+          if !unavailableDetails.isEmpty {
+            unavailableDetailsView(unavailableDetails, centered: false)
+          }
+          if visibleItems.isEmpty {
+            noMatchesState
+              .transition(filterTransition)
+          } else {
+            modelList(visibleItems)
           }
         }
-      } else if ModelLibraryLayout.stacksDetails(width: width, dynamicTypeSize: dynamicTypeSize) {
-        compactList(visibleEntries)
-      } else {
-        fullTable(visibleEntries)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(
+          reduceMotion ? nil : .easeInOut(duration: AppMotion.surfaceDuration),
+          value: [modelTypeFilterBinding.wrappedValue.rawValue, providerFilter]
+        )
       }
     }
 
-    private var emptyState: some View {
+    private var filterTransition: AnyTransition {
+      reduceMotion ? .identity : .asymmetric(
+        insertion: .opacity.combined(with: .offset(y: 6))
+          .animation(.easeOut(duration: AppMotion.revealDuration).delay(0.06)),
+        removal: .opacity.animation(.easeOut(duration: AppMotion.pressDuration))
+      )
+    }
+
+    private func emptyState(_ unavailableDetails: [String]) -> some View {
       ScrollView {
         VStack(spacing: 12) {
           Image(systemName: "waveform")
@@ -517,7 +548,7 @@
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("models-empty-state")
           if !unavailableDetails.isEmpty {
-            unavailableDetailsView(centered: true)
+            unavailableDetailsView(unavailableDetails, centered: true)
           }
         }
         .frame(maxWidth: 560)
@@ -526,7 +557,7 @@
       }
     }
 
-    private func unavailableDetailsView(centered: Bool) -> some View {
+    private func unavailableDetailsView(_ unavailableDetails: [String], centered: Bool) -> some View {
       VStack(alignment: centered ? .center : .leading, spacing: 6) {
         ForEach(Array(unavailableDetails.enumerated()), id: \.offset) { index, detail in
           Text(detail)
@@ -541,555 +572,342 @@
       .accessibilityElement(children: .contain)
     }
 
+    @ViewBuilder
     private var noMatchesState: some View {
-      VStack(spacing: 10) {
-        Text("No models match these filters.")
-          .font(.headline)
-        Button("Clear filters", action: clearFilters)
-          .accessibilityIdentifier("models-clear-filters")
-      }
-      .frame(maxWidth: .infinity, minHeight: 260)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("models-empty-filter-results")
-    }
-
-    private func fullTable(_ entries: [ModelLibraryEntry]) -> some View {
-      VStack(spacing: 0) {
-        HStack(spacing: 12) {
-          Color.clear.frame(width: 28, height: 1)
-          sortByNameButton(title: "Model name")
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-          Text("Type")
-            .frame(width: 88, alignment: .leading)
-          Text("External results")
-            .frame(width: 230, alignment: .leading)
-          Text("Size")
-            .frame(width: 78, alignment: .trailing)
-          Text("Action")
-            .frame(width: 94, alignment: .center)
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(theme.color(.textSecondary))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
+      if !includesCleanupModels && modelTypeFilterBinding.wrappedValue == .cleanup
+        && searchQuery.isEmpty
+      {
+        SettingsInlineEmptyState(
+          symbol: "checkmark.circle",
+          title: "Cleanup is built in",
+          detail: "Fleck tidies your dictation with its own rules. There’s no model to download."
+        )
+        .accessibilityIdentifier("models-empty-cleanup")
+      } else {
+        SettingsInlineEmptyState(
+          symbol: "magnifyingglass",
+          title: "No models match",
+          detail: noMatchesDetail,
+          actionTitle: "Clear filters",
+          actionID: "models-clear-filters",
+          action: clearFilters
+        )
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("models-table-header")
-
-        Rectangle()
-          .fill(theme.color(.border))
-          .frame(height: 1)
-
-        modelList(entries, compact: false)
+        .accessibilityIdentifier("models-empty-filter-results")
       }
     }
 
-    private func compactList(_ entries: [ModelLibraryEntry]) -> some View {
-      VStack(spacing: 0) {
-        HStack {
-          sortByNameButton(title: "Sort by model name")
-          Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("models-compact-sort-header")
-        .font(.caption.weight(.medium))
-        .foregroundStyle(theme.color(.textSecondary))
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-
-        Rectangle()
-          .fill(theme.color(.border))
-          .frame(height: 1)
-
-        modelList(entries, compact: true)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    private var noMatchesDetail: String {
+      let scope = [
+        modelTypeFilterBinding.wrappedValue != .all
+          ? "in \(modelTypeFilterBinding.wrappedValue.rawValue)" : nil,
+        providerFilter != "all" ? "from \(providerFilter)" : nil,
+      ].compactMap { $0 }
+      let qualifier = scope.isEmpty ? "" : " " + scope.joined(separator: " ")
+      let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+      return query.isEmpty ? "No models\(qualifier)." : "Nothing for “\(query)”\(qualifier)."
     }
 
-    private func modelList(_ entries: [ModelLibraryEntry], compact: Bool) -> some View {
+    private func modelList(_ items: [ModelLibraryItem]) -> some View {
       ScrollViewReader { proxy in
         ScrollView {
-          LazyVStack(spacing: 4) {
-            ForEach(entries) { entry in
-              Group {
-                if compact {
-                  compactRow(entry)
-                } else {
-                  tableRow(entry)
-                }
+          VStack(alignment: .leading, spacing: 18) {
+            VStack(spacing: 9) {
+              ForEach(items) { item in
+                modelRow(item)
+                  .id(item.id)
+                  .transition(filterTransition)
               }
-              .id(entry.id)
             }
+            .scrollTargetLayout()
+            creditsLink
           }
-          .scrollTargetLayout()
-          .padding(.vertical, 6)
         }
         .scrollPosition(id: $visibleModelID, anchor: .top)
         .onMoveCommand { direction in
-          moveRowFocus(direction, in: entries, proxy: proxy)
+          moveRowFocus(direction, in: items, proxy: proxy)
         }
-        .accessibilityIdentifier(compact ? "models-compact-list" : "models-table")
+        .accessibilityIdentifier("models-table")
       }
     }
 
-    private func tableRow(_ entry: ModelLibraryEntry) -> some View {
-      HStack(spacing: 12) {
-        pinButton(entry)
-          .frame(width: 28)
-        Button {
-          openDetails(entry)
-        } label: {
-          HStack(spacing: 12) {
-            HStack(spacing: 9) {
-              Image(systemName: entry.symbol)
-                .font(.title3)
-                .foregroundStyle(theme.color(.textSecondary))
-                .accessibilityHidden(true)
-              VStack(alignment: .leading, spacing: 3) {
-                Text(entry.title)
-                  .font(.body.weight(.medium))
-                  .lineLimit(1)
-                Text(
-                  "\(entry.provider.rawValue) · \(entry.languageNames.joined(separator: ", ")) · \(entry.presentation.compactStatus)"
-                )
-                  .font(.caption)
-                  .foregroundStyle(theme.color(.textSecondary))
-                  .lineLimit(1)
-                if let progress = entry.presentation.progress {
-                  ProgressView(value: progress)
-                    .frame(maxWidth: 120)
-                    .accessibilityLabel("\(entry.title) installation progress")
-                    .accessibilityValue(
-                      "\(entry.presentation.compactStatus), \(entry.presentation.progressAccessibilityValue ?? "")"
-                    )
-                } else if entry.presentation.showsDetail {
-                  Text(entry.presentation.detail)
-                    .font(.caption)
-                    .foregroundStyle(detailColor(entry.presentation.phase))
-                    .lineLimit(1)
-                }
-              }
-              Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-
-            Text(entry.shortTypeTitle)
-              .font(.callout)
-              .frame(width: 88, alignment: .leading)
-
-            externalMetricSummary(entry)
-              .frame(width: 230, alignment: .leading)
-
-            Text(ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes))
-              .font(.callout)
-              .monospacedDigit()
-              .frame(width: 78, alignment: .trailing)
-              .accessibilityLabel(
-                "Download size, \(ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes))"
-              )
-          }
-          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focused($focusedModelID, equals: entry.id)
-        .accessibilityLabel(entry.title)
-        .accessibilityValue(rowAccessibilityValue(entry))
-        .accessibilityHint("Opens model details. This does not change which model Fleck uses.")
-        .accessibilityIdentifier("models-row-\(entry.id)")
-
-        actionButton(entry, prominent: false)
-          .frame(width: 94)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 8)
-      .background(rowBackground(entry))
-      .overlay(rowFocusRing(entry))
-      .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-      .onHover { updateHover(entry.id, inside: $0) }
-      .accessibilityElement(children: .contain)
-    }
-
-    private func compactRow(_ entry: ModelLibraryEntry) -> some View {
-      HStack(alignment: .top, spacing: 7) {
-        pinButton(entry)
-          .frame(width: 28)
-        Button {
-          openDetails(entry)
-        } label: {
-          VStack(alignment: .leading, spacing: 3) {
-            Text(entry.title)
-              .font(.callout.weight(.medium))
-              .lineLimit(1)
-            HStack(spacing: 6) {
-              Text(entry.provider.rawValue)
-              Text("·")
-              Text(entry.presentation.compactStatus)
-            }
-            .font(.caption)
-            .foregroundStyle(theme.color(.textSecondary))
-            .lineLimit(1)
-            externalMetricSummary(entry)
-          }
-          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focused($focusedModelID, equals: entry.id)
-        .accessibilityLabel(entry.title)
-        .accessibilityValue(rowAccessibilityValue(entry))
-        .accessibilityHint("Opens model details. This does not change which model Fleck uses.")
-        .accessibilityIdentifier("models-row-\(entry.id)")
-        if selectedModelID != entry.id {
-          actionButton(entry, prominent: false)
-            .frame(width: 86)
-        }
-      }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 5)
-      .background(rowBackground(entry))
-      .overlay(rowFocusRing(entry))
-      .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-      .onHover { updateHover(entry.id, inside: $0) }
-      .accessibilityElement(children: .contain)
-    }
-
-    private func externalMetricSummary(_ entry: ModelLibraryEntry) -> some View {
-      let evidence = externalEvidence(for: entry)
-      return VStack(alignment: .leading, spacing: 4) {
-        ForEach(evidence?.metrics ?? []) { metric in
-          Text("\(metric.label): \(compactExternalMetricValue(metric.value))")
-            .font(.caption.weight(.medium))
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        if let evidence {
-          Text(externalHardwareQualifier(for: evidence).map { "External · \($0)" } ?? "External")
-            .font(.caption2)
-            .foregroundStyle(theme.color(.textSecondary))
-          if evidence.unmeasuredCleanupAccuracyContext != nil {
-            Text("Cleanup accuracy: Not measured")
-              .font(.caption2)
-              .foregroundStyle(theme.color(.textSecondary))
-          }
-        } else {
-          Text("No external results supplied")
-            .font(.caption2)
-            .foregroundStyle(theme.color(.textSecondary))
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("models-external-metrics-\(entry.id)")
-    }
-
-    private func pinButton(_ entry: ModelLibraryEntry) -> some View {
-      let isPinned = pinnedModelKeys.contains(entry.id)
+    private var creditsLink: some View {
+      let paint = ModelsPaint(theme: theme)
       return Button {
-        if isPinned {
-          pinnedModelKeys.remove(entry.id)
-        } else {
-          pinnedModelKeys.insert(entry.id)
-        }
+        setSelectedModelID(Self.creditsID)
       } label: {
-        Image(systemName: isPinned ? "star.fill" : "star")
-          .font(.body)
-          .foregroundStyle(isPinned ? theme.color(.accent) : theme.color(.textSecondary))
-          .frame(width: 24, height: 28)
-          .contentShape(Rectangle())
+        HStack(spacing: 3) {
+          Text("Credits and licenses")
+            .font(.system(size: 11, weight: .medium))
+          Image(systemName: "chevron.right")
+            .font(.system(size: 8, weight: .semibold))
+            .frame(width: 10)
+            .accessibilityHidden(true)
+        }
+        .foregroundStyle(paint.link)
+        .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel(isPinned ? "Unpin \(entry.title)" : "Pin \(entry.title)")
-      .accessibilityValue(isPinned ? "Pinned" : "Not pinned")
-      .accessibilityHint("Pinning only moves this model to the top of the list.")
-      .accessibilityIdentifier("models-pin-\(entry.id)")
+      .frame(maxWidth: .infinity, alignment: .trailing)
+      .padding(.top, 2)
+      .accessibilityIdentifier("models-credits-link")
+    }
+
+    private func modelRow(_ item: ModelLibraryItem) -> some View {
+      let paint = ModelsPaint(theme: theme)
+      let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+      let status = status(item, inDetail: false)
+      let isPinned = pinnedModelKeys.contains(item.id)
+      let togglePin = {
+        if isPinned {
+          pinnedModelKeys.remove(item.id)
+        } else {
+          pinnedModelKeys.insert(item.id)
+        }
+      }
+      return Button {
+        openDetails(item.id)
+      } label: {
+        HStack(alignment: .center, spacing: 12) {
+          ModelProviderLogoTile(provider: item.provider, size: 36)
+          VStack(alignment: .leading, spacing: 3) {
+            Text(item.title)
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(paint.title)
+              .frame(minHeight: 18)
+            Text(item.cardMetadata)
+              .font(.system(size: 12))
+              .foregroundStyle(paint.meta)
+              .frame(minHeight: 16)
+          }
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          ModelStatusView(status: status, title: item.title)
+            .frame(minWidth: 92, alignment: .trailing)
+          Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(paint.chevron)
+            .frame(width: 12)
+            .accessibilityHidden(true)
+        }
+        .padding(.leading, 17)
+        .padding(.trailing, 15)
+        .padding(.vertical, 15)
+        .background(hoveredModelID == item.id ? paint.cardHover : paint.card, in: shape)
+        .overlay { shape.strokeBorder(paint.cardEdge, lineWidth: 1) }
+        .contentShape(shape)
+      }
+      .buttonStyle(.plain)
+      .focused($focusedModelID, equals: item.id)
+      .focusEffectDisabled()
+      .overlay(rowFocusRing(item.id).allowsHitTesting(false))
+      .onHover { updateHover(item.id, inside: $0) }
+      .contextMenu {
+        Button(isPinned ? "Unpin" : "Pin to Top", action: togglePin)
+      }
+      .accessibilityAction(named: isPinned ? "Unpin" : "Pin to Top", togglePin)
+      .accessibilityLabel(item.title)
+      .accessibilityValue(rowAccessibilityValue(item, status: status))
+      .accessibilityHint("Opens model details. This does not change which model Fleck uses.")
+      .accessibilityIdentifier("models-row-\(item.id)")
+    }
+
+    private func status(_ item: ModelLibraryItem, inDetail: Bool) -> ModelStatus {
+      let ready = ModelStatus(text: inDetail ? "Ready · In use" : "Ready", dot: .ready)
+      guard case .admitted(let entry) = item else { return ready }
+      let presentation = entry.presentation
+      let downloadBytes = entry.descriptor.presentedDownloadBytes
+      switch presentation.phase {
+      case .installed:
+        return ready
+      case .downloading(let receivedBytes, let totalBytes) where totalBytes > 0:
+        return ModelStatus(
+          text: "\(ModelLibraryFormatting.wholeMegabytes(receivedBytes, unit: false)) of \(ModelLibraryFormatting.wholeMegabytes(totalBytes))",
+          progress: presentation.progress
+        )
+      case .cancelled, .notInstalled:
+        guard let paused = entry.viewModel.pausedBytes, downloadBytes > 0 else { break }
+        return ModelStatus(
+          text: "Paused at \(ModelLibraryFormatting.wholeMegabytes(paused))",
+          progress: Double(paused) / Double(downloadBytes),
+          isPaused: true
+        )
+      case .builtIn:
+        break
+      case .updateAvailable:
+        return ModelStatus(text: "Update available", dot: .warning)
+      case .repairRequired:
+        return ModelStatus(text: "Needs repair", dot: .warning)
+      case .failed(let message):
+        guard message.hasPrefix(AdmittedModelSettingsPresentation.insufficientSpacePrefix) else {
+          return ModelStatus(text: "Action failed", dot: .failure)
+        }
+        let needed = ModelLibraryFormatting.downloadSize(entry.descriptor.requiredCapacityBytes)
+        return ModelStatus(text: "Needs \(needed) free", dot: .warning)
+      case .unsupported(let summary, _):
+        return ModelStatus(text: summary, dot: .warning)
+      case .downloading, .verifying, .installing, .ready, .starting, .calibrating, .removing:
+        return ModelStatus(text: presentation.compactStatus)
+      }
+      return ModelStatus(text: "Not installed", dot: .idle)
     }
 
     @ViewBuilder
-    private func actionButton(_ entry: ModelLibraryEntry, prominent: Bool) -> some View {
+    private func actionButton(_ entry: ModelLibraryEntry, isPaused: Bool) -> some View {
       if let action = entry.presentation.primaryAction {
-        let label = actionTitle(
-          action,
-          presentation: entry.presentation,
-          installLabel: prominent ? "Install" : "Download"
-        )
-        if prominent {
-          Button(role: action == .remove ? .destructive : nil) {
+        Button(role: action == .remove ? .destructive : nil) {
+          if isPaused {
+            entry.viewModel.perform(action)
+          } else {
             perform(action, for: entry)
-          } label: {
-            Text(label)
           }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.regular)
-          .accessibilityHint(actionHint(action, model: entry))
-          .accessibilityIdentifier("models-action-\(entry.id)")
-        } else {
-          Button(role: action == .remove ? .destructive : nil) {
-            perform(action, for: entry)
-          } label: {
-            Text(label)
-              .lineLimit(1)
-              .minimumScaleFactor(0.85)
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
-          .accessibilityHint(actionHint(action, model: entry))
-          .accessibilityIdentifier("models-action-\(entry.id)")
-        }
-      }
-    }
-
-    private func detailView(_ entry: ModelLibraryEntry) -> some View {
-      VStack(alignment: .leading, spacing: 0) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 18) {
-            Button(action: closeDetails) {
-              Label("Back to Models", systemImage: "chevron.left")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back to Models")
-            .accessibilityIdentifier("models-back")
-
-            SettingsPageHeader(
-              section: .models,
-              title: entry.title,
-              description: "\(entry.provider.rawValue) · \(entry.typeTitle)",
-              titleAccessibilityIdentifier: "models-detail-title",
-              searchAnchorEnabled: false,
-              searchRequest: nil,
-              accessory: AnyView(pinButton(entry))
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("models-detail-header")
-
-            Text(entry.purpose)
-              .font(.body)
-              .fixedSize(horizontal: false, vertical: true)
-
-            HStack(alignment: .center, spacing: 10) {
-              statusBadge(entry.presentation)
-              Text("Fleck uses this automatically while installed and healthy.")
-                .font(.callout)
-                .foregroundStyle(theme.color(.textSecondary))
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
-            detailSpecifications(entry)
-            attributionSection(entry)
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.bottom, 12)
-        }
-
-        Rectangle()
-          .fill(theme.color(.border))
-          .frame(height: 1)
-          .padding(.vertical, 12)
-
-        HStack(alignment: .center, spacing: 16) {
-          VStack(alignment: .leading, spacing: 4) {
-            if entry.presentation.showsDetail {
-              Text(entry.presentation.detail)
-                .font(.callout)
-                .foregroundStyle(detailColor(entry.presentation.phase))
-                .fixedSize(horizontal: false, vertical: true)
-            } else {
-              Text("Installed models are used automatically when healthy.")
-                .font(.callout)
-                .foregroundStyle(theme.color(.textSecondary))
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            if let progress = entry.presentation.progress {
-              ProgressView(value: progress)
-                .accessibilityLabel("\(entry.title) installation progress")
-                .accessibilityValue(
-                  "\(entry.presentation.compactStatus), \(entry.presentation.progressAccessibilityValue ?? "")"
-                )
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          actionButton(entry, prominent: true)
-        }
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("models-detail-\(entry.id)")
-    }
-
-    private func detailSpecifications(_ entry: ModelLibraryEntry) -> some View {
-      VStack(alignment: .leading, spacing: 12) {
-        Text("Verified capabilities")
-          .font(.headline)
-        LabeledContent("Type", value: entry.typeTitle)
-        LabeledContent("Execution", value: "Local, on this Mac")
-        LabeledContent("Languages", value: entry.languageNames.joined(separator: ", "))
-        LabeledContent(
-          "Architecture",
-          value: entry.descriptor.architectures.joined(separator: ", ")
-        )
-
-        Divider()
-
-        externalMetricDetails(entry)
-
-        Divider()
-
-        Text("Storage")
-          .font(.headline)
-        LabeledContent(
-          "Download size",
-          value: ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes)
-        )
-        LabeledContent(
-          "Installed footprint",
-          value: ModelLibraryFormatting.megabytes(entry.descriptor.installedBytes)
-        )
-        LabeledContent(
-          "Space required during install",
-          value: ModelLibraryFormatting.megabytes(entry.descriptor.requiredCapacityBytes)
-        )
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("models-verified-specifications")
-    }
-
-    private func externalMetricDetails(_ entry: ModelLibraryEntry) -> some View {
-      let evidence = externalEvidence(for: entry)
-      return VStack(alignment: .leading, spacing: 10) {
-        Text("External results")
-          .font(.headline)
-        if let evidence {
-          ForEach(evidence.metrics) { metric in
-            LabeledContent(metric.label, value: metric.value)
-          }
-          Text(evidence.context)
-            .font(.caption)
-            .foregroundStyle(theme.color(.textSecondary))
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("models-external-context-\(entry.id)")
-          HStack(spacing: 12) {
-            ForEach(evidence.sources) { source in
-              Link(source.label, destination: source.url)
-                .accessibilityIdentifier(
-                  "models-external-source-\(entry.id)-\(source.id)"
-                )
-            }
-          }
-          .fixedSize(horizontal: false, vertical: true)
-          if let accuracyContext = evidence.unmeasuredCleanupAccuracyContext {
-            LabeledContent("Cleanup accuracy", value: "Not measured")
-            Text(accuracyContext)
-              .font(.caption)
-              .foregroundStyle(theme.color(.textSecondary))
-              .fixedSize(horizontal: false, vertical: true)
-              .accessibilityIdentifier("models-external-accuracy-context-\(entry.id)")
-            Text(
-              "The benchmark identifies the MLX model ID, not a conversion SHA, so it does not verify this pinned converted revision."
-            )
-            .font(.caption)
-            .foregroundStyle(theme.color(.textSecondary))
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("models-external-conversion-caveat-\(entry.id)")
-          }
-        } else {
-          Text("No external results supplied.")
-            .foregroundStyle(theme.color(.textSecondary))
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .contain)
-      .accessibilityIdentifier("models-external-results")
-    }
-
-    private func attributionSection(_ entry: ModelLibraryEntry) -> some View {
-      VStack(alignment: .leading, spacing: 10) {
-        Text("License and attribution")
-          .font(.headline)
-        LabeledContent("Upstream creator", value: entry.provider.rawValue)
-        LabeledContent("Converted and distributed by", value: entry.distributor)
-        LabeledContent("License", value: entry.descriptor.license)
-        if let licenseURL = entry.licenseURL {
-          Link("Open license terms", destination: licenseURL)
-            .accessibilityIdentifier("models-license-link-\(entry.id)")
-        }
-        Link("Open exact converted artifact", destination: entry.revisionURL)
-          .accessibilityIdentifier("models-source-link-\(entry.id)")
-        Link("Open upstream model card", destination: entry.modelCardURL)
-          .accessibilityIdentifier("models-model-card-link-\(entry.id)")
-        Button {
-          attributionIsExpanded.toggle()
         } label: {
-          Label(
-            attributionIsExpanded ? "Hide full attribution" : "Show full attribution",
-            systemImage: attributionIsExpanded ? "chevron.up" : "chevron.down"
+          Text(actionTitle(action, for: entry, isPaused: isPaused))
+            .frame(minWidth: 48)
+        }
+        .buttonStyle(ModelsPaperButtonStyle())
+        .accessibilityHint(actionHint(action, model: entry))
+        .accessibilityIdentifier("models-action-\(entry.id)")
+      }
+    }
+
+    private func actionTitle(
+      _ action: AdmittedModelSettingsAction, for entry: ModelLibraryEntry, isPaused: Bool
+    ) -> String {
+      if isPaused { return "Resume" }
+      if action == .cancel, entry.presentation.progress != nil { return "Pause" }
+      return entry.actionTitle(action, installLabel: "Install")
+    }
+
+    private func detailView(_ item: ModelLibraryItem) -> some View {
+      let status = status(item, inDetail: true)
+      return ModelDetailPage(
+        content: detailContent(item),
+        status: status,
+        contentWidth: contentWidth,
+        onBack: closeDetails,
+        action: {
+          if case .admitted(let entry) = item {
+            actionButton(entry, isPaused: status.isPaused)
+          }
+        }
+      )
+    }
+
+    private func detailContent(_ item: ModelLibraryItem) -> ModelDetailContent {
+      switch item {
+      case .admitted(let entry): detailContent(entry)
+      case .filing(let model): detailContent(model)
+      }
+    }
+
+    private func detailContent(_ entry: ModelLibraryEntry) -> ModelDetailContent {
+      let evidence = ModelLibraryExternalEvidenceCatalog.evidence(for: entry.descriptor)
+      let download = ModelDetailStat(id: "download", value: entry.downloadSizeTitle, caption: "Download")
+      let language = ModelDetailStat(id: "language", value: entry.languageTitle, caption: "Language")
+      var stats = [download, language]
+      var footnote = "No speed or accuracy figures yet."
+      var rows = [ModelDetailRow(label: "Runs", value: "On this Mac, offline")]
+      if entry.isFleckCleanup {
+        stats.append(ModelDetailStat(id: "base", value: "Qwen3 1.7B", caption: "Based on"))
+        footnote = "The size is an estimate until Fleck Cleanup is final. No speed or accuracy figures yet."
+        rows.append(ModelDetailRow(label: "License", value: entry.licenseTitle))
+      } else {
+        let runtime = entry.descriptor.role == .asr ? "Core ML" : "MLX"
+        rows += [
+          ModelDetailRow(
+            label: "Format",
+            value: "\(runtime) · \(entry.descriptor.architectures.joined(separator: ", "))"
+          ),
+          ModelDetailRow(label: "License", value: entry.licenseTitle),
+          ModelDetailRow(label: "Revision", value: String(entry.descriptor.revision.prefix(7))),
+        ]
+      }
+      if let evidence {
+        stats = evidence.metrics.map { metric in
+          ModelDetailStat(
+            id: metric.id,
+            value: metric.headline.value,
+            caption: metric.headline.caption,
+            accessibilityLabel: metric.label,
+            accessibilityValue: metric.value
           )
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(attributionIsExpanded ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("models-attribution-toggle")
-
-        if attributionIsExpanded {
-          VStack(alignment: .leading, spacing: 8) {
-            LabeledContent("Model ID", value: entry.descriptor.modelID)
-            LabeledContent("Revision", value: entry.descriptor.revision)
-            LabeledContent("Conversion", value: entry.descriptor.conversion)
-            LabeledContent("Quantization", value: entry.descriptor.quantization)
-            LabeledContent("Runtime ABI", value: entry.descriptor.runtimeABI)
-            Text(formattedNotice(entry.descriptor.notices))
-              .font(.caption)
-              .fixedSize(horizontal: false, vertical: true)
-              .textSelection(.enabled)
-          }
-          .accessibilityIdentifier("models-attribution-details")
-        }
-
+        } + stats
+        footnote = "Speed and errors measured by FluidAudio on a 2024 MacBook Pro, M4 Pro. Not by Fleck."
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      var notice: String?
+      if case .cancelled = entry.presentation.phase {
+      } else if case .failed(let message) = entry.presentation.phase,
+        message.hasPrefix(AdmittedModelSettingsPresentation.insufficientSpacePrefix)
+      {
+      } else if entry.presentation.showsDetail {
+        notice = entry.presentation.detail
+      }
+      return ModelDetailContent(
+        id: entry.id,
+        title: entry.title,
+        subtitle: entry.presentation.phase == .notInstalled && entry.viewModel.pausedBytes == nil
+          ? "\(entry.category.rawValue) · \(entry.provider.rawValue) · \(entry.downloadSizeTitle)"
+          : "\(entry.category.rawValue) · \(entry.provider.rawValue)",
+        provider: entry.provider,
+        purpose: entry.purpose,
+        notice: notice,
+        stats: stats,
+        footnote: footnote,
+        evidence: evidence,
+        example: entry.descriptor.role == .cleanup
+          ? (
+            said: "um so can we move the the review to friday no wait thursday",
+            written: "Can we move the review to Thursday?"
+          ) : nil,
+        rows: rows
+      )
     }
 
-    private func statusBadge(_ presentation: AdmittedModelSettingsPresentation) -> some View {
-      HStack(spacing: 6) {
-        Circle()
-          .fill(theme.color(statusColor(presentation.phase)))
-          .frame(width: 7, height: 7)
-          .accessibilityHidden(true)
-        Text(presentation.compactStatus)
-          .font(.caption.weight(.medium))
-      }
-      .padding(.horizontal, 9)
-      .padding(.vertical, 5)
-      .background {
-        Capsule()
-          .fill(theme.color(.card))
-          .overlay {
-            Capsule().stroke(theme.color(.border), lineWidth: 1)
-          }
-      }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel("Installation state")
-      .accessibilityValue(presentation.compactStatus)
-      .accessibilityIdentifier("models-installation-status")
+    private var filingAvailability: String {
+      #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+        if FilingModelFetcher.shared != nil { return "It downloads and is removed with the voice model." }
+      #endif
+      return "It comes with Fleck, so there’s nothing to install or remove."
     }
 
-    private func rowBackground(_ entry: ModelLibraryEntry) -> some View {
-      RoundedRectangle(cornerRadius: 7, style: .continuous)
-        .fill(
-          selectedModelID == entry.id
-            ? theme.color(.selectionFill)
-            : hoveredModelID == entry.id ? theme.color(.hoverFill) : .clear
+    private func detailContent(_ model: BundledFilingModel) -> ModelDetailContent {
+      ModelDetailContent(
+        id: model.id,
+        title: model.title,
+        subtitle: "Filing · \(model.provider.rawValue)",
+        provider: model.provider,
+        purpose: "Helps Fleck pick which note your dictation belongs in, on this Mac. " + filingAvailability,
+        stats: [
+          ModelDetailStat(
+            id: "size", value: ModelLibraryFormatting.downloadSize(model.installedBytes),
+            caption: "On disk"
+          ),
+          ModelDetailStat(id: "language", value: "English", caption: "Language"),
+        ],
+        footnote: "No speed or accuracy figures yet.",
+        rows: [
+          ModelDetailRow(label: "Runs", value: "On this Mac, offline"),
+          ModelDetailRow(label: "Format", value: "Core ML"),
+          ModelDetailRow(label: "License", value: ModelLibraryFormatting.license(model.license)),
+          ModelDetailRow(label: "Revision", value: String(model.revision.prefix(7))),
+        ]
+      )
+    }
+
+    private func rowFocusRing(_ id: String) -> some View {
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .strokeBorder(
+          focusedModelID == id ? theme.color(.focusRing) : .clear,
+          lineWidth: focusedModelID == id ? 2 : 0
         )
     }
 
-    private func rowFocusRing(_ entry: ModelLibraryEntry) -> some View {
-      RoundedRectangle(cornerRadius: 7, style: .continuous)
-        .stroke(
-          focusedModelID == entry.id ? theme.color(.focusRing) : .clear,
-          lineWidth: focusedModelID == entry.id ? 2 : 0
-        )
-    }
-
-    private func rowAccessibilityValue(_ entry: ModelLibraryEntry) -> String {
-      let evidence = externalEvidence(for: entry)
+    private func rowAccessibilityValue(_ item: ModelLibraryItem, status: ModelStatus) -> String {
+      guard case .admitted(let entry) = item else {
+        return "\(item.cardMetadata), \(status.text)"
+      }
+      let evidence = ModelLibraryExternalEvidenceCatalog.evidence(for: entry.descriptor)
       let externalResults: String
       if let evidence {
         let metrics = evidence.metrics
@@ -1104,13 +922,12 @@
       } else {
         externalResults = "No external results supplied"
       }
-      let identity = "\(entry.provider.rawValue), \(entry.typeTitle), \(entry.presentation.compactStatus)"
-      let downloadSize = ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes)
+      let hasFailed = if case .failed = entry.presentation.phase { true } else { false }
+      let state = entry.presentation.progress == nil && !status.isPaused && !hasFailed
+        ? entry.presentation.compactStatus : status.text
+      let identity = "\(entry.provider.rawValue), \(entry.typeTitle), \(state)"
+      let downloadSize = ModelLibraryFormatting.megabytes(entry.descriptor.presentedDownloadBytes)
       return "\(identity), download size \(downloadSize), \(externalResults)"
-    }
-
-    private func externalEvidence(for entry: ModelLibraryEntry) -> ModelLibraryExternalEvidence? {
-      ModelLibraryExternalEvidenceCatalog.evidence(for: entry.descriptor)
     }
 
     private func compactExternalMetricValue(_ value: String) -> String {
@@ -1121,59 +938,6 @@
       for evidence: ModelLibraryExternalEvidence
     ) -> String? {
       ["M4 Pro", "M4 Max"].first { evidence.context.contains($0) }
-    }
-
-    private func sortByNameButton(title: String) -> some View {
-      Button {
-        sortAscending.toggle()
-      } label: {
-        HStack(spacing: 5) {
-          Text(title)
-          Image(systemName: sortAscending ? "chevron.up" : "chevron.down")
-            .font(.caption2.weight(.semibold))
-        }
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Sort by model name")
-      .accessibilityValue(sortAscending ? "A to Z" : "Z to A")
-      .accessibilityHint("Pinned models remain first in either order.")
-      .accessibilityIdentifier("models-sort-name")
-    }
-
-    private func detailColor(_ phase: AdmittedModelInstallPhase) -> Color {
-      theme.color(statusColor(phase))
-    }
-
-    private func statusColor(_ phase: AdmittedModelInstallPhase) -> FleckThemeColor {
-      switch phase {
-      case .installed:
-        .success
-      case .updateAvailable, .repairRequired, .cancelled:
-        .warning
-      case .failed:
-        .error
-      case .downloading, .verifying, .installing, .ready, .starting, .calibrating, .removing:
-        .accent
-      case .builtIn, .notInstalled:
-        .textSecondary
-      }
-    }
-
-    private func actionTitle(
-      _ action: AdmittedModelSettingsAction,
-      presentation: AdmittedModelSettingsPresentation,
-      installLabel: String
-    ) -> String {
-      if presentation.primaryActionLabel == "Retry" {
-        return "Retry"
-      }
-      return switch action {
-      case .install: installLabel
-      case .cancel: "Cancel"
-      case .repair: "Repair"
-      case .update: "Update"
-      case .remove: "Remove"
-      }
     }
 
     private func actionHint(
@@ -1205,15 +969,25 @@
       }
     }
 
-    private func openDetails(_ entry: ModelLibraryEntry) {
-      setSelectedModelID(entry.id)
+    private func openDetails(_ id: String) {
+      setSelectedModelID(id)
       focusedModelID = nil
     }
 
     private func closeDetails() {
       guard let selectedModelID else { return }
+      let window = NSApp.keyWindow
       setSelectedModelID(nil)
-      focusedModelID = selectedModelID
+      Task { @MainActor in
+        await Task.yield()
+        focusedModelID = selectedModelID
+        await Task.yield()
+        if let window, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+          (editor.delegate as? NSTextField)?.isModelsSearchField != true
+        {
+          window.makeFirstResponder(nil)
+        }
+      }
     }
 
     private func clearFilters() {
@@ -1233,7 +1007,7 @@
 
     private func moveRowFocus(
       _ direction: MoveCommandDirection,
-      in entries: [ModelLibraryEntry],
+      in entries: [ModelLibraryItem],
       proxy: ScrollViewProxy
     ) {
       guard let focusedModelID,
@@ -1256,8 +1030,62 @@
     }
   }
 
+  private struct ModelsProviderSelector: View {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @State private var anchor = SettingsDropdownAnchor()
+    @Binding var selection: String
+    let options: [(value: String, title: String)]
+
+    var body: some View {
+      let paint = ModelsPaint(theme: theme)
+      let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+      let current = options.first { $0.value == selection }?.title ?? "All providers"
+      return Button(action: toggle) {
+        HStack(spacing: 7) {
+          Text(current)
+            .font(.system(size: 12))
+            .foregroundStyle(paint.title)
+            .lineLimit(1)
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(paint.secondary)
+            .frame(width: 9)
+            .accessibilityHidden(true)
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 9)
+        .frame(height: 28)
+        .background(paint.selector, in: shape)
+        .overlay { shape.strokeBorder(paint.selectorEdge).allowsHitTesting(false) }
+        .background(SettingsDropdownAnchorView(anchor: anchor).accessibilityHidden(true))
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .onDisappear { anchor.dismiss() }
+      .accessibilityLabel("Provider")
+      .accessibilityValue(current)
+      .accessibilityHint("Opens a menu of choices")
+    }
+
+    private func toggle() {
+      guard !anchor.isPresented else {
+        anchor.dismiss()
+        return
+      }
+      let binding = $selection
+      let items = options.map { option in
+        SettingsDropdownItem(
+          title: option.title,
+          isSelected: option.value == selection,
+          action: { binding.wrappedValue = option.value }
+        )
+      }
+      anchor.present(items, edge: .trailing)
+    }
+  }
+
   @MainActor
-  private struct PendingModelInstallReview: Identifiable {
+  struct PendingModelInstallReview: Identifiable {
     let entry: ModelLibraryEntry
     let action: AdmittedModelSettingsAction
     nonisolated let id: String
@@ -1273,13 +1101,117 @@
     }
   }
 
-  private struct ModelInstallReviewSheet: View {
+  private struct ModelsSurfaceButtonStyle: ButtonStyle {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+    let isFilled: Bool
+    let height: CGFloat
+    let width: CGFloat?
+    let horizontalPadding: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+      let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+      return configuration.label
+        .font(.system(size: 12, weight: .medium))
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .foregroundStyle(inkColor())
+        .padding(.horizontal, horizontalPadding)
+        .frame(width: width, height: height)
+        .background(fillColor(), in: shape)
+        .overlay {
+          if !isFilled {
+            shape.strokeBorder(
+              SettingsPaperStyle.color(
+                Color(nsColor: NSColor(hex: "#404040")!), fallback: .border, theme: theme
+              )
+            )
+          }
+        }
+        .opacity(isEnabled ? 1 : 0.5)
+        .contentShape(shape)
+    }
+
+    private func fillColor() -> Color {
+      guard isFilled else {
+        return SettingsPaperStyle.color(
+          Color(nsColor: NSColor(hex: "#303030")!), fallback: .raised, theme: theme
+        )
+      }
+      guard !SettingsPaperStyle.usesMonochromeInk(theme) else {
+        return Color(nsColor: NSColor(hex: "#E8E8E4")!)
+      }
+      return Color(nsColor: primaryColors.fill)
+    }
+
+    private func inkColor() -> Color {
+      guard isFilled else {
+        return SettingsPaperStyle.color(
+          Color(nsColor: NSColor(hex: "#DCDCD8")!), fallback: .textPrimary, theme: theme
+        )
+      }
+      guard !SettingsPaperStyle.usesMonochromeInk(theme) else {
+        return Color(nsColor: NSColor(hex: "#1C1C1C")!)
+      }
+      return Color(nsColor: primaryColors.ink)
+    }
+
+    private var primaryColors: (ink: NSColor, fill: NSColor) {
+      SettingsPaperStyle.primaryButtonColors(theme, highlighted: false, pressed: false)
+    }
+  }
+
+  private struct ModelInstallVolume: Equatable, Sendable {
+    let freeBytes: Int64
+    let totalBytes: Int64
+    let name: String
+
+    static func resolve() -> ModelInstallVolume? {
+      let home = URL(fileURLWithPath: NSHomeDirectory())
+      guard
+        let values = try? home.resourceValues(forKeys: [
+          .volumeAvailableCapacityForImportantUsageKey,
+          .volumeTotalCapacityKey,
+          .volumeNameKey,
+        ])
+      else { return nil }
+      let free = values.volumeAvailableCapacityForImportantUsage ?? 0
+      let total = Int64(values.volumeTotalCapacity ?? 0)
+      guard values.volumeAvailableCapacityForImportantUsage != nil,
+        free >= 0, total > 0, free <= total else { return nil }
+      return ModelInstallVolume(
+        freeBytes: free,
+        totalBytes: total,
+        name: values.volumeName ?? "this Mac"
+      )
+    }
+
+    var usedFraction: Double {
+      Double(totalBytes - freeBytes) / Double(totalBytes)
+    }
+
+    var freeDescription: String {
+      let formatter = ByteCountFormatter()
+      formatter.allowedUnits = [.useGB]
+      formatter.countStyle = .decimal
+      formatter.includesActualByteCount = false
+      return "\(formatter.string(fromByteCount: freeBytes)) free on \(name)"
+    }
+  }
+
+  struct ModelInstallReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fleckThemeSnapshot) private var theme
+    @State private var volume: ModelInstallVolume?
     let entry: ModelLibraryEntry
     let action: AdmittedModelSettingsAction
     let requiresTermsAcceptance: Bool
     let onContinue: () -> Void
+
+    private func c(_ hex: String, _ fallback: FleckThemeColor) -> Color {
+      guard let color = NSColor(hex: hex) else { return theme.color(fallback) }
+      return SettingsPaperStyle.color(Color(nsColor: color), fallback: fallback, theme: theme)
+    }
 
     private var title: String {
       if requiresTermsAcceptance {
@@ -1320,6 +1252,16 @@
     }
 
     var body: some View {
+      Group {
+        if requiresTermsAcceptance {
+          termsReview
+        } else {
+          paperReview
+        }
+      }
+    }
+
+    private var termsReview: some View {
       VStack(alignment: .leading, spacing: 16) {
         Text(title)
           .font(.title2.weight(.semibold))
@@ -1334,11 +1276,11 @@
               .accessibilityIdentifier("models-install-review-license")
             LabeledContent(
               "Download size",
-              value: ModelLibraryFormatting.megabytes(entry.descriptor.downloadBytes)
+              value: ModelLibraryFormatting.megabytes(entry.descriptor.presentedDownloadBytes)
             )
             LabeledContent(
               "Installed footprint",
-              value: ModelLibraryFormatting.megabytes(entry.descriptor.installedBytes)
+              value: ModelLibraryFormatting.megabytes(entry.descriptor.presentedInstalledBytes)
             )
             LabeledContent(
               "Space required during install",
@@ -1381,9 +1323,413 @@
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("models-install-review")
     }
+
+    private var paperReview: some View {
+      VStack(spacing: 0) {
+        paperHeader
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            storageSection
+            sourceSection
+            noticesFootnote
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 22)
+          .padding(.bottom, 20)
+        }
+        .scrollIndicators(.visible)
+        .accessibilityIdentifier("models-install-review-details")
+        paperFooter
+      }
+      .frame(width: 600, height: 581)
+      .background(c("#242424", .card))
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(c("#404040", .border), lineWidth: 1)
+      }
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("models-install-review")
+      .task {
+        guard volume == nil else { return }
+        volume = await Task.detached(priority: .utility) { ModelInstallVolume.resolve() }.value
+      }
+    }
+
+    private var paperHeader: some View {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(entry.descriptor.role == .asr ? "Voice model" : "Cleanup model")
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(c("#9A9A95", .caption))
+        Text(reviewTitle)
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(c("#F0F0ED", .textPrimary))
+          .fixedSize(horizontal: false, vertical: true)
+        Text(caveat)
+          .font(.system(size: 12))
+          .lineSpacing(2)
+          .foregroundStyle(c("#B8B8B3", .textSecondary))
+          .frame(maxWidth: 500, alignment: .leading)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 22)
+      .padding(.top, 22)
+      .padding(.bottom, 18)
+    }
+
+    private var reviewTitle: String {
+      let verb: String
+      switch action {
+      case .install:
+        verb = "Download"
+      case .update:
+        verb = "Update"
+      case .repair:
+        verb = "Repair"
+      case .cancel, .remove:
+        verb = "Review"
+      }
+      return "\(verb) \(entry.title)"
+    }
+
+    private var caveat: String {
+      let lead = entry.descriptor.role == .asr ? "Recognizes speech" : "Cleans up text"
+      let includes = entry.descriptor.filingCompanion == nil ? "" : " The download includes the two filing models."
+      return "\(lead) locally on this Mac. While it is installed and healthy, Fleck uses it instead of \(entry.fallbackName).\(includes)"
+    }
+
+    private var storageSection: some View {
+      let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+      return VStack(spacing: 0) {
+        HStack(spacing: 0) {
+          storageCell(
+            "Download",
+            ModelLibraryFormatting.wholeMegabytes(entry.descriptor.presentedDownloadBytes),
+            identifier: nil
+          )
+          verticalSeam
+          storageCell(
+            "On disk",
+            ModelLibraryFormatting.wholeMegabytes(entry.descriptor.presentedInstalledBytes),
+            identifier: nil
+          )
+          verticalSeam
+          storageCell(
+            "Needed while installing",
+            ModelLibraryFormatting.wholeMegabytes(entry.descriptor.requiredCapacityBytes),
+            identifier: "models-install-review-required-capacity"
+          )
+        }
+        .overlay(alignment: .bottom) { seam }
+        if let volume {
+          VStack(alignment: .leading, spacing: 7) {
+            storageBar(volume)
+            Text(volume.freeDescription)
+              .font(.system(size: 11))
+              .foregroundStyle(c("#9A9A95", .caption))
+              .lineLimit(1)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityIdentifier("models-install-review-volume")
+          }
+          .padding(.horizontal, 14)
+          .padding(.vertical, 12)
+        }
+      }
+      .background(c("#2A2A2A", .card), in: shape)
+      .overlay { shape.strokeBorder(c("#363636", .border), lineWidth: 1) }
+      .clipShape(shape)
+    }
+
+    @ViewBuilder
+    private func storageCell(_ label: String, _ value: String, identifier: String?) -> some View {
+      let cell = VStack(alignment: .leading, spacing: 3) {
+        Text(label)
+          .font(.system(size: 11))
+          .foregroundStyle(c("#9A9A95", .caption))
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+        Text(value)
+          .font(.system(size: 15, weight: .medium))
+          .foregroundStyle(c("#F0F0ED", .textPrimary))
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(label)
+      .accessibilityValue(value)
+      if let identifier {
+        cell.accessibilityIdentifier(identifier)
+      } else {
+        cell
+      }
+    }
+
+    private func storageBar(_ volume: ModelInstallVolume) -> some View {
+      GeometryReader { barGeometry in
+        HStack(spacing: 0) {
+          Rectangle()
+            .fill(c("#6E6E6B", .border))
+            .frame(width: barGeometry.size.width * volume.usedFraction)
+          Rectangle()
+            .fill(c("#424242", .border))
+            .overlay(alignment: .leading) {
+              let needed = min(entry.descriptor.requiredCapacityBytes, volume.freeBytes)
+              Rectangle()
+                .fill(c("#E8E8E4", .textPrimary))
+                .frame(width: barGeometry.size.width * Double(needed) / Double(volume.totalBytes))
+            }
+        }
+      }
+      .frame(height: 3)
+      .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+      .background(c("#424242", .border), in: RoundedRectangle(cornerRadius: 2, style: .continuous))
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Storage on \(volume.name)")
+      .accessibilityValue(volume.freeDescription)
+    }
+
+    private var sourceSection: some View {
+      let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+      return VStack(alignment: .leading, spacing: 8) {
+        Text("Source and license")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(c("#B8B8B3", .textSecondary))
+          .padding(.horizontal, 2)
+        VStack(spacing: 0) {
+          VStack(spacing: 6) {
+            metadataRow("Created by", entry.provider.rawValue)
+            metadataRow("Converted by", entry.distributor)
+            metadataRow("License", entry.descriptor.license)
+              .accessibilityIdentifier("models-install-review-license")
+          }
+          .padding(.horizontal, 14)
+          .padding(.vertical, 12)
+          .overlay(alignment: .bottom) { seam }
+          sourceLink(
+            "Exact converted artifact",
+            entry.revisionURL,
+            identifier: "models-install-review-source"
+          )
+          seam
+          sourceLink(
+            "Upstream model card",
+            entry.modelCardURL,
+            identifier: "models-install-review-model-card"
+          )
+          if let licenseURL = entry.licenseURL {
+            seam
+            sourceLink(
+              "License terms",
+              licenseURL,
+              identifier: "models-install-review-license-link"
+            )
+          }
+        }
+        .background(c("#2A2A2A", .card), in: shape)
+        .overlay { shape.strokeBorder(c("#363636", .border), lineWidth: 1) }
+        .clipShape(shape)
+      }
+    }
+
+    private func metadataRow(_ label: String, _ value: String) -> some View {
+      HStack(spacing: 12) {
+        Text(label)
+          .font(.system(size: 12))
+          .foregroundStyle(c("#9A9A95", .caption))
+        Spacer(minLength: 12)
+        Text(value)
+          .font(.system(size: 12))
+          .foregroundStyle(c("#DCDCD8", .textPrimary))
+          .multilineTextAlignment(.trailing)
+          .textSelection(.enabled)
+      }
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(label)
+      .accessibilityValue(value)
+    }
+
+    private func sourceLink(_ title: String, _ url: URL, identifier: String) -> some View {
+      let domain = url.host(percentEncoded: false) ?? url.absoluteString
+      return Link(destination: url) {
+        HStack(spacing: 10) {
+          Image(systemName: "link")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(c("#9C9C98", .caption))
+            .accessibilityHidden(true)
+          Text(title)
+            .font(.system(size: 12))
+            .foregroundStyle(c("#DCDCD8", .textPrimary))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Text(domain)
+            .font(.system(size: 11))
+            .foregroundStyle(c("#9A9A95", .caption))
+            .lineLimit(1)
+          Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(c("#8E8E8A", .caption))
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(title)
+      .accessibilityValue(domain)
+      .accessibilityHint("Opens \(url.absoluteString) in the browser.")
+      .accessibilityIdentifier(identifier)
+    }
+
+    private var noticesFootnote: some View {
+      let verb: String = action == .update ? "updating" : action == .repair ? "repairing" : "downloading"
+      return VStack(alignment: .leading, spacing: 6) {
+        Text("Third-party model, not covered by Fleck’s MPL-2.0 license. Review its terms before \(verb).")
+          .font(.system(size: 11))
+          .lineSpacing(1)
+          .foregroundStyle(c("#9A9A95", .caption))
+          .fixedSize(horizontal: false, vertical: true)
+        if !entry.descriptor.notices.isEmpty {
+          DisclosureGroup {
+            Text(formattedNotice(entry.descriptor.notices))
+              .fixedSize(horizontal: false, vertical: true)
+              .textSelection(.enabled)
+              .padding(.top, 6)
+          } label: {
+            Text("Read third-party notices")
+          }
+          .font(.system(size: 11))
+          .foregroundStyle(c("#9A9A95", .caption))
+          .accessibilityIdentifier("models-install-review-notice")
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 2)
+      .accessibilityElement(children: .contain)
+    }
+
+    private var paperFooter: some View {
+      HStack(spacing: 8) {
+        Spacer(minLength: 0)
+        Button("Cancel", role: .cancel) { dismiss() }
+          .buttonStyle(
+            ModelsSurfaceButtonStyle(
+              isFilled: false, height: 28, width: nil, horizontalPadding: 12
+            )
+          )
+          .keyboardShortcut(.cancelAction)
+          .accessibilityIdentifier("models-install-review-cancel")
+        Button(action == .install ? "Download model" : continueTitle) {
+          onContinue()
+          dismiss()
+        }
+        .buttonStyle(
+          ModelsSurfaceButtonStyle(isFilled: true, height: 28, width: nil, horizontalPadding: 12)
+        )
+        .keyboardShortcut(.defaultAction)
+        .accessibilityLabel(continueTitle)
+        .accessibilityIdentifier("models-install-review-continue")
+      }
+      .padding(.horizontal, 22)
+      .padding(.vertical, 14)
+      .frame(maxWidth: .infinity, alignment: .trailing)
+      .background(c("#2A2A2A", .card))
+      .overlay(alignment: .top) { seam }
+    }
+
+    private var seam: some View {
+      Rectangle()
+        .fill(c("#363636", .border))
+        .frame(height: 1)
+        .accessibilityHidden(true)
+    }
+
+    private var verticalSeam: some View {
+      Rectangle()
+        .fill(c("#363636", .border))
+        .frame(width: 1)
+        .accessibilityHidden(true)
+    }
   }
 
-  private enum ModelLibraryFormatting {
+  extension ModelLibraryEntry {
+    var libraryMetadata: String {
+      var parts = [provider.rawValue, shortTypeTitle]
+      if presentation.phase == .installed {
+        parts.append("\(ModelLibraryFormatting.wholeMegabytes(descriptor.presentedInstalledBytes)) on disk")
+      } else {
+        parts.append(ModelLibraryFormatting.wholeMegabytes(descriptor.presentedDownloadBytes))
+      }
+      return parts.joined(separator: " · ")
+    }
+
+    var libraryStatus: String {
+      let fallback = "Not installed · \(fallbackName) in use"
+      return switch presentation.phase {
+      case .downloading(let receivedBytes, let totalBytes) where totalBytes > 0:
+        "Downloading · \(ModelLibraryFormatting.wholeMegabytes(receivedBytes, unit: false)) of \(ModelLibraryFormatting.wholeMegabytes(totalBytes))"
+      case .downloading:
+        "Downloading…"
+      case .verifying:
+        "Verifying checksum…"
+      case .installing:
+        "Installing…"
+      case .ready:
+        "Prepared to start"
+      case .starting:
+        "Starting…"
+      case .calibrating:
+        "Calibrating…"
+      case .installed:
+        descriptor.role == .asr
+          ? "Installed · in use for dictation" : "Installed · in use for cleanup"
+      case .updateAvailable:
+        "Update available"
+      case .repairRequired:
+        "Needs repair"
+      case .removing:
+        "Removing…"
+      case .cancelled:
+        fallback
+      case .failed:
+        "Action failed"
+      case .notInstalled, .builtIn:
+        fallback
+      case .unsupported(let summary, _):
+        summary
+      }
+    }
+
+    func actionTitle(_ action: AdmittedModelSettingsAction, installLabel: String) -> String {
+      if presentation.primaryActionLabel == "Retry" { return "Retry" }
+      return switch action {
+      case .install: installLabel
+      case .cancel: "Cancel"
+      case .repair: "Repair"
+      case .update: "Update"
+      case .remove: "Remove"
+      }
+    }
+  }
+
+  enum ModelLibraryFormatting {
+    static func downloadSize(_ bytes: Int64) -> String {
+      guard bytes >= 1_000_000_000 else { return wholeMegabytes(bytes) }
+      let gigabytes = (Double(bytes) / 1_000_000_000).formatted(.number.precision(.fractionLength(0...1)))
+      return "\(gigabytes) GB"
+    }
+
+    static func license(_ identifier: String) -> String {
+      switch identifier {
+      case "CC-BY-4.0": "CC BY 4.0"
+      case "Apache-2.0": "Apache 2.0"
+      default: identifier
+      }
+    }
+
     static func megabytes(_ bytes: Int64) -> String {
       let formatter = ByteCountFormatter()
       formatter.allowedUnits = [.useMB]
@@ -1391,9 +1737,20 @@
       formatter.includesActualByteCount = false
       return formatter.string(fromByteCount: bytes)
     }
+
+    static func wholeMegabytes(_ bytes: Int64, unit: Bool = true) -> String {
+      let value = Int((Double(bytes) / 1_000_000).rounded())
+      let number = value.formatted(.number.grouping(.automatic))
+      return unit ? "\(number) MB" : number
+    }
   }
 
   private func formattedNotice(_ text: String) -> AttributedString {
-    (try? AttributedString(markdown: text)) ?? AttributedString(text)
+    var result = AttributedString()
+    for block in text.components(separatedBy: "\n\n") where !block.isEmpty {
+      if !result.characters.isEmpty { result.append(AttributedString("\n\n")) }
+      result.append((try? AttributedString(markdown: block)) ?? AttributedString(block))
+    }
+    return result
   }
 #endif

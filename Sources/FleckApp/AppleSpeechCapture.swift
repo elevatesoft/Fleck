@@ -399,11 +399,13 @@ enum AudioTapIngress {
 
   static func makeHandler(
     for ingress: BoundedAudioIngress,
-    diagnostics: AppleSpeechDiagnostics?
+    diagnostics: AppleSpeechDiagnostics?,
+    holdAuthorization: DictationHoldAuthorization? = nil
   ) -> AVAudioNodeTapBlock {
-    guard let diagnostics else { return makeHandler(for: ingress) }
+    guard diagnostics != nil || holdAuthorization != nil else { return makeHandler(for: ingress) }
     return { buffer, _ in
-      diagnostics.observeTapBuffer(frameLength: buffer.frameLength)
+      guard holdAuthorization?.isAudioOpen != false else { return }
+      diagnostics?.observeTapBuffer(frameLength: buffer.frameLength)
       do {
         _ = ingress.yield(try AudioBufferTools.copy(buffer))
       } catch {
@@ -414,6 +416,7 @@ enum AudioTapIngress {
 }
 
 protocol AppleSpeechSession: AnyObject, Sendable {
+  func configureHoldAuthorization(_ authorization: DictationHoldAuthorization?) async
   var supportsOnDeviceRecognition: Bool { get async }
 
   func start(
@@ -423,6 +426,10 @@ protocol AppleSpeechSession: AnyObject, Sendable {
   func finish() async throws -> String?
   func cancel() async
   func releaseResources() async
+}
+
+extension AppleSpeechSession {
+  func configureHoldAuthorization(_ authorization: DictationHoldAuthorization?) async {}
 }
 
 protocol AppleSpeechDiagnosticSession: AppleSpeechSession {
@@ -459,6 +466,7 @@ private final class SystemAppleSpeechInterruptionSource: AppleSpeechInterruption
 
 @MainActor
 final class AppleSpeechCapture: SpeechEngine {
+  var holdAuthorization: DictationHoldAuthorization?
   private static var diagnosticAttemptOrdinal = 0
 
   let kind: DictationSpeechEngine = .standard
@@ -548,6 +556,8 @@ final class AppleSpeechCapture: SpeechEngine {
     attemptDiagnostics?.record(.permission, .success)
     #if FLECK_APPLE_DICTATION_ONLY
     try Task.checkCancellation()
+    #else
+    if holdAuthorization != nil { try Task.checkCancellation() }
     #endif
     attemptDiagnostics?.record(.sessionConstruction, .begin)
     let session: any AppleSpeechSession
@@ -559,6 +569,9 @@ final class AppleSpeechCapture: SpeechEngine {
       throw error
     }
     attemptDiagnostics?.record(.sessionConstruction, .success)
+    if let holdAuthorization {
+      await session.configureHoldAuthorization(holdAuthorization)
+    }
     if let attemptDiagnostics,
       let diagnosticSession = session as? any AppleSpeechDiagnosticSession
     {
@@ -581,6 +594,8 @@ final class AppleSpeechCapture: SpeechEngine {
     do {
       #if FLECK_APPLE_DICTATION_ONLY
       try Task.checkCancellation()
+      #else
+      if holdAuthorization != nil { try Task.checkCancellation() }
       #endif
       try await session.start(
         provisional: liveFeedbackEnabled ? provisional : nil,
@@ -796,6 +811,12 @@ enum CoreAudioMicrophone {
 }
 
 actor LegacyAppleSpeechSession: AppleSpeechSession {
+  private var holdAuthorization: DictationHoldAuthorization?
+
+  func configureHoldAuthorization(_ authorization: DictationHoldAuthorization?) async {
+    holdAuthorization = authorization
+  }
+
   private let makeAudioEngine: @Sendable () -> AVAudioEngine
   private let makeRecognizer: @Sendable () -> SFSpeechRecognizer?
   private let microphoneUID: String?
@@ -858,9 +879,12 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
     await microphoneSelectionChanged(CoreAudioMicrophone.select(savedUID: microphoneUID))
     guard !terminationRequested else { throw CancellationError() }
     let inputFormat = inputNode.inputFormat(forBus: 0)
-    let ingress = BoundedAudioIngress(capacity: 8)
+    let ingress = BoundedAudioIngress(capacity: holdAuthorization == nil ? 8 : 64)
     self.ingress = ingress
-    ingressWorker = Task { [weak self] in
+    ingressWorker = Task { [weak self, holdAuthorization] in
+      if let holdAuthorization {
+        guard await holdAuthorization.waitForAcceptance() else { return }
+      }
       do {
         try await AppleSpeechAudioPump.drain(ingress) { [weak self] buffer in
           await self?.consume(buffer, levelRelay: levelRelay)
@@ -873,23 +897,16 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
       onBus: 0,
       bufferSize: 1_024,
       format: inputFormat,
-      block: AudioTapIngress.makeHandler(for: ingress)
+      block: AudioTapIngress.makeHandler(for: ingress, diagnostics: nil, holdAuthorization: holdAuthorization)
     )
     tapInstalled = true
-    recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-      let isFinal = result?.isFinal == true
-      let text = isFinal || reportsPartialResults ? result?.bestTranscription.formattedString : nil
-      let errorCode = (error as NSError?)?.code
-      guard text != nil || errorCode != nil else { return }
-      Task { [weak self] in
-        await self?.receive(text: text, isFinal: isFinal, errorCode: errorCode)
-      }
-    }
+    startRecognition(recognizer, request: request)
     audioEngine.prepare()
     do {
       try audioEngine.start()
     } catch {
       stopAudio()
+      holdAuthorization?.cancel()
       ingress.finish()
       await ingressWorker?.value
       cancelRecognitionOnce()
@@ -912,8 +929,90 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
     }
   }
 
+  func replay(_ samples: [Float], sampleRate: Int) async throws -> String? {
+    try Task.checkCancellation()
+    guard !terminationRequested, SFSpeechRecognizer.authorizationStatus() == .authorized,
+      let recognizer = makeRecognizer(), recognizer.isAvailable,
+      recognizer.supportsOnDeviceRecognition,
+      let format = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate),
+        channels: 1, interleaved: false
+      )
+    else { throw DictationFailure.unavailable }
+
+    self.recognizer = recognizer
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.requiresOnDeviceRecognition = true
+    request.shouldReportPartialResults = false
+    request.taskHint = .dictation
+    self.request = request
+    startRecognition(recognizer, request: request)
+    for lower in stride(from: 0, to: samples.count, by: sampleRate) {
+      try Task.checkCancellation()
+      guard !terminationRequested else { throw CancellationError() }
+      let count = min(sampleRate, samples.count - lower)
+      guard let buffer = AVAudioPCMBuffer(
+        pcmFormat: format, frameCapacity: AVAudioFrameCount(count)
+      ), let channel = buffer.floatChannelData?[0]
+      else { throw DictationFailure.transcriptionFailed }
+      buffer.frameLength = AVAudioFrameCount(count)
+      samples.withUnsafeBufferPointer { samples in
+        if let source = samples.baseAddress {
+          channel.update(from: source.advanced(by: lower), count: count)
+        }
+      }
+      request.append(buffer)
+    }
+    return try await finish()
+  }
+
+  static func canReplayOnDevice(
+    makeRecognizer: () -> SFSpeechRecognizer? = {
+      SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    }
+  ) -> Bool {
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+      let recognizer = makeRecognizer()
+    else { return false }
+    return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+  }
+
+  static func replayAuthorized(_ samples: [Float], sampleRate: Int) async throws -> String? {
+    let session = LegacyAppleSpeechSession(microphoneUID: nil, microphoneSelectionChanged: { _ in })
+    do {
+      let text = try await withTaskCancellationHandler {
+        try await session.replay(samples, sampleRate: sampleRate)
+      } onCancel: {
+        Task { await session.cancel() }
+      }
+      await session.releaseResources()
+      try Task.checkCancellation()
+      return text
+    } catch {
+      await session.releaseResources()
+      throw error
+    }
+  }
+
+  private func startRecognition(
+    _ recognizer: SFSpeechRecognizer,
+    request: SFSpeechAudioBufferRecognitionRequest
+  ) {
+    let reportsPartialResults = request.shouldReportPartialResults
+    recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+      let isFinal = result?.isFinal == true
+      let text = isFinal || reportsPartialResults ? result?.bestTranscription.formattedString : nil
+      let errorCode = (error as NSError?)?.code
+      guard text != nil || errorCode != nil else { return }
+      Task { [weak self] in
+        await self?.receive(text: text, isFinal: isFinal, errorCode: errorCode)
+      }
+    }
+  }
+
   func cancel() async {
     terminationRequested = true
+    holdAuthorization?.cancel()
     stopAudio()
     ingress?.finish()
     await ingressWorker?.value
@@ -923,6 +1022,7 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
 
   func releaseResources() async {
     terminationRequested = true
+    holdAuthorization?.cancel()
     stopAudio()
     ingress?.finish()
     await ingressWorker?.value
@@ -1030,6 +1130,13 @@ private struct ModernAnalyzerInputSequence: AsyncSequence, @unchecked Sendable {
 
 @available(macOS 26.0, *)
 private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
+  private var holdAuthorization: DictationHoldAuthorization?
+  private var holdReleaseTask: Task<Void, Never>?
+
+  func configureHoldAuthorization(_ authorization: DictationHoldAuthorization?) async {
+    holdAuthorization = authorization
+  }
+
   private let locale = Locale(identifier: "en-US")
   private let microphoneUID: String?
   private let microphoneSelectionChanged: @MainActor (MicrophoneSelection) -> Void
@@ -1093,6 +1200,17 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
     diagnostics?.record(.inputFormat, .begin)
     let naturalFormat = inputNode.inputFormat(forBus: 0)
     diagnostics?.record(.inputFormat, .success, format: AppleSpeechDiagnosticFormat(naturalFormat))
+    let ingress = BoundedAudioIngress(capacity: holdAuthorization == nil ? 8 : 128)
+    self.ingress = ingress
+    if let holdAuthorization, holdAuthorization.isAudioOpen {
+      try startAudio(audioEngine, inputNode: inputNode, format: naturalFormat, ingress: ingress)
+      holdReleaseTask = Task { [weak self] in
+        guard await holdAuthorization.waitForAudioStop() else { return }
+        await self?.stopShortcutAudio()
+      }
+    } else if holdAuthorization != nil {
+      ingress.finish()
+    }
     let transcriber = DictationTranscriber(
       locale: transcriberLocale,
       preset: .progressiveShortDictation
@@ -1158,7 +1276,6 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
       throw DictationFailure.unavailable
     }
     diagnostics?.record(.converter, .success, format: AppleSpeechDiagnosticFormat(format))
-    let ingress = BoundedAudioIngress(capacity: 8)
     let levelRelay = level.map { CoalescingLevelRelay(sink: $0) }
     self.converter = converter
     analyzerFormat = format
@@ -1182,7 +1299,10 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
     }
     let inputs = ModernAnalyzerInputSequence(buffers: ingress.buffers, convert: convert)
 
-    analysisTask = Task { [weak self, diagnostics] in
+    analysisTask = Task { [weak self, diagnostics, holdAuthorization] in
+      if let holdAuthorization {
+        guard await holdAuthorization.waitForAcceptance() else { return }
+      }
       diagnostics?.record(.analyzerStart, .begin)
       do {
         try await analyzer.start(inputSequence: inputs)
@@ -1209,13 +1329,29 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
       }
     }
 
-    diagnostics?.record(
-      .tapInstallation, .begin, format: AppleSpeechDiagnosticFormat(naturalFormat))
+    if holdAuthorization == nil {
+      do {
+        try startAudio(audioEngine, inputNode: inputNode, format: naturalFormat, ingress: ingress)
+      } catch {
+        await analysisTask?.value
+        await cancelAnalyzerOnce()
+        throw error
+      }
+    }
+  }
+
+  private func startAudio(
+    _ audioEngine: AVAudioEngine,
+    inputNode: AVAudioInputNode,
+    format: AVAudioFormat,
+    ingress: BoundedAudioIngress
+  ) throws {
+    diagnostics?.record(.tapInstallation, .begin, format: AppleSpeechDiagnosticFormat(format))
     inputNode.installTap(
       onBus: 0,
       bufferSize: 1_024,
-      format: naturalFormat,
-      block: AudioTapIngress.makeHandler(for: ingress, diagnostics: diagnostics)
+      format: format,
+      block: AudioTapIngress.makeHandler(for: ingress, diagnostics: diagnostics, holdAuthorization: holdAuthorization)
     )
     tapInstalled = true
     diagnostics?.record(.tapInstallation, .success)
@@ -1231,18 +1367,21 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
       try audioEngine.start()
     } catch {
       diagnostics?.recordFailure(.engineStart, error: error)
-      stopAudio()
-      ingress.finish()
-      await analysisTask?.value
-      await cancelAnalyzerOnce()
+      stopShortcutAudio()
       throw error
     }
     diagnostics?.record(.engineStart, .success)
   }
 
-  func finish() async throws -> String? {
+  private func stopShortcutAudio() {
+    holdReleaseTask?.cancel()
+    holdReleaseTask = nil
     stopAudio()
     ingress?.finish()
+  }
+
+  func finish() async throws -> String? {
+    stopShortcutAudio()
     await analysisTask?.value
     if let terminalError {
       await cancelAnalyzerOnce()
@@ -1266,8 +1405,8 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
 
   func cancel() async {
     terminationRequested = true
-    stopAudio()
-    ingress?.finish()
+    holdAuthorization?.cancel()
+    stopShortcutAudio()
     await cancelAnalyzerOnce()
     analysisTask?.cancel()
     resultsTask?.cancel()
@@ -1277,8 +1416,8 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
 
   func releaseResources() async {
     terminationRequested = true
-    stopAudio()
-    ingress?.finish()
+    holdAuthorization?.cancel()
+    stopShortcutAudio()
     await analysisTask?.value
     if !didFinalize && !didCancelAnalyzer {
       await cancelAnalyzerOnce()

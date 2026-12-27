@@ -21,6 +21,10 @@
     case appearanceGlassOpacity
     case appearanceGlassBackground
     case appearanceImageOpacity
+    case appearanceImageBlur
+    case appearanceImageDimming
+    case appearanceImageFade
+    case appearanceImageGrain
     case appearanceScrollEdgeBlur
     case appearanceScrollEdgeBlurAmount
     case appearanceWidth
@@ -30,7 +34,6 @@
 
     case dictationStatus
     case dictationModel
-    case dictationCleanupModel
     case dictationModifier
     case dictationMicrophone
     case dictationRecognitionLanguage
@@ -47,9 +50,7 @@
     case vocabularyAdd
     case vocabularySearch
     case vocabularySort
-    case vocabularyReload
     case vocabularyTransfer
-    case vocabularyTransferFooter
     case vocabularyExportDictionary
     case vocabularyExportCSV
     case vocabularyImportDictionary
@@ -86,6 +87,10 @@
       case .appearanceGlassOpacity: "appearance-glass-opacity"
       case .appearanceGlassBackground: "appearance-glass-background"
       case .appearanceImageOpacity: "appearance-image-opacity"
+      case .appearanceImageBlur: "appearance-image-blur"
+      case .appearanceImageDimming: "appearance-image-dimming"
+      case .appearanceImageFade: "appearance-image-fade"
+      case .appearanceImageGrain: "appearance-image-grain"
       case .appearanceScrollEdgeBlur: "appearance-scroll-edge-blur"
       case .appearanceScrollEdgeBlurAmount: "appearance-scroll-edge-blur-amount"
       case .appearanceWidth: "appearance-width"
@@ -93,7 +98,6 @@
       case .shortcut(let action): "shortcut-\(action.rawValue)"
       case .dictationStatus: "dictation-status"
       case .dictationModel: "dictation-model"
-      case .dictationCleanupModel: "dictation-cleanup-model"
       case .dictationModifier: "dictation-modifier"
       case .dictationMicrophone: "dictation-microphone"
       case .dictationRecognitionLanguage: "dictation-recognition-language"
@@ -109,9 +113,7 @@
       case .vocabularyAdd: "vocabulary-add"
       case .vocabularySearch: "vocabulary-search"
       case .vocabularySort: "vocabulary-sort"
-      case .vocabularyReload: "vocabulary-reload"
       case .vocabularyTransfer: "vocabulary-transfer"
-      case .vocabularyTransferFooter: "vocabulary-transfer-footer"
       case .vocabularyExportDictionary: "vocabulary-export-dictionary"
       case .vocabularyExportCSV: "vocabulary-export-csv"
       case .vocabularyImportDictionary: "vocabulary-import-dictionary"
@@ -139,19 +141,27 @@
     var pageScrollAnchor: Self {
       switch self {
       case .vocabularyTransfer, .vocabularyExportDictionary, .vocabularyExportCSV,
-        .vocabularyImportDictionary:
-        .vocabularyTransferFooter
-      case .vocabularyAdd, .vocabularySearch, .vocabularySort, .vocabularyReload:
+        .vocabularyImportDictionary, .vocabularyAdd, .vocabularySearch, .vocabularySort:
         .section(.vocabulary)
       default:
         self
       }
     }
 
+    var opensVocabularyTransferMenu: Bool {
+      switch self {
+      case .vocabularyTransfer, .vocabularyExportDictionary, .vocabularyExportCSV,
+        .vocabularyImportDictionary:
+        true
+      default:
+        false
+      }
+    }
+
     var usesVocabularyFocusLifecycle: Bool {
       switch self {
       case .section(.vocabulary), .vocabularyAdd, .vocabularySearch, .vocabularySort,
-        .vocabularyReload, .vocabularyTransfer,
+        .vocabularyTransfer,
         .vocabularyExportDictionary, .vocabularyExportCSV, .vocabularyImportDictionary:
         true
       default:
@@ -235,6 +245,8 @@
       get { self[SettingsKeyboardFocusReturnRequestEnvironmentKey.self] }
       set { self[SettingsKeyboardFocusReturnRequestEnvironmentKey.self] = newValue }
     }
+
+    @Entry var settingsPageScroll: ScrollViewProxy? = nil
 
     var settingsSearchRequest: SettingsSearchRequest? {
       get { self[SettingsSearchRequestEnvironmentKey.self] }
@@ -328,9 +340,9 @@
       add(.generalAgentPrivacy, "Agent privacy", to: .editing, aliases: ["global privacy", "private notes", "private folders", "event subscriptions"])
       add(
         .generalUsageAnalytics,
-        "Share optional usage reports",
+        "Share anonymous usage reports",
         to: .editing,
-        aliases: ["privacy", "analytics", "telemetry", "opt in"]
+        aliases: ["privacy", "analytics", "telemetry", "opt out", "usage data"]
       )
 
       addSection(.appearance)
@@ -364,8 +376,14 @@
         .appearanceImageOpacity,
         "Image opacity",
         to: .appearance,
-        aliases: ["background opacity", "wallpaper opacity", "photo strength",
-          "background dimming", "background fade", "background grain", "dither"]
+        aliases: ["background opacity", "wallpaper opacity", "photo strength"]
+      )
+      add(.appearanceImageBlur, "Image blur", to: .appearance, aliases: ["background blur", "wallpaper blur"])
+      add(.appearanceImageDimming, "Image dimming", to: .appearance, aliases: ["background dimming"])
+      add(.appearanceImageFade, "Image fade", to: .appearance, aliases: ["background fade"])
+      add(
+        .appearanceImageGrain, "Image grain", to: .appearance,
+        aliases: ["background grain", "dither"]
       )
       add(
         .appearanceScrollEdgeBlur,
@@ -403,12 +421,6 @@
         aliases: ["speech model"],
         anchor: .section(.models)
       )
-      add(
-        .dictationCleanupModel,
-        "Cleanup model",
-        to: .models,
-        anchor: .section(.models)
-      )
       add(.dictationModifier, "Modifier key", to: .dictation)
       #endif
       add(.dictationMicrophone, "Microphone", to: .dictation, aliases: ["audio input"])
@@ -425,8 +437,8 @@
       add(.dictationPrivacy, DictationSettingsGroup.privacy.rawValue, to: .dictation)
 
       addSection(.vocabulary, aliases: ["dictionary", "suggestions"])
-      add(.vocabularyAdd, "Add entry", to: .vocabulary,
-        aliases: ["add new", "new word phrase correction"])
+      add(.vocabularyAdd, "Add word", to: .vocabulary,
+        aliases: ["add entry", "add new", "new word phrase correction"])
       add(.vocabularySearch, "Search vocabulary", to: .vocabulary)
       add(
         .vocabularySort,
@@ -434,7 +446,6 @@
         to: .vocabulary,
         aliases: ["alphabetical A to Z Z to A", "recently used", "most used"]
       )
-      add(.vocabularyReload, "Reload", to: .vocabulary, aliases: ["refresh"])
       add(.vocabularyTransfer, "Import or export", to: .vocabulary, aliases: ["transfer"])
       add(.vocabularyExportDictionary, "Export Vocabulary Backup", to: .vocabulary,
         aliases: ["export dictionary"])
@@ -884,9 +895,6 @@
     let onCancel: () -> Void
     var fromIconRail = false
 
-    private var railTitleSize: CGFloat { SettingsPaperStyle.scaled(13, for: typeSize) }
-    private var titleSize: CGFloat { SettingsPaperStyle.scaled(12, for: typeSize) }
-
     static func railRowHeight(for typeSize: DynamicTypeSize, font: FleckUIFont) -> CGFloat {
       if typeSize <= .large, font == .system {
         return SettingsPaperStyle.scaled(44, for: typeSize)
@@ -964,26 +972,11 @@
     }
 
     private var emptyResults: some View {
-      Group {
-        if fromIconRail {
-          VStack(alignment: .leading, spacing: 6) {
-            Text("No Settings Found")
-              .font(uiFont.font(size: railTitleSize, weight: .semibold))
-              .foregroundStyle(SettingsPaperStyle.title(theme))
-            Text("Try another setting or section name.")
-              .font(uiFont.font(size: titleSize))
-              .foregroundStyle(SettingsPaperStyle.secondary(theme))
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          .padding(.horizontal, 2)
-        } else {
-          ContentUnavailableView(
-            "No Settings Found",
-            systemImage: "magnifyingglass",
-            description: Text("Try another setting or section name.")
-          )
-        }
-      }
+      SettingsInlineEmptyState(
+        symbol: "magnifyingglass",
+        title: "No settings found",
+        detail: "Try another setting or section name."
+      )
       .accessibilityIdentifier("settings-search-empty")
       .background(SettingsSearchProbe(identifier: "settings-search-empty"))
     }

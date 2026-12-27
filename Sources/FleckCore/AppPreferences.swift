@@ -62,6 +62,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     didSet { notesBackgroundFade = Self.clampedUnit(notesBackgroundFade, fallback: Self.defaultNotesBackgroundFade) }
   }
   package var notesBackgroundGrain = false
+  /// Whether the cleanup model rewords dictations. Nil until the person chooses.
+  public var improvesDictationWording: Bool?
   public var panelWidth: Double
   public var panelHeight: Double
   public var panelSizingVersion: Int
@@ -72,6 +74,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   public var showScrollEdgeBlur: Bool
   public var scrollEdgeBlurAmount: Double
   public var showAgentUpdateBanners: Bool
+  public var suggestVocabularyFromEdits: Bool
   public var isUnfiledCompact: Bool
   public var confirmBeforeMovingNotesToTrash: Bool
   public var automaticLists: Bool
@@ -84,6 +87,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     get { legacyDictationShortcut }
     set { legacyDictationShortcut = newValue }
   }
+  public var dictationCapturePreference: DictationCapturePreference
   public var dictationModifierKey: DictationModifierKey
   public var dictationCapsuleDock: DictationCapsuleDock {
     didSet { dictationCapsuleDock = dictationCapsuleDock.supportedPlacement }
@@ -113,12 +117,14 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     reduceMotionInFleck: Bool = false,
     scrollEdgeBlurAmount: Double = AppPreferences.defaultScrollEdgeBlurAmount,
     showAgentUpdateBanners: Bool = true,
+    suggestVocabularyFromEdits: Bool = true,
     isUnfiledCompact: Bool = false,
     confirmBeforeMovingNotesToTrash: Bool = true, automaticLists: Bool = true,
     launchAtLogin: Bool = false,
     shortcuts: [Shortcut] = Shortcut.defaults,
     dictationSpeechEngine: DictationSpeechEngine = .standard,
     dictationShortcut: DictationShortcut = DictationShortcut(),
+    dictationCapturePreference: DictationCapturePreference = .automatic,
     dictationModifierKey: DictationModifierKey = .rightOption,
     dictationCapsuleDock: DictationCapsuleDock = .bottom,
     dictationHistoryEnabled: Bool = true,
@@ -152,6 +158,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     self.showScrollEdgeBlur = showScrollEdgeBlur
     self.scrollEdgeBlurAmount = Self.clampedScrollEdgeBlurAmount(scrollEdgeBlurAmount)
     self.showAgentUpdateBanners = showAgentUpdateBanners
+    self.suggestVocabularyFromEdits = suggestVocabularyFromEdits
     self.isUnfiledCompact = isUnfiledCompact
     self.confirmBeforeMovingNotesToTrash = confirmBeforeMovingNotesToTrash
     self.automaticLists = automaticLists
@@ -162,6 +169,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       ? dictationSpeechEngine
       : .standard
     self.legacyDictationShortcut = dictationShortcut
+    self.dictationCapturePreference = dictationCapturePreference
     self.dictationModifierKey = dictationModifierKey
     self.dictationCapsuleDock = dictationCapsuleDock.supportedPlacement
     self.dictationHistoryEnabled = dictationHistoryEnabled
@@ -178,15 +186,16 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     case fontFamily, fontSize, uiFontFamily, uiFontSize, editorTypographyVersion, accentHex, editorTextHex,
       editorBackgroundHex, panelOpacity, theme, colorTheme, chromeAppearance, panelWidth, panelHeight, panelSizingVersion,
       pinnedPanelWidth, pinnedPanelHeight, showFormattingBar, showScrollEdgeBlur,
-      scrollEdgeBlurAmount, showAgentUpdateBanners, reduceMotionInFleck,
+      scrollEdgeBlurAmount, showAgentUpdateBanners, suggestVocabularyFromEdits, reduceMotionInFleck,
       isUnfiledCompact, confirmBeforeMovingNotesToTrash, automaticLists,
       launchAtLogin, shortcuts, dictationSpeechEngine,
       legacyDictationShortcut = "dictationShortcut", dictationModifierKey,
-      dictationCapsuleDock, dictationHistoryEnabled, dictationCapsuleEnabled,
+      dictationCapturePreference, dictationCapsuleDock, dictationHistoryEnabled, dictationCapsuleEnabled,
       showDictationShortcutGuide, dictationMicrophoneUID,
       pendingDictationModelID, pendingCleanupModelID, pinnedLocalModelKeys,
       onboardingProgress, notesSolidTheme, monochromeGlassStyle, notesGlassImageOpacity,
-      notesBackgroundBlur, notesBackgroundDim, notesBackgroundFade, notesBackgroundGrain
+      notesBackgroundBlur, notesBackgroundDim, notesBackgroundFade, notesBackgroundGrain,
+      improvesDictationWording
   }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -295,6 +304,10 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         Bool.self,
         forKey: .showAgentUpdateBanners
       ) ?? true,
+      suggestVocabularyFromEdits: try c.decodeIfPresent(
+        Bool.self,
+        forKey: .suggestVocabularyFromEdits
+      ) ?? true,
       isUnfiledCompact: try c.decodeIfPresent(Bool.self, forKey: .isUnfiledCompact) ?? false,
       confirmBeforeMovingNotesToTrash: try c.decodeIfPresent(
         Bool.self,
@@ -308,6 +321,9 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         DictationShortcut.self,
         forKey: .legacyDictationShortcut
       ) ?? DictationShortcut(),
+      dictationCapturePreference: (try? c.decodeIfPresent(
+        DictationCapturePreference.self, forKey: .dictationCapturePreference
+      )) ?? .automatic,
       dictationModifierKey: try c.decodeIfPresent(
         DictationModifierKey.self,
         forKey: .dictationModifierKey
@@ -356,6 +372,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       (try? c.decodeIfPresent(Double.self, forKey: .notesBackgroundFade)) ?? Self.defaultNotesBackgroundFade,
       fallback: Self.defaultNotesBackgroundFade)
     notesBackgroundGrain = (try? c.decodeIfPresent(Bool.self, forKey: .notesBackgroundGrain)) ?? false
+    improvesDictationWording = try? c.decodeIfPresent(Bool.self, forKey: .improvesDictationWording)
   }
 
   package mutating func resetNotesBackgroundAdjustments() {

@@ -92,7 +92,7 @@ private enum AdmittedModelSettingsTestDescriptors {
   let fixture = AdmittedModelSettingsTestDescriptors.tinyAdmittedASR
   let gemma = try AdmittedModelDescriptor(validating: RawAdmittedModelDescriptor(
     role: .cleanup,
-    modelID: "mlx-community/gemma-3-1b-it-qat-4bit",
+    modelID: "mlx-community/gemma-3-4b-it-qat-4bit",
     revision: fixture.revision,
     runtimeABI: fixture.runtimeABI,
     conversion: fixture.conversion,
@@ -123,9 +123,9 @@ private enum AdmittedModelSettingsTestDescriptors {
     context: context
   )
 
-  #expect(recommended.modelLabel == "Gemma 3 1B")
+  #expect(recommended.modelLabel == "Gemma 3 4B")
   #expect(recommended.accessibilityLabel == "Cleanup model")
-  #expect(recommended.accessibilityValue == "Gemma 3 1B, Available to install")
+  #expect(recommended.accessibilityValue == "Gemma 3 4B, Available to install")
   #expect(builtIn.modelLabel == "Deterministic Fallback")
   #expect(builtIn.accessibilityLabel == "Cleanup model")
   #expect(builtIn.accessibilityValue == "Deterministic Fallback, Built in")

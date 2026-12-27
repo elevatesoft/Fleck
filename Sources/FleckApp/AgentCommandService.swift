@@ -239,7 +239,7 @@
             try requireAvailable()
             let actor = AgentActivityActor.integration(
               profileID: profile.id,
-              displayName: profile.displayName
+              displayName: profile.customName ?? profile.displayName
             )
             try reconcile()
             let requestContext = captureRequestContext()

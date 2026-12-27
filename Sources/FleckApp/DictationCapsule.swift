@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import Combine
+  import CoreText
   import FleckCore
   import QuartzCore
   import SwiftUI
@@ -157,46 +158,124 @@
     }
   }
 
+  enum DictationPermissionDenialSource: Equatable {
+    case microphone
+    case speechRecognition
+    case ambiguous
+  }
+
+  struct DictationErrorRecoveryAvailability: Equatable {
+    let recoveryAction: DictationRecoveryAction?
+    let copyableTranscript: String?
+    var hasRecordingInHistory = false
+
+    var textForCopy: String? {
+      guard recoveryAction == .copy || recoveryAction == .openHistory || recoveryAction == .undo,
+        let copyableTranscript,
+        !copyableTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return nil }
+      return copyableTranscript
+    }
+
+    var canCopyTranscript: Bool {
+      textForCopy != nil
+    }
+
+    func showsVisibleError(_ kind: FleckErrorKind?, failureStage: DictationPipelineStage? = nil) -> Bool {
+      guard let kind else { return false }
+      if failureStage == .capture, hasRecordingInHistory, !canCopyTranscript {
+        return false
+      }
+      guard kind == .insertion || kind == .save else { return true }
+      return canCopyTranscript
+    }
+  }
+
   enum DictationCapsuleFailureKind: Equatable {
     case microphoneAccess
     case speechRecognitionAccess
+    case speechUnavailable
+    case interrupted
+    case transcription
     case save
     case modelRepair
     case generic
 
+    private static let speechUnavailableFragments = [
+      "on-device speech recognition is unavailable",
+      "speech recognition is unavailable",
+      "speech recognition is not available",
+      "speech is unavailable",
+      "siri and dictation are disabled",
+      "kafassistanterrordomain error 1101",
+    ]
+
     static func resolve(
       message: String,
       failureStage: DictationPipelineStage?,
-      isModelRepair: Bool = false
+      isModelRepair: Bool = false,
+      permissionDenial: DictationPermissionDenialSource? = nil
     ) -> Self? {
       if isModelRepair { return .modelRepair }
       if failureStage == .save { return .save }
-      if message == DictationFailure.permissionDenied.localizedDescription
-        || message == DictationFailure.unavailable.localizedDescription
-      {
-        return .microphoneAccess
+      if message == DictationFailure.permissionDenied.localizedDescription {
+        switch permissionDenial {
+        case .microphone?:
+          return .microphoneAccess
+        case .speechRecognition?:
+          return .speechRecognitionAccess
+        case .ambiguous?, nil:
+          return .generic
+        }
       }
-      return nil
+      let normalized = message.lowercased()
+      if speechUnavailableFragments.contains(where: { normalized.contains($0) }) {
+        return .speechUnavailable
+      }
+      if message == DictationFailure.interrupted.localizedDescription {
+        return .interrupted
+      }
+      if failureStage == .capture { return .transcription }
+      return .generic
     }
   }
 
-  enum FleckErrorKind: CaseIterable, Equatable {
+  enum FleckErrorKind: CaseIterable, Hashable {
     case microphone
     case speechRecognition
-    case dictation
-    case insertion
+    case speechUnavailable
     case noSpeech
+    case transcription
+    case interrupted
+    case insertion
+    case save
+    case dictation
     case usedOriginal
     case repairing
     case attention
 
+    static let paperCases: [Self] = [
+      .microphone, .speechRecognition, .speechUnavailable, .transcription, .noSpeech,
+      .interrupted, .insertion, .save,
+    ]
+
+    private static let paperLayouts = Dictionary(uniqueKeysWithValues: paperCases.map { kind in
+      (kind, FleckErrorLayout.paperV6(message: kind.message, action: kind.actionTitle ?? ""))
+    })
+
+    var paperLayout: FleckErrorLayout? { Self.paperLayouts[self] }
+
     var message: String {
       switch self {
-      case .microphone: "Microphone access needed"
-      case .speechRecognition: "Speech access needed"
-      case .dictation: "Dictation failed"
-      case .insertion: "Couldn’t insert text"
+      case .microphone: "Microphone blocked"
+      case .speechRecognition: "Speech access blocked"
+      case .speechUnavailable: "Speech unavailable"
       case .noSpeech: "No speech heard"
+      case .transcription: "Couldn’t transcribe"
+      case .interrupted: "Dictation interrupted"
+      case .insertion: "Couldn’t insert text"
+      case .save: "Couldn’t save"
+      case .dictation: "Dictation failed"
       case .usedOriginal: "Used original text"
       case .repairing: "Repairing model"
       case .attention: "Dictation failed"
@@ -206,9 +285,9 @@
     var actionTitle: String? {
       switch self {
       case .microphone, .speechRecognition: "Settings"
-      case .dictation: "Try again"
+      case .speechUnavailable, .noSpeech, .transcription, .interrupted, .dictation: "Try again"
       case .insertion: "Copy text"
-      case .noSpeech: "Try again"
+      case .save: "Copy"
       case .usedOriginal, .repairing, .attention: nil
       }
     }
@@ -216,14 +295,22 @@
     var accessibilityHint: String {
       switch self {
       case .microphone:
-        "Permission is needed before recording can begin. Settings opens Dictation settings."
+        "Permission is needed before recording can begin. Settings opens the Microphone pane in System Settings."
       case .speechRecognition:
-        "Speech Recognition permission is needed before recording can begin. Settings opens Dictation settings."
-      case .dictation:
-        "No usable transcription is available. Try again starts a new recording."
+        "Speech Recognition permission is needed before recording can begin. Settings opens the Speech Recognition pane in System Settings."
+      case .speechUnavailable:
+        "On-device speech recognition is unavailable. Try again starts a new recording."
+      case .transcription:
+        "The recording could not be transcribed. Try again starts a new recording."
+      case .interrupted:
+        "Dictation was interrupted. Try again starts a new recording."
       case .insertion:
         "Text exists, but insertion failed. Copying recovers the text; it does not retry insertion."
+      case .save:
+        "Nothing was saved. Copying recovers the transcript; it does not retry saving."
       case .noSpeech:
+        "No usable transcription is available. Try again starts a new recording."
+      case .dictation:
         "No usable transcription is available. Try again starts a new recording."
       case .usedOriginal, .repairing, .attention:
         ""
@@ -235,39 +322,33 @@
       action: DictationCapsuleAction?,
       chooser: DictationCapsuleChooser? = nil
     ) -> Self? {
-      let displayableChooser = context.displayableChooser(chooser)
       switch context.status {
       case .noSpeech:
         return .noSpeech
-      case .repairingModel:
-        return .repairing
-      case .savedWithoutCleanup:
-        guard displayableChooser == nil else { return nil }
-        return context.cleanupOutcome == .usedRaw
-            && context.cleanupFallbackProvenance == .serviceFallback
-          ? .usedOriginal
-          : nil
-      case .routingFailure:
-        guard displayableChooser == nil else { return nil }
-        return .attention
       case .failed:
-        if context.failureStage == .save,
-          context.failureKind == .save,
-          context.failureProvenance == .insertion,
-          action == .copy
-        {
-          return .insertion
-        }
-        if action == nil, context.failureKind == .microphoneAccess { return .microphone }
-        if action == nil, context.failureKind == .speechRecognitionAccess {
+        switch context.failureKind {
+        case .microphoneAccess:
+          return .microphone
+        case .speechRecognitionAccess:
           return .speechRecognition
+        case .speechUnavailable:
+          return .speechUnavailable
+        case .interrupted:
+          return .interrupted
+        case .transcription:
+          return .transcription
+        case .save:
+          return context.failureProvenance == .insertion ? .insertion : .save
+        case .modelRepair:
+          return nil
+        case .generic, nil:
+          if context.failureStage == .save {
+            return context.failureProvenance == .insertion ? .insertion : .save
+          }
+          return context.failureStage == .capture || context.failureStage == nil
+            ? .transcription
+            : .save
         }
-        if action == nil, context.failureStage == .capture,
-          context.failureKind == nil || context.failureKind == .generic
-        {
-          return .dictation
-        }
-        return .attention
       default:
         return nil
       }
@@ -286,19 +367,21 @@
     var sourceMessage: String? = nil
     var accessibilityHintOverride: String? = nil
     var recoveryAction: DictationCapsuleAction? = nil
-    var contentCenterOffset = 0.0
+    var chooser: DictationCapsuleChooser? = nil
     var repairStartedAt: TimeInterval? = nil
+    var isRoutingFailure = false
 
     var message: String { messageOverride ?? sourceMessage ?? kind.message }
+    var layout: FleckErrorLayout { kind.paperLayout ?? (isRoutingFailure ? .routing : .approved) }
 
     var actionTitle: String? {
-      switch phase {
+      if kind.paperLayout != nil { return kind.actionTitle }
+      return switch phase {
       case .pending:
         switch kind {
         case .microphone, .speechRecognition: "Opening…"
-        case .dictation: "Opening…"
-        case .insertion: "Copying…"
-        case .noSpeech: "Opening…"
+        case .dictation, .noSpeech, .speechUnavailable, .transcription, .interrupted: "Opening…"
+        case .insertion, .save: "Copying…"
         case .usedOriginal, .repairing: recoveryAction?.buttonTitle
         case .attention:
           recoveryAction == .copy ? "Copying…" : recoveryAction?.buttonTitle
@@ -317,12 +400,68 @@
     }
 
     var hasTrailingContent: Bool {
+      actionTitle != nil || chooser != nil || kind == .repairing
+    }
+
+    private var hasActionSlot: Bool {
       actionTitle != nil || kind == .repairing
     }
 
+    func trailingWidth(in layout: FleckErrorLayout = .approved) -> Double? {
+      var width = hasActionSlot ? layout.buttonWidth : 0
+      if chooser != nil {
+        width += (width > 0 ? layout.trailingSpacing : 0) + layout.chooserWidth
+      }
+      return width > 0 ? width : nil
+    }
+
+    func actionCenterX(in layout: FleckErrorLayout = .approved) -> Double? {
+      guard hasActionSlot,
+        let center = placement(in: layout).trailingCenterX,
+        let width = trailingWidth(in: layout)
+      else { return nil }
+      return center - width / 2 + layout.buttonWidth / 2
+    }
+
+    func chooserCenterX(in layout: FleckErrorLayout = .approved) -> Double? {
+      guard chooser != nil,
+        let center = placement(in: layout).trailingCenterX,
+        let width = trailingWidth(in: layout)
+      else { return nil }
+      return center + width / 2 - layout.chooserWidth / 2
+    }
+
+    var messageUsesMediumWeight: Bool { kind == .insertion }
+
+    private var usesInsertionCaption: Bool {
+      kind == .insertion && phase != .copyFailed
+    }
+
+    var messageTracking: Double {
+      if isRoutingFailure, message == "Destination unavailable" { return 0.64 }
+      if usesInsertionCaption { return 0.37 }
+      return 0
+    }
+
+    var messageCenterY: Double {
+      layout.messageTextCenterY - (usesInsertionCaption ? 2 : 0)
+    }
+
+    func placement(
+      in layout: FleckErrorLayout = .approved
+    ) -> (messageCenterX: Double, trailingCenterX: Double?) {
+      let trailingWidth = trailingWidth(in: layout)
+      if usesInsertionCaption, !layout.isRouting, trailingWidth == layout.buttonWidth {
+        return (layout.messageCenterX, layout.buttonX + layout.buttonWidth / 2)
+      }
+      return layout.placement(
+        messageWidth: FleckErrorGeometry.messageWidth(message, weight: messageUsesMediumWeight ? .medium : .regular),
+        trailingWidth: trailingWidth
+      )
+    }
+
     func messageCenterX(in layout: FleckErrorLayout = .approved) -> Double {
-      if contentCenterOffset != 0 { return layout.messageCenterX + contentCenterOffset }
-      return hasTrailingContent ? layout.messageCenterX : layout.canvasWidth / 2
+      placement(in: layout).messageCenterX
     }
 
     var contentOpacity: Double {
@@ -337,17 +476,20 @@
     @Published private(set) var isActionPressed = false
 
     var onTransitionComplete: @MainActor (FleckErrorShellTarget) -> Void = { _ in }
+    weak var animationWindow: NSWindow?
     private let monotonicNow: @MainActor () -> TimeInterval
     private var transitionTask: Task<Void, Never>?
     private var transitionGeneration: UInt64 = 0
     private var actionGeneration: UInt64 = 0
     private var readinessTransitionInProgress = false
+    private var returningToIdle = false
     private var reduceMotion = false
+    private var isActionInFlight = false
 
     var interactionGeneration: UInt64 { actionGeneration }
 
     var canBeginAction: Bool {
-      guard let presentation else { return false }
+      guard let presentation, !returningToIdle, !isActionInFlight else { return false }
       return presentation.actionTitle != nil
         && presentation.phase != .pending
         && presentation.phase != .copied
@@ -372,33 +514,19 @@
       reduceMotion: Bool
     ) {
       self.reduceMotion = reduceMotion
+      if returningToIdle {
+        returningToIdle = false
+        if context.status != .arming && context.status != .listening { clear() }
+      }
       let displayableChooser = context.displayableChooser(chooser)
       if let kind = FleckErrorKind.resolve(
         context: context,
         action: action,
         chooser: displayableChooser
       ) {
-        let capsulePresentation = DictationCapsulePresentation(
-          status: context.status,
-          action: action,
-          chooser: displayableChooser,
-          context: context
-        )
-        let message = kind == .attention ? capsulePresentation.visibleText ?? kind.message : kind.message
-        let accessibilityHint = kind == .attention ? capsulePresentation.voiceOverText : nil
-      let recoveryAction = kind == .attention && action != .undo ? action : nil
-        let contentCenterOffset = kind == .microphone
-          ? FleckErrorGeometry.microphoneContentOffset(
-            messageWidth: FleckErrorGeometry.microphoneMessageWidth()
-          )
-          : 0
         guard readinessTransitionInProgress
           || presentation?.kind != kind
           || presentation?.sessionID != context.sessionID
-          || presentation?.sourceMessage != message
-          || presentation?.accessibilityHintOverride != accessibilityHint
-          || presentation?.recoveryAction != recoveryAction
-          || presentation?.contentCenterOffset != contentCenterOffset
         else { return }
         transitionTask?.cancel()
         transitionGeneration &+= 1
@@ -409,6 +537,7 @@
         } ?? .standby
         let shouldAnimate = animated && !reduceMotion && entryFrame != nil
         isActionPressed = false
+        isActionInFlight = false
         presentation = FleckErrorPresentation(
           kind: kind,
           sessionID: context.sessionID,
@@ -417,12 +546,7 @@
           target: target,
           sourceFrame: shouldAnimate ? entryFrame : nil,
           messageOverride: nil,
-          actionToken: nil,
-          sourceMessage: message,
-          accessibilityHintOverride: accessibilityHint,
-          recoveryAction: recoveryAction,
-          contentCenterOffset: contentCenterOffset,
-          repairStartedAt: kind == .repairing ? monotonicNow() : nil
+          actionToken: nil
         )
         if shouldAnimate {
           animateDismissal(to: 0, duration: 0.24, generation: transitionGeneration)
@@ -443,9 +567,9 @@
     func beginAction() -> UInt64? {
       guard canBeginAction, var presentation else { return nil }
       isActionPressed = false
+      isActionInFlight = true
       actionGeneration &+= 1
       presentation.actionToken = actionGeneration
-      presentation.phase = .pending
       presentation.messageOverride = nil
       self.presentation = presentation
       return actionGeneration
@@ -458,51 +582,51 @@
 
     func finishTransientAction(_ token: UInt64) {
       guard var presentation, presentation.actionToken == token else { return }
+      isActionInFlight = false
       presentation.actionToken = nil
       presentation.phase = .default
       self.presentation = presentation
     }
 
     func finishCopy(_ token: UInt64, succeeded: Bool) {
-      guard var presentation, presentation.actionToken == token,
-        (presentation.kind == .insertion || presentation.recoveryAction == .copy)
+      guard let presentation, presentation.actionToken == token,
+        presentation.kind == .insertion || presentation.kind == .save
       else { return }
-      if !succeeded {
-        isActionPressed = false
-        presentation.actionToken = nil
-        presentation.phase = .copyFailed
-        presentation.messageOverride = "Couldn’t copy text"
-        self.presentation = presentation
+      guard succeeded else {
+        finishTransientAction(token)
         return
       }
       isActionPressed = false
-      presentation.phase = .copied
-      self.presentation = presentation
-      transitionTask?.cancel()
-      transitionGeneration &+= 1
-      let generation = transitionGeneration
-      transitionTask = Task { @MainActor [weak self] in
-        try? await Task.sleep(for: .milliseconds(700))
-        guard let self, !Task.isCancelled, self.transitionGeneration == generation,
-          self.presentation?.actionToken == token
-        else { return }
-        self.transition(
-          to: .standby,
-          sessionID: self.presentation?.sessionID,
-          animated: true,
-          reduceMotion: self.reduceMotion
-        )
-      }
+      isActionInFlight = false
+      returningToIdle = true
+      transition(
+        to: .standby,
+        sessionID: presentation.sessionID,
+        animated: true,
+        reduceMotion: reduceMotion
+      )
     }
 
     func clear() {
       transitionTask?.cancel()
       transitionTask = nil
+      returningToIdle = false
       transitionGeneration &+= 1
       actionGeneration &+= 1
       readinessTransitionInProgress = false
       isActionPressed = false
+      isActionInFlight = false
       presentation = nil
+    }
+
+    func returnToIdle(animated: Bool) {
+      guard animated, let presentation, presentation.dismissal < 1 else {
+        clear()
+        return
+      }
+      guard !returningToIdle else { return }
+      returningToIdle = true
+      transition(to: .standby, sessionID: nil, animated: true, reduceMotion: false)
     }
 
     func dismissUsedOriginalNotice(animated: Bool) {
@@ -562,6 +686,7 @@
     ) {
       guard var presentation else { return }
       isActionPressed = false
+      isActionInFlight = false
       readinessTransitionInProgress = target == .activating
       transitionTask?.cancel()
       transitionGeneration &+= 1
@@ -586,16 +711,35 @@
       )
     }
 
+    private final class DisplayTicks: NSObject {
+      let frames = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+      @objc func advance(_ link: CADisplayLink) {
+        frames.continuation.yield(())
+      }
+    }
+
     private func animateDismissal(to target: Double, duration: Double, generation: UInt64) {
       guard let presentation else { return }
       let startValue = presentation.dismissal
       let startTime = monotonicNow()
       transitionTask?.cancel()
       transitionTask = Task { @MainActor [weak self] in
-        guard let self else { return }
+        let ticks = DisplayTicks()
+        let link = self?.animationWindow?.screen?.displayLink(target: ticks, selector: #selector(DisplayTicks.advance(_:)))
+        if let link, let screen = self?.animationWindow?.screen {
+          link.preferredFrameRateRange = FleckPillDisplayLinkDriver.frameRateRange(for: screen, reduceMotion: false)
+        }
+        link?.add(to: .main, forMode: .common)
+        defer { link?.invalidate() }
+        var frames = ticks.frames.stream.makeAsyncIterator()
         while !Task.isCancelled {
-          try? await Task.sleep(for: .milliseconds(16))
-          guard !Task.isCancelled, self.transitionGeneration == generation,
+          if link != nil {
+            guard await frames.next() != nil else { return }
+          } else {
+            try? await Task.sleep(for: .milliseconds(16))
+          }
+          guard let self, !Task.isCancelled, self.transitionGeneration == generation,
             var current = self.presentation
           else { return }
           let progress = min(max((self.monotonicNow() - startTime) / duration, 0), 1)
@@ -605,15 +749,10 @@
             FleckPillGeometry.smooth(progress)
           )
           self.presentation = current
-          guard progress < 1 else { break }
-        }
-        guard !Task.isCancelled, self.transitionGeneration == generation,
-          var final = self.presentation
-        else { return }
-        final.dismissal = target
-        self.presentation = final
-        if target == 1 {
-          self.onTransitionComplete(final.target)
+          if progress == 1 {
+            if target == 1 { self.onTransitionComplete(current.target) }
+            return
+          }
         }
       }
     }
@@ -768,15 +907,19 @@
     private static func failureCopy(for kind: DictationCapsuleFailureKind?) -> String {
       switch kind {
       case .microphoneAccess:
-        "Microphone access needed"
+        "Microphone blocked"
       case .speechRecognitionAccess:
-        "Speech access needed"
+        "Speech access blocked"
+      case .speechUnavailable:
+        "Speech unavailable"
+      case .interrupted:
+        "Dictation interrupted"
       case .save:
-        "Couldn't save"
+        "Couldn’t save"
       case .modelRepair:
         "Model repair failed"
-      case .generic, nil:
-        "Dictation failed"
+      case .transcription, .generic, nil:
+        "Couldn’t transcribe"
       }
     }
 
@@ -968,15 +1111,40 @@
     let borderColor: Color
     let reduceTransparency: Bool
     let increasedContrast: Bool
+    let usesLiquidGlass: Bool
+    let lightAppearance: Bool
+    let pillPalette: FleckPillPalette
+    let livePillPalette: FleckPillPalette
+    let pillAccent: FleckRailRGB?
+    let themedErrorInk: Color?
 
     var effectiveShellOpacity: Double {
       reduceTransparency ? 1 : Self.shellOpacity
     }
 
-    init(theme: FleckThemeSnapshot = .initial) {
+    init(theme: FleckThemeSnapshot = .initial, usesLiquidGlass: Bool = false) {
+      self.usesLiquidGlass = usesLiquidGlass
+      self.lightAppearance = theme.appearance == .light
+      let appearancePalette = FleckPillPalette.resolve(
+        family: theme.colorTheme,
+        appearance: theme.appearance
+      )
+      pillPalette = appearancePalette
+      livePillPalette = usesLiquidGlass
+        ? appearancePalette
+        : FleckPillPalette.resolve(family: theme.colorTheme, appearance: .dark)
       let palette = theme.palette
       let shell = FleckRailRGB(hex: Self.shellHex)!
       accentHex = palette[.accent]
+      switch theme.colorTheme {
+        case .monochrome, .capy:
+          themedErrorInk = nil
+        default:
+          themedErrorInk = theme.color(.capsuleText)
+      }
+      pillAccent = theme.colorTheme == .monochrome
+        ? nil
+        : Self.pillInkSafe(FleckRailRGB(hex: palette[.accent])!, onLightBezel: theme.appearance == .light)
       self.shell = shell
       displayCore = Self.contrastSafe(
         FleckRailRGB(hex: palette[.accent])!,
@@ -1018,20 +1186,84 @@
       increasedContrast = theme.increasedContrast
     }
 
+    var errorShellIsLight: Bool { lightAppearance }
+
+    var pillBezelIsLight: Bool { lightAppearance }
+    var paperPillYOffset: CGFloat { pillAccent == nil ? 0.5 : 0 }
+    var paperProcessingGlintY: CGFloat { pillAccent == nil ? 26.75 : 26.4 }
+    var pillBezelColor: Color { Color(pillRGB: pillBezelIsLight ? 0xFFFFFF : 0x000000) }
+    var errorBezelColor: Color { Color(pillRGB: errorShellIsLight ? 0xFFFFFF : 0x000000) }
+    var errorSignalColor: Color {
+      if increasedContrast { return Color(pillRGB: errorShellIsLight ? 0x000000 : 0xFFFFFF) }
+      return Color(pillRGB: errorShellIsLight ? 0x1D1D1F : 0xEDEDEF)
+    }
+    var paperErrorInk: Color {
+      increasedContrast ? errorSignalColor : themedErrorInk ?? errorSignalColor
+    }
+    var pillSignalColor: Color {
+      if increasedContrast { return Color(pillRGB: pillBezelIsLight ? 0x000000 : 0xFFFFFF) }
+      if let pillAccent { return Color(red: pillAccent.red, green: pillAccent.green, blue: pillAccent.blue) }
+      return Color(pillRGB: pillBezelIsLight ? 0x1D1D1F : 0xEDEDEF)
+    }
+
+    static let pillInkContrastMinimum = 4.5
+
+    static func pillInkSafe(_ color: FleckRailRGB, onLightBezel: Bool) -> FleckRailRGB {
+      let bezel = onLightBezel
+        ? FleckRailRGB(red: 1, green: 1, blue: 1)
+        : FleckRailRGB(red: 0, green: 0, blue: 0)
+      let target = onLightBezel
+        ? FleckRailRGB(red: 0, green: 0, blue: 0)
+        : FleckRailRGB(red: 1, green: 1, blue: 1)
+      guard contrastRatio(color, against: bezel) < pillInkContrastMinimum else { return color }
+      var low = 0.0
+      var high = 1.0
+      for _ in 0..<24 {
+        let amount = (low + high) / 2
+        if contrastRatio(color.mixed(with: target, amount: amount), against: bezel) >= pillInkContrastMinimum {
+          high = amount
+        } else {
+          low = amount
+        }
+      }
+      return color.mixed(with: target, amount: high)
+    }
+
+    var errorMessageColor: Color {
+      let value = FleckRailRGB(hex: errorShellIsLight ? "#22282D" : "#E4E4E8")!
+      return Color(red: value.red, green: value.green, blue: value.blue)
+    }
+
     var displayCoreHex: String { displayCore.hex }
     var displayLiveHex: String { displayLive.hex }
     var shellColor: Color { Color(red: shell.red, green: shell.green, blue: shell.blue) }
     var coreColor: Color {
-      Color(red: displayCore.red, green: displayCore.green, blue: displayCore.blue)
+      if usesLiquidGlass { return .primary }
+      return Color(red: displayCore.red, green: displayCore.green, blue: displayCore.blue)
     }
     var liveColor: Color {
-      Color(red: displayLive.red, green: displayLive.green, blue: displayLive.blue)
+      if usesLiquidGlass { return .primary }
+      return Color(red: displayLive.red, green: displayLive.green, blue: displayLive.blue)
+    }
+    var waveColor: Color {
+      if usesLiquidGlass && increasedContrast { return .primary }
+      return Color(pillRGB: livePillPalette.wave)
+    }
+    var glintEdgeColor: Color {
+      if usesLiquidGlass && increasedContrast { return .primary }
+      return Color(pillRGB: livePillPalette.glintEdge)
+    }
+    var glintCoreColor: Color {
+      if usesLiquidGlass && increasedContrast { return .primary }
+      return Color(pillRGB: livePillPalette.glintCore)
     }
     var primaryTextColor: Color {
-      Color(red: primaryText.red, green: primaryText.green, blue: primaryText.blue)
+      if usesLiquidGlass { return .primary }
+      return Color(red: primaryText.red, green: primaryText.green, blue: primaryText.blue)
     }
     var secondaryTextColor: Color {
-      Color(red: secondaryText.red, green: secondaryText.green, blue: secondaryText.blue)
+      if usesLiquidGlass { return .secondary }
+      return Color(red: secondaryText.red, green: secondaryText.green, blue: secondaryText.blue)
     }
 
     static func contrastRatio(_ foreground: FleckRailRGB, against background: FleckRailRGB) -> Double {
@@ -1499,6 +1731,7 @@
     let captureID: UUID
     let choices: [DictationCapsuleChoice]
     let allowsKeepInInbox: Bool
+    var reviewPresentationID: UUID?
     let keepInboxTitle = "Keep in Inbox"
     let keepInboxAccessibilityLabel = "Keep dictation in Inbox"
 
@@ -1812,7 +2045,10 @@
     }
 
     func updateTheme(_ theme: FleckThemeSnapshot) {
-      colors = FleckRailColors(theme: theme)
+      colors = FleckRailColors(
+        theme: theme,
+        usesLiquidGlass: FleckPillMaterial.usesLiquidGlass(reduceTransparency: theme.reduceTransparency)
+      )
     }
 
     func updateIdleAccessibilityLabel(_ label: String) {
@@ -2024,8 +2260,10 @@
 #if DEBUG
     private var reduceMotionOverrideForTesting: Bool? = nil
     private var panelVisibilitySuppressedForTesting: Bool? = nil
+    private var qaBackdrop: FleckPillQABackdrop?
 #endif
     private let automaticallyAdvancesLivePill: Bool
+    private let requiresPaperArtwork: Bool
     private var hostingView: DictationCapsuleHostingView!
     private(set) var currentDock = DictationCapsuleDock.bottom
     private(set) var currentChooser: DictationCapsuleChooser?
@@ -2039,6 +2277,7 @@
     private var screenParametersObserver: DictationCapsuleObserverToken?
     private var dragOrigin: CGPoint?
     private var dragFrameOrigin: CGPoint?
+    private var isPresentedInline = false
 
     init(
       panel: DictationCapsulePanel = DictationCapsulePanel(),
@@ -2051,6 +2290,7 @@
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
       },
       theme: FleckThemeSnapshot = .initial,
+      requiresPaperArtwork: Bool = false,
       markLoader: @escaping @MainActor () -> NSImage? = {
         guard case .image(let image) = FleckMark.load(template: true) else {
           return nil
@@ -2065,11 +2305,15 @@
       self.monotonicNow = monotonicNow
       self.reduceMotionProvider = reduceMotionProvider
       self.automaticallyAdvancesLivePill = automaticallyAdvancesLivePill
+      self.requiresPaperArtwork = requiresPaperArtwork
       self.fleckPillModel = FleckPillLivePresentationModel()
       self.errorPresentationModel = FleckErrorPresentationModel(monotonicNow: monotonicNow)
       let persistentPanel = panel
       self.presentationModel = DictationCapsulePresentationModel(
-        colors: FleckRailColors(theme: theme),
+        colors: FleckRailColors(
+          theme: theme,
+          usesLiquidGlass: FleckPillMaterial.usesLiquidGlass(reduceTransparency: theme.reduceTransparency)
+        ),
         announcementHandler: { [weak persistentPanel] message in
           guard let persistentPanel else { return }
           announcementPoster(persistentPanel, message)
@@ -2102,6 +2346,13 @@
       )
       self.hostingView = hostingView
       panel.contentView = hostingView
+      errorPresentationModel.animationWindow = panel
+#if DEBUG
+      if automaticallyAdvancesLivePill {
+        FleckPillFrameLog.shared?.attach(window: panel, model: fleckPillModel)
+        if FleckPillQABackdrop.isEnabled { qaBackdrop = FleckPillQABackdrop(pill: panel) }
+      }
+#endif
       panel.onRecoveryMouseUp = { [weak hostingView] event in
         hostingView?.handleRecoveryMouseUp(event) ?? false
       }
@@ -2113,7 +2364,7 @@
       }
       errorPresentationModel.onTransitionComplete = { [weak self] target in
         guard let self else { return }
-        if target == .standby {
+        if target == .standby, self.currentContext.status != .idle {
           self.inputRouter.onDismiss()
         } else {
           self.finishErrorSurfaceTransition()
@@ -2192,7 +2443,9 @@
       let previousStatus = currentContext.status
       let now = monotonicNow()
       let renderedFrame = currentContext.sessionID.flatMap(fleckPillModel.displayedFrame(for:))
-      errorPresentationModel.clear()
+      errorPresentationModel.returnToIdle(
+        animated: panel.isVisible && dock == .bottom && !effectiveReduceMotion
+      )
       retireCoordinatorSession(currentContext.sessionID)
       currentDock = dock
       currentContext = DictationCapsuleContext(status: .idle)
@@ -2225,7 +2478,7 @@
       presentationModel.updateIdleAccessibilityLabel(accessibilityLabel)
       inputRouter.onOpenFleck = onOpenFleck
       hostingView.refreshMenu()
-      panel.hasShadow = !fleckPillModel.isVisible && errorPresentationModel.presentation == nil
+      setPanelShadow(!fleckPillModel.isVisible && errorPresentationModel.presentation == nil)
       applyCurrentFrame(
         animated: panel.isVisible,
         from: previousStatus
@@ -2287,6 +2540,14 @@
       onAction: @escaping @MainActor () -> Void = {},
       onChoice: @escaping @MainActor (UUID, UUID?) -> Void = { _, _ in }
     ) {
+      let presentationContext: DictationCapsuleContext = switch context.status {
+      case .repairingModel, .routingFailure:
+        .init(status: .idle, sessionID: context.sessionID)
+      case .failed where context.failureKind == .modelRepair:
+        .init(status: .idle, sessionID: context.sessionID)
+      default:
+        context
+      }
       if let coordinatorEvent,
         let sessionID = coordinatorEvent.context?.sessionID,
         retiredCoordinatorSessionIDs.contains(sessionID)
@@ -2296,8 +2557,8 @@
           coordinatorEvent.terminal != nil || chooser != nil || context.status.isTerminalResult
         else { return }
       }
-      let displayableChooser = context.displayableChooser(chooser)
-      let displayedContext = context.presentationContext(with: chooser)
+      let displayableChooser = presentationContext.displayableChooser(chooser)
+      let displayedContext = presentationContext.presentationContext(with: chooser)
       let previousStatus = currentContext.status
       let previousSessionID = currentContext.sessionID
       if let eventSessionID = coordinatorEvent?.context?.sessionID,
@@ -2344,6 +2605,10 @@
       if coordinatorEvent?.terminal != nil {
         retireCoordinatorSession(coordinatorEvent?.context?.sessionID)
       }
+      if requiresPaperArtwork, !fleckPillModel.isVisible, errorPresentationModel.presentation == nil {
+        dismiss()
+        return
+      }
       if displayedContext.status != .listening { waveformModel.reset() }
       currentChooser = displayableChooser
       currentChoiceHandler = onChoice
@@ -2361,7 +2626,7 @@
         }
       )
       hostingView.refreshMenu()
-      panel.hasShadow = !fleckPillModel.isVisible && errorPresentationModel.presentation == nil
+      setPanelShadow(!fleckPillModel.isVisible && errorPresentationModel.presentation == nil)
       applyCurrentFrame(
         animated: panel.isVisible,
         from: previousStatus
@@ -2392,7 +2657,7 @@
         animated: panel.isVisible
       )
       hostingView.refreshMenu()
-      panel.hasShadow = !fleckPillModel.isVisible && errorPresentationModel.presentation == nil
+      setPanelShadow(!fleckPillModel.isVisible && errorPresentationModel.presentation == nil)
       applyCurrentFrame(
         animated: panel.isVisible,
         from: currentContext.status,
@@ -2458,7 +2723,11 @@
         reduceMotion: reduceMotion
       )
       if currentDock == .bottom, fleckPillModel.sessionID == currentContext.sessionID,
-        let sessionID = currentContext.sessionID
+        let sessionID = currentContext.sessionID,
+        fleckPillModel.needsFrameUpdateForAudioLevel(
+          timelineDriven: automaticallyAdvancesLivePill,
+          reduceMotion: reduceMotion
+        )
       {
         fleckPillModel.presentListening(
           sessionID: sessionID,
@@ -2540,7 +2809,7 @@
 
     private func hideLivePillImmediately() {
       if fleckPillModel.isVisible { fleckPillModel.hide() }
-      panel.hasShadow = true
+      setPanelShadow(true)
     }
 
     private func advanceLivePillAnimation() {
@@ -2556,8 +2825,8 @@
       if previousState != fleckPillModel.state
         || previousHost != fleckPillModel.usesFixedHost
       {
-        panel.hasShadow = !fleckPillModel.isVisible
-          && errorPresentationModel.presentation == nil
+        setPanelShadow(!fleckPillModel.isVisible
+          && errorPresentationModel.presentation == nil)
         applyCurrentFrame(animated: false, from: currentContext.status)
       }
     }
@@ -2680,11 +2949,11 @@
 
     nonisolated static func errorSurfaceFrame(
       for dock: DictationCapsuleDock,
-      in visibleFrame: CGRect
+      in visibleFrame: CGRect,
+      layout: FleckErrorLayout = .approved
     ) -> CGRect {
-      let width = min(max(errorSurfaceSize.width, 0), max(visibleFrame.width, 0))
-      let height = min(max(errorSurfaceSize.height, 0), max(visibleFrame.height, 0))
-      let layout = FleckErrorLayout.approved
+      let width = min(max(CGFloat(layout.canvasWidth), 0), max(visibleFrame.width, 0))
+      let height = min(max(CGFloat(layout.canvasHeight), 0), max(visibleFrame.height, 0))
       let x: CGFloat
       let y: CGFloat
       switch dock {
@@ -2797,6 +3066,27 @@
       )
     }
 
+    func setPresentedInline(_ isInline: Bool) {
+      guard isPresentedInline != isInline else { return }
+      isPresentedInline = isInline
+      panel.alphaValue = panelAlpha
+      panel.ignoresMouseEvents = panelAlpha == 0
+    }
+
+    private var panelAlpha: CGFloat {
+      isPresentedInline && errorPresentationModel.presentation == nil ? 0 : 1
+    }
+
+    private func setPanelShadow(_ hasShadow: Bool) {
+      guard panel.hasShadow != hasShadow else { return }
+      panel.hasShadow = hasShadow
+    }
+
+    private func setPanelFrame(_ frame: CGRect) {
+      guard panel.frame != frame else { return }
+      panel.setFrame(frame, display: true)
+    }
+
     private func applyCurrentFrame(
       animated: Bool,
       from previousStatus: DictationCapsuleStatus,
@@ -2810,14 +3100,16 @@
         chooser: presentationModel.chooser,
         context: currentContext
       )
-      let usesErrorSurface = errorPresentationModel.presentation != nil
+      let error = errorPresentationModel.presentation
+      if isPresentedInline { panel.ignoresMouseEvents = panelAlpha == 0 }
+      let usesErrorSurface = error != nil
       let usesLivePillHost = currentDock == .bottom
         && fleckPillModel.usesFixedHost
         && !usesErrorSurface
       let finalFrame: CGRect = usesLivePillHost
         ? Self.livePillFrame(in: screen.visibleFrame)
         : usesErrorSurface
-          ? Self.errorSurfaceFrame(for: currentDock, in: screen.visibleFrame)
+          ? Self.errorSurfaceFrame(for: currentDock, in: screen.visibleFrame, layout: error?.layout ?? .approved)
         : Self.frame(
           for: currentDock,
           size: Self.size(
@@ -2829,8 +3121,8 @@
         )
       let reduceMotion = effectiveReduceMotion
       if reduceMotion {
-        panel.setFrame(finalFrame, display: true)
-        panel.alphaValue = 1
+        setPanelFrame(finalFrame)
+        panel.alphaValue = panelAlpha
         guard animated else { return }
         let duration = DictationCapsuleMotion.shellDuration(
           from: previousStatus,
@@ -2851,8 +3143,8 @@
         return
       }
       guard animated, !fleckPillModel.isVisible, !usesErrorSurface else {
-        panel.setFrame(finalFrame, display: true)
-        panel.alphaValue = 1
+        setPanelFrame(finalFrame)
+        panel.alphaValue = panelAlpha
         return
       }
       let duration = DictationCapsuleMotion.shellDuration(
@@ -2862,8 +3154,8 @@
         dockChange: dockChange
       )
       guard duration > 0 else {
-        panel.setFrame(finalFrame, display: true)
-        panel.alphaValue = 1
+        setPanelFrame(finalFrame)
+        panel.alphaValue = panelAlpha
         return
       }
       NSAnimationContext.runAnimationGroup { context in
@@ -2877,7 +3169,7 @@
             ? .easeInEaseOut
             : .easeOut
         )
-        panel.animator().alphaValue = 1
+        panel.animator().alphaValue = panelAlpha
         panel.animator().setFrame(finalFrame, display: true)
       }
     }
@@ -2900,7 +3192,7 @@
         reduceMotion: effectiveReduceMotion,
         animated: panel.isVisible
       )
-      panel.hasShadow = !fleckPillModel.isVisible && errorPresentationModel.presentation == nil
+      setPanelShadow(!fleckPillModel.isVisible && errorPresentationModel.presentation == nil)
       applyCurrentFrame(
         animated: true,
         from: currentContext.status,
@@ -2918,7 +3210,7 @@
 
     private func finishErrorSurfaceTransition() {
       errorPresentationModel.clear()
-      panel.hasShadow = !fleckPillModel.isVisible
+      setPanelShadow(!fleckPillModel.isVisible)
       applyCurrentFrame(animated: false, from: currentContext.status)
     }
 
@@ -3014,7 +3306,7 @@
 #endif
 
     @ObservedObject var model: DictationCapsulePresentationModel
-    @ObservedObject var waveformModel: DictationWaveformModel
+    let waveformModel: DictationWaveformModel
     @ObservedObject var fleckPillModel: FleckPillLivePresentationModel
     @ObservedObject var errorPresentationModel: FleckErrorPresentationModel
     let inputRouter: DictationCapsuleInputRouter
@@ -3072,21 +3364,21 @@
         }
         .background(alignment: .topLeading) {
           if automaticallyAdvancesLivePill {
-            TimelineView(
-              .animation(
-                minimumInterval: reduceMotion ? 1 / 15 : 1 / 60,
-                paused: !fleckPillModel.needsAnimation
-              )
-            ) { context in
-              Color.clear
-                .frame(width: 1, height: 1)
-                .onChange(of: context.date) { _, _ in onLivePillAnimationFrame() }
-            }
+            FleckPillDisplayLinkDriver(
+              isPaused: !fleckPillModel.schedule.needsAnimation || compositorSweepStart != nil,
+              reduceMotion: reduceMotion,
+              onFrame: onLivePillAnimationFrame
+            )
+            .frame(width: 1, height: 1)
             .accessibilityHidden(true)
             .allowsHitTesting(false)
           }
         }
         .focusEffectDisabled()
+    }
+
+    private var compositorSweepStart: TimeInterval? {
+      automaticallyAdvancesLivePill && !reduceMotion ? fleckPillModel.schedule.sweepStart : nil
     }
 
     @ViewBuilder
@@ -3120,10 +3412,9 @@
         if let error = errorPresentationModel.presentation {
           FleckErrorCapsuleView(
             model: errorPresentationModel,
-            fleckPillModel: fleckPillModel,
+            pillFrames: fleckPillModel.frames,
             presentation: error,
             inputRouter: inputRouter,
-            isPresented: model.isPresented,
             increaseContrast: increaseContrast,
             reduceTransparency: reduceTransparency,
             reduceMotion: reduceMotion,
@@ -3132,6 +3423,8 @@
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .accessibilityElement(children: .contain)
           .accessibilityLabel("\(error.message). \(error.kind.accessibilityHint)")
+          .accessibilityHidden(model.context.status == .idle)
+          .allowsHitTesting(model.context.status != .idle)
         } else {
           regularShellContent
         }
@@ -3145,17 +3438,15 @@
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
           if fleckPillModel.isVisible {
-            FleckPillCanvas(
-              frame: fleckPillModel.frame,
+            FleckPillLiveCanvas(
+              frames: fleckPillModel.frames,
+              model: fleckPillModel,
               layers: FleckPillCanvasLayers(
                 rim: true,
-                shoulders: !reduceTransparency,
                 signal: true,
                 halo: !reduceTransparency && !increaseContrast
               ),
-              renderGeneration: fleckPillModel.renderGeneration,
-              renderSessionID: fleckPillModel.sessionID,
-              receipt: fleckPillModel.renderReceipt,
+              sweepStart: compositorSweepStart,
               colors: model.colors
             )
             .background(FleckRailFrameProbe(identifier: "fleck-pill-canvas"))
@@ -3198,9 +3489,7 @@
             style: .continuous
           )
         )
-        .accessibilityElement(
-          children: model.action == nil && model.chooser == nil ? .ignore : .contain
-        )
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(model.voiceOverLabel)
         .accessibilityAddTraits(.isStaticText)
     }
@@ -3239,13 +3528,7 @@
       case .finalizing, .cleaning, .routing, .saving:
         processingCore
       default:
-        FleckRailLayout(
-          order: FleckRailContentOrder.markAndContent(for: model.dock),
-          spacing: 7
-        ) {
-          railMark
-          stateContent
-        }
+        EmptyView()
       }
       }
     }
@@ -3288,15 +3571,6 @@
           .background(FleckRailFrameProbe(identifier: "fleck-rail-starting-text"))
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private var railMark: some View {
-      if usesProgressRail {
-        progressMark
-      } else {
-        identityMark
-      }
     }
 
     private var progressMark: some View {
@@ -3343,21 +3617,6 @@
         true
       default:
         false
-      }
-    }
-
-    @ViewBuilder
-    private var stateContent: some View {
-      switch model.context.status {
-      case .idle, .arming:
-        EmptyView()
-      case .listening:
-        listeningContent
-      case .finalizing, .cleaning, .routing, .saving:
-        processingText
-      case .saved, .savedWithoutCleanup, .noSpeech, .repairingModel,
-        .routingFailure, .failed:
-        terminalContent
       }
     }
 
@@ -3458,231 +3717,89 @@
       }
     }
 
-    @ViewBuilder
-    private var terminalContent: some View {
-      FleckRailTerminalLayout(
-        elements: [.terminalGlyph, .statusText, .divider, .action],
-        order: FleckRailContentOrder.terminalCluster(
-          for: model.dock,
-          includesAction: model.action != nil || model.chooser != nil
-        ),
-        spacing: 7
-      ) {
-        terminalGlyph
-        terminalText
-        terminalDivider
-        terminalButton
+  }
+
+  struct DictationChooserItems: View {
+    let chooser: DictationCapsuleChooser
+    let choose: @MainActor (DictationCapsuleChooser, UUID?) -> Void
+
+    var body: some View {
+      ForEach(chooser.choices) { choice in
+        Button(choice.menuTitle) {
+          choose(chooser, choice.id)
+        }
+        .accessibilityLabel(choice.accessibilityLabel)
+        .accessibilityHint(choice.accessibilityHint)
       }
-      .transition(
-        .asymmetric(
-          insertion: .opacity.animation(
-            .easeOut(
-              duration: reduceMotion
-                ? DictationCapsuleMotion.reduceMotionCrossfade
-                : DictationCapsuleMotion.result
-            )
-          ),
-          removal: .opacity.animation(
-            .easeOut(
-              duration: reduceMotion
-                ? DictationCapsuleMotion.reduceMotionCrossfade
-                : DictationCapsuleMotion.contentExit
-            )
-          )
-        )
+      if chooser.allowsKeepInInbox {
+        if !chooser.choices.isEmpty { Divider() }
+        Button(chooser.keepInboxTitle) {
+          choose(chooser, nil)
+        }
+        .accessibilityLabel(chooser.keepInboxAccessibilityLabel)
+        .accessibilityHint("Leaves this saved dictation in Inbox.")
+      }
+    }
+  }
+
+  private struct FleckPillLiveCanvas: View {
+    @ObservedObject var frames: FleckPillFrameStore
+    let model: FleckPillLivePresentationModel
+    let layers: FleckPillCanvasLayers
+    let sweepStart: TimeInterval?
+    let colors: FleckRailColors
+
+    var body: some View {
+      FleckPillCanvas(
+        frame: frames.frame,
+        layers: layers,
+        renderGeneration: model.renderGeneration,
+        renderSessionID: model.sessionID,
+        receipt: model.renderReceipt,
+        sweepStart: sweepStart,
+        colors: colors
       )
-    }
-
-    @ViewBuilder
-    private var terminalGlyph: some View {
-      if model.context.status == .noSpeech || model.context.status.isFailure {
-        Image(systemName: presentation.symbolName)
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(
-            model.context.status == .noSpeech
-              ? model.colors.warningColor
-              : model.colors.failureColor
-          )
-          .background(FleckRailFrameProbe(identifier: "fleck-terminal-glyph"))
-          .accessibilityHidden(true)
-      } else if model.context.status == .repairingModel {
-        Image(systemName: presentation.symbolName)
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(model.colors.liveColor)
-          .background(FleckRailFrameProbe(identifier: "fleck-terminal-glyph"))
-          .accessibilityHidden(true)
-      } else {
-        Image(systemName: presentation.symbolName)
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(
-            model.context.status.isSavedWithoutCleanup
-              ? model.colors.warningColor
-              : model.colors.successColor
-          )
-          .background(FleckRailFrameProbe(identifier: "fleck-terminal-glyph"))
-          .accessibilityHidden(true)
-      }
-    }
-
-    @ViewBuilder
-    private var terminalText: some View {
-      if let visibleText = presentation.visibleText {
-        VStack(alignment: .leading, spacing: 0) {
-          Text(visibleText)
-            .font(.system(size: 12, weight: .medium, design: .default))
-          if let secondary = presentation.secondaryVisibleText {
-            Text(secondary)
-              .font(.system(size: 9.5, weight: .regular, design: .default))
-              .foregroundStyle(model.colors.secondaryTextColor)
-          }
-        }
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .foregroundStyle(model.colors.primaryTextColor)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(FleckRailFrameProbe(identifier: "fleck-terminal-text"))
-      }
-    }
-
-    @ViewBuilder
-    private var terminalDivider: some View {
-      if model.action != nil || model.chooser != nil {
-        Rectangle()
-          .fill(model.colors.secondaryTextColor.opacity(0.25))
-          .frame(
-            width: DictationCapsulePresentation.actionDividerSize.width,
-            height: DictationCapsulePresentation.actionDividerSize.height
-          )
-          .background(FleckRailFrameProbe(identifier: "fleck-terminal-divider"))
-          .accessibilityHidden(true)
-      }
-    }
-
-    @ViewBuilder
-    private var terminalButton: some View {
-      HStack(spacing: 7) {
-        if let action = model.action {
-          Button(action.buttonTitle, action: model.actionHandler)
-            .buttonStyle(.borderless)
-            .font(.system(size: 11, weight: .semibold, design: .default))
-            .foregroundStyle(model.colors.coreColor)
-            .tint(model.colors.coreColor)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(
-              width: DictationCapsulePresentation.actionWidth(for: action),
-              alignment: .center
-            )
-            .fixedSize(horizontal: false, vertical: true)
-            .background(FleckRailInteractionProbe(region: .recovery))
-            .accessibilityLabel(action.accessibilityLabel)
-        }
-        chooserMenu
-      }
-      .background(FleckRailInteractionProbe(region: .recovery))
-    }
-
-    @ViewBuilder
-    private var chooserMenu: some View {
-      if let chooser = model.chooser, chooser.displaysMenu {
-        Menu(chooser.menuTitle) {
-          ForEach(chooser.choices) { choice in
-            Button(choice.menuTitle) {
-              model.choiceHandler(chooser.captureID, choice.id)
-            }
-            .accessibilityLabel(choice.accessibilityLabel)
-            .accessibilityHint(choice.accessibilityHint)
-          }
-          if chooser.allowsKeepInInbox {
-            Divider()
-            Button(chooser.keepInboxTitle) {
-              model.choiceHandler(chooser.captureID, nil)
-            }
-            .accessibilityLabel(chooser.keepInboxAccessibilityLabel)
-            .accessibilityHint("Leaves this saved dictation in Inbox.")
-          }
-        }
-        .menuStyle(.borderlessButton)
-        .font(.system(size: 11, weight: .semibold))
-        .background(FleckRailFrameProbe(identifier: "fleck-rail-chooser"))
-        .accessibilityLabel(chooser.menuAccessibilityLabel)
-        .accessibilityHint(chooser.menuAccessibilityHint)
-      }
     }
   }
 
   private struct FleckErrorCapsuleView: View {
     @ObservedObject var model: FleckErrorPresentationModel
-    @ObservedObject var fleckPillModel: FleckPillLivePresentationModel
+    let pillFrames: FleckPillFrameStore
+    @FocusState private var actionFocused: Bool
     let presentation: FleckErrorPresentation
     let inputRouter: DictationCapsuleInputRouter
-    let isPresented: Bool
     let increaseContrast: Bool
     let reduceTransparency: Bool
     let reduceMotion: Bool
     let colors: FleckRailColors
 
-    private var layout: FleckErrorLayout { .approved }
-
     var body: some View {
+      let layout = presentation.layout
       ZStack {
-        FleckErrorCanvas(
-          presentation: presentation,
-          frame: fleckPillModel.frame,
-          sourceFrame: presentation.sourceFrame,
-          increaseContrast: increaseContrast,
-          reduceTransparency: reduceTransparency,
-          colors: colors
+        FleckErrorLiveCanvas(
+          frames: pillFrames, presentation: presentation,
+          increaseContrast: increaseContrast, reduceTransparency: reduceTransparency, colors: colors
         )
         .allowsHitTesting(false)
         .background(FleckRailFrameProbe(identifier: "fleck-error-surface"))
-        if presentation.kind == .repairing {
-          FleckErrorRepairProgressView(
-            startedAt: presentation.repairStartedAt ?? ProcessInfo.processInfo.systemUptime,
-            isVisible: isPresented,
-            increaseContrast: increaseContrast,
-            reduceTransparency: reduceTransparency,
-            reduceMotion: reduceMotion,
-            colors: colors
-          )
-          .opacity(presentation.contentOpacity)
-          .allowsHitTesting(false)
-        }
-        Text(presentation.message)
-          .font(.system(size: FleckErrorGeometry.messageSize, weight: .regular))
-          .foregroundStyle(colors.primaryTextColor)
-          .lineLimit(1)
-          .fixedSize()
-#if DEBUG
-          .background(FleckRailFrameProbe(identifier: "fleck-error-message"))
-#endif
-          .position(
-            x: presentation.messageCenterX(in: layout),
-            y: layout.messageTextCenterY
-          )
-          .opacity(presentation.contentOpacity)
-          .accessibilityLabel(presentation.message)
-          .accessibilityHint(presentation.actionTitle == nil ? presentation.accessibilityHint : "")
         if let actionTitle = presentation.actionTitle {
-          FleckErrorActionButton(
-            title: actionTitle,
-            phase: presentation.phase,
-            isActionPressed: model.isActionPressed,
-            increaseContrast: increaseContrast,
-            reduceMotion: reduceMotion
+          FleckPaperErrorRow(
+            message: presentation.message, layout: layout, ink: colors.paperErrorInk,
+            light: colors.errorShellIsLight
           ) {
-            guard let token = model.beginAction() else { return }
-            inputRouter.onErrorRecovery(token)
+            Button(actionTitle) {
+              guard let token = model.beginAction() else { return }
+              inputRouter.onErrorRecovery(token)
+            }
+            .buttonStyle(FleckPaperErrorChipStyle(
+              ink: colors.paperErrorInk, light: colors.errorShellIsLight,
+              pressed: model.isActionPressed, focused: actionFocused, reduceMotion: reduceMotion
+            ))
+            .focused($actionFocused)
+            .background(FleckRailInteractionProbe(region: .recovery))
+            .accessibilityHint(presentation.accessibilityHint)
+            .disabled(!model.canBeginAction)
           }
-          .frame(width: layout.buttonWidth, height: layout.buttonHeight)
-          .background(FleckRailInteractionProbe(region: .recovery))
-          .position(
-            x: layout.buttonX + layout.buttonWidth / 2 + presentation.contentCenterOffset,
-            y: layout.buttonY + layout.buttonHeight / 2
-          )
-          .accessibilityLabel(presentation.recoveryAction?.accessibilityLabel ?? actionTitle)
-          .accessibilityHint(presentation.accessibilityHint)
-          .disabled(!model.canBeginAction)
           .opacity(presentation.contentOpacity)
           .accessibilityHidden(presentation.contentOpacity < 0.1)
         }
@@ -3692,75 +3809,97 @@
     }
   }
 
-  private struct FleckErrorRepairProgressView: View {
-    let startedAt: TimeInterval
-    let isVisible: Bool
+  private struct FleckErrorLiveCanvas: View {
+    @ObservedObject var frames: FleckPillFrameStore
+    let presentation: FleckErrorPresentation
     let increaseContrast: Bool
     let reduceTransparency: Bool
-    let reduceMotion: Bool
     let colors: FleckRailColors
 
-    private var layout: FleckErrorLayout { .approved }
+    var body: some View {
+      FleckErrorCanvas(
+        presentation: presentation, frame: frames.frame, sourceFrame: presentation.sourceFrame,
+        increaseContrast: increaseContrast, reduceTransparency: reduceTransparency, colors: colors
+      )
+    }
+  }
+
+  @MainActor
+  private enum FleckPaperErrorFonts {
+    static let message = Font(FleckErrorGeometry.paperMessageFont as CTFont)
+    static let action = Font(FleckErrorGeometry.paperActionFont as CTFont)
+    static let lightMessage = Font(FleckErrorGeometry.paperLightMessageFont as CTFont)
+    static let lightAction = Font(FleckErrorGeometry.paperLightActionFont as CTFont)
+  }
+
+  struct FleckPaperErrorRow<Chip: View>: View {
+    let message: String
+    let layout: FleckErrorLayout
+    let ink: Color
+    let light: Bool
+    @ViewBuilder let chip: () -> Chip
 
     var body: some View {
-      TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !isVisible)) { _ in
-        let sample = FleckErrorRepairMotion.sample(
-          at: ProcessInfo.processInfo.systemUptime - startedAt,
-          reduceMotion: reduceMotion
-        )
-        Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
-          drawFleckErrorRepairProgress(
-            sample,
-            increaseContrast: increaseContrast,
-            reduceTransparency: reduceTransparency,
-            colors: colors,
-            layout: layout,
-            in: context
-          )
-        }
-        .frame(width: layout.canvasWidth, height: layout.canvasHeight)
+      HStack(spacing: layout.contentGap) {
+        Text(message)
+          .font(light ? FleckPaperErrorFonts.lightMessage : FleckPaperErrorFonts.message)
+          .tracking(-0.14)
+          .foregroundStyle(ink)
+          .offset(y: -0.25)
+          .frame(height: 18)
+          .fixedSize()
+#if DEBUG
+          .background(FleckRailFrameProbe(identifier: "fleck-error-message"))
+#endif
+        chip()
       }
-      .accessibilityHidden(true)
+      .fixedSize()
+      .position(
+        x: layout.canvasWidth / 2 + FleckErrorGeometry.paperActionPadding(light: light) - 12,
+        y: layout.contentCenterY
+      )
     }
   }
 
-  private struct FleckErrorActionButton: View {
-    let title: String
-    let phase: FleckErrorButtonPhase
-    let isActionPressed: Bool
-    let increaseContrast: Bool
-    let reduceMotion: Bool
-    let action: () -> Void
-    @State private var isHovering = false
-    @FocusState private var isFocused: Bool
+  struct FleckPaperErrorChipStyle: ButtonStyle {
+    let ink: Color
+    let light: Bool
+    var pressed = false
+    var focused = false
+    var reduceMotion = false
 
-    private var interaction: FleckErrorButtonInteraction {
-      if isActionPressed { .pressed }
-      else if isFocused { .focus }
-      else if isHovering { .hover }
-      else { .idle }
-    }
-
-    var body: some View {
-      Button(title, action: action)
-        .buttonStyle(FleckErrorActionStyle(
-          phase: phase,
-          title: title,
-          interaction: interaction,
-          increaseContrast: increaseContrast,
-          reduceMotion: reduceMotion
-        ))
-        .focused($isFocused)
-        .onHover { isHovering = $0 }
+    func makeBody(configuration: Configuration) -> some View {
+      let isPressed = configuration.isPressed || pressed
+      let alpha = light ? 26.0 / 255 : 43.0 / 255
+      return configuration.label
+        .font(light ? FleckPaperErrorFonts.lightAction : FleckPaperErrorFonts.action)
+        .tracking(-0.13)
+        .foregroundStyle(ink.opacity(light ? 235.0 / 255 : 242.0 / 255))
+        .offset(y: -0.25)
+        .frame(height: 18)
+#if DEBUG
+        .background(FleckRailFrameProbe(identifier: "fleck-error-action-label"))
+#endif
+        .padding(.horizontal, FleckErrorGeometry.paperActionPadding(light: light))
+        .frame(height: 24)
+        .background(ink.opacity(alpha + (isPressed ? 0.07 : 0)), in: Capsule())
+        .contentShape(Capsule())
+        .overlay {
+          if focused { Capsule().strokeBorder(ink.opacity(0.7), lineWidth: 1) }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: FleckErrorGeometry.pressDuration), value: isPressed)
     }
   }
 
+#if DEBUG
   struct FleckErrorActionStyle: ButtonStyle {
     let phase: FleckErrorButtonPhase
     let title: String
     var interaction: FleckErrorButtonInteraction = .idle
     let increaseContrast: Bool
     var reduceMotion = false
+    var liquidGlass = false
+    var lightAppearance = false
 
     static func pressAnimationDuration(reduceMotion: Bool) -> Double? {
       animationDuration(FleckErrorGeometry.pressDuration, reduceMotion: reduceMotion)
@@ -3796,9 +3935,13 @@
     func makeBody(configuration: Configuration) -> some View {
       let feedbackInteraction = configuration.isPressed ? FleckErrorButtonInteraction.pressed : interaction
       let renderedPhase = Self.feedbackPhase(for: phase, interaction: feedbackInteraction)
-      let feedback = FleckErrorGeometry.buttonFeedback(for: renderedPhase)
+      let feedback = FleckErrorGeometry.buttonFeedback(
+        for: renderedPhase,
+        liquidGlass: liquidGlass,
+        lightAppearance: lightAppearance
+      )
       let label = configuration.label
-        .font(.system(size: FleckErrorGeometry.actionSize, weight: .regular))
+        .font(.system(size: FleckErrorGeometry.actionSize, weight: .medium))
         .lineLimit(1)
         .fixedSize()
       return ZStack {
@@ -3816,7 +3959,7 @@
         }
           .position(
             x: FleckErrorLayout.approved.buttonFaceWidth / 2,
-            y: FleckErrorLayout.approved.actionLabelCenterY
+            y: FleckErrorLayout.approved.actionLabelCenterY - 0.5
           )
       }
       .frame(width: FleckErrorLayout.approved.buttonFaceWidth, height: FleckErrorLayout.approved.buttonFaceHeight)
@@ -3829,13 +3972,15 @@
       .overlay {
         if renderedPhase == .focus {
           Capsule()
-            .stroke(
+            .strokeBorder(
               increaseContrast
                 ? Color(nsColor: .selectedTextBackgroundColor)
-                : (Color(hex: "#929294") ?? Color(nsColor: .labelColor)),
+                : (liquidGlass
+                  ? Color.primary.opacity(0.55)
+                  : (Color(hex: "#929294") ?? Color(nsColor: .labelColor))),
               lineWidth: increaseContrast ? 2 : 1
             )
-            .padding(1)
+            .padding(-4)
         }
       }
       .contentShape(Rectangle())
@@ -3895,6 +4040,8 @@
         )
     }
   }
+
+#endif
 
   private extension DictationCapsuleStatus {
     var isSavedResult: Bool {
@@ -4024,12 +4171,6 @@
 
   @MainActor
   private final class DictationCapsuleHostingView: NSView {
-    private struct MenuChoice {
-      let generation: UInt64
-      let captureID: UUID
-      let noteID: UUID?
-    }
-
     private let model: DictationCapsulePresentationModel
     private let fleckPillModel: FleckPillLivePresentationModel
     private let errorPresentationModel: FleckErrorPresentationModel
@@ -4140,7 +4281,8 @@
         }
         let geometry = FleckErrorGeometry.shell(
           dismissal: error.dismissal,
-          target: error.target
+          target: error.target,
+          layout: error.layout
         )
         let path = NSBezierPath()
         func local(_ point: FleckPillPoint) -> NSPoint {
@@ -4170,12 +4312,13 @@
         }
         let shell = FleckPillGeometry.shell(expansion: fleckPillModel.frame.expansion)
         let scale = FleckPillGeometry.artworkScale
+        let yOffset = model.colors.paperPillYOffset
         func local(_ point: FleckPillPoint) -> NSPoint {
           let transformed = shell.shellTransform.applying(to: point)
           let x = (bounds.width - FleckPillGeometry.canvasSize.width) / 2
             + scale * (8 + transformed.x)
           let y = (bounds.height - FleckPillGeometry.canvasSize.height) / 2
-            + scale * (12 + transformed.y)
+            + yOffset + scale * (12 + transformed.y)
           return NSPoint(x: bounds.minX + x, y: isFlipped ? bounds.minY + y : bounds.maxY - y)
         }
         let path = NSBezierPath()
@@ -4229,37 +4372,6 @@
         let actionTitle = error.actionTitle
       {
         addItem(actionTitle, action: #selector(recovery(_:)), to: menu)
-      } else if let action = model.action, action != .openHistory {
-        addItem(action.title, action: #selector(recovery(_:)), to: menu)
-      }
-      if let chooser = model.context.displayableChooser(model.chooser), chooser.displaysMenu {
-        let submenu = NSMenu(title: chooser.menuTitle)
-        var choices: [(title: String, noteID: UUID?)] = chooser.choices.map {
-          ($0.menuTitle, $0.id)
-        }
-        if chooser.allowsKeepInInbox {
-          choices.append((chooser.keepInboxTitle, nil))
-        }
-        for choice in choices {
-          if choice.noteID == nil, !chooser.choices.isEmpty {
-            submenu.addItem(.separator())
-          }
-          let item = NSMenuItem(
-            title: choice.title,
-            action: #selector(chooseDestination(_:)),
-            keyEquivalent: ""
-          )
-          item.target = self
-          item.representedObject = MenuChoice(
-            generation: model.presentationGeneration,
-            captureID: chooser.captureID,
-            noteID: choice.noteID
-          )
-          submenu.addItem(item)
-        }
-        let item = NSMenuItem(title: chooser.menuTitle, action: nil, keyEquivalent: "")
-        item.submenu = submenu
-        menu.addItem(item)
       }
       return menu
     }
@@ -4298,20 +4410,6 @@
         return
       }
       inputRouter.onRecovery()
-    }
-
-    @objc private func chooseDestination(_ sender: NSMenuItem) {
-      guard let choice = sender.representedObject as? MenuChoice,
-        choice.generation == model.presentationGeneration,
-        let chooser = model.context.displayableChooser(model.chooser),
-        chooser.captureID == choice.captureID
-      else { return }
-      if let noteID = choice.noteID {
-        guard chooser.choices.contains(where: { $0.id == noteID }) else { return }
-      } else {
-        guard chooser.allowsKeepInInbox else { return }
-      }
-      model.choiceHandler(choice.captureID, choice.noteID)
     }
 
     @objc private func dockBottom() {
@@ -4530,9 +4628,7 @@
         if actions.contains(.stop), model.isListeningHover {
           regions += [.stop, .cancel]
         }
-        if rootView.errorPresentationModel.presentation != nil
-          || (model.action != nil && model.context.status.isTerminalResult)
-        {
+        if rootView.errorPresentationModel.presentation != nil {
           regions.append(.recovery)
         }
         return regions

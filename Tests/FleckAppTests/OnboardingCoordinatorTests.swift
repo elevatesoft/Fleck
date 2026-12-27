@@ -17,85 +17,125 @@ import Testing
   #expect(fixture.coordinator.visibleStep == .welcome)
 }
 
-@Test @MainActor func requiredBootstrapRefreshesTheAccessPresentation() async {
-  let access = OnboardingAccessFake()
-  let fixture = await OnboardingCoordinatorFixture(access: access)
-
-  await fixture.coordinator.bootstrap()
-
-  #expect(access.refreshCount == 1)
-}
-
 @Test @MainActor func firstNoteRequiresARealMutation() async {
   let fixture = await OnboardingCoordinatorFixture()
   await fixture.coordinator.bootstrap()
   await fixture.coordinator.continueFromCurrentStep()
-  await fixture.coordinator.prepareFirstNoteIfNeeded()
 
+  #expect(fixture.coordinator.visibleStep == .firstNote)
   #expect(!fixture.coordinator.canContinue)
+  await fixture.coordinator.continueFromCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .firstNote)
+
   fixture.state.updateSelected(body: "A real first thought")
   #expect(fixture.coordinator.canContinue)
 }
 
 @Test @MainActor func backIsTransientAndResumeStaysAtFurthestStep() async {
   let fixture = await OnboardingCoordinatorFixture()
-  await fixture.coordinator.bootstrap()
-  await fixture.coordinator.continueFromCurrentStep()
-  await fixture.coordinator.prepareFirstNoteIfNeeded()
-  fixture.state.updateSelected(body: "A real first thought")
-  await fixture.coordinator.continueFromCurrentStep()
+  await fixture.reachDictationAccess()
 
   fixture.coordinator.goBack()
 
+  #expect(fixture.coordinator.visibleStep == .models)
+  #expect(fixture.coordinator.persistedStep == .dictationAccess)
+}
+
+@Test @MainActor func dictationContinuesOnlyOnceEveryPermissionIsAllowed() async {
+  let fixture = await OnboardingCoordinatorFixture()
+  await fixture.reachDictationAccess()
+  fixture.access = .init(microphone: .authorized, speechRecognition: .authorized)
+  #expect(fixture.coordinator.dictationAccess.nextPermission == .inputMonitoring)
+  #expect(!fixture.coordinator.canContinue)
+
+  fixture.access.inputMonitoring = true
+  #expect(fixture.coordinator.canContinue)
+  await fixture.coordinator.continueFromCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .dictationKey)
+}
+
+@Test @MainActor func dictationWaitsForTheVoiceModelDownload() async {
+  let fixture = await OnboardingCoordinatorFixture()
+  fixture.voiceModelPhase = .notInstalled
+  await fixture.reachModels()
+  #expect(!fixture.coordinator.canContinue)
+
+  fixture.voiceModelPhase = .failed(message: "Offline")
+  #expect(!fixture.coordinator.canContinue)
+
+  fixture.voiceModelPhase = .downloading(receivedBytes: 1, totalBytes: 10)
+  #expect(fixture.coordinator.canContinue)
+  await fixture.coordinator.continueFromCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .dictationAccess)
+  fixture.coordinator.goBack()
+  #expect(fixture.coordinator.visibleStep == .models)
+}
+
+@Test func deniedPermissionsPointToSystemSettings() {
+  let access = OnboardingDictationAccess(microphone: .denied)
+  #expect(access.needsSystemSettings(.microphone))
+  #expect(!access.needsSystemSettings(.speechRecognition))
+  #expect(!access.needsSystemSettings(.inputMonitoring))
+}
+
+@Test @MainActor func skippingDictationLeavesItOutAndBackReturnsToIt() async {
+  let fixture = await OnboardingCoordinatorFixture()
+  fixture.voiceModelPhase = .notInstalled
+  await fixture.reachModels()
+
+  await fixture.coordinator.skipCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .agents)
+  fixture.coordinator.goBack()
+  #expect(fixture.coordinator.visibleStep == .models)
+}
+
+@Test @MainActor func buildsWithoutModelsGoStraightToPermissions() async {
+  let fixture = await OnboardingCoordinatorFixture(modelCount: 0)
+  await fixture.reachDictationAccess()
+  fixture.coordinator.goBack()
   #expect(fixture.coordinator.visibleStep == .firstNote)
-  #expect(fixture.coordinator.persistedStep == .dictation)
-}
-
-@Test @MainActor func deferredPermissionAdvancesWithoutBlocking() async {
-  let fixture = await OnboardingCoordinatorFixture()
-  await fixture.coordinator.bootstrap()
-
-  await fixture.coordinator.deferCurrentPermission()
-
-  #expect(fixture.coordinator.permissionCursor == .speechRecognition)
-}
-
-@Test @MainActor func onboardingDemoRequiresASavedRealNoteRevision() async {
-  let fixture = await OnboardingCoordinatorFixture()
-  await fixture.coordinator.bootstrap()
   await fixture.coordinator.continueFromCurrentStep()
-  await fixture.coordinator.prepareFirstNoteIfNeeded()
-  fixture.state.updateSelected(body: "A real first thought")
-  await fixture.coordinator.continueFromCurrentStep()
-  fixture.coordinator.beginObservingDictationDemo()
 
-  fixture.coordinator.observeDictationTerminalState(phase: .idle)
-  #expect(!fixture.coordinator.dictationDemoSucceeded)
-
-  fixture.state.updateSelected(body: "Added through real dictation")
-  let note = fixture.state.selectedNote!
-  fixture.coordinator.observeDictationTerminalState(
-    phase: .saved(.init(noteID: note.id, title: note.displayTitle))
-  )
-  #expect(fixture.coordinator.dictationDemoSucceeded)
+  await fixture.coordinator.skipCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .agents)
+  fixture.coordinator.goBack()
+  #expect(fixture.coordinator.visibleStep == .dictationAccess)
 }
 
-@Test @MainActor func accessRequiresAuthoritativeFullAccess() async {
-  let access = OnboardingAccessFake()
-  let fixture = await OnboardingCoordinatorFixture(access: access)
-  await fixture.coordinator.bootstrap()
+@Test @MainActor func tryItContinuesOnlyOnceARealNoteWasSaved() async {
+  let fixture = await OnboardingCoordinatorFixture()
+  fixture.access = .allowed
+  await fixture.reachDictationAccess()
+  await fixture.coordinator.continueFromCurrentStep()
+  await fixture.coordinator.continueFromCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .dictationTry)
+  #expect(!fixture.coordinator.canContinue)
 
-  access.nextResult = .cancelled
-  await fixture.coordinator.performAccessAction(.purchaseLifetime)
+  fixture.coordinator.observeSavedDictation(.init(noteID: UUID(), title: "Missing"))
+  #expect(!fixture.coordinator.canContinue)
+
+  let noteID = fixture.state.addNote(inFolderID: nil)
+  fixture.coordinator.observeSavedDictation(.init(noteID: noteID, title: "Store run"))
+  #expect(fixture.coordinator.visibleStep == .dictationTry)
+  #expect(fixture.coordinator.canContinue)
+  #expect(fixture.state.workspace.selectedNoteID == noteID)
+
+  await fixture.coordinator.continueFromCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .agents)
+  fixture.coordinator.goBack()
+  #expect(fixture.coordinator.visibleStep == .dictationTry)
+}
+
+@Test @MainActor func openFleckCompletesOnboarding() async {
+  let fixture = await OnboardingCoordinatorFixture()
+  await fixture.reachDictationAccess()
+  await fixture.coordinator.skipCurrentStep()
+  await fixture.coordinator.continueFromCurrentStep()
+  #expect(fixture.coordinator.visibleStep == .finish)
   #expect(fixture.coordinator.gateState == .required)
 
-  access.nextResult = .trialActive(expiresAt: .distantFuture)
-  await fixture.coordinator.performAccessAction(.startTrial)
-  #expect(fixture.coordinator.gateState == .required)
+  await fixture.coordinator.continueFromCurrentStep()
 
-  access.presentation.state = .purchased
-  access.nextResult = .purchased
-  await fixture.coordinator.performAccessAction(.purchaseLifetime)
   #expect(fixture.coordinator.gateState == .complete)
   #expect(fixture.state.preferences.onboardingProgress?.status == .completed)
 }
@@ -104,9 +144,11 @@ import Testing
 private final class OnboardingCoordinatorFixture {
   let root: URL
   let state: AppState
-  let coordinator: OnboardingCoordinator
+  var access = OnboardingDictationAccess()
+  var voiceModelPhase = AdmittedModelInstallPhase.installed
+  private(set) var coordinator: OnboardingCoordinator!
 
-  init(access: OnboardingAccessFake = OnboardingAccessFake()) async {
+  init(modelCount: Int = 2) async {
     root = FileManager.default.temporaryDirectory
       .appendingPathComponent("onboarding-\(UUID().uuidString)", isDirectory: true)
     state = AppState(store: LocalStore(rootURL: root))
@@ -114,8 +156,23 @@ private final class OnboardingCoordinatorFixture {
     coordinator = OnboardingCoordinator(
       appState: state,
       dictationRuntime: nil,
-      accessActions: access
+      dictationAccess: { [unowned self] in access },
+      modelCount: { modelCount },
+      voiceModelPhase: { [unowned self] in voiceModelPhase }
     )
+  }
+
+  func reachModels() async {
+    await coordinator.bootstrap()
+    await coordinator.continueFromCurrentStep()
+    state.updateSelected(body: "A real first thought")
+    await coordinator.continueFromCurrentStep()
+  }
+
+  func reachDictationAccess() async {
+    await reachModels()
+    if coordinator.visibleStep == .models { await coordinator.continueFromCurrentStep() }
+    #expect(coordinator.visibleStep == .dictationAccess)
   }
 
   deinit {
@@ -123,19 +180,8 @@ private final class OnboardingCoordinatorFixture {
   }
 }
 
-@MainActor
-private final class OnboardingAccessFake: FleckAccessActions {
-  var presentation = FleckAccessPresentation(
-    state: .trialNotStarted,
-    localizedLifetimePrice: "Localized price",
-    inFlightAction: nil,
-    message: nil
+extension OnboardingDictationAccess {
+  static let allowed = Self(
+    microphone: .authorized, speechRecognition: .authorized, inputMonitoring: true
   )
-  var nextResult = FleckAccessActionResult.cancelled
-  private(set) var refreshCount = 0
-
-  func refresh() async { refreshCount += 1 }
-  func startTrial() async -> FleckAccessActionResult { nextResult }
-  func purchaseLifetime() async -> FleckAccessActionResult { nextResult }
-  func restorePurchase() async -> FleckAccessActionResult { nextResult }
 }

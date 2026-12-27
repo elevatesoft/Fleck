@@ -5,6 +5,7 @@ readonly script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly repo_root="$(cd -- "$script_dir/.." && pwd -P)"
 readonly build_root="$repo_root/.build"
 readonly input_builder="$script_dir/build-parakeet-test-app.sh"
+readonly native_runtime_tool="$script_dir/fleck-prebuilt-native-runtime.py"
 readonly identity_tool="$script_dir/fleck-build-identity.py"
 readonly identity_mode="${FLECK_BUILD_IDENTITY_MODE:-local}"
 readonly lock_path="$build_root/.corrected-packaging.lock"
@@ -15,13 +16,58 @@ readonly expected_executable='Fleck'
 readonly expected_requirement='designated => identifier "com.harryjin.fleck"'
 readonly identity_capture="$build_root/.corrected-build-identity.$$.json"
 
+usage() {
+  printf 'usage: %s [--result-file ABSOLUTE_PATH] [--prebuilt-native-runtime ABSOLUTE_BUILD_469_ZIP | --cleanup-runtime none] [--configuration Debug|Release] [--filing-models ABSOLUTE_DIR] [--cleanup-engine ABSOLUTE_DIR]\n' \
+    "${0##*/}" >&2
+  exit 2
+}
+
 result_file=''
-if [[ $# -gt 0 ]]; then
-  if [[ $# -ne 2 || "$1" != '--result-file' || -z "$2" ]]; then
-    printf 'usage: %s [--result-file ABSOLUTE_PATH]\n' "${0##*/}" >&2
-    exit 2
-  fi
-  result_file="$2"
+prebuilt_native_runtime=''
+configuration=''
+cleanup_runtime=''
+filing_models=''
+cleanup_engine=''
+while (( $# > 0 )); do
+  [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || usage
+  case "$1" in
+    --result-file)
+      [[ -z "$result_file" ]] || usage
+      result_file="$2"
+      ;;
+    --prebuilt-native-runtime)
+      [[ -z "$prebuilt_native_runtime" && "$2" == /* ]] || usage
+      prebuilt_native_runtime="$2"
+      ;;
+    --configuration)
+      [[ -z "$configuration" && ( "$2" == 'Debug' || "$2" == 'Release' ) ]] || usage
+      configuration="$2"
+      ;;
+    --cleanup-runtime)
+      [[ -z "$cleanup_runtime" && "$2" == none ]] || usage
+      cleanup_runtime="$2"
+      ;;
+    --filing-models)
+      [[ -z "$filing_models" && "$2" == /* ]] || usage
+      filing_models="$2"
+      ;;
+    --cleanup-engine)
+      [[ -z "$cleanup_engine" && "$2" == /* ]] || usage
+      cleanup_engine="$2"
+      ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+readonly configuration="${configuration:-Debug}"
+if [[ "$cleanup_runtime" == none ]] \
+  && [[ "$identity_mode" != local || "$configuration" != Release || -n "$prebuilt_native_runtime" ]]; then
+  printf '%s\n' 'error: omitting the cleanup runtime requires local Release packaging without a NativeRuntime donor' >&2
+  exit 2
+fi
+if [[ -n "$prebuilt_native_runtime" && "$identity_mode" != local ]]; then
+  printf '%s\n' 'error: prebuilt NativeRuntime is for local private packaging only' >&2
+  exit 2
 fi
 
 die() {
@@ -83,12 +129,29 @@ verify_clean_source() {
 }
 verify_clean_source
 
+parakeet_arguments=()
+if [[ -n "$prebuilt_native_runtime" ]]; then
+  /usr/bin/python3 -I "$native_runtime_tool" donor --repo "$repo_root" --zip "$prebuilt_native_runtime"
+  parakeet_arguments+=(--prebuilt-native-runtime "$prebuilt_native_runtime")
+fi
+if [[ "$cleanup_runtime" == none ]]; then
+  parakeet_arguments+=(--cleanup-runtime none)
+fi
+if [[ -n "$filing_models" ]]; then
+  parakeet_arguments+=(--filing-models "$filing_models")
+fi
+if [[ -n "$cleanup_engine" ]]; then
+  parakeet_arguments+=(--cleanup-engine "$cleanup_engine")
+fi
+
 plist_value() {
   /usr/bin/plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null
 }
 
 forbidden_model_asset() {
-  /usr/bin/find "$1" \( -type f -o -type d \) \( \
+  /usr/bin/find "$1" -path "$1/Contents/Resources/FilingModelSource" -prune \
+    -o -path "$1/Contents/Resources/CleanupModelSource/adapter" -prune \
+    -o \( -type f -o -type d \) \( \
     -iname '*.mlmodel' -o -iname '*.mlpackage' -o -iname '*.mlmodelc' \
     -o -iname '*.safetensors' -o -iname '*.gguf' -o -iname '*.onnx' \
     -o -iname '*model.bin' -o -iname '*weight.bin' -o -iname '*weights.bin' \
@@ -106,6 +169,7 @@ verify_app() {
   local actual_requirement
   local forbidden
   local executable
+  local executables=("$app/Contents/MacOS/Fleck" "$app/Contents/SharedSupport/fleck-agent")
 
   [[ ! -L "$app" && -d "$app" ]] || die "app is missing or unsafe: $app"
   [[ -z "$(/usr/bin/find "$app" -type l -print -quit)" ]] || die "app contains a symlink: $app"
@@ -125,15 +189,39 @@ verify_app() {
     [[ "$(plist_value "$app" FleckSourceTree)" == "$source_tree" ]] \
       || die "staged app has unexpected FleckSourceTree: $app"
   fi
-  for executable in \
-    "$app/Contents/MacOS/Fleck" \
-    "$app/Contents/SharedSupport/fleck-agent" \
-    "$app/Contents/SharedSupport/gemma-cleanup-helper"; do
+  if [[ "$cleanup_runtime" == none ]]; then
+    [[ -z "$(/usr/bin/find "$app" \( -iname 'gemma-cleanup-helper' \
+      -o -iname 'GemmaCleanupModelManifest.json' \) -print -quit)" ]] \
+      || die "app contains cleanup runtime payload: $app"
+    if [[ -n "$cleanup_engine" ]]; then
+      executables+=("$app/Contents/SharedSupport/fleck-cleanup-helper")
+      /usr/bin/diff -r "$cleanup_engine/adapter" "$app/Contents/Resources/CleanupModelSource/adapter" >/dev/null \
+        && /usr/bin/diff -r "$cleanup_engine/mlx-swift_Cmlx.bundle" "$app/Contents/SharedSupport/mlx-swift_Cmlx.bundle" >/dev/null \
+        || die "app does not contain the pinned cleanup engine: $app"
+    else
+      [[ -z "$(/usr/bin/find "$app" \( -iname 'fleck-cleanup-helper' -o -iname 'CleanupModelSource' \
+        -o -iname 'mlx-swift_Cmlx.bundle' -o -iname '*.metallib' \) -print -quit)" ]] \
+        || die "app contains a cleanup engine that was not requested: $app"
+    fi
+    if plist_value "$app" FleckPrebuiltNativeRuntime >/dev/null; then
+      die "app contains cleanup runtime provenance: $app"
+    fi
+  else
+    executables+=("$app/Contents/SharedSupport/gemma-cleanup-helper")
+  fi
+  for executable in "${executables[@]}"; do
     [[ ! -L "$executable" && -f "$executable" && -x "$executable" ]] \
       || die "required executable is missing or unsafe: $executable"
     [[ "$(/usr/bin/lipo -archs "$executable" 2>/dev/null)" == 'arm64' ]] \
       || die "required executable is not arm64-only: $executable"
   done
+  if [[ -n "$filing_models" ]]; then
+    "$script_dir/verify-filing-models.sh" --app-source "$app/Contents/Resources/FilingModelSource" \
+      || die "app does not contain the pinned filing models: $app"
+  else
+    [[ ! -e "$app/Contents/Resources/FilingModelSource" ]] \
+      || die "app contains filing models that were not requested: $app"
+  fi
   forbidden="$(forbidden_model_asset "$app")"
   [[ -z "$forbidden" ]] || die "forbidden model asset found: $forbidden"
   /usr/bin/codesign --verify --deep --strict "$app" \
@@ -141,6 +229,9 @@ verify_app() {
   actual_requirement="$(exact_requirement "$app")"
   [[ "$actual_requirement" == "$expected_requirement" ]] \
     || die "app has unexpected designated requirement ($actual_requirement): $app"
+  if [[ -n "$prebuilt_native_runtime" ]]; then
+    /usr/bin/python3 -I "$native_runtime_tool" verify "$app"
+  fi
 }
 
 write_tree_manifest() {
@@ -267,7 +358,7 @@ fi
 "$identity_tool" begin \
   --repo "$repo_root" \
   --flavor corrected \
-  --configuration Debug \
+  --configuration "$configuration" \
   --mode "$identity_mode" \
   --capture "$identity_capture" \
   "${identity_test_arguments[@]+"${identity_test_arguments[@]}"}"
@@ -287,7 +378,8 @@ fi
 
 readonly input_result="$operation_root/parakeet-result.json"
 if ! /usr/bin/env FLECK_BUILD_IDENTITY_NESTED_TOKEN="$nested_identity_token" \
-  "$input_builder" --result-file "$input_result"; then
+  "$input_builder" --result-file "$input_result" --configuration "$configuration" \
+  "${parakeet_arguments[@]+"${parakeet_arguments[@]}"}"; then
   die 'fresh input build failed'
 fi
 verify_clean_source
@@ -326,7 +418,8 @@ verify_app "$input_app" ''
   && "$(plist_value "$input_app" FleckBuildLabel)" == "$input_app_label" \
   && "$(plist_value "$input_app" FleckVersion)" == "$input_product_version" \
   && "$(plist_value "$input_app" FleckBuildNumber)" == "$input_build_number" \
-  && "$(plist_value "$input_app" FleckBuildFlavor)" == 'parakeet' ]] \
+  && "$(plist_value "$input_app" FleckBuildFlavor)" == 'parakeet' \
+  && "$(plist_value "$input_app" FleckBuildConfiguration)" == "$configuration" ]] \
   || die 'fresh input app name and Parakeet identity metadata do not agree'
 "$identity_tool" verify --source-only \
   --capture "$identity_capture" \
@@ -369,6 +462,11 @@ done
   "$identity_tool" info \
     --capture "$identity_capture" \
     --bundle-identifier "$expected_bundle_identifier"
+  if [[ -n "$prebuilt_native_runtime" ]]; then
+    /usr/bin/python3 -I "$native_runtime_tool" verify "$staged_app" --receipt-text
+  elif [[ "$cleanup_runtime" == none ]]; then
+    printf 'Cleanup runtime: none\n'
+  fi
 } > "$staged_receipt"
 /bin/chmod 644 "$staged_receipt"
 /bin/cat > "$staged_launcher" <<'EOF'
@@ -598,6 +696,7 @@ printf 'Packaged launcher: %s\n' "$published_launcher"
 printf 'Packaged ZIP: %s\n' "$published_zip"
 printf 'Source commit: %s\n' "$source_commit"
 printf 'Source tree: %s\n' "$source_tree"
+printf 'Configuration: %s\n' "$configuration"
 printf 'Input app manifest SHA-256: %s\n' "$input_manifest_hash"
 printf 'Input build ID: %s\n' "$input_build_id"
 printf 'Build ID: %s\n' "$(plist_value "$published_app" FleckBuildID)"

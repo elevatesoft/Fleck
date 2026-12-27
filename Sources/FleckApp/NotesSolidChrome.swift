@@ -37,7 +37,6 @@
     var popoverSelection: Color { paint?.selectionFill ?? color("#3C3E42") }
     var popoverInk: Color { paint?.primaryInk ?? color(increasedContrast ? "#F2F2F0" : "#FAFAF8") }
     var dialogSurface: Color { paint?.popoverSurface ?? color("#202224") }
-    var dialogHeader: Color { paint?.toolbarSurface ?? color("#242628") }
     var dialogSeparator: Color { increasedContrast ? outline : paint?.separator ?? color("#333537") }
     var webLinkSurface: Color { paint?.popoverSurface ?? color("#202123") }
     var webLinkField: Color { paint?.toolbarField ?? color("#171819") }

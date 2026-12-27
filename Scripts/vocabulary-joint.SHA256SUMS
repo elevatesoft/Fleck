@@ -1,0 +1,4 @@
+f18d0665c71c76eae9ed704875e89feae268c69d52581f673a73101903c29e81  ./RNNTJointLogits.mlmodelc/analytics/coremldata.bin
+5fe0254d313f1046d438a606112845c7fc89462e0174f6184a746485918db67b  ./RNNTJointLogits.mlmodelc/coremldata.bin
+8928d406f75aa88263e9f42dd853e2f9376b24335289f64866e28dd59d2a289f  ./RNNTJointLogits.mlmodelc/model.mil
+863c0b9d0f23533bf3dc20986b917293000bed662f778976b33e1cb0fb3ee1f3  ./RNNTJointLogits.mlmodelc/weights/weight.bin

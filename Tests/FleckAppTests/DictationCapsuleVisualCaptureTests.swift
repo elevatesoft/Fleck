@@ -42,16 +42,17 @@
     )
   }
 
-  @MainActor
+  @discardableResult @MainActor
   private func captureVisualState(
     _ name: String,
     controller: DictationCapsuleController,
     size: CGSize? = nil,
-    directory: URL?
-  ) async throws {
+    directory: URL?,
+    livePillAppearance: FleckThemeAppearance? = nil
+  ) async throws -> LivePillBitmap? {
     guard let host = controller.panel.contentView else {
       Issue.record("Expected a hosted Fleck rail for \(name)")
-      return
+      return nil
     }
     let screen = try #require(controller.panel.screen ?? NSScreen.main ?? NSScreen.screens.first)
     let renderedContext = controller.currentContext
@@ -62,10 +63,11 @@
       context: renderedContext
     )
     let expectedFrame: CGRect
-    if controller.errorPresentationModel.presentation != nil {
+    if let error = controller.errorPresentationModel.presentation {
       expectedFrame = DictationCapsuleController.errorSurfaceFrame(
         for: controller.currentDock,
-        in: screen.visibleFrame
+        in: screen.visibleFrame,
+        layout: error.layout
       )
     } else if controller.fleckPillModel.usesFixedHost {
       expectedFrame = DictationCapsuleController.livePillFrame(in: screen.visibleFrame)
@@ -123,6 +125,7 @@
       _ = try #require(matchingSnapshot)
     }
 
+    host.displayIfNeeded()
     let imageRep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: imageRep)
     #expect(imageRep.pixelsWide > 0)
@@ -131,17 +134,83 @@
       let snapshot = try #require(controller.fleckPillModel.renderReceipt.snapshot(for: sessionID))
       #expect(snapshot.sessionID == sessionID)
       #expect(snapshot.generation == controller.fleckPillModel.renderGeneration)
+    }
+    let liveBitmap: LivePillBitmap?
+    if let livePillAppearance {
+      liveBitmap = try sampleLivePill(in: imageRep, appearance: livePillAppearance)
+    } else if controller.fleckPillModel.sessionID != nil || controller.fleckPillModel.state == .standby {
+      liveBitmap = nil
       #expect(hasBrightPixel(in: host.bounds, imageRep: imageRep, hostedBy: host))
-    } else if controller.fleckPillModel.state == .standby {
-      #expect(hasBrightPixel(in: host.bounds, imageRep: imageRep, hostedBy: host))
+    } else {
+      liveBitmap = nil
     }
 
-    guard let directory else { return }
+    guard let directory else { return liveBitmap }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    if let livePillAppearance {
+      for scale in [1, 2] {
+        let bitmap = try #require(NSBitmapImageRep(
+          bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width) * scale,
+          pixelsHigh: Int(host.bounds.height) * scale, bitsPerSample: 8, samplesPerPixel: 4,
+          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        bitmap.size = host.bounds.size
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        _ = try sampleLivePill(in: bitmap, appearance: livePillAppearance)
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        try data.write(to: directory.appendingPathComponent("hosted-\(name)-\(scale)x.png"))
+      }
+      return liveBitmap
+    }
     let destination = directory.appendingPathComponent("\(name).png")
     try #require(
       imageRep.representation(using: .png, properties: [:])
     ).write(to: destination)
+    return nil
+  }
+
+  private struct LivePillBitmap {
+    let centerTop: Double
+    let signalSamples: [CGFloat]
+
+    func changedSignalPixels(from other: Self) -> Int {
+      zip(signalSamples, other.signalSamples).reduce(into: 0) { count, sample in
+        if abs(sample.0 - sample.1) >= 0.06 { count += 1 }
+      }
+    }
+  }
+
+  @MainActor
+  private func sampleLivePill(
+    in bitmap: NSBitmapImageRep,
+    appearance: FleckThemeAppearance
+  ) throws -> LivePillBitmap {
+    let scaleX = Double(bitmap.pixelsWide) / DictationCapsuleController.livePillHostSize.width
+    let scaleY = Double(bitmap.pixelsHigh) / DictationCapsuleController.livePillHostSize.height
+    let x = bitmap.pixelsWide / 2
+    let y = bitmap.pixelsHigh - Int(2 * scaleY)
+    let bezel = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+    #expect(bezel.alphaComponent >= 0.98)
+    let expected: CGFloat = appearance == .dark ? 0 : 1
+    #expect([bezel.redComponent, bezel.greenComponent, bezel.blueComponent].allSatisfy {
+      abs($0 - expected) <= 0.02
+    })
+    #expect((bitmap.colorAt(x: 0, y: 0)?.alphaComponent ?? 1) <= 0.02)
+    let top = try #require((0..<bitmap.pixelsHigh).first { row in
+      (bitmap.colorAt(x: x, y: row)?.alphaComponent ?? 0) >= 0.9
+    })
+    var samples: [CGFloat] = []
+    for py in 23..<36 {
+      for px in 40..<140 {
+        let rgb = try #require(bitmap.colorAt(x: Int(Double(px) * scaleX), y: Int(Double(py) * scaleY))?
+          .usingColorSpace(.sRGB))
+        let intensity = appearance == .dark
+          ? max(rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+          : 1 - min(rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+        samples.append(intensity * rgb.alphaComponent)
+      }
+    }
+    return LivePillBitmap(centerTop: Double(top) / scaleY, signalSamples: samples)
   }
 
   @MainActor
@@ -193,35 +262,6 @@
   @MainActor
   private func visualDescendants(of view: NSView) -> [NSView] {
     view.subviews + view.subviews.flatMap(visualDescendants)
-  }
-
-  @MainActor
-  private func captureLivePillArtwork(
-    _ name: String,
-    frame: FleckPillArtworkFrame,
-    directory: URL?
-  ) throws {
-    let renderer = ImageRenderer(content: FleckPillCanvas(frame: frame, backdrop: .dark))
-    renderer.proposedSize = ProposedViewSize(width: 180, height: 39)
-    renderer.isOpaque = true
-    renderer.colorMode = .nonLinear
-    let image = try #require(renderer.cgImage)
-    #expect(image.width == 180)
-    #expect(image.height == 39)
-    let bitmap = NSBitmapImageRep(cgImage: image)
-    let visiblePixels = (0..<bitmap.pixelsHigh).reduce(into: 0) { count, y in
-      for x in 0..<bitmap.pixelsWide {
-        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-        if max(color.redComponent, color.greenComponent, color.blueComponent) > 0.06 {
-          count += 1
-        }
-      }
-    }
-    #expect(visiblePixels > 0)
-    guard let directory else { return }
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let destination = directory.appendingPathComponent("synthetic-offscreen-\(name).png")
-    try #require(bitmap.representation(using: .png, properties: [:])).write(to: destination)
   }
 
   @Test @MainActor
@@ -314,33 +354,69 @@
     #expect(smartProcessingHost.bounds.contains(mark))
   }
 
-  @Test @MainActor func DictationCapsuleLivePillRendersBottomStandbyArmingListeningAndProcessing() async throws {
+  @Test @MainActor func DictationCapsulePaperOnlyPathRejectsActiveStateWithoutCaptureEvent() {
+    let controller = DictationCapsuleController(requiresPaperArtwork: true)
+    controller.setPanelVisibilitySuppressedForTesting(true)
+    defer { controller.dismiss() }
+    let sessionID = UUID()
+    let context = DictationCapsuleContext(status: .listening, sessionID: sessionID)
+    controller.render(context)
+    #expect(!controller.presentationModel.isPresented)
+    #expect(!controller.panel.isVisible)
+    #expect(!controller.fleckPillModel.isVisible)
+
+    controller.render(context, coordinatorEvent: .init(
+      phase: .listening(mode: .smartCapture, engine: .standard),
+      terminal: nil,
+      context: .init(
+        sessionID: sessionID, mode: .smartCapture, pipelineStage: .capture,
+        cleanupOutcome: nil, failureStage: nil
+      )
+    ))
+    #expect(controller.fleckPillModel.state == .listening)
+    #expect(!controller.panel.isVisible)
+  }
+
+  @Test(arguments: [FleckThemeAppearance.dark, .light]) @MainActor
+  func DictationCapsuleLivePillRendersBottomStandbyArmingListeningAndProcessing(
+    _ appearance: FleckThemeAppearance
+  ) async throws {
     let panel = DictationCapsulePanel()
-    panel.appearance = NSAppearance(named: .darkAqua)
+    panel.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
     let clock = VisualCaptureClock()
     let controller = DictationCapsuleController(
       panel: panel,
       monotonicNow: { clock.now },
-      automaticallyAdvancesLivePill: false
+      automaticallyAdvancesLivePill: false,
+      requiresPaperArtwork: true
     )
     controller.setReduceMotionOverrideForTesting(false)
+    controller.setPanelVisibilitySuppressedForTesting(true)
+    controller.setAccessibilityEnvironmentOverridesForTesting(reduceTransparency: true, increasedContrast: false)
+    controller.updateTheme(.resolve(
+      colorTheme: .monochrome, mode: .system, systemAppearance: appearance,
+      reduceTransparency: true, increasedContrast: false
+    ))
     defer { controller.dismiss() }
     controller.presentIdle(dock: .bottom, onOpenFleck: {}, onDockChanged: { _ in })
-    let outputDirectory = ProcessInfo.processInfo.environment["FLECK_PILL_LIVE_CAPTURE_DIRECTORY"]
+    let environment = ProcessInfo.processInfo.environment
+    let outputDirectory = environment["FLECK_PILL_LIVE_CAPTURE_DIRECTORY"]
       .map { URL(fileURLWithPath: $0, isDirectory: true) }
+      ?? environment["FLECK_ERROR_V3_CAPTURE_DIRECTORY"].map {
+        URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("live", isDirectory: true)
+      }
+    let hosted = outputDirectory?.appendingPathComponent(appearance.rawValue, isDirectory: true)
+    @discardableResult
+    func capture(_ name: String) async throws -> LivePillBitmap {
+      let bitmap = try await captureVisualState(
+        "bottom-\(name)", controller: controller, size: DictationCapsuleController.livePillHostSize,
+        directory: hosted, livePillAppearance: appearance
+      )
+      return try #require(bitmap)
+    }
 
     #expect(controller.fleckPillModel.state == .standby)
-    try await captureVisualState(
-      "live-pill-bottom-standby",
-      controller: controller,
-      size: DictationCapsuleController.livePillHostSize,
-      directory: nil
-    )
-    try captureLivePillArtwork(
-      "live-pill-bottom-standby",
-      frame: controller.fleckPillModel.frame,
-      directory: outputDirectory
-    )
+    let standby = try await capture("standby")
 
     let sessionID = visualCaptureSessionID
     let coordinatorContext = DictationCoordinatorContext(
@@ -362,22 +438,12 @@
     #expect(controller.fleckPillModel.state == .opening)
     #expect(controller.fleckPillModel.frame.energy == 0)
     #expect(controller.fleckPillModel.frame.activationMix == 0)
-    try await captureVisualState(
-      "live-pill-bottom-arming",
-      controller: controller,
-      size: DictationCapsuleController.livePillHostSize,
-      directory: nil
-    )
+    let opening = try await capture("opening")
+    #expect(opening.centerTop < standby.centerTop)
     #expect(
       controller.fleckPillModel.displayedFrame(for: sessionID)
         == controller.fleckPillModel.frame
     )
-    try captureLivePillArtwork(
-      "live-pill-bottom-arming",
-      frame: controller.fleckPillModel.frame,
-      directory: outputDirectory
-    )
-
     clock.now += 0.16
     controller.render(
       visualCaptureContext(.listening, stage: .capture),
@@ -390,36 +456,35 @@
     #expect(controller.fleckPillModel.state == .listening)
     #expect(controller.fleckPillModel.frame.energy == 0)
     #expect(controller.fleckPillModel.frame.activationMix == 1)
-    try await captureVisualState(
-      "live-pill-bottom-listening-quiet",
-      controller: controller,
-      size: DictationCapsuleController.livePillHostSize,
-      directory: nil
-    )
-    try captureLivePillArtwork(
-      "live-pill-bottom-listening-quiet",
-      frame: controller.fleckPillModel.frame,
-      directory: outputDirectory
-    )
+    try await capture("listening-initial")
 
-    controller.updateAudioLevel(0.2)
-    #expect(controller.fleckPillModel.frame.energy > 0)
-    clock.now += 0.16
+    func sampleSpeech() {
+      for _ in 0..<8 {
+        clock.now += 0.04
+        controller.waveformModel.receive(level: 0.064, monotonicNow: clock.now)
+        controller.fleckPillModel.tick(
+          at: clock.now, displayedEnergy: Double(controller.waveformModel.displayedEnergy(monotonicNow: clock.now))
+        )
+      }
+    }
+    sampleSpeech()
+    #expect(controller.fleckPillModel.frame.expansion == 1)
+    #expect((0.7...0.8).contains(controller.fleckPillModel.frame.level ?? 0))
+    let listening = try await capture("listening-active")
+    #expect(listening.centerTop < opening.centerTop)
+    #expect((10...14).contains(listening.centerTop))
+    clock.now += 0.5
     controller.fleckPillModel.tick(
-      at: clock.now,
-      displayedEnergy: controller.fleckPillModel.frame.energy
+      at: clock.now, displayedEnergy: Double(controller.waveformModel.displayedEnergy(monotonicNow: clock.now))
     )
-    try await captureVisualState(
-      "live-pill-bottom-listening-active",
-      controller: controller,
-      size: DictationCapsuleController.livePillHostSize,
-      directory: nil
-    )
-    try captureLivePillArtwork(
-      "live-pill-bottom-listening-active",
-      frame: controller.fleckPillModel.frame,
-      directory: outputDirectory
-    )
+    clock.now += FleckPillMotion.liveLevelRelease + 0.01
+    controller.fleckPillModel.tick(at: clock.now, displayedEnergy: 0)
+    #expect(controller.fleckPillModel.frame.level == 0)
+    let pause = try await capture("listening-pause")
+    #expect(pause.centerTop == listening.centerTop)
+    #expect(listening.changedSignalPixels(from: pause) >= 12)
+    sampleSpeech()
+    try await capture("listening-before-handoff")
     let consumedListeningFrame = try #require(
       controller.fleckPillModel.displayedFrame(for: sessionID)
     )
@@ -442,21 +507,46 @@
     )
     #expect(controller.fleckPillModel.state == .processing)
     #expect(controller.fleckPillModel.frame.expansion == consumedListeningFrame.expansion)
-    #expect(controller.fleckPillModel.frame.energy == consumedListeningFrame.energy)
+    #expect(controller.fleckPillModel.frame.energy == FleckPillGeometry.clamp(
+      consumedListeningFrame.level.map(FleckPillMotion.liveResponse) ?? consumedListeningFrame.energy
+    ))
     #expect(controller.fleckPillModel.frame.phase == consumedListeningFrame.phase)
+    #expect(controller.fleckPillModel.frame.processingMix == 0)
+    try await capture("handoff")
+    let processingStarted = clock.now
     clock.now += 0.16
     controller.fleckPillModel.tick(at: clock.now, displayedEnergy: consumedListeningFrame.energy)
-    try await captureVisualState(
-      "live-pill-bottom-processing",
-      controller: controller,
-      size: DictationCapsuleController.livePillHostSize,
-      directory: nil
+    try await capture("processing-flatten")
+    clock.now += FleckPillLivePresentationModel.flattenDuration + 0.2
+    controller.fleckPillModel.tick(at: clock.now, displayedEnergy: consumedListeningFrame.energy)
+    #expect(controller.fleckPillModel.frame.processingMix == 1)
+    #expect(controller.fleckPillModel.frame.glintOpacity > 0)
+    let beam = try await capture("processing-beam")
+    clock.now = processingStarted + FleckPillMotion.liveGlintPeriod + FleckPillMotion.liveGlintRest / 2
+    controller.fleckPillModel.tick(at: clock.now, displayedEnergy: 0)
+    #expect(controller.fleckPillModel.frame.processingMix == 1)
+    #expect(controller.fleckPillModel.frame.glintOpacity == 0)
+    let rest = try await capture("processing-rest")
+    #expect(beam.centerTop == rest.centerTop)
+    #expect(beam.changedSignalPixels(from: rest) >= 3)
+    let close = FleckPillLivePresentationModel.closeDuration
+    controller.fleckPillModel.presentStandby(
+      at: clock.now, renderedFrame: controller.fleckPillModel.frame,
+      animated: true, reduceMotion: false
     )
-    try captureLivePillArtwork(
-      "live-pill-bottom-processing",
-      frame: controller.fleckPillModel.frame,
-      directory: outputDirectory
-    )
+    #expect(controller.fleckPillModel.state == .closing)
+    controller.fleckPillModel.tick(at: clock.now + close / 2, displayedEnergy: 0)
+    #expect(abs(controller.fleckPillModel.frame.expansion - 0.5) < 0.000001)
+    let closing = try await capture("closing")
+    #expect(rest.centerTop < closing.centerTop && closing.centerTop < standby.centerTop)
+    controller.fleckPillModel.tick(at: clock.now + close + 0.01, displayedEnergy: 0)
+    #expect(controller.fleckPillModel.state == .standby)
+    #expect(!controller.panel.isVisible)
+    controller.presentIdle(dock: .bottom, onOpenFleck: {}, onDockChanged: { _ in })
+    #expect(controller.currentContext.status == .idle)
+    #expect(controller.fleckPillModel.frame.signalOpacity == 0)
+    let ready = try await capture("return-to-ready")
+    #expect(ready.centerTop == standby.centerTop)
   }
 
   @Test @MainActor func DictationCapsuleSingleRowActiveLayoutKeepsCenteredGeometry() throws {
@@ -889,8 +979,8 @@
         && controller.fleckPillModel.usesFixedHost
       let usesErrorSurface = controller.errorPresentationModel.presentation != nil
       let declaredSize: CGSize
-      if usesErrorSurface {
-        declaredSize = DictationCapsuleController.errorSurfaceSize
+      if let error = controller.errorPresentationModel.presentation {
+        declaredSize = error.layout.canvasSize
       } else if usesLivePillHost {
         declaredSize = DictationCapsuleController.livePillHostSize
       } else {
@@ -994,9 +1084,10 @@
         let frame = view.convert(view.bounds, to: host)
         return frame.width > 0 && frame.height > 0 ? frame : nil
       }
-      let probeUnion = try #require(probeFrames.reduce(nil as CGRect?) { partial, frame in
-        partial?.union(frame) ?? frame
-      })
+      let probeUnion = try #require(
+        probeFrames.reduce(nil as CGRect?) { partial, frame in partial?.union(frame) ?? frame },
+        "Expected \(scenario) to paint inside its settled host"
+      )
       let displayedContext = controller.currentContext
       let displayedAction = controller.presentationModel.action
       let presentation = DictationCapsulePresentation(
@@ -1008,8 +1099,8 @@
         && controller.fleckPillModel.usesFixedHost
       let usesErrorSurface = controller.errorPresentationModel.presentation != nil
       let declaredSize: CGSize
-      if usesErrorSurface {
-        declaredSize = DictationCapsuleController.errorSurfaceSize
+      if let error = controller.errorPresentationModel.presentation {
+        declaredSize = error.layout.canvasSize
       } else if usesLivePillHost {
         declaredSize = DictationCapsuleController.livePillHostSize
       } else {
@@ -1048,6 +1139,11 @@
         #expect(controller.presentationModel.action == nil)
         #expect(controller.panel.frame.size == DictationCapsuleController.livePillHostSize)
         #expect(visualProbe("fleck-rail-recovery", in: host) == nil)
+      }
+      if context.failureKind == .modelRepair {
+        #expect(displayedContext.status == .idle)
+        #expect(controller.errorPresentationModel.presentation == nil)
+        #expect(controller.presentationModel.action == nil)
       }
     }
 
@@ -1268,6 +1364,7 @@
     let panel = DictationCapsulePanel()
     panel.appearance = NSAppearance(named: .darkAqua)
     let controller = DictationCapsuleController(panel: panel, markLoader: markLoader)
+    controller.setPanelVisibilitySuppressedForTesting(true)
     defer { controller.dismiss() }
 
     func render(
@@ -1294,8 +1391,8 @@
       let captureSize: CGSize
       if let size {
         captureSize = size
-      } else if controller.errorPresentationModel.presentation != nil {
-        captureSize = DictationCapsuleController.errorSurfaceSize
+      } else if let error = controller.errorPresentationModel.presentation {
+        captureSize = error.layout.canvasSize
       } else if controller.currentDock == .bottom
         && controller.fleckPillModel.usesFixedHost
       {
@@ -1337,6 +1434,7 @@
         panel: startingPanel,
         markLoader: markLoader
       )
+      startingController.setPanelVisibilitySuppressedForTesting(true)
       defer { startingController.dismiss() }
       startingController.presentIdle(dock: dock, onOpenFleck: {}, onDockChanged: { _ in })
       startingController.render(.arming)
@@ -1364,6 +1462,7 @@
           panel: feedbackPanel,
           markLoader: markLoader
         )
+        feedbackController.setPanelVisibilitySuppressedForTesting(true)
         defer { feedbackController.dismiss() }
         feedbackController.presentIdle(
           dock: dock,

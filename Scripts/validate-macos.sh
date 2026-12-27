@@ -186,7 +186,7 @@ fi
 printf '%s\n' '--- Candidate lock preservation ---'
 "$script_dir/test-enhanced-candidate-lock-preservation.sh"
 
-printf '%s\n' '--- Candidate release rejection ---'
+printf '%s\n' '--- Candidate release configuration path ---'
 "$script_dir/check-candidate-release-rejected.sh"
 
 printf '\nValidation build passed. Launch Fleck as an app bundle with:\n  %s\n' \

@@ -41,26 +41,50 @@ struct FaithfulCleanupValidator: Sendable {
     return text
   }
 
+  func guardedHesitationCandidate(against resolution: PersonalDictionaryResolution) -> String? {
+    Self.deterministicFallbackCandidate(against: resolution, guardedHesitationsOnly: true)?.text
+  }
+
   private static func deterministicFallbackCandidate(
-    against resolution: PersonalDictionaryResolution
+    against resolution: PersonalDictionaryResolution,
+    guardedHesitationsOnly: Bool = false
   ) -> (text: String, omittedRawIndices: Set<Int>)? {
+    guard !guardedHesitationsOnly
+      || deterministicEnglishFillerWords.contains(where: { resolution.baseline.contains($0) }) else { return nil }
     let baselineLexemes = CleanupLexeme.scan(resolution.baseline)
+    if guardedHesitationsOnly, !baselineLexemes.contains(where: Self.isLowercaseHesitation) {
+      return nil
+    }
+    guard !resolution.baseline.contains("`") else { return nil }
     let protectedSpans = Self.deterministicFallbackProtectedSpans(
       from: resolution.baseline,
       protectedForms: resolution.protectedForms
     )
+    let quoted = protectedSpans.filter { $0.category == .quoted }
+    guard !baselineLexemes.indices.contains(where: { index in
+      baselineLexemes[index].kind == .punctuation
+        && ["\"", "“", "”", "'", "‘", "’"].contains(baselineLexemes[index].original)
+        && !quoted.contains(where: { $0.lexemeRange.contains(index) })
+    }) else { return nil }
     let removableRawIndices = baselineLexemes.indices.filter { index in
-      guard !protectedSpans.contains(where: { $0.lexemeRange.contains(index) }) else {
-        return false
+      if guardedHesitationsOnly {
+        return Self.isGuardedHesitation(at: index, in: baselineLexemes)
+          && !protectedSpans.contains {
+            $0.lexemeRange.contains(index) && Self.protectsGuardedHesitation($0, in: baselineLexemes)
+          }
       }
-      if Self.deterministicEnglishFillerWords.contains(baselineLexemes[index].canonical) {
-        return Self.isWhitespaceDelimitedFiller(at: index, in: baselineLexemes)
-          || Self.isSentenceInitialCommaFiller(at: index, in: baselineLexemes)
-          || Self.isCommaSeparatedFiller(at: index, in: baselineLexemes)
+      guard !protectedSpans.contains(where: { $0.lexemeRange.contains(index) }) else { return false }
+      if Self.isEnglishHesitation(baselineLexemes[index]) {
+        return Self.isDeterministicHesitation(at: index, in: baselineLexemes)
       }
-      return Self.isButLikeFiller(at: index, in: baselineLexemes)
+      return !guardedHesitationsOnly && Self.isButLikeFiller(at: index, in: baselineLexemes)
     }
     guard !removableRawIndices.isEmpty else { return nil }
+    if guardedHesitationsOnly {
+      return Self.removingGuardedHesitations(
+        removableRawIndices, in: baselineLexemes, protectedSpans: protectedSpans
+      )
+    }
 
     var omittedRawIndices = Set(removableRawIndices)
     for index in removableRawIndices {
@@ -72,11 +96,9 @@ struct FaithfulCleanupValidator: Sendable {
         if Self.isTitleCaseButLikeFiller(at: index, in: baselineLexemes) {
           omittedRawIndices.insert(index - 2)
         }
-      } else if baselineLexemes.indices.contains(index + 1),
-         baselineLexemes[index + 1].kind == .whitespace {
+      } else if Self.isHorizontalSpace(index + 1, in: baselineLexemes) {
         omittedRawIndices.insert(index + 1)
-      } else if index > baselineLexemes.startIndex,
-                baselineLexemes[index - 1].kind == .whitespace {
+      } else if Self.isHorizontalSpace(index - 1, in: baselineLexemes) {
         omittedRawIndices.insert(index - 1)
       }
     }
@@ -90,13 +112,16 @@ struct FaithfulCleanupValidator: Sendable {
 
   func validate(
     candidate: String,
-    against resolution: PersonalDictionaryResolution
+    against resolution: PersonalDictionaryResolution,
+    guardedHesitationsOnly: Bool = false
   ) -> CleanupValidationDecision {
     guard !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       return .rejected(.emptyCandidate)
     }
 
-    let deterministicFallback = Self.deterministicFallbackCandidate(against: resolution)
+    let deterministicFallback = Self.deterministicFallbackCandidate(
+      against: resolution, guardedHesitationsOnly: guardedHesitationsOnly
+    )
     let baselineLexemes = CleanupLexeme.scan(resolution.baseline)
     let candidateLexemes = CleanupLexeme.scan(candidate)
     let baselineValues = baselineLexemes.filter(\.isLexical).map(\.canonical)
@@ -148,7 +173,8 @@ struct FaithfulCleanupValidator: Sendable {
     let baselineSpans = validatedSpans.baseline
     let candidateSpans = validatedSpans.candidate
     let filler = Self.isolatedFillerRemoval(
-      baselineLexemes, candidateLexemes, baselineValues, candidateValues, baselineSpans
+      baselineLexemes, baselineValues, candidateValues, baselineSpans,
+      deterministicOmissions: validatedSpans.omittedRawIndices
     )
     let duplicate = Self.immediateDuplicateRemoval(
       baselineLexemes, candidateValues, baselineValues, baselineSpans
@@ -245,6 +271,21 @@ struct FaithfulCleanupValidator: Sendable {
 
   private static let fillerWords: Set<String> = ["um", "uh", "erm", "呃", "嗯"]
   private static let deterministicEnglishFillerWords: Set<String> = ["um", "uh", "erm"]
+  private static let lowercaseHesitations: Set<String> = ["umm", "ummm", "uhh", "uhhh", "ermm", "er"]
+  private static let hesitationContextGuards: Set<String> = [
+    "say", "says", "said", "word", "term", "token", "spell", "write", "wrote", "type",
+    "typed", "named", "called", "pronounced", "replace", "replaced", "substitute",
+    "sorry", "apologies", "actually", "no", "not", "instead", "correction", "mean", "meant", "scratch"
+  ]
+
+  private static func isLowercaseHesitation(_ lexeme: CleanupLexeme) -> Bool {
+    lexeme.kind == .word && deterministicEnglishFillerWords.contains(lexeme.original)
+  }
+
+  static func isEnglishHesitation(_ lexeme: CleanupLexeme) -> Bool {
+    lexeme.kind == .word && (deterministicEnglishFillerWords.contains(lexeme.canonical)
+      || (lexeme.original == lexeme.canonical && lowercaseHesitations.contains(lexeme.canonical)))
+  }
   private static let numberWords: Set<String> = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
     "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
@@ -277,6 +318,13 @@ struct FaithfulCleanupValidator: Sendable {
   ]
   private static let numericLookingSuffixes: [String] = ["ish", "like"]
   private static let correctionMarkers: Set<String> = ["actually", "sorry", "no"]
+  private static let selectableCorrectionMarkers: Set<String> = ["actually", "no"]
+  private static let maximumCorrectionRemovedLexemes = 3
+  private static let questionOpeners: Set<String> = [
+    "what", "when", "where", "why", "who", "whom", "whose", "how", "which",
+    "is", "are", "am", "was", "were", "do", "does", "did", "can", "could",
+    "would", "should", "will", "shall", "have", "has", "had", "may", "might"
+  ]
   private static let sentenceTerminalPunctuation: Set<String> = [
     ".", "!", "?", "。", "！", "？"
   ]
@@ -1550,16 +1598,17 @@ struct FaithfulCleanupValidator: Sendable {
 
   private static func isolatedFillerRemoval(
     _ baseline: [CleanupLexeme],
-    _ candidate: [CleanupLexeme],
     _ baselineValues: [String],
     _ candidateValues: [String],
-    _ spans: [CleanupProtectedSpan]
+    _ spans: [CleanupProtectedSpan],
+    deterministicOmissions: Set<Int>
   ) -> IsolatedFillerRemoval? {
     guard candidateValues.count < baselineValues.count else { return nil }
     let removableOrdinals = removableFillerOrdinals(
       in: baseline,
       baselineValues: baselineValues,
-      protectedSpans: spans
+      protectedSpans: spans,
+      deterministicOmissions: deterministicOmissions
     )
     guard !removableOrdinals.isEmpty else { return nil }
 
@@ -1585,14 +1634,16 @@ struct FaithfulCleanupValidator: Sendable {
   private static func removableFillerOrdinals(
     in baseline: [CleanupLexeme],
     baselineValues: [String],
-    protectedSpans: [CleanupProtectedSpan]
+    protectedSpans: [CleanupProtectedSpan],
+    deterministicOmissions: Set<Int> = []
   ) -> Set<Int> {
     let lexicalIndices = baseline.indices.filter { baseline[$0].isLexical }
     return Set(baselineValues.indices.filter { ordinal in
       guard lexicalIndices.indices.contains(ordinal) else { return false }
       let rawIndex = lexicalIndices[ordinal]
       let isContextualLike = isButLikeFiller(at: rawIndex, in: baseline)
-      guard fillerWords.contains(baselineValues[ordinal]) || isContextualLike,
+      guard fillerWords.contains(baselineValues[ordinal]) || isContextualLike
+              || deterministicOmissions.contains(rawIndex),
             !protectedSpans.contains(where: { $0.lexemeRange.contains(rawIndex) }) else {
         return false
       }
@@ -1696,10 +1747,9 @@ struct FaithfulCleanupValidator: Sendable {
     guard lexemes.indices.contains(rawIndex), lexemes[rawIndex].kind == .word else {
       return false
     }
-    let isStartDelimited = rawIndex == lexemes.startIndex
-      || lexemes[rawIndex - 1].kind == .whitespace
+    let isStartDelimited = rawIndex == lexemes.startIndex || isHorizontalSpace(rawIndex - 1, in: lexemes)
     let isEndDelimited = !lexemes.indices.contains(rawIndex + 1)
-      || lexemes[rawIndex + 1].kind == .whitespace
+      || isHorizontalSpace(rawIndex + 1, in: lexemes)
     guard isStartDelimited && isEndDelimited else { return false }
     var next = rawIndex + 1
     while lexemes.indices.contains(next), lexemes[next].kind == .whitespace {
@@ -1716,21 +1766,164 @@ struct FaithfulCleanupValidator: Sendable {
   ) -> Bool {
     guard lexemes.indices.contains(rawIndex),
           lexemes[rawIndex].kind == .word,
-          deterministicEnglishFillerWords.contains(lexemes[rawIndex].canonical),
+          isEnglishHesitation(lexemes[rawIndex]),
           rawIndex >= 3,
-          lexemes[rawIndex - 1].kind == .whitespace,
+          isHorizontalSpace(rawIndex - 1, in: lexemes),
           lexemes[rawIndex - 2].kind == .punctuation,
           lexemes[rawIndex - 2].original == ",",
           lexemes[rawIndex - 3].isLexical,
           lexemes.indices.contains(rawIndex + 3),
           lexemes[rawIndex + 1].kind == .punctuation,
           lexemes[rawIndex + 1].original == ",",
-          lexemes[rawIndex + 2].kind == .whitespace,
+          isHorizontalSpace(rawIndex + 2, in: lexemes),
           lexemes[rawIndex + 3].isLexical else {
       return false
     }
-    return !deterministicEnglishFillerWords.contains(lexemes[rawIndex - 3].canonical)
-      && !deterministicEnglishFillerWords.contains(lexemes[rawIndex + 3].canonical)
+    return true
+  }
+
+  private static func isHorizontalSpace(_ index: Int, in lexemes: [CleanupLexeme]) -> Bool {
+    lexemes.indices.contains(index) && lexemes[index].kind == .whitespace
+      && !lexemes[index].original.contains(where: \.isNewline)
+  }
+
+  private static func isDeterministicHesitation(at index: Int, in lexemes: [CleanupLexeme]) -> Bool {
+    let lexeme = lexemes[index]
+    guard isEnglishHesitation(lexeme) else { return false }
+    let hasCommaContext = isSentenceInitialCommaFiller(at: index, in: lexemes)
+      || isCommaSeparatedFiller(at: index, in: lexemes)
+    let isLegacy = deterministicEnglishFillerWords.contains(lexeme.canonical)
+    let canBeBare = lexeme.original == lexeme.canonical && isLegacy
+    guard hasCommaContext || (canBeBare && isWhitespaceDelimitedFiller(at: index, in: lexemes)),
+          lexeme.original.dropFirst() == lexeme.canonical.dropFirst()
+            || (lexeme.original == "ERM" && isSentenceInitialCommaFiller(at: index, in: lexemes))
+    else { return false }
+    return !hasHesitationContextGuard(at: index, in: lexemes)
+  }
+
+  private static let literalHesitationContext: Set<String> = [
+    "an", "every", "each", "words", "terms", "tokens", "saying", "spells", "spelled", "spelling",
+    "writing", "types", "typing", "naming", "calling", "hear", "hears", "heard", "hearing",
+  ]
+
+  private static func hasHesitationContextGuard(
+    at index: Int, in lexemes: [CleanupLexeme], guarded: Bool = false
+  ) -> Bool {
+    for step in [-1, 1] {
+      var cursor = index + step
+      while lexemes.indices.contains(cursor) {
+        if !isHorizontalSpace(cursor, in: lexemes), lexemes[cursor].original != ",",
+           !isEnglishHesitation(lexemes[cursor]) {
+          if hesitationContextGuards.contains(lexemes[cursor].canonical) { return true }
+          if guarded {
+            let word = lexemes[cursor].canonical
+            if literalHesitationContext.contains(word) { return true }
+            if ["and", "or"].contains(word) {
+              cursor += step
+              while isHorizontalSpace(cursor, in: lexemes) { cursor += step }
+              if lexemes.indices.contains(cursor), isEnglishHesitation(lexemes[cursor]) { return true }
+            }
+          }
+          break
+        }
+        cursor += step
+      }
+    }
+    return false
+  }
+
+  private static func protectsGuardedHesitation(_ span: CleanupProtectedSpan, in lexemes: [CleanupLexeme]) -> Bool {
+    switch span.category {
+    case .recipient, .destination:
+      return span.lexemeRange.count != 1
+    case .command:
+      let command = span.lexemeRange.lowerBound
+      guard ["open", "use"].contains(lexemes[command].canonical),
+            let operand = span.lexemeRange.dropFirst().first(where: { lexemes[$0].isLexical })
+      else { return true }
+      return !["the", "my", "our", "your"].contains(lexemes[operand].canonical)
+    default:
+      return true
+    }
+  }
+
+  private static func isGuardedHesitation(at index: Int, in lexemes: [CleanupLexeme]) -> Bool {
+    guard isLowercaseHesitation(lexemes[index]) else { return false }
+    let separators = ",.?!;:…"
+    for neighbor in [index - 1, index + 1] where lexemes.indices.contains(neighbor) {
+      let token = lexemes[neighbor]
+      guard isHorizontalSpace(neighbor, in: lexemes)
+        || (token.kind == .punctuation && separators.contains(token.original)) else { return false }
+      if token.original == ".", lexemes.indices.contains(neighbor + (neighbor - index)),
+         lexemes[neighbor + (neighbor - index)].isLexical { return false }
+    }
+    return !hasHesitationContextGuard(at: index, in: lexemes, guarded: true)
+  }
+
+  private static func removingGuardedHesitations(
+    _ indices: [Int], in lexemes: [CleanupLexeme], protectedSpans: [CleanupProtectedSpan]
+  ) -> (text: String, omittedRawIndices: Set<Int>)? {
+    let fillers = Set(indices)
+    var omitted = fillers
+    var parts = lexemes.map(\.original)
+    let noSpaceBefore = ",.?!;:…"
+    var index = 0
+    while index < lexemes.count {
+      guard fillers.contains(index) else { index += 1; continue }
+      var left = index
+      while left > 0, isHorizontalSpace(left - 1, in: lexemes) { left -= 1 }
+      let leftComma = left > 0 && lexemes[left - 1].original == ","
+      var right = index + 1
+      while right < lexemes.count,
+            fillers.contains(right) || isHorizontalSpace(right, in: lexemes)
+              || lexemes[right].original == "," {
+        right += 1
+      }
+      let atSentenceStart = left == 0
+        || DictationDeterministicFormat.isSentenceTerminal(left - 1, in: lexemes)
+      let hasEllipsis = right < lexemes.count && (lexemes[right].original == "…"
+        || (lexemes[right].original == "." && right + 1 < lexemes.count && lexemes[right + 1].original == "."))
+      if hasEllipsis {
+        omitted.subtract(index..<right)
+        index = right
+        continue
+      }
+      if atSentenceStart, right < lexemes.count {
+        if ["?", "!", "？", "！"].contains(lexemes[right].original) {
+          omitted.subtract(index..<right)
+          index = right
+          continue
+        }
+        if lexemes[right].original == "." {
+          right += 1
+          while isHorizontalSpace(right, in: lexemes) { right += 1 }
+        }
+      }
+      let rightPunctuation = right == lexemes.count || noSpaceBefore.contains(lexemes[right].original)
+      if leftComma {
+        let previous = left >= 2 ? lexemes[left - 2].canonical : ""
+        if rightPunctuation || ["to", "a", "the", "at", "into", "and", "but", "or", "yet", "so"].contains(previous) {
+          left -= 1
+        }
+      }
+      omitted.formUnion(left..<right)
+      if left > 0 && !rightPunctuation,
+         let space = (left..<right).first(where: { isHorizontalSpace($0, in: lexemes) }) {
+        omitted.remove(space)
+        parts[space] = " "
+      }
+      if atSentenceStart, right < lexemes.count, lexemes[right].kind == .word,
+         lexemes[right].original == lexemes[right].canonical,
+         !protectedSpans.contains(where: { $0.lexemeRange.contains(right) }),
+         let first = parts[right].first, first.isLowercase {
+        parts[right] = first.uppercased() + parts[right].dropFirst()
+      }
+      index = right
+    }
+    guard lexemes.indices.contains(where: { lexemes[$0].isLexical && !omitted.contains($0) }) else {
+      return nil
+    }
+    return (parts.indices.filter { !omitted.contains($0) }.map { parts[$0] }.joined(), omitted)
   }
 
   private static func deterministicFallbackProtectedSpans(
@@ -1756,24 +1949,30 @@ struct FaithfulCleanupValidator: Sendable {
     baselineLexemes: [CleanupLexeme],
     candidateLexemes: [CleanupLexeme],
     fallback: (text: String, omittedRawIndices: Set<Int>)?
-  ) -> (baseline: [CleanupProtectedSpan], candidate: [CleanupProtectedSpan]) {
+  ) -> (baseline: [CleanupProtectedSpan], candidate: [CleanupProtectedSpan], omittedRawIndices: Set<Int>) {
     guard let fallback else {
-      return (baseline, candidate)
+      return (baseline, candidate, [])
     }
     let expectedValues = baselineLexemes.enumerated()
       .filter { !fallback.omittedRawIndices.contains($0.offset) && $0.element.isLexical }
       .map { $0.element.canonical }
     guard expectedValues == candidateLexemes.filter(\.isLexical).map(\.canonical) else {
-      return (baseline, candidate)
+      return (baseline, candidate, [])
     }
-    let firstRetainedRawIndex = isSentenceInitialCommaFiller(
+    let retained = baselineLexemes.indices.filter {
+      baselineLexemes[$0].isLexical && !fallback.omittedRawIndices.contains($0)
+    }
+    let firstRetainedAfterLeadingFiller = isSentenceInitialCommaFiller(
       at: baselineLexemes.startIndex,
       in: baselineLexemes
-    )
-      ? baselineLexemes.indices.first {
-        !fallback.omittedRawIndices.contains($0) && baselineLexemes[$0].isLexical
-      }
-      : nil
+    ) ? retained.first : nil
+    let candidateWords = candidateLexemes.indices.filter { candidateLexemes[$0].isLexical }
+    let movedToSentenceStart = Set(zip(retained, candidateWords).compactMap { original, edited -> Int? in
+      guard baselineLexemes[original].original == candidateLexemes[edited].original,
+            !isSentenceBoundary(before: original, in: baselineLexemes),
+            isSentenceBoundary(before: edited, in: candidateLexemes) else { return nil }
+      return original
+    })
     let filteredBaseline = baseline.filter { span in
       guard span.category == .name,
             span.lexemeRange.count == 1,
@@ -1784,9 +1983,9 @@ struct FaithfulCleanupValidator: Sendable {
         return !isSentenceInitialCommaFiller(at: rawIndex, in: baselineLexemes)
           && !isButLikeFiller(at: rawIndex, in: baselineLexemes)
       }
-      return rawIndex != firstRetainedRawIndex
+      return rawIndex != firstRetainedAfterLeadingFiller && !movedToSentenceStart.contains(rawIndex)
     }
-    return (filteredBaseline, candidate)
+    return (filteredBaseline, candidate, fallback.omittedRawIndices)
   }
 
   private static func isSentenceInitialCommaFiller(
@@ -1794,15 +1993,17 @@ struct FaithfulCleanupValidator: Sendable {
     in lexemes: [CleanupLexeme]
   ) -> Bool {
     guard lexemes.indices.contains(rawIndex),
-          deterministicEnglishFillerWords.contains(lexemes[rawIndex].canonical),
-          lexemes[rawIndex].kind == .word,
-          lexemes.indices.contains(rawIndex + 2),
+          isEnglishHesitation(lexemes[rawIndex]),
+          lexemes.indices.contains(rawIndex + 3),
           lexemes[rawIndex + 1].kind == .punctuation,
           lexemes[rawIndex + 1].original == ",",
-          lexemes[rawIndex + 2].kind == .whitespace else {
+          isHorizontalSpace(rawIndex + 2, in: lexemes),
+          lexemes[rawIndex + 3].isLexical else {
       return false
     }
     return rawIndex == lexemes.startIndex
+      || (rawIndex >= 2 && lexemes[rawIndex - 1].kind == .whitespace
+          && DictationDeterministicFormat.isSentenceTerminal(rawIndex - 2, in: lexemes))
   }
 
   private static func isButLikeFiller(
@@ -1922,7 +2123,8 @@ struct FaithfulCleanupValidator: Sendable {
     }
 
     var matches: [ExplicitCorrection] = []
-    for markerIndex in baselineValues.indices where correctionMarkers.contains(baselineValues[markerIndex]) {
+    for markerIndex in baselineValues.indices
+    where selectableCorrectionMarkers.contains(baselineValues[markerIndex]) {
       guard lexicalIndices.indices.contains(markerIndex),
             markerIndex + 1 < baselineValues.count else { continue }
       let markerRawIndex = lexicalIndices[markerIndex]
@@ -1941,8 +2143,16 @@ struct FaithfulCleanupValidator: Sendable {
         let prefix = Array(baselineValues[..<splitIndex])
         let removed = Array(baselineValues[splitIndex..<markerIndex])
         guard !removed.isEmpty,
+              removed.count <= maximumCorrectionRemovedLexemes,
               removed.allSatisfy({ !correctionMarkers.contains($0) }),
               candidateValues == prefix + kept else { continue }
+        let removedStart = lexicalIndices[splitIndex]
+        guard !baseline[removedStart..<markerRawIndex].contains(where: {
+          sentenceTerminalPunctuation.contains($0.original)
+        }) else { continue }
+        if isSentenceBoundary(before: removedStart, in: baseline),
+           let first = removed.first,
+           questionOpeners.contains(first) { continue }
         matches.append(.init(
           removed: removed,
           kept: kept,

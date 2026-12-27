@@ -212,6 +212,37 @@
       )
     }
 
+    static func replacingTail(
+      _ oldText: String,
+      of insertedSuffix: String,
+      with newText: String,
+      in note: Note,
+      defaults: NoteTextAppendDefaults
+    ) -> NoteTextAppendResult? {
+      let oldUnits = Array(oldText.utf16)
+      let suffixUnits = Array(insertedSuffix.utf16)
+      let bodyUnits = Array(note.body.utf16)
+      guard !oldUnits.isEmpty, !newText.isEmpty, suffixUnits.count >= oldUnits.count,
+        bodyUnits.count >= suffixUnits.count,
+        suffixUnits.suffix(oldUnits.count).elementsEqual(oldUnits),
+        bodyUnits.suffix(suffixUnits.count).elementsEqual(suffixUnits)
+      else { return nil }
+      let attributed = NSMutableAttributedString(attributedString: attributedText(for: note, defaults: defaults))
+      guard attributed.length >= oldUnits.count else { return nil }
+      let range = NSRange(location: attributed.length - oldUnits.count, length: oldUnits.count)
+      guard (attributed.string as NSString).substring(with: range).utf16.elementsEqual(oldUnits)
+      else { return nil }
+      let attributes = attributed.attributes(at: range.location, effectiveRange: nil)
+      attributed.replaceCharacters(in: range, with: NSAttributedString(string: newText, attributes: attributes))
+      guard let rtf = try? NoteRichTextCodec.encode(attributed) else { return nil }
+      let prefixUnits = bodyUnits.dropLast(oldUnits.count)
+      return NoteTextAppendResult(
+        body: String(decoding: prefixUnits, as: UTF16.self) + newText,
+        richTextRTF: rtf,
+        insertedSuffix: String(decoding: suffixUnits.dropLast(oldUnits.count), as: UTF16.self) + newText
+      )
+    }
+
     private static func attributedText(
       for note: Note,
       defaults: NoteTextAppendDefaults

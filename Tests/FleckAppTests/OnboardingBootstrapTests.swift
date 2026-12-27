@@ -19,7 +19,7 @@ import Testing
   #expect(
     OnboardingBootstrapPolicy.resolve(
       source: .root,
-      progress: .init(status: .inProgress(step: .dictation))
+      progress: .init(status: .inProgress(step: .dictationTry))
     ) == .requireExisting
   )
   #expect(
@@ -41,17 +41,12 @@ import Testing
   )
 }
 
-@Test func everyPersistedCursorResumesExactly() {
+@Test func everyPersistedStepResumesExactly() {
   for step in OnboardingStep.allCases {
-    for cursor in OnboardingPermissionCursor.allCases {
-      let progress = OnboardingProgress(
-        status: .inProgress(step: step),
-        permissionCursor: cursor
-      )
-      #expect(
-        OnboardingBootstrapPolicy.resolve(source: .root, progress: progress)
-          == .requireExisting
-      )
-    }
+    let progress = OnboardingProgress(status: .inProgress(step: step))
+    #expect(
+      OnboardingBootstrapPolicy.resolve(source: .root, progress: progress)
+        == .requireExisting
+    )
   }
 }

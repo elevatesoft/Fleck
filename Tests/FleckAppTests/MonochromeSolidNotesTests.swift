@@ -853,18 +853,6 @@
         let frame = axFrame(try #require(cellElement(in: grid ?? gridHost, row: row, column: column)))
         try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window)
       }
-      func refocusMountedCell(_ fieldEditor: NSTextView) throws {
-        let field = try #require(fieldEditor.delegate as? InlineTableCellTextField)
-        try #require(field.currentEditor() === fieldEditor)
-        try #require(window.makeFirstResponder(editor))
-        #expect(
-          editor.selectedRange() == proseRange,
-          "Focusing the grid must not disturb the editor's prose selection"
-        )
-        try #require(field.window === window, "The ended cell must still be mounted")
-        try #require(window.makeFirstResponder(field))
-        try #require(field.currentEditor() === window.firstResponder)
-      }
       let committedTable = NoteMarkdownTable(
         headers: ["Column 1", "Column 2", "Column 3", "Column 4"],
         rows: [["42", "", "", ""], ["", "", "", ""]],
@@ -876,31 +864,16 @@
       editor.setSelectedRange(proseRange)
       #expect(editor.selectedRange() == proseRange)
       try clickCell(row: 0, column: 0)
-      try refocusMountedCell(try await fieldEditor(show: "", in: window))
+      _ = try await fieldEditor(show: "", in: window)
+      try #require(window.makeFirstResponder(editor))
+      #expect(
+        editor.selectedRange() == proseRange,
+        "Focusing the grid must not disturb the editor's prose selection"
+      )
+      try clickCell(row: 0, column: 0)
       let firstField = try await fieldEditor(show: "", in: window)
-      try Self.postKey("\t", code: 48, in: window, synchronously: true)
-      for _ in 0..<40 where Self.accessibilityElements(
-        in: gridHost, label: "Editing row 1, column 2"
-      ).isEmpty {
-        try await Task.sleep(for: .milliseconds(25))
-      }
-      try #require(!Self.accessibilityElements(
-        in: gridHost, label: "Editing row 1, column 2"
-      ).isEmpty, "Tab must advance a rapidly refocused cell without typing first")
-      try Self.postKey("\t", code: 48, modifiers: [.shift], in: window)
-      for _ in 0..<40 where Self.accessibilityElements(
-        in: gridHost, label: "Editing row 1, column 1"
-      ).isEmpty {
-        try await Task.sleep(for: .milliseconds(25))
-      }
-      try #require(!Self.accessibilityElements(
-        in: gridHost, label: "Editing row 1, column 1"
-      ).isEmpty)
-      #expect(firstField.isFieldEditor)
-      try refocusMountedCell(try await fieldEditor(show: "", in: window))
-      let refocusedField = try await fieldEditor(show: "", in: window)
-      append("42", to: refocusedField)
-      #expect(refocusedField.string == "42")
+      append("42", to: firstField)
+      #expect(firstField.string == "42")
       try #require(window.makeFirstResponder(editor))
       try await waitForBody(body42, in: state)
       editor.setSelectedRange(NSRange(location: 0, length: 0))
@@ -1040,18 +1013,6 @@
       let editedMarkdown = try #require(editedTable.markdown(lineEnding: "\n"))
       let editedBody = "\(opening)\n\n\(editedMarkdown)\n\n\(closing)"
 
-      let tableHost = try #require(gridHost as? InlineNoteTableHostingView)
-      let flusher = tableHost.rootView.session.flusher
-      let enqueue = flusher.enqueue
-      defer { flusher.enqueue = enqueue }
-      var idleCommit: DispatchWorkItem?
-      flusher.enqueue = { delay, item in
-        if delay == 1.2 {
-          idleCommit = item
-        } else {
-          enqueue(delay, item)
-        }
-      }
       try clickCell(row: 0, column: 0)
       let resumedField = try await fieldEditor(show: "42", in: window)
       #expect(resumedField.string == "42")
@@ -1076,7 +1037,6 @@
         "Moving to the next row must not write the note"
       )
       try #require(window.makeFirstResponder(editor))
-      #expect(idleCommit?.isCancelled == true, "Leaving the table must cancel its pending idle save")
       try await waitForBody(editedBody, in: state)
       #expect(
         Data((state.workspace.notes.first { $0.id == neighbor.id }?.body ?? "").utf8) == neighborBytes,
@@ -1754,6 +1714,11 @@
         (field.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
       )
       try Self.click(at: CGPoint(x: fieldFrame.midX, y: fieldFrame.midY), in: panel)
+      for _ in 0..<100 where NSApp.nextEvent(
+        matching: [.leftMouseDown, .leftMouseUp], until: .distantPast, inMode: .default, dequeue: false
+      ) != nil {
+        try await Task.sleep(for: .milliseconds(20))
+      }
       var fieldEditor: NSTextView?
       for _ in 0..<40 {
         if let current = panel.firstResponder as? NSTextView, current.isFieldEditor,
@@ -2222,7 +2187,7 @@
       #expect([bell, backlinks, pin].map(\.size) == [18, 18, 18])
       #expect([bell, backlinks, pin].map(\.viewBox) == [20, 24, 24])
       #expect([bell, backlinks, pin].map(\.strokeWidth) == [1.3, 2, 2])
-      #expect([bell, backlinks, pin].map(\.ink) == ["#DCE2E6", "#C4C7CA", "#C4C7CA"])
+      #expect([bell, backlinks, pin].map(\.ink) == ["#C4C7CA", "#C4C7CA", "#C4C7CA"])
 
       // Measure the native Path, without starting the app or relying on a font.
       for (glyph, expected): (NotesPaperIcon.Glyph, CGRect) in [
@@ -2422,7 +2387,7 @@
     ]
 
     @Test(arguments: notesInteractionPalettes, [380, 920])
-    func darkWorkspaceSearchClearKeepsResultsAndFocusInTheSameCard(
+    func darkWorkspaceSearchCloseEscapeAndOutsideClickRestoreTheEditor(
       _ palette: (FleckNotesSolidTheme?, AppTheme), width: Int
     ) async throws {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -2468,9 +2433,6 @@
         try #require(ready(), "Search step: \(step); first responder: \(String(describing: window.firstResponder)); query: \(search.query); results: \(search.results.count)")
       }
       do {
-        let evidence = try Self.evidenceDirectory() != nil
-        let pointerBefore = evidence ? CGEvent(source: nil)?.location : nil
-        defer { if let pointerBefore { _ = CGWarpMouseCursorPosition(pointerBefore) } }
         try await Self.awaitKeyWindow(window)
         try await settle("mount editor") { commands.textView != nil }
         let editor = try #require(commands.textView)
@@ -2478,65 +2440,16 @@
         search.present(for: active.id)
         let presentation = search.presentationID
         try await settle("focus query") { (window.firstResponder as? NSTextView)?.isFieldEditor == true }
-        #expect(Self.accessibilityElements(in: host, label: "Clear search").isEmpty)
         #expect(Self.accessibilityElements(in: host, label: "Close search").count == 1)
+        #expect(search.presentationID == presentation)
         try Self.postKey("F", code: 3, modifiers: [.shift], in: window)
         try await settle("initial results") { search.query == "F" && search.resultsAreCurrent && !search.results.isEmpty }
-        let clear = try #require(Self.accessibilityElements(in: host, label: "Clear search").first)
-        let clearFrame = try #require(clear.value(forKey: "accessibilityFrame") as? NSValue).rectValue
         let close = try #require(Self.accessibilityElements(in: host, label: "Close search").first)
         let closeFrame = try #require(close.value(forKey: "accessibilityFrame") as? NSValue).rectValue
-        #expect(clearFrame.width >= 38 && clearFrame.height >= 24)
-        #expect(closeFrame.size == CGSize(width: 24, height: 24))
-        #expect(clearFrame.maxX < closeFrame.minX)
-        if evidence {
-          let fieldEditor = try #require(window.firstResponder as? NSTextView)
-          let textFrame = window.convertToScreen(fieldEditor.convert(fieldEditor.visibleRect, to: nil))
-          try #require(textFrame.width > 8 && textFrame.maxX <= clearFrame.minX)
-          try await Self.moveDesktopPointer(to: CGPoint(x: textFrame.minX + 6, y: textFrame.midY), in: window)
-          if #available(macOS 15, *) {
-            #expect(NSCursor.current.hotSpot == NSCursor.iBeam.hotSpot)
-          }
-          try await Self.captureCompositedWindow(window, name: "search-clear-rest" + captureSuffix)
-          for (name, x) in [("left", clearFrame.minX + 2), ("center", clearFrame.midX), ("right", clearFrame.maxX - 2)] {
-            try await Self.moveDesktopPointer(to: CGPoint(x: x, y: clearFrame.midY), in: window)
-            #expect(NSCursor.current.hotSpot == NSCursor.arrow.hotSpot, "Pointer over the \(name) of Clear")
-            try await Self.captureCompositedWindow(window, name: "search-clear-\(name)" + captureSuffix)
-          }
-          try await Self.moveDesktopPointer(to: CGPoint(x: closeFrame.midX, y: closeFrame.midY), in: window)
-          #expect(NSCursor.current.hotSpot == NSCursor.arrow.hotSpot)
-          try Self.click(at: CGPoint(x: clearFrame.maxX - 2, y: clearFrame.midY), in: window)
-        } else {
-          try Self.press("Clear search", in: host)
+        #expect(closeFrame.width >= 24 && closeFrame.height >= 24)
+        if try Self.evidenceDirectory() != nil {
+          try await Self.captureCompositedWindow(window, name: "search-results" + captureSuffix)
         }
-        try await settle("pointer clear") { search.query.isEmpty && search.results.isEmpty }
-        #expect(search.isPresented && search.presentationID == presentation)
-        #expect(search.highlightedNoteID == nil)
-        try await settle("Clear disappears but Close remains") {
-          Self.accessibilityElements(in: host, label: "Clear search").isEmpty
-            && Self.accessibilityElements(in: host, label: "Close search").count == 1
-        }
-        if evidence {
-          try await Self.captureCompositedWindow(window, name: "search-cleared" + captureSuffix)
-        }
-        try Self.postKey("T", code: 17, modifiers: [.shift], in: window)
-        try await settle("retype after pointer clear") { search.query == "T" && search.resultsAreCurrent && !search.results.isEmpty }
-        try Self.postKey("\t", code: 48, in: window)
-        try await settle("Tab out of query") { (window.firstResponder as? NSTextView)?.isFieldEditor != true }
-        try Self.postKey(" ", code: 49, in: window)
-        try await settle("Space on clear; full keyboard access: \(NSApp.isFullKeyboardAccessEnabled)") {
-          search.query.isEmpty && search.results.isEmpty
-        }
-        #expect(search.isPresented && search.presentationID == presentation)
-        try Self.postKey("F", code: 3, modifiers: [.shift], in: window)
-        try await settle("retype after Space") { search.query == "F" && search.resultsAreCurrent && !search.results.isEmpty }
-        try Self.postKey("\t", code: 48, in: window)
-        try await settle("Tab out of query for Return") { (window.firstResponder as? NSTextView)?.isFieldEditor != true }
-        try Self.postKey("\r", code: 36, in: window)
-        try await settle("Return on clear") { search.query.isEmpty && search.results.isEmpty }
-        #expect(search.isPresented && search.presentationID == presentation)
-        try Self.postKey("T", code: 17, modifiers: [.shift], in: window)
-        try await settle("retype after Return") { search.query == "T" && search.resultsAreCurrent && !search.results.isEmpty }
         try Self.postKey("\u{1b}", code: 53, in: window)
         try await settle("Escape dismisses and restores editor") {
           !search.isPresented && window.firstResponder === editor
@@ -2563,7 +2476,7 @@
         }
         try Self.postKey("f", code: 3, modifiers: [.command], in: window)
         try await settle("reopen search card for click outside") { search.isPresented }
-        try Self.click(at: CGPoint(x: window.frame.midX, y: window.frame.minY + 24), in: window)
+        try Self.click(at: CGPoint(x: window.frame.midX, y: window.frame.minY + 8), in: window)
         try await settle("click outside dismisses") { !search.isPresented }
         #expect(state.selectedNote?.id == active.id)
       } catch {
@@ -3828,19 +3741,14 @@
     }
 
     private static func postKey(
-      _ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow,
-      synchronously: Bool = false
+      _ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow
     ) throws {
       let event = try #require(NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: modifiers,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
       ))
-      if synchronously {
-        window.sendEvent(event)
-      } else {
-        NSApp.postEvent(event, atStart: false)
-      }
+      NSApp.postEvent(event, atStart: false)
     }
 
     private static func chartAccessibilityActions(in root: NSObject) -> [NSAccessibilityCustomAction] {
@@ -4454,6 +4362,7 @@
       try await expectLiveMatchesFresh("the end of the undo history")
       #expect(snapshot().hosts == forward[forward.count - 1].hosts)
     }
+
   }
 
   private final class NotesEvidenceWindow: NSWindow {

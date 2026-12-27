@@ -19,8 +19,9 @@ import Testing
   let reversed = FleckPillMotion.signalGeometry(reversedFrame)
 
   #expect(listening.points.count == 161)
-  #expect(listening.points.first == FleckPillPoint(x: 56, y: 26.4))
-  #expect(listening.points.last == FleckPillPoint(x: 168, y: 26.4))
+  let halfSpan = 56 * FleckPillMotion.liveWaveFootprint
+  #expect(listening.points.first == FleckPillPoint(x: 112 - halfSpan, y: 26.4))
+  #expect(listening.points.last == FleckPillPoint(x: 112 + halfSpan, y: 26.4))
   #expect(listening.points != reversed.points)
   #expect(listening.points.first == reversed.points.first)
   #expect(listening.points.last == reversed.points.last)
@@ -49,5 +50,18 @@ import Testing
   #expect(processing.waveOpacity == 0)
   #expect(processing.lineOpacity == 1)
   #expect(processing.line.commands.count == 2)
+}
+@Test func FleckPillCanonicalCoordinatesMatchTheFourDecimalSerialization() {
+  var generator = SystemRandomNumberGenerator()
+  var values: [Double] = [0, -0.0, 0.00004, -0.00004, 0.00005, -0.00005, 26.4, 112, 199.99995, -1e-9]
+  for _ in 0..<20_000 { values.append(Double.random(in: -300...300, using: &generator)) }
+  for _ in 0..<2_000 {
+    values.append((Double(Int.random(in: -3_000_000...3_000_000, using: &generator)) + 0.5) / 10_000)
+  }
+  for value in values {
+    let serialized = Double(FleckPillVectorPath.number(value)) ?? .nan
+    let canonical = FleckPillVectorPath.canonical(value)
+    #expect(serialized == canonical && serialized.sign == canonical.sign, "\(value)")
+  }
 }
 #endif
