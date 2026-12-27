@@ -1775,6 +1775,8 @@ func personalDictionaryInPageSuggestionActionsUseTheDrawnButtonHeights() async t
 
 @Test @MainActor
 func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() async throws {
+  let previousPointer = try #require(CGEvent(source: nil)).location
+  defer { _ = CGWarpMouseCursorPosition(previousPointer) }
   for appearance in [FleckThemeAppearance.light, .dark] {
     let root = temporarySettingsDictionaryRoot()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -1797,19 +1799,22 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
       dynamicTypeSize: .large, appearance: appearance, reduceMotion: true,
       centersWindow: true, pinsViewport: true
     )
+    window.acceptsMouseMovedEvents = true
     defer {
       window.contentView = nil
       window.orderOut(nil)
     }
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
     await settlePersonalDictionarySettingsHost(host)
+    let screen = try #require(window.screen)
 
     func row(_ entry: PersonalDictionaryEntry) throws -> CGRect {
       try personalDictionaryProbeFrame("settings-vocabulary-entry-frame-\(entry.id.uuidString)", in: host)
     }
     func hover(_ point: NSPoint) async throws {
-      try movePersonalDictionaryPointer(to: point, in: host, window: window)
+      try await movePersonalDictionaryOwnedPointer(to: point, in: host, window: window, screen: screen)
       await settlePersonalDictionarySettingsHost(host)
-      try await Task.sleep(for: .milliseconds(120))
     }
     for entry in [disabled, plain, starred, long] {
       let height = try row(entry).height
@@ -1818,13 +1823,21 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
 
     let plainRow = try row(plain)
     let copyID = "settings-vocabulary-entry-copy-\(plain.id.uuidString)"
+    let outsideRows = NSPoint(
+      x: host.visibleRect.minX + 8,
+      y: host.isFlipped ? host.visibleRect.minY + 8 : host.visibleRect.maxY - 8
+    )
+    try await hover(outsideRows)
+    try #require(!plainRow.contains(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)))
     #expect(personalDictionarySettingsAccessibilityElement(withAccessibilityIdentifier: copyID, in: host) == nil)
     try await hover(NSPoint(x: plainRow.midX, y: plainRow.midY))
-    #expect(plainRow.contains(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)))
-    _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-hover-\(appearance)")
-    #expect(abs(try row(plain).height - plainRow.height) < 0.5, "Row height changes on hover")
     let copyFrame: CGRect
     do {
+      try #require(plainRow.contains(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+      let copyReady = try await waitForPersonalDictionaryOwnedAccessibilityElement(
+        copyID, in: host, window: window
+      )
+      try #require(copyReady, "Copy never became accessible after the AppKit hover entered the row")
       copyFrame = try personalDictionarySettingsAccessibilityFrame(copyID, in: host)
     } catch {
       recordPersonalDictionaryFailure(
@@ -1833,6 +1846,8 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
       )
       throw error
     }
+    _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-hover-\(appearance)")
+    #expect(abs(try row(plain).height - plainRow.height) < 0.5, "Row height changes on hover")
     let copy = personalDictionaryHostFrame(fromScreenFrame: copyFrame, in: host)
     let edit = try personalDictionaryProbeFrame(
       "settings-vocabulary-edit-frame-\(plain.id.uuidString)", in: host
@@ -1851,7 +1866,7 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
     )
     #expect(longRow.insetBy(dx: -0.5, dy: -0.5).contains(longEdit), "Long text pushes Edit out of the row")
 
-    try await hover(NSPoint(x: host.bounds.minX + 4, y: host.bounds.minY + 4))
+    try await hover(outsideRows)
     let star = try personalDictionaryProbeFrame(
       "settings-vocabulary-entry-star-\(starred.id.uuidString)", in: host
     )
@@ -2679,41 +2694,11 @@ private func requirePersonalDictionaryDeleteAccessibilityElement(
   window: NSWindow,
   viewModel: PersonalDictionarySettingsViewModel
 ) async throws {
-  let application = NSApplication.shared
-  let clock = ContinuousClock()
-  let deadline = clock.now.advanced(by: .seconds(2))
   do {
-    while clock.now < deadline {
-      try Task.checkCancellation()
-      host.layoutSubtreeIfNeeded()
-      host.displayIfNeeded()
-      window.displayIfNeeded()
-      try Task.checkCancellation()
-      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-        DispatchQueue.main.async {
-          continuation.resume()
-        }
-      }
-      try Task.checkCancellation()
-      guard clock.now < deadline else { break }
-      let deleteElementIsReady = application.isActive
-        && window.isKeyWindow
-        && application.keyWindow === window
-        && window.isVisible
-        && personalDictionarySettingsAccessibilityElement(
-          withAccessibilityIdentifier: identifier,
-          in: host
-        ) != nil
-      try Task.checkCancellation()
-      guard clock.now < deadline else { break }
-      if deleteElementIsReady {
-        return
-      }
-      try Task.checkCancellation()
-      try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(10))))
-      try Task.checkCancellation()
-    }
-    try #require(clock.now < deadline)
+    let elementReady = try await waitForPersonalDictionaryOwnedAccessibilityElement(
+      identifier, in: host, window: window
+    )
+    try #require(elementReady)
   } catch {
     print(
       personalDictionaryDeleteAdmissionDiagnostic(
@@ -2727,6 +2712,43 @@ private func requirePersonalDictionaryDeleteAccessibilityElement(
     )
     throw error
   }
+}
+
+@MainActor
+private func waitForPersonalDictionaryOwnedAccessibilityElement(
+  _ identifier: String, in host: NSView, window: NSWindow
+) async throws -> Bool {
+  let application = NSApplication.shared
+  let clock = ContinuousClock()
+  let deadline = clock.now.advanced(by: .seconds(2))
+  while clock.now < deadline {
+    try Task.checkCancellation()
+    host.layoutSubtreeIfNeeded()
+    host.displayIfNeeded()
+    window.displayIfNeeded()
+    try Task.checkCancellation()
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.async {
+        continuation.resume()
+      }
+    }
+    try Task.checkCancellation()
+    guard clock.now < deadline else { break }
+    let elementReady = application.isActive
+      && window.isKeyWindow
+      && application.keyWindow === window
+      && window.isVisible
+      && personalDictionarySettingsAccessibilityElement(
+        withAccessibilityIdentifier: identifier,
+        in: host
+      ) != nil
+    try Task.checkCancellation()
+    guard clock.now < deadline else { break }
+    if elementReady { return true }
+    try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(10))))
+  }
+  try Task.checkCancellation()
+  return false
 }
 
 @MainActor
@@ -2902,73 +2924,7 @@ private func movePersonalDictionaryDeleteAdmissionPointer(
   viewModel: PersonalDictionarySettingsViewModel
 ) async throws {
   do {
-    let pointOnScreen = personalDictionaryScreenPoint(
-      fromHostPoint: point,
-      host: host,
-      window: window
-    )
-    let screenFrame = screen.frame
-    let displayNumber = try #require(
-      screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-    )
-    let displayID = CGDirectDisplayID(displayNumber.uint32Value)
-    let displayBounds = CGDisplayBounds(displayID)
-    try #require(screen.visibleFrame.contains(pointOnScreen))
-    try #require(
-      screenFrame.width > 0 && screenFrame.height > 0
-        && displayBounds.width > 0 && displayBounds.height > 0
-    )
-    let pointInDisplay = CGPoint(
-      x: (pointOnScreen.x - screenFrame.minX) * displayBounds.width / screenFrame.width,
-      y: (screenFrame.maxY - pointOnScreen.y) * displayBounds.height / screenFrame.height
-    )
-    try #require(CGDisplayMoveCursorToPoint(displayID, pointInDisplay) == .success)
-    let pointerOnScreen = NSEvent.mouseLocation
-    let pointerInWindow = window.convertFromScreen(
-      NSRect(origin: pointerOnScreen, size: .zero)
-    ).origin
-    let eventNumber = PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber
-    PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber += 1
-    let event = try #require(
-      NSEvent.mouseEvent(
-        with: .mouseMoved,
-        location: pointerInWindow,
-        modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime,
-        windowNumber: window.windowNumber,
-        context: nil,
-        eventNumber: eventNumber,
-        clickCount: 0,
-        pressure: 0
-      )
-    )
-    var wasDeliveredToOwnedWindow = false
-    let monitor = try #require(
-      NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { observedEvent in
-        let observedEventNumber = observedEvent.eventNumber
-        let observedWindowNumber = observedEvent.windowNumber
-        MainActor.assumeIsolated {
-          if observedEventNumber == eventNumber
-            && observedWindowNumber == window.windowNumber
-          {
-            wasDeliveredToOwnedWindow = true
-          }
-        }
-        return observedEvent
-      }
-    )
-    defer { NSEvent.removeMonitor(monitor) }
-    NSApplication.shared.postEvent(event, atStart: false)
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: .seconds(2))
-    while !wasDeliveredToOwnedWindow && clock.now < deadline {
-      try Task.checkCancellation()
-      try await Task.sleep(for: .milliseconds(5))
-    }
-    try #require(
-      wasDeliveredToOwnedWindow,
-      "Owned mouse-moved event must reach AppKit dispatch"
-    )
+    try await movePersonalDictionaryOwnedPointer(to: point, in: host, window: window, screen: screen)
   } catch {
     print(
       personalDictionaryDeleteAdmissionDiagnostic(
@@ -2982,6 +2938,76 @@ private func movePersonalDictionaryDeleteAdmissionPointer(
     )
     throw error
   }
+}
+
+@MainActor
+private func movePersonalDictionaryOwnedPointer(
+  to point: NSPoint,
+  in host: NSView,
+  window: NSWindow,
+  screen: NSScreen
+) async throws {
+  let pointOnScreen = personalDictionaryScreenPoint(fromHostPoint: point, host: host, window: window)
+  try #require(
+    NSApp.isActive && NSApp.keyWindow === window && window.isKeyWindow && window.isVisible
+      && host.window === window && host.visibleRect.contains(point)
+      && window.frame.contains(pointOnScreen) && screen.visibleFrame.contains(pointOnScreen)
+  )
+  let screenFrame = screen.frame
+  let displayNumber = try #require(
+    screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+  )
+  let displayID = CGDirectDisplayID(displayNumber.uint32Value)
+  let displayBounds = CGDisplayBounds(displayID)
+  try #require(
+    screenFrame.width > 0 && screenFrame.height > 0
+      && displayBounds.width > 0 && displayBounds.height > 0
+  )
+  let pointInDisplay = CGPoint(
+    x: (pointOnScreen.x - screenFrame.minX) * displayBounds.width / screenFrame.width,
+    y: (screenFrame.maxY - pointOnScreen.y) * displayBounds.height / screenFrame.height
+  )
+  try #require(CGDisplayMoveCursorToPoint(displayID, pointInDisplay) == .success)
+  let pointerOnScreen = NSEvent.mouseLocation
+  try #require(personalDictionaryScreenPointsAreNear(pointerOnScreen, pointOnScreen))
+  let pointerInWindow = window.convertFromScreen(NSRect(origin: pointerOnScreen, size: .zero)).origin
+  let eventNumber = PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber
+  PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber += 1
+  let event = try #require(
+    NSEvent.mouseEvent(
+      with: .mouseMoved,
+      location: pointerInWindow,
+      modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber,
+      context: nil,
+      eventNumber: eventNumber,
+      clickCount: 0,
+      pressure: 0
+    )
+  )
+  var wasDeliveredToOwnedWindow = false
+  let monitor = try #require(
+    NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { observedEvent in
+      let observedEventNumber = observedEvent.eventNumber
+      let observedWindowNumber = observedEvent.windowNumber
+      MainActor.assumeIsolated {
+        if observedEventNumber == eventNumber && observedWindowNumber == window.windowNumber {
+          wasDeliveredToOwnedWindow = true
+        }
+      }
+      return observedEvent
+    }
+  )
+  defer { NSEvent.removeMonitor(monitor) }
+  NSApp.postEvent(event, atStart: false)
+  let clock = ContinuousClock()
+  let deadline = clock.now.advanced(by: .seconds(2))
+  while !wasDeliveredToOwnedWindow && clock.now < deadline {
+    try Task.checkCancellation()
+    try await Task.sleep(for: .milliseconds(5))
+  }
+  try #require(wasDeliveredToOwnedWindow, "Owned mouse-moved event must reach AppKit dispatch")
 }
 
 @MainActor
