@@ -1312,18 +1312,20 @@
         || appState.noteFileReferenceError != nil || presentedAgentBannerOccurrence != nil
     }
 
-    private func notesPanelModifiers<Content: View>(_ content: Content) -> some View {
-      content
-      .overlay {
-        ZStack {
-          if searchController.isPresented && !noteLinkPickerController.isPresented {
-            notesQueryPanel
-              .id(searchController.presentationID)
+    private var notesQueryOverlay: some View {
+      ZStack {
+        if searchController.isPresented && !noteLinkPickerController.isPresented {
+          notesQueryPanel
+            .id(searchController.presentationID)
             .zIndex(2)
             .transition(workspaceSearchPresentationTransition)
-          }
         }
       }
+    }
+
+    private func notesPanelModifiers<Content: View>(_ content: Content) -> some View {
+      let contentWithQueryOverlay = content.overlay { notesQueryOverlay }
+      return contentWithQueryOverlay
       .overlay {
         if noteLinkPickerController.isPresented {
           NoteLinkPickerView(

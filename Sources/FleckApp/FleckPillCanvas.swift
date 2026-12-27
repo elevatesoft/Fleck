@@ -1009,7 +1009,7 @@ private enum FleckPillPainter {
             let x = usesPaperGlint ? paper.centerX : 76 + 72 * frame.glint
             let y = usesPaperGlint ? colors.paperProcessingGlintY : 26.4
             let radius = usesPaperGlint ? 3 * paper.sigma : 7
-            let stops = usesPaperGlint ? [
+            let stops: [(Double, Color)] = usesPaperGlint ? [
               (0.0, signalColor.opacity(0.96)), (1.0 / 3, signalColor.opacity(0.58)),
               (2.0 / 3, signalColor.opacity(0.13)), (1.0, signalColor.opacity(0.01)),
             ] : [
