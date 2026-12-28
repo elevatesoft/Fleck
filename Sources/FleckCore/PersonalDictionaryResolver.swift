@@ -120,27 +120,58 @@ public enum PersonalDictionaryResolver {
     _ rawTranscript: String,
     compiled: CompiledPersonalDictionary,
     noteTitles: [String]? = nil,
-    audioDecision: VocabularyAudioDecision? = nil
+    audioDecision: VocabularyAudioDecision? = nil,
+    editLearning: VocabularyEditLearningState? = nil
   ) -> PersonalDictionaryResolution {
-    let candidates = compiled.resolverRules.map { rule in
-      AliasCandidate(
-        alias: rule.exactForm,
-        normalized: rule.canonicalClaim,
-        preferredForm: rule.preferredForm,
-        entryID: rule.entryID,
-        isAmbiguous: rule.isBlocker,
-        isCorrection: rule.isCorrection
-      )
-    }
     return resolve(
       rawTranscript,
-      candidates: candidates,
+      candidates: resolverCandidates(compiled, editLearning: editLearning),
       preferredForms: Set(compiled.protectedLexicon),
       dictionaryRevision: compiled.revision,
       dictionaryContentDigest: compiled.contentDigest,
       noteTitles: noteTitles,
       audioDecision: audioDecision
     )
+  }
+
+  public static func explicitReplacementSpans(
+    in text: String,
+    compiled: CompiledPersonalDictionary,
+    editLearning: VocabularyEditLearningState
+  ) -> [ClosedRange<Int>] {
+    let candidates = resolverCandidates(compiled, editLearning: editLearning)
+    guard candidates.contains(where: \.isExplicit) else { return [] }
+    return applicableMatches(
+      in: text, candidates: candidates, preferredForms: Set(compiled.protectedLexicon),
+      isCompiledResolution: true
+    ).compactMap { match, eligibility in
+      eligibility == .explicit ? words(of: match.range, in: text) : nil
+    }
+  }
+
+  private static func resolverCandidates(
+    _ compiled: CompiledPersonalDictionary, editLearning: VocabularyEditLearningState?
+  ) -> [AliasCandidate] {
+    compiled.resolverRules.map { rule in
+      let explicit: Bool
+      if let origin = rule.aliasOrigin, let editLearning,
+         rule.exactForm != rule.preferredForm {
+        let spelling = VocabularyLearnedSpelling(entryID: rule.entryID, alias: rule.exactForm)
+        explicit = !editLearning.learned.contains(spelling)
+          && (origin == .manual || editLearning.typed.contains(spelling))
+      } else {
+        explicit = false
+      }
+      return AliasCandidate(
+        alias: rule.exactForm,
+        normalized: rule.canonicalClaim,
+        preferredForm: rule.preferredForm,
+        entryID: rule.entryID,
+        isAmbiguous: rule.isBlocker,
+        isCorrection: rule.isCorrection,
+        isExplicit: explicit
+      )
+    }
   }
 
   private static func resolve(
@@ -173,6 +204,7 @@ public enum PersonalDictionaryResolver {
     var appliedEntryIDs: [UUID] = []
     var copiedThrough = rawTranscript.startIndex
     var recased: [(offset: Int, term: String, spoken: String)] = []
+    var explicitOffsets: [Range<Int>] = []
     // One flag per space-separated word, kept in step with the text as words are replaced.
     var openWords = audioDecision.map { decision in
       rawTranscript.components(separatedBy: " ").indices.map { word in
@@ -200,13 +232,18 @@ public enum PersonalDictionaryResolver {
     }
     var replaced: [(words: ClosedRange<Int>, term: String)] = []
     for (match, eligibility) in applicable {
-      guard !isSettled(match.candidate.preferredForm, over: match.range, in: rawTranscript)
+      guard eligibility == .explicit
+        || !isSettled(match.candidate.preferredForm, over: match.range, in: rawTranscript)
         || isHeardCorrection(match)
       else { continue }
       if audioDecision != nil {
         replaced.append((words(of: match.range, in: rawTranscript), match.candidate.preferredForm))
       }
       baseline += rawTranscript[copiedThrough..<match.range.lowerBound]
+      if eligibility == .explicit {
+        let start = baseline.utf8.count
+        explicitOffsets.append(start..<start + match.candidate.preferredForm.utf8.count)
+      }
       if eligibility == .typed, match.candidate.alias == match.candidate.preferredForm {
         recased.append((
           baseline.utf8.count, match.candidate.preferredForm, String(rawTranscript[match.range])
@@ -228,6 +265,10 @@ public enum PersonalDictionaryResolver {
     var vocabularySwaps: [VocabularySwap] = []
     if isCompiledResolution, let noteTitles {
       let blocked = codeLiteralRanges(in: baseline).map(\.content) + quotedPathRanges(in: baseline)
+        + explicitOffsets.map {
+          baseline.utf8.index(baseline.startIndex, offsetBy: $0.lowerBound)
+            ..< baseline.utf8.index(baseline.startIndex, offsetBy: $0.upperBound)
+        }
       let soundAlikes = VocabularySoundAlike.replacements(
         in: baseline, terms: protectedTerms, noteTitles: noteTitles, blocked: blocked
       )
@@ -325,7 +366,7 @@ public enum PersonalDictionaryResolver {
       }
     }
 
-    if eligible.contains(where: { $0.eligibility == .typed }) {
+    if eligible.contains(where: { $0.eligibility == .typed || $0.eligibility == .explicit }) {
       removeUnsafeTypedCorrections(from: &eligible, in: text, preferredForms: preferredForms)
     }
 
@@ -469,6 +510,7 @@ public enum PersonalDictionaryResolver {
     case blocked
     case independent
     case typed
+    case explicit
     case contextual
   }
 
@@ -477,7 +519,7 @@ public enum PersonalDictionaryResolver {
   ) -> ReplacementEligibility {
     let candidate = match.candidate
     guard text[match.range] != candidate.preferredForm[...],
-          isStandaloneReplacement(match.range, in: text)
+          isStandaloneReplacement(match.range, in: text, allowsPossessive: candidate.isExplicit)
     else { return .blocked }
 
     let before = text[..<match.range.lowerBound].last
@@ -490,6 +532,7 @@ public enum PersonalDictionaryResolver {
       return .blocked
     }
 
+    if candidate.isExplicit && codeLiteral == nil { return .explicit }
     if isDistinctiveTechnicalForm(candidate.normalized) { return .independent }
     if codeLiteral != nil {
       return candidate.alias == candidate.preferredForm
@@ -580,7 +623,7 @@ public enum PersonalDictionaryResolver {
     )
     let quoted = quotedPathRanges(in: text, anySlash: true)
     eligible.removeAll { match, eligibility in
-      guard eligibility == .typed else { return false }
+      guard eligibility == .typed || eligibility == .explicit else { return false }
       let range = match.range
       return quoted.contains { $0.overlaps(range) }
         || spellings.contains {
@@ -757,12 +800,16 @@ public enum PersonalDictionaryResolver {
   }
 
   private static func isStandaloneReplacement(
-    _ range: Range<String.Index>, in text: String
+    _ range: Range<String.Index>, in text: String, allowsPossessive: Bool
   ) -> Bool {
     let left = text[..<range.lowerBound].reversed().prefix { !$0.isWhitespace }
-    let right = text[range.upperBound...].prefix { !$0.isWhitespace }
+    var right = text[range.upperBound...]
+    if allowsPossessive, let mark = right.first, "'’".contains(mark),
+       let suffix = right.dropFirst().first, suffix == "s" || suffix == "S" {
+      right = right.dropFirst(2)
+    }
     return left.allSatisfy { "([{\"“‘'`".contains($0) }
-      && right.allSatisfy { ")]}\"”’'`.,!?;:。！？".contains($0) }
+      && right.prefix { !$0.isWhitespace }.allSatisfy { ")]}\"”’'`.,!?;:。！？".contains($0) }
   }
 
   private static func isDistinctiveTechnicalForm(_ form: String) -> Bool {
@@ -861,6 +908,7 @@ public enum PersonalDictionaryResolver {
     let entryID: UUID
     var isAmbiguous = false
     var isCorrection = false
+    var isExplicit = false
   }
 
   private struct CodeLiteral {

@@ -41,6 +41,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
     let isNew: Bool
     var preferredForm: String
     var aliases: String
+    let initialAliasKeys: Set<String>
     let isEnabled: Bool
     let localeIdentifier: String
     var isPriority: Bool
@@ -54,6 +55,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       isNew = true
       preferredForm = ""
       aliases = ""
+      initialAliasKeys = []
       original = nil
       isEnabled = true
       localeIdentifier = "en-US"
@@ -68,6 +70,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       isNew = false
       preferredForm = entry.preferredForm
       aliases = entry.aliases.joined(separator: ", ")
+      initialAliasKeys = Set(entry.aliases.map { VocabularyLearnedSpelling(entryID: entry.id, alias: $0).alias })
       original = entry
       isEnabled = entry.isEnabled
       localeIdentifier = entry.localeIdentifier
@@ -128,6 +131,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
 
   private let store: PersonalDictionaryStore
   private let entryMutation: EntryMutation
+  var recordAliasChanges: ((Set<String>, Set<String>, PersonalDictionaryEntry) async throws -> Void)?
   private var mutationTail: Task<Void, Never>?
   private var claimedEntryDeletion: PendingEntryDeletion?
 
@@ -282,6 +286,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
         mutation: .upsert(entry),
         action: .entry
       )
+      await self.recordSavedAliases(Set(entry.aliases), entry: entry)
     }
   }
 
@@ -444,6 +449,11 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
       origin: current?.origin ?? edit.origin,
       usage: current?.usage ?? edit.usage
     )
+    let savedAliases = Set(entry.aliases.map(Self.normalized))
+    let typedAliases = savedAliases.subtracting(edit.initialAliasKeys)
+    let removedAliases = edit.initialAliasKeys
+      .union((edit.original?.aliases ?? []).map(Self.normalized))
+      .subtracting(savedAliases)
     let expectedRevision = revision
     state.entryEditMutationSessionID = edit.sessionID
     await enqueue {
@@ -452,6 +462,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
         mutation: .upsert(entry),
         action: .entry
       )
+      await self.recordSavedAliases(typedAliases, removed: removedAliases, entry: entry)
     }
     state.entryEditMutationSessionID = nil
     if errorMessage == nil, state.entryEdit?.sessionID == edit.sessionID {
@@ -542,6 +553,7 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
         mutation: .replace(replacement),
         action: .suggestion
       )
+      await self.recordSavedAliases(Set(entry.aliases).subtracting(suggestion.observedForms), entry: entry)
     }
   }
 
@@ -641,6 +653,17 @@ final class PersonalDictionarySettingsViewModel: ObservableObject {
         try await self.store.mutate(expectedRevision: expectedRevision, mutation)
       }
     )
+  }
+
+  private func recordSavedAliases(
+    _ typed: Set<String>, removed: Set<String> = [], entry: PersonalDictionaryEntry
+  ) async {
+    guard errorMessage == nil, !typed.isEmpty || !removed.isEmpty else { return }
+    do {
+      try await recordAliasChanges?(typed, removed, entry)
+    } catch {
+      state.errorMessage = "Word saved, but Fleck could not save replacement settings."
+    }
   }
 
   private func mutateEntryEditor(

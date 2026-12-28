@@ -43,9 +43,16 @@ public enum SecondTopicCheck {
     private static let open = "(?<![\(wordCharacter)])"
     private static let close = "(?![\(wordCharacter)])"
 
-    private static let correctionPattern: NSRegularExpression = {
+    private static let correctionPattern = makeCorrectionPattern(allowingSameAttribute: false)
+    private static let sameAttributePattern = makeCorrectionPattern(allowingSameAttribute: true)
+
+    private static func makeCorrectionPattern(allowingSameAttribute: Bool) -> NSRegularExpression {
         let word = "[\(wordCharacter)]"
         let verb = "(?:put|stick|pop|file|move|chuck|drop|add|save|log|send|bung|note|write|keep|switch|change|make)"
+        // "should be the same <noun>" ending its sentence compares things; it places nothing.
+        let be = allowingSameAttribute
+            ? #"be(?! the same (?!(?:(?:note|list|folder|notebook|file|page|place|spot|location|section|project|journal|log|board|tab|document|doc|pile|bucket|heading|one|thing|archive)s?|categor(?:y|ies)|inbox(?:es)?)\b)\p{L}+ *(?:$|[.!?]))"#
+            : "be"
         let cues = [
             #"\b(?:actually|sorry|oops|whoops|rather|instead|correction|wait|hang on|hold on|hold up|never ?mind)\b"#,
             #"\b(?:scratch|scrap|strike|cancel|ignore|delete|forget|disregard|skip|leave|drop) (?:that|this|it|all that|the last)\b"#,
@@ -56,7 +63,7 @@ public enum SecondTopicCheck {
             #"\b"# + verb + " (?:that|it|this|them|those|these|the (?:last|whole) \(word)+) (?:one )?"
                 + #"(?:in|into|under|on|onto|to|with|over|there|somewhere)\b"#,
             #"\b(?:that|this|it|those|these)(?:'s| is| are|'re)? (?:one )?(?:really |actually |more |probably |better )?(?:for|a|an|more|one for|belongs?|goes|go|should)\b"#,
-            #"\b(?:belongs?|should (?:go|be|live|sit)|goes|better off|fits better|more of a)\b"#,
+            #"\b(?:belongs?|should (?:go|"# + be + #"|live|sit)|goes|better off|fits better|more of a)\b"#,
             #"\bthat's [\p{L}\p{N}_' -]{1,30}?(?:stuff|thing|one|business|territory|job)\b"#,
             #"\b(?:don't|do not|dont) (?:file|save|add|keep|log|note|bother|put|write)\b"#,
         ]
@@ -66,7 +73,7 @@ public enum SecondTopicCheck {
                                                options: .regularExpression)
         pattern = pattern.replacingOccurrences(of: #"\b"#, with: close)
         return try! NSRegularExpression(pattern: pattern)
-    }()
+    }
 
     private static let cutPattern = try! NSRegularExpression(
         pattern: "(?<=[.!?;:,])\(space)+|\(space)+[\\u2014\\u2013-]\(space)+|\(space)+(?=(?:and|also|plus|then|but)\(close))",
@@ -74,8 +81,12 @@ public enum SecondTopicCheck {
 
     /// Whether a rules filing to the note titled `title` takes something back. An opening filing command that names
     /// that title in full is not read as a correction.
-    public static func isCorrection(_ text: String, filingTo title: String) -> Bool {
-        isCorrection(afterOpeningCommand(text, title: title))
+    public static func isCorrection(_ text: String, filingTo title: String,
+                                    allowingSameAttribute: Bool = false) -> Bool {
+        let rest = afterOpeningCommand(text, title: title)
+        guard allowingSameAttribute else { return isCorrection(rest) }
+        let flat = FilingText.normalized(rest)
+        return sameAttributePattern.firstMatch(in: flat, range: NSRange(flat.startIndex..., in: flat)) != nil
     }
 
     static func afterOpeningCommand(_ text: String, title: String) -> String {

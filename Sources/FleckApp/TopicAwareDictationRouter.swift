@@ -146,14 +146,44 @@ struct TopicAwareDictationRouter: DestinationRouting {
     }
     // A capture filed into two or more notes is held whole.
     guard notes.count == 1 else { return .inbox }
+    let heard = RecognizedCapture.text ?? transcript
+    let byRules = analysis.abstention == nil
+    let wholeCapture: Bool
+    switch proposed {
+    case .resolved: wholeCapture = true
+    case .filing(let plan): wholeCapture = plan.outputs.count == 1 && plan.reviewInboxID == nil
+    default: wholeCapture = false
+    }
+    let allowTitleOverride: Bool
+    var excusedSameAttribute = false
+    if wholeCapture,
+      Self.exactOpeningTitle(transcript, filingTo: note, candidates: candidates, inboxID: inboxID),
+      let title = candidates.first(where: { $0.destination.noteID == note })?.destination.title,
+      !Task.isCancelled, !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard),
+      !(await contentFiling.lockedNoteIDs()).contains(note)
+    {
+      let destination = SecondTopicCheck.titleWords(title)
+      let others = candidates.filter { $0.destination.noteID != note && $0.destination.noteID != inboxID }
+        .map { SecondTopicCheck.titleWords($0.destination.title) }
+      let allowingSameAttribute = heard == transcript
+        || Self.exactOpeningTitle(heard, filingTo: note, candidates: candidates, inboxID: inboxID)
+      allowTitleOverride = !(heard == transcript ? [transcript] : [transcript, heard]).contains { text in
+        SpokenHoldGuards.cancelsCapture(text)
+          || SecondTopicCheck.isCorrection(text, filingTo: title, allowingSameAttribute: allowingSameAttribute)
+          || SecondTopicCheck.namesAnother(SecondTopicCheck.titleWords(text), destination: destination, others: others)
+      }
+      excusedSameAttribute = allowTitleOverride && SecondTopicCheck.isCorrection(heard, filingTo: title)
+    } else {
+      allowTitleOverride = false
+    }
     switch await contentFiling.check(
-      RecognizedCapture.text ?? transcript, filing: note, byRules: analysis.abstention == nil,
-      in: candidates, until: deadline)
+      heard, filing: note, byRules: byRules && !excusedSameAttribute,
+      exactOpening: allowTitleOverride, in: candidates, until: deadline)
     {
     case .keep:
       // A note the rules or a lead-in name chose was named by the speaker; only the scorer's choice is guarded.
-      guard analysis.abstention != nil,
-        SecondTopicCheck.pieces(RecognizedCapture.text ?? transcript).count >= 2
+      guard !allowTitleOverride, analysis.abstention != nil,
+        SecondTopicCheck.pieces(heard).count >= 2
       else { return proposed }
       let fileable = Self.fileable(candidates, inboxID: inboxID, locked: await contentFiling.lockedNoteIDs())
       guard LeadInNameResolver.resolve(notes: Self.leadInNotes(fileable), text: transcript).id == nil,
@@ -232,6 +262,32 @@ struct TopicAwareDictationRouter: DestinationRouting {
     let text = RecognizedCapture.text ?? transcript
     guard let contentFiling, SecondTopicCheck.pieces(text).count >= 2 else { return false }
     return await contentFiling.hasStrayPiece(text, filing: note, until: deadline)
+  }
+
+  private static func exactOpeningTitle(
+    _ transcript: String, filingTo note: UUID, candidates: [DictationRoutingCandidate], inboxID: UUID?
+  ) -> Bool {
+    func normalized(_ value: String) -> String {
+      value.precomposedStringWithCanonicalMapping.lowercased()
+        .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+    let text = normalized(transcript).replacingOccurrences(
+      of: #"^(?:(?:um|uh|er|so|okay|ok|well|hey|right)[, ]+)*"#, with: "", options: .regularExpression)
+    guard let end = text.firstIndex(where: { ",:".contains($0) }),
+      !text[text.index(after: end)...].trimmingCharacters(in: .whitespaces).isEmpty
+    else { return false }
+    let opening = normalized(String(text[..<end]))
+    let prefix = opening.hasPrefix("for ") ? String(opening.dropFirst(4)) : opening
+    let names = opening.hasPrefix("for the ") ? [prefix, String(prefix.dropFirst(4))] : [prefix]
+    let available = candidates.filter {
+      $0.destination.noteID != inboxID && normalized($0.destination.title) != "inbox"
+    }
+    let exact = available.filter { names.contains(normalized($0.destination.title)) }
+    guard exact.count == 1, let match = exact.first, match.destination.noteID == note else { return false }
+    let words = SecondTopicCheck.titleWords(match.destination.title)
+    return words.count >= 2 && !available.contains {
+      $0.destination.noteID != note && SecondTopicCheck.titleWords($0.destination.title) == words
+    }
   }
 
   private static func namesASharedTitle(

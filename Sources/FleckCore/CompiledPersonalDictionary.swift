@@ -218,7 +218,8 @@ public struct CompiledPersonalDictionary: Equatable, Sendable {
             isBlocker: false,
             isCorrection: typedClaims.contains(
               TypedClaim(entryID: $0.entryID, canonical: $0.canonical)
-            )
+            ),
+            aliasOrigin: $0.aliasOrigin
           )
         }
       }
@@ -417,6 +418,7 @@ extension CompiledPersonalDictionary {
     let entryID: UUID
     let isBlocker: Bool
     var isCorrection = false
+    var aliasOrigin: PersonalDictionaryOrigin? = nil
   }
 
   private struct TypedClaim: Hashable {
@@ -429,6 +431,7 @@ extension CompiledPersonalDictionary {
     let canonical: String
     let preferredForm: String
     let entryID: UUID
+    var aliasOrigin: PersonalDictionaryOrigin? = nil
   }
 
   private struct CompilerEntry {
@@ -453,7 +456,8 @@ extension CompiledPersonalDictionary {
           exact: exact,
           canonical: Self.canonical(exact),
           preferredForm: preferredForm,
-          entryID: entry.id
+          entryID: entry.id,
+          aliasOrigin: entry.origin
         )
       }
       isPriority = entry.isPriority

@@ -49,7 +49,8 @@
     private struct Unusable: Error {}
 
     private let jointURL: URL?
-    private let terms: @Sendable () async -> [VocabularyAudioPick.Term]
+    private let dictionary: @Sendable () async -> PersonalDictionaryPublishedSnapshot?
+    private let editLearning: @Sendable () -> VocabularyEditLearningState
     private let isCommon: @Sendable ([String]) async -> Set<String>
     private let budget: @Sendable (Int) -> Duration
     private let skips: Bool
@@ -62,14 +63,16 @@
       jointURL: URL? = Bundle.main.resourceURL?
         .appendingPathComponent(jointDirectoryName, isDirectory: true)
         .appendingPathComponent(jointName, isDirectory: true),
-      terms: @escaping @Sendable () async -> [VocabularyAudioPick.Term],
+      dictionary: @escaping @Sendable () async -> PersonalDictionaryPublishedSnapshot?,
+      editLearning: @escaping @Sendable () -> VocabularyEditLearningState,
       isCommon: @escaping @Sendable ([String]) async -> Set<String> = VocabularyAudioCheck.systemCommon,
       budget: @escaping @Sendable (Int) -> Duration = VocabularyAudioCheck.defaultBudget,
       skips: Bool = true,
       observe: (@Sendable (VocabularyAudioPick.Candidate, VocabularyAudioPick.Evidence, String) -> Void)? = nil
     ) {
       self.jointURL = jointURL
-      self.terms = terms
+      self.dictionary = dictionary
+      self.editLearning = editLearning
       self.isCommon = isCommon
       self.budget = budget
       self.skips = skips
@@ -110,7 +113,8 @@
     ) async -> [VocabularyAudioPick.Swap] {
       settled = nil
       let started = ContinuousClock.now
-      let saved = await terms()
+      guard let dictionary = await dictionary() else { return [] }
+      let saved = VocabularyAudioPick.terms(from: dictionary.snapshot.entries)
       guard !saved.isEmpty, !jointFailed else { return [] }
       let words = VocabularyAudioPick.words(in: text)
       let raw = text.components(separatedBy: " ")
@@ -120,9 +124,16 @@
         == raw.filter({ !$0.isEmpty }).map(VocabularyAudioPick.bare)
       else { return [] }
       let common = await isCommon(Array(Set(words.flatMap(VocabularyAudioPick.lookups))))
+      let protected = PersonalDictionaryResolver.explicitReplacementSpans(
+        in: text, compiled: dictionary.compiled, editLearning: editLearning()
+      )
       let found = VocabularyAudioPick.candidates(text: text, terms: saved) { word in
         VocabularyAudioPick.isNumber(word)
           || VocabularyAudioPick.lookups(for: word).contains(where: { entry in common.contains(entry) })
+      }.filter { candidate in
+        !protected.contains {
+          $0.overlaps(candidate.start...(candidate.start + candidate.count - 1))
+        }
       }
       let (candidates, unjudged) = VocabularyAudioPick.divide(found, words: words)
       let terms = Set(saved.map(\.spelling))

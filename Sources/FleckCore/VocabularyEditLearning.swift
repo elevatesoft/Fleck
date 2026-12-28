@@ -30,6 +30,7 @@ public struct VocabularyEditLearningState: Codable, Equatable, Sendable {
   public var sightings: [String: [UUID]] = [:]
   /// Spellings added by accepting a suggestion.
   public var learned: Set<VocabularyLearnedSpelling> = []
+  public var typed: Set<VocabularyLearnedSpelling> = []
 
   public init() {}
 
@@ -39,6 +40,9 @@ public struct VocabularyEditLearningState: Codable, Equatable, Sendable {
     sightings = try values.decodeIfPresent([String: [UUID]].self, forKey: .sightings) ?? [:]
     learned = try values.decodeIfPresent(
       Set<VocabularyLearnedSpelling>.self, forKey: .learned
+    ) ?? []
+    typed = try values.decodeIfPresent(
+      Set<VocabularyLearnedSpelling>.self, forKey: .typed
     ) ?? []
   }
 
@@ -408,8 +412,7 @@ public actor VocabularyEditLearner {
     store: PersonalDictionaryStore, isKnownWord: @escaping @Sendable (String) -> Bool
   ) {
     self.store = store
-    stateURL = store.fileURL.deletingLastPathComponent()
-      .appendingPathComponent("vocabulary-learning.json")
+    stateURL = Self.stateFileURL(store)
     self.isKnownWord = isKnownWord
   }
 
@@ -467,13 +470,7 @@ public actor VocabularyEditLearner {
   }
 
   public func accept(_ suggestion: VocabularyEditSuggestion) async throws -> Acceptance {
-    let acceptance = try await add(suggestion)
-    if acceptance.addedAlias {
-      var state = state()
-      state.learned.insert(.init(entryID: acceptance.entryID, alias: acceptance.alias))
-      save(state)
-    }
-    return acceptance
+    try await add(suggestion)
   }
 
   private func add(_ suggestion: VocabularyEditSuggestion) async throws -> Acceptance {
@@ -486,6 +483,7 @@ public actor VocabularyEditLearner {
       }
       if added {
         entry.aliases.append(suggestion.heard)
+        try rememberLearned(entryID: entry.id, alias: suggestion.heard)
         try await store.upsert(entry)
       }
       return Acceptance(
@@ -495,6 +493,7 @@ public actor VocabularyEditLearner {
     let entry = PersonalDictionaryEntry(
       preferredForm: suggestion.meant, aliases: [suggestion.heard], origin: .suggested
     )
+    try rememberLearned(entryID: entry.id, alias: suggestion.heard)
     try await store.upsert(entry)
     return Acceptance(
       entryID: entry.id, alias: suggestion.heard, createdEntry: true, addedAlias: true
@@ -502,11 +501,6 @@ public actor VocabularyEditLearner {
   }
 
   public func undo(_ acceptance: Acceptance) async throws {
-    if acceptance.addedAlias {
-      var state = state()
-      state.learned.remove(.init(entryID: acceptance.entryID, alias: acceptance.alias))
-      save(state)
-    }
     guard acceptance.addedAlias, var entry = try await store.snapshot().entries.first(where: {
       $0.id == acceptance.entryID
     }) else { return }
@@ -516,6 +510,9 @@ public actor VocabularyEditLearner {
     } else {
       try await store.upsert(entry)
     }
+    var state = state()
+    state.learned.remove(.init(entryID: acceptance.entryID, alias: acceptance.alias))
+    save(state)
   }
 
   public func dismiss(_ suggestion: VocabularyEditSuggestion) {
@@ -532,6 +529,36 @@ public actor VocabularyEditLearner {
     state().learned
   }
 
+  public func replacementPolicy() -> VocabularyEditLearningState {
+    state()
+  }
+
+  public static func replacementPolicy(store: PersonalDictionaryStore) -> VocabularyEditLearningState {
+    readState(at: stateFileURL(store))
+  }
+
+  public func recordAliasChanges(
+    typed: Set<String>, removed: Set<String>, entryID: UUID, origin: PersonalDictionaryOrigin
+  ) throws {
+    let typedSpellings = Set(typed.map { VocabularyLearnedSpelling(entryID: entryID, alias: $0) })
+    let removedSpellings = Set(removed.map { VocabularyLearnedSpelling(entryID: entryID, alias: $0) })
+    let previous = state()
+    var updated = previous
+    updated.learned.subtract(typedSpellings)
+    updated.learned.subtract(removedSpellings)
+    updated.typed.subtract(removedSpellings)
+    if origin == .suggested { updated.typed.formUnion(typedSpellings) }
+    if updated != previous { try persist(updated) }
+  }
+
+  private func rememberLearned(entryID: UUID, alias: String) throws {
+    let spelling = VocabularyLearnedSpelling(entryID: entryID, alias: alias)
+    var updated = state()
+    updated.typed.remove(spelling)
+    updated.learned.insert(spelling)
+    try persist(updated)
+  }
+
   public func clearDismissed() {
     var state = state()
     state.dismissed = []
@@ -540,21 +567,32 @@ public actor VocabularyEditLearner {
 
   private func state() -> VocabularyEditLearningState {
     if let loaded { return loaded }
-    let state = (try? Data(contentsOf: stateURL)).flatMap {
-      try? JSONDecoder().decode(VocabularyEditLearningState.self, from: $0)
-    } ?? VocabularyEditLearningState()
+    let state = Self.readState(at: stateURL)
     loaded = state
     return state
   }
 
+  private static func stateFileURL(_ store: PersonalDictionaryStore) -> URL {
+    store.fileURL.deletingLastPathComponent().appendingPathComponent("vocabulary-learning.json")
+  }
+
+  private static func readState(at url: URL) -> VocabularyEditLearningState {
+    (try? Data(contentsOf: url)).flatMap {
+      try? JSONDecoder().decode(VocabularyEditLearningState.self, from: $0)
+    } ?? VocabularyEditLearningState()
+  }
+
   private func save(_ state: VocabularyEditLearningState) {
-    loaded = state
-    try? FileManager.default.createDirectory(
+    try? persist(state)
+  }
+
+  private func persist(_ state: VocabularyEditLearningState) throws {
+    try FileManager.default.createDirectory(
       at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true
     )
-    guard (try? JSONEncoder().encode(state).write(to: stateURL, options: .atomic)) != nil
-    else { return }
-    try? FileManager.default.setAttributes(
+    try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
+    try FileManager.default.setAttributes(
       [.posixPermissions: 0o600], ofItemAtPath: stateURL.path)
+    loaded = state
   }
 }

@@ -517,3 +517,199 @@ func theJudgeReopensOnlySomeSecondTopicHolds(_ why: SecondTopicHold) async {
   #expect(await route(unnamed, service) == .resolved(library[0].destination.noteID))
   #expect(engine.state_.withLock { $0.strayAsked } == 1)
 }
+
+private let fullTitled = [
+  filingCandidate("Fleck features", "settings page ideas and toolbar polish"),
+  filingCandidate("Fleck roadmap", "milestones and release order"),
+  filingCandidate("Bike repair", "chain lube, brake pads, rear wheel truing"),
+  filingCandidate("Inbox", ""),
+]
+private let settingsThought =
+  "I want to start working on the settings page because the spacing feels a bit off."
+private let fullTitleOpenings = [
+  "For Fleck features, ", "For the Fleck features, ", "Fleck features: ", "Fleck features, ",
+]
+
+@Test(arguments: fullTitleOpenings, [SecondTopicHold.piecePoorFit, .pieceElsewhere])
+func aFullTitleOpeningOutweighsAContentHold(_ opening: String, _ why: SecondTopicHold) async {
+  let engine = FakeEngine(verdict: .hold(why), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(
+    await route(opening + settingsThought, service, fullTitled)
+      == .resolved(fullTitled[0].destination.noteID))
+  let byRules = await rulesAlone(opening + settingsThought)
+  #expect(engine.state_.withLock { $0.checks.map(\.byRules) } == [byRules])
+}
+
+private func rulesAlone(_ text: String) async -> Bool {
+  await TopicAwareDictationRouter(adjudicator: nil).analyze(
+    transcript: text, candidates: fullTitled, inboxID: fullTitled[3].destination.noteID
+  ).abstention == nil
+}
+
+private func expectBaselineHold(_ engine: FakeEngine, byRules: Bool) {
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.count <= 1)
+  #expect(seen.checks.allSatisfy { $0.byRules == byRules })
+  if !seen.checks.isEmpty { #expect(seen.judged.isEmpty) }
+}
+
+@Test(arguments: [
+  "Fleck features, fix the toolbar spacing, no wait, put it in the other one.",
+  "Fleck features, fix the toolbar spacing, and I think this should be in the archive.",
+  "Fleck features, fix the toolbar spacing, and I think the buttons should be the same size, actually leave it.",
+  "Fleck features, fix the toolbar spacing, and the Bike repair brake pads arrived.",
+  "For Fleck features, fix the toolbar spacing, scratch that.",
+])
+func aFullTitleOpeningStillHoldsACorrectionOrASecondNote(_ text: String) async {
+  let engine = FakeEngine(verdict: .hold(.pieceElsewhere), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(isHeld(await route(text, service, fullTitled)))
+  expectBaselineHold(engine, byRules: await rulesAlone(text))
+}
+
+@Test func aFullTitleOpeningStillHoldsACorrectionThatCleanupDropped() async {
+  let cleaned = "Fleck features, fix the toolbar spacing."
+  let engine = FakeEngine(verdict: .hold(.pieceElsewhere), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(
+    "Fleck features, fix the toolbar spacing, no wait, put it in the other one."
+  ) {
+    await route(cleaned, service, fullTitled)
+  }
+  #expect(isHeld(decision))
+  expectBaselineHold(engine, byRules: await rulesAlone(cleaned))
+}
+
+@Test func aBenignActuallyAfterAFullTitleStillFilesWhenTheCheckSaysFile() async {
+  let text = "Fleck features, I actually like the new toolbar spacing."
+  let engine = FakeEngine(answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(text, service, fullTitled) == .resolved(fullTitled[0].destination.noteID))
+  let byRules = await rulesAlone(text)
+  #expect(engine.state_.withLock { $0.checks.map(\.byRules) } == [byRules])
+}
+
+@Test func aSecondTitleTheCleanupDroppedCanStillReachTheJudge() async {
+  let cleaned = "Fleck features, fix the toolbar spacing."
+  let raw = "Fleck features, fix the toolbar spacing, and the Bike repair brake pads arrived."
+  let engine = FakeEngine(verdict: .hold(.namesAnotherNote), answer: filing("Fleck features"))
+  engine.state_.withLock { $0.judgement = fullTitled[0].destination.noteID.uuidString }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await route(cleaned, service, fullTitled)
+  }
+  #expect(decision == .resolved(fullTitled[0].destination.noteID))
+  let byRules = await rulesAlone(cleaned)
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.map(\.byRules) == [byRules])
+  #expect(seen.judged.map(\.held) == [.check])
+}
+
+private let noteAndInbox = "For Fleck features, fix the toolbar spacing. For Garden plans, order more seeds."
+
+@Test func anUnknownSecondTitleLeavesANoteAndInboxPlan() async {
+  let engine = FakeEngine(answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await route(noteAndInbox, service, fullTitled)
+  guard case .filing(let plan) = decision else {
+    Issue.record("expected a plan, got \(decision)")
+    return
+  }
+  #expect(plan.reviewInboxID == fullTitled[3].destination.noteID)
+  #expect(
+    Set(plan.outputs.map(\.destinationID))
+      == [fullTitled[0].destination.noteID, fullTitled[3].destination.noteID])
+}
+
+@Test(arguments: [SecondTopicHold.piecePoorFit, .pieceElsewhere])
+func aNoteAndInboxPlanGetsNoTitleOverride(_ why: SecondTopicHold) async {
+  let engine = FakeEngine(verdict: .hold(why), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(noteAndInbox, service, fullTitled) == .inbox)
+  let byRules = await rulesAlone(noteAndInbox)
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.map(\.byRules) == [byRules])
+  #expect(seen.judged.map(\.held) == (why == .piecePoorFit ? [.check] : []))
+}
+
+@Test(arguments: [SecondTopicResult.notReady, .hold(.failedCall)])
+func aFullTitleOpeningDoesNotOutweighACheckThatDidNotAnswer(_ verdict: SecondTopicResult) async {
+  let engine = FakeEngine(verdict: verdict, answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route("For Fleck features, " + settingsThought, service, fullTitled) == .inbox)
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.count == 1)
+  #expect(seen.judged.isEmpty)
+}
+
+@Test func aLockedNoteGetsNoTitleOverride() async {
+  let locked = fullTitled[0].destination.noteID
+  let engine = FakeEngine(verdict: .hold(.pieceElsewhere), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone(), locked: { [locked] })
+  let text = "For Fleck features, " + settingsThought
+  #expect(isHeld(await route(text, service, fullTitled)))
+  expectBaselineHold(engine, byRules: await rulesAlone(text))
+}
+
+@Test func anUndoneCaptureGetsNoTitleOverride() async {
+  let text = "For Fleck features, " + settingsThought
+  let engine = FakeEngine(verdict: .hold(.pieceElsewhere), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  service.recordUndo(of: text, captureID: UUID())
+  #expect(isHeld(await route(text, service, fullTitled)))
+  expectBaselineHold(engine, byRules: await rulesAlone(text))
+}
+
+@Test(arguments: [SecondTopicHold.piecePoorFit, .pieceElsewhere])
+func aOneWordTitleOpeningDoesNotOutweighAContentHold(_ why: SecondTopicHold) async {
+  let engine = FakeEngine(verdict: .hold(why), answer: filing("Fleck"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(namedByRules, service, notes) == .inbox)
+  #expect(engine.state_.withLock { $0.checks.count } == 1)
+}
+
+@Test(arguments: [SecondTopicHold.piecePoorFit, .pieceElsewhere])
+func partOfALongerTitleDoesNotOutweighAContentHold(_ why: SecondTopicHold) async {
+  let candidates = [
+    filingCandidate("Fleck features backlog", "settings page ideas and toolbar polish"),
+    filingCandidate("Inbox", ""),
+  ]
+  let engine = FakeEngine(verdict: .hold(why), answer: filing("Fleck features backlog"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(isHeld(await route("For Fleck features, " + settingsThought, service, candidates)))
+}
+
+@Test(arguments: ["fleck features", "Fleck-features"])
+func aTitleTwoNotesShareDoesNotOutweighAContentHold(_ twin: String) async {
+  let candidates = fullTitled + [filingCandidate(twin, "older toolbar ideas")]
+  let engine = FakeEngine(verdict: .hold(.pieceElsewhere), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(isHeld(await route("Fleck features, " + settingsThought, service, candidates)))
+}
+
+@Test func aCaptureSplitAcrossTwoFullTitlesStaysInInbox() async {
+  let engine = FakeEngine(answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let text = "For Fleck features, fix the toolbar spacing. For Bike repair, order brake pads."
+  #expect(await route(text, service, fullTitled) == .inbox)
+  #expect(engine.state_.withLock { $0.checks }.isEmpty)
+}
+
+@Test(arguments: [true, false])
+func aSameAttributeOnlyOutweighsAContentHoldWithBothOpenings(_ rawNamesTitle: Bool) async {
+  let text = "Fleck features, \(settingsThought) The two toolbar buttons should be the same width."
+  let raw = rawNamesTitle ? text : "\(settingsThought) The two toolbar buttons should be the same width."
+  let engine = FakeEngine(verdict: .hold(.pieceElsewhere), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await route(text, service, fullTitled)
+  }
+  #expect(decision == (rawNamesTitle ? .resolved(fullTitled[0].destination.noteID) : .inbox))
+}
+
+@Test(arguments: ["folder", "pages", "archive"])
+func aSamePlaceDoesNotExcuseTheCorrectionCue(_ place: String) {
+  let text = "Fleck features, the notes should be the same \(place)."
+  #expect(SecondTopicCheck.isCorrection(text, filingTo: "Fleck features", allowingSameAttribute: true))
+}

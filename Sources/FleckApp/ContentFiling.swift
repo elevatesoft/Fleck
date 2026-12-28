@@ -34,7 +34,7 @@ protocol ContentFiling: Sendable {
   ) async -> UUID?
   /// Whether a capture about to be filed whole into `noteID` may be. Out of time means hold.
   func check(
-    _ text: String, filing noteID: UUID, byRules: Bool, in candidates: [DictationRoutingCandidate],
+    _ text: String, filing noteID: UUID, byRules: Bool, exactOpening: Bool, in candidates: [DictationRoutingCandidate],
     until deadline: ContinuousClock.Instant
   ) async -> CaptureCheck
   /// A second look at a capture about to stay in Inbox. A nil `held` is the scorer's own hold.
@@ -225,7 +225,7 @@ final class ContentFilingService: ContentFiling, Sendable {
   }
 
   func check(
-    _ text: String, filing noteID: UUID, byRules: Bool, in candidates: [DictationRoutingCandidate],
+    _ text: String, filing noteID: UUID, byRules: Bool, exactOpening: Bool, in candidates: [DictationRoutingCandidate],
     until deadline: ContinuousClock.Instant
   ) async -> CaptureCheck {
     guard let engine, isUsable else { return .unusable }
@@ -235,6 +235,8 @@ final class ContentFilingService: ContentFiling, Sendable {
     }
     switch result {
     case .file: return .keep
+    case .hold(.piecePoorFit) where exactOpening, .hold(.pieceElsewhere) where exactOpening:
+      return .keep
     case .hold(let why):
       let reopen = await Self.value(until: deadline, otherwise: false) {
         await engine.judgeMayReopen(text, destination: noteID.uuidString, held: why)

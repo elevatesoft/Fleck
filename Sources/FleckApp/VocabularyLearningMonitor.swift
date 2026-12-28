@@ -138,6 +138,10 @@ final class VocabularyLearningMonitor: ObservableObject {
     await learner.learnedSpellings()
   }
 
+  func replacementPolicy() async -> VocabularyEditLearningState {
+    await learner.replacementPolicy()
+  }
+
   /// Every copy of the pair goes, wherever it stands.
   private func remove(_ suggestion: VocabularyEditSuggestion) {
     let key = VocabularyEditLearningState.key(heard: suggestion.heard, meant: suggestion.meant)

@@ -74,6 +74,7 @@
     @State private var isTransferHovered = false
     @State private var isViewPresent = false
     @State private var learnedSpellings: Set<VocabularyLearnedSpelling> = []
+    @State private var typedSpellings: Set<VocabularyLearnedSpelling> = []
     @State private var dismissedCount = 0
     private let appState: AppState?
 
@@ -810,15 +811,23 @@
     @ViewBuilder
     private func correctionDetails(entryID: UUID) -> some View {
       let spellings = viewModel.entryEditSpellings
-      if spellings.contains(where: CompiledPersonalDictionary.keepsCueRule) {
-        text(
-          "Ordinary words are changed only when the sentence is clearly technical.",
-          size: 12, lineHeight: 16
-        )
+      let edit = viewModel.entryEdit
+      let cautious = spellings.filter { spelling in
+        let key = VocabularyLearnedSpelling(entryID: entryID, alias: spelling)
+        return edit?.initialAliasKeys.contains(key.alias) == true
+          && (learnedSpellings.contains(key) || (edit?.origin == .suggested && !typedSpellings.contains(key)))
+      }
+      if !spellings.isEmpty {
+        let caption = cautious.isEmpty
+          ? "Fleck always changes these to your word, even if they're real words."
+          : cautious.count == spellings.count
+            ? "Learned suggestions may be left unchanged."
+            : "Fleck always changes the replacements you type. Learned suggestions may be left unchanged."
+        text(caption, size: 12, lineHeight: 16)
         .foregroundStyle(ink.caption)
         .fixedSize(horizontal: false, vertical: true)
       }
-      let learned = spellings.filter { learnedSpellings.contains(.init(entryID: entryID, alias: $0)) }
+      let learned = cautious.filter { learnedSpellings.contains(.init(entryID: entryID, alias: $0)) }
       if !learned.isEmpty {
         VStack(spacing: 6) {
           ForEach(learned, id: \.self) { spelling in
@@ -973,7 +982,9 @@
     private func refreshLearning() async {
       guard let learning = appState?.vocabularyLearning else { return }
       dismissedCount = await learning.dismissedCount()
-      learnedSpellings = await learning.learnedSpellings()
+      let policy = await learning.replacementPolicy()
+      learnedSpellings = policy.learned
+      typedSpellings = policy.typed
     }
 
     private func beginAdding() {

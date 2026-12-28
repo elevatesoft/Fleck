@@ -5,6 +5,7 @@ struct PersonalDictionaryTranscriptResolver: TranscriptDictionaryResolving {
   private let entries: (@Sendable () async throws -> [PersonalDictionaryEntry])?
   private var noteTitles: (@Sendable () async -> [String])?
   private var audioDecision: (@Sendable (String) async -> VocabularyAudioDecision?)?
+  private var editLearning: (@Sendable () async -> VocabularyEditLearningState)?
   private let resolveEntries:
     @Sendable (String, [PersonalDictionaryEntry]) throws
       -> PersonalDictionaryResolution
@@ -42,6 +43,14 @@ struct PersonalDictionaryTranscriptResolver: TranscriptDictionaryResolving {
     return copy
   }
 
+  func withEditLearning(
+    _ load: @escaping @Sendable () async -> VocabularyEditLearningState
+  ) -> Self {
+    var copy = self
+    copy.editLearning = load
+    return copy
+  }
+
   func resolve(_ rawTranscript: String) async throws
     -> PersonalDictionaryResolution {
     try resolveEntries(rawTranscript, try await entries?() ?? [])
@@ -56,7 +65,8 @@ struct PersonalDictionaryTranscriptResolver: TranscriptDictionaryResolving {
       rawTranscript,
       compiled: context.compiledDictionary,
       noteTitles: titles,
-      audioDecision: await audioDecision?(rawTranscript)
+      audioDecision: await audioDecision?(rawTranscript),
+      editLearning: await editLearning?()
     )
   }
 }

@@ -1,6 +1,84 @@
 import Foundation
 import Testing
 
+@Test(arguments: [
+  ("Flex features are ready.", "Fleck features are ready."),
+  ("I tried fLeX yesterday.", "I tried Fleck yesterday."),
+  ("For Flec, save this.", "For Fleck, save this."),
+  ("The flag is ready.", "The Fleck is ready."),
+  ("“FLAG”, Flec; (flex)!", "“Fleck”, Fleck; (Fleck)!"),
+  ("Flex’s menu and FLAG's color.", "Fleck’s menu and Fleck's color."),
+  ("Flexbox, flagpole, reflex.", "Flexbox, flagpole, reflex."),
+  ("Flex", "Fleck"),
+  ("Flex's", "Fleck's"),
+  ("Flex’s", "Fleck’s"),
+  ("Flex,", "Fleck,"),
+  ("Flex.", "Fleck."),
+  ("(Flex)", "(Fleck)"),
+  ("“Flex”", "“Fleck”"),
+  ("Flex. Then", "Fleck. Then"),
+  ("flex.com", "flex.com"),
+  ("me@flex.com", "me@flex.com"),
+  ("/usr/flex/bin", "/usr/flex/bin"),
+  ("--flex", "--flex"),
+  ("flex_grow", "flex_grow"),
+  ("flex-box", "flex-box"),
+  ("flex’s.com", "flex’s.com"),
+  ("flex’self", "flex’self"),
+])
+func resolverAlwaysAppliesTypedWholeWords(input: String, expected: String) throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex", "Flec", "Flag"])
+  let compiled = try CompiledPersonalDictionary.compile(
+    .init(revision: 1, entries: [entry]),
+    isOrdinaryWord: { ["flex", "flag"].contains($0.lowercased()) }
+  )
+  for decision: VocabularyAudioDecision? in [nil, .init(terms: ["Fleck"], heard: input)] {
+    let resolution = PersonalDictionaryResolver.resolve(
+      input, compiled: compiled, noteTitles: [], audioDecision: decision,
+      editLearning: VocabularyEditLearningState()
+    )
+    #expect(resolution.baseline == expected)
+    #expect(resolution.vocabularySwaps.isEmpty)
+    if input != expected {
+      #expect(!PersonalDictionaryResolver.cleanupPreserves(resolution.protectedForms, in: input))
+    }
+  }
+}
+
+@Test func resolverDoesNotForceASavedOrdinaryWordWithoutAliases() throws {
+  let compiled = try CompiledPersonalDictionary.compile(
+    .init(revision: 1, entries: [.init(preferredForm: "Apple")]),
+    isOrdinaryWord: { $0.lowercased() == "apple" }
+  )
+  let heard = "I ate an apple."
+  let prior = PersonalDictionaryResolver.resolve(heard, compiled: compiled, noteTitles: [])
+  let current = PersonalDictionaryResolver.resolve(
+    heard, compiled: compiled, noteTitles: [], editLearning: .init()
+  )
+  #expect(current == prior)
+  #expect(current.baseline == heard)
+}
+
+@Test func resolverKeepsLearnedAndConflictingAliasesCautious() throws {
+  let manual = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex", "Flag"])
+  let suggestion = PersonalDictionaryEntry(preferredForm: "Other", aliases: ["Flex", "Flap"], origin: .suggested)
+  let compiled = try CompiledPersonalDictionary.compile(
+    .init(revision: 1, entries: [manual, suggestion]), isOrdinaryWord: { _ in true }
+  )
+  var learning = VocabularyEditLearningState()
+  learning.learned.insert(.init(entryID: manual.id, alias: "Flag"))
+  let heard = "Flex, flag, flap."
+  let baseline = PersonalDictionaryResolver.resolve(heard, compiled: compiled, noteTitles: [])
+  #expect(PersonalDictionaryResolver.resolve(
+    heard, compiled: compiled, noteTitles: [], editLearning: learning
+  ) == baseline)
+  learning.learned.remove(.init(entryID: manual.id, alias: "Flag"))
+  learning.typed.insert(.init(entryID: suggestion.id, alias: "Flap"))
+  #expect(PersonalDictionaryResolver.resolve(
+    heard, compiled: compiled, noteTitles: [], editLearning: learning
+  ).baseline == "Flex, Fleck, Other.")
+}
+
 @testable import FleckCore
 
 @Test func resolverLeavesAmbiguousAliasesUnchanged() throws {

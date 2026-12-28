@@ -579,6 +579,60 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
   #expect(viewModel.entryEdit == nil)
 }
 
+@Test(arguments: [
+  (["Flex"], ["FFlex", "FlFlex", "FlaFlex", "FlagFlex", "Flag,Flex"], ["Flag", "Flex"]),
+  (["Flex", "Flec"], ["Flec", "Flec, Flex"], ["Flec", "Flex"]),
+  (["Flex", "Flec"], ["FlexFlec", "  FLEX\nFlec"], ["FLEX", "Flec"]),
+])
+@MainActor
+func personalDictionaryEntryEditorPreservesLearnedAliasProvenance(
+  originalAliases: [String], edits: [String], expected: [String]
+) async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: originalAliases, origin: .suggested)
+  try await store.upsert(entry)
+  let flex = VocabularyLearnedSpelling(entryID: entry.id, alias: "Flex")
+  let flag = VocabularyLearnedSpelling(entryID: entry.id, alias: "Flag")
+  let flec = VocabularyLearnedSpelling(entryID: entry.id, alias: "Flec")
+  var state = VocabularyEditLearningState()
+  state.learned = [flex]
+  let learningFile = store.fileURL.deletingLastPathComponent().appendingPathComponent("vocabulary-learning.json")
+  try JSONEncoder().encode(state).write(to: learningFile)
+  let learner = VocabularyEditLearner(store: store, isKnownWord: { _ in false })
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  viewModel.recordAliasChanges = { typed, removed, saved in
+    try await learner.recordAliasChanges(typed: typed, removed: removed, entryID: saved.id, origin: saved.origin)
+  }
+  await viewModel.load()
+  viewModel.beginEditingEntry(entry)
+  for edit in edits { viewModel.entryEditAliases = edit }
+  await viewModel.submitEntryEdit()
+  #expect(viewModel.errorMessage == nil)
+  let edited = try #require(viewModel.entries.first)
+  #expect(edited.aliases == expected)
+  state = VocabularyEditLearner.replacementPolicy(store: store)
+  #expect(state.learned.contains(flex))
+  #expect(!state.typed.contains(flex))
+  #expect(!state.typed.contains(flec))
+  #expect(state.typed.contains(flag) == expected.contains("Flag"))
+
+  viewModel.beginEditingEntry(edited)
+  viewModel.entryEditAliases = expected.filter { $0.lowercased() != "flex" }.joined(separator: ", ")
+  await viewModel.submitEntryEdit()
+  #expect(viewModel.errorMessage == nil)
+  #expect(!VocabularyEditLearner.replacementPolicy(store: store).learned.contains(flex))
+  let withoutFlex = try #require(viewModel.entries.first)
+  viewModel.beginEditingEntry(withoutFlex)
+  viewModel.entryEditAliases = (withoutFlex.aliases + ["Flex"]).joined(separator: ", ")
+  await viewModel.submitEntryEdit()
+  #expect(viewModel.errorMessage == nil)
+  state = VocabularyEditLearner.replacementPolicy(store: store)
+  #expect(!state.learned.contains(flex))
+  #expect(state.typed.contains(flex))
+}
+
 @Test @MainActor
 func personalDictionaryEntryEditorPreservesIdentityAndMetadataWhenSavingCorrections() async throws {
   let root = temporarySettingsDictionaryRoot()

@@ -432,10 +432,10 @@ import FleckFiling
           applicationSupportURL: applicationSupportURL
         )
         let vocabularyStore = PersonalDictionaryStore(rootURL: applicationSupportURL)
-        let vocabularyCheck = VocabularyAudioCheck(terms: {
-          guard let published = try? await vocabularyStore.snapshotForCapture() else { return [] }
-          return VocabularyAudioPick.terms(from: published.snapshot.entries)
-        })
+        let vocabularyCheck = VocabularyAudioCheck(
+          dictionary: { try? await vocabularyStore.snapshotForCapture() },
+          editLearning: { VocabularyEditLearner.replacementPolicy(store: vocabularyStore) }
+        )
         let adaptiveInference = AdaptiveEnhancedSpeechInference(
           inference: inference ?? FluidEnhancedSpeechInference(vocabularyCheck: vocabularyCheck),
           profile: profile,
@@ -1015,6 +1015,8 @@ import FleckFiling
       let titledResolver = PersonalDictionaryTranscriptResolver().withNoteTitles {
         [weak appState] in
         await MainActor.run { appState?.workspace.notes.map(\.displayTitle) ?? [] }
+      }.withEditLearning {
+        VocabularyEditLearner.replacementPolicy(store: personalDictionaryStore)
       }
       #if CLEAN_DICTATION_ENHANCED_CANDIDATE
         let dictionaryResolver = titledResolver.withAudioDecision {
@@ -1259,12 +1261,21 @@ import FleckFiling
       let resolvedPersonalDictionaryStore = personalDictionaryStore
         ?? PersonalDictionaryStore(rootURL: AgentBridgeEndpoint.applicationSupportURL())
       self.personalDictionaryStore = resolvedPersonalDictionaryStore
-      appState.vocabularyLearning = VocabularyLearningMonitor(learner: VocabularyEditLearner(
+      let learner = VocabularyEditLearner(
         store: resolvedPersonalDictionaryStore,
         isKnownWord: VocabularyEditLearner.systemWordList()
-      ))
-      self.personalDictionarySettingsViewModel = personalDictionarySettingsViewModel
+      )
+      let learningMonitor = VocabularyLearningMonitor(learner: learner)
+      appState.vocabularyLearning = learningMonitor
+      let resolvedDictionarySettings = personalDictionarySettingsViewModel
         ?? PersonalDictionarySettingsViewModel(store: resolvedPersonalDictionaryStore)
+      resolvedDictionarySettings.recordAliasChanges = { typed, removed, entry in
+        try await learner.recordAliasChanges(
+          typed: typed, removed: removed, entryID: entry.id, origin: entry.origin
+        )
+        learningMonitor.objectWillChange.send()
+      }
+      self.personalDictionarySettingsViewModel = resolvedDictionarySettings
       self.admittedModelSettingsViewModel = admittedModelSettingsViewModel
         ?? AdmittedModelSettingsViewModel(installer: makeAdmittedModelInstaller())
       self.cleanupAdmittedModelSettingsViewModel = cleanupAdmittedModelSettingsViewModel
