@@ -118,6 +118,7 @@
         }
         #endif
       }
+      .modifier(PinnedWindowTitlebar())
       .background(
         OnboardingWindowPresenter(
           gateState: gateState,
@@ -154,6 +155,17 @@
       #else
         onboarding.gateState
       #endif
+    }
+  }
+
+  private struct PinnedWindowTitlebar: ViewModifier {
+    func body(content: Content) -> some View {
+      let content = content.toolbarBackground(.hidden, for: .windowToolbar)
+      if #available(macOS 15, *) {
+        content.toolbar(removing: .title)
+      } else {
+        content
+      }
     }
   }
 
@@ -239,6 +251,7 @@
       private var appliedState: OnboardingGateState?
       private weak var observedWindow: NSWindow?
       private var onCompletedResize: ((NSSize) -> Void)?
+      private var isTitlebarReconcileScheduled = false
 
       init(
         visibleFrameProvider: @escaping (NSWindow) -> NSRect = { window in
@@ -250,6 +263,7 @@
 
       isolated deinit {
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
       }
 
       func apply(
@@ -260,11 +274,15 @@
       ) {
         guard let window else { return }
         observe(window: window, onCompletedResize: onCompletedResize)
-        guard appliedState != gateState else { return }
+        guard appliedState != gateState else {
+          reconcileTitlebar()
+          return
+        }
         appliedState = gateState
+        if gateState == .complete { window.styleMask.insert(.resizable) }
+        reconcileTitlebar()
         switch gateState {
         case .required:
-          configurePinnedTitlebar(for: window)
           setOnboardingChrome(for: window, enabled: true)
           window.title = OnboardingWindowPresenter.onboardingTitle
           applyOnboardingBounds(to: window)
@@ -272,14 +290,10 @@
           window.makeKeyAndOrderFront(nil)
         case .complete:
           setOnboardingChrome(for: window, enabled: false)
-          configurePinnedTitlebar(for: window)
           window.title = OnboardingWindowPresenter.completedTitle
           window.contentMinSize = OnboardingWindowPresenter.completedMinimumSize
-          window.styleMask.insert(.resizable)
           applyCompletedBounds(to: window, requestedSize: completedSize)
-        case .blocked:
-          configurePinnedTitlebar(for: window)
-        case .loading:
+        case .blocked, .loading:
           break
         }
       }
@@ -309,11 +323,15 @@
         )
       }
 
-      private func configurePinnedTitlebar(for window: NSWindow) {
-        window.styleMask.insert(.fullSizeContentView)
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
+      private func reconcileTitlebar() {
+        guard let appliedState, appliedState != .loading, let window = observedWindow
+        else { return }
+        if !window.styleMask.contains(.fullSizeContentView) {
+          window.styleMask.insert(.fullSizeContentView)
+        }
+        if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+        if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
       }
 
       private func observe(
@@ -323,19 +341,27 @@
         self.onCompletedResize = onCompletedResize
         guard observedWindow !== window else { return }
         if let observedWindow {
-          NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didEndLiveResizeNotification,
-            object: observedWindow
-          )
-          NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didChangeScreenNotification,
-            object: observedWindow
-          )
+          NotificationCenter.default.removeObserver(self, name: nil, object: observedWindow)
         }
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        workspaceNotifications.removeObserver(self)
         observedWindow = window
         appliedState = nil
+        for name in [
+          NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+          NSWindow.didChangeScreenNotification, NSWindow.didDeminiaturizeNotification,
+          NSWindow.didChangeOcclusionStateNotification, NSWindow.didChangeBackingPropertiesNotification,
+          NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+        ] {
+          NotificationCenter.default.addObserver(
+            self, selector: #selector(scheduleTitlebarReconcile(_:)), name: name, object: window
+          )
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+          workspaceNotifications.addObserver(
+            self, selector: #selector(scheduleTitlebarReconcile(_:)), name: name, object: nil
+          )
+        }
         NotificationCenter.default.addObserver(
           self,
           selector: #selector(handleLiveResize(_:)),
@@ -348,6 +374,16 @@
           name: NSWindow.didChangeScreenNotification,
           object: window
         )
+      }
+
+      @objc private func scheduleTitlebarReconcile(_: Notification) {
+        guard !isTitlebarReconcileScheduled else { return }
+        isTitlebarReconcileScheduled = true
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          isTitlebarReconcileScheduled = false
+          reconcileTitlebar()
+        }
       }
 
       @objc private func handleLiveResize(_ notification: Notification) {

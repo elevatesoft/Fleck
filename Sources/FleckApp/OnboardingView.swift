@@ -382,7 +382,6 @@
       .environment(\.fleckThemeSnapshot, theme)
       .tint(theme.color(.accent))
       .ignoresSafeArea()
-      .modifier(OnboardingTitlebar())
       .background(FleckWindowTheme())
       .background(OnboardingWindowReader { window in
         themeSwitch.window = window
@@ -572,17 +571,6 @@
           }
           .accessibilityIdentifier("onboarding-skip")
         }
-      }
-    }
-  }
-
-  private struct OnboardingTitlebar: ViewModifier {
-    func body(content: Content) -> some View {
-      let content = content.toolbarBackground(.hidden, for: .windowToolbar)
-      if #available(macOS 15, *) {
-        content.toolbar(removing: .title)
-      } else {
-        content
       }
     }
   }
