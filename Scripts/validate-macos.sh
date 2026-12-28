@@ -3,6 +3,7 @@ set -euo pipefail
 
 readonly script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly repo_root="$(cd -- "$script_dir/.." && pwd -P)"
+readonly build_root="$repo_root/.build"
 readonly identity_tool="$script_dir/fleck-build-identity.py"
 
 if [[ -n "${FLECK_ENHANCED_CANDIDATE+x}" ]]; then
@@ -10,6 +11,19 @@ if [[ -n "${FLECK_ENHANCED_CANDIDATE+x}" ]]; then
     'error: unset FLECK_ENHANCED_CANDIDATE before validating an ordinary release' \
     >&2
   exit 2
+fi
+
+bundle_only=false
+if (( $# > 0 )); then
+  if [[ $# != 1 || "$1" != '--bundle-only' ]]; then
+    printf '%s\n' 'usage: validate-macos.sh [--bundle-only]' >&2
+    exit 2
+  fi
+  if [[ "${FLECK_CI_PARALLEL_TRIAL:-}" != '1' ]]; then
+    printf '%s\n' 'error: --bundle-only requires FLECK_CI_PARALLEL_TRIAL=1' >&2
+    exit 2
+  fi
+  bundle_only=true
 fi
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -29,6 +43,11 @@ if ! xcode-select -p >/dev/null 2>&1; then
   exit 2
 fi
 
+if [[ -L "$build_root" || ( -e "$build_root" && ! -d "$build_root" ) ]]; then
+  printf 'error: build root must be a non-symlink directory: %s\n' "$build_root" >&2
+  exit 2
+fi
+
 cd "$repo_root"
 
 printf '%s\n' '--- Host ---'
@@ -36,11 +55,18 @@ sw_vers
 xcodebuild -version
 swift --version
 
-printf '%s\n' '--- Tests ---'
-"$script_dir/run-nonempty-swift-tests.sh" '^.+$'
+if [[ "$bundle_only" == false ]]; then
+  printf '%s\n' '--- Tests ---'
+  "$script_dir/run-nonempty-swift-tests.sh" '^.+$'
+fi
 
 printf '%s\n' '--- Release build ---'
-validation_result_root="$(/usr/bin/mktemp -d "$repo_root/.build/.validation-result.XXXXXX")"
+/bin/mkdir -p "$build_root"
+if [[ -L "$build_root" || ! -d "$build_root" ]]; then
+  printf 'error: build root was substituted during setup: %s\n' "$build_root" >&2
+  exit 1
+fi
+validation_result_root="$(/usr/bin/mktemp -d "$build_root/.validation-result.XXXXXX")"
 readonly validation_result_device="$(/usr/bin/stat -f '%d' "$validation_result_root")"
 readonly validation_result_inode="$(/usr/bin/stat -f '%i' "$validation_result_root")"
 validation_result_pending=1

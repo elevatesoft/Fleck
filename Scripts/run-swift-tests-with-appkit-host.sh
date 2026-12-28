@@ -56,6 +56,30 @@ if [[ ${FLECK_TEST_APPKIT_PREFLIGHT_SELECTOR+x} ]]; then
     exit 2
   fi
 fi
+ci_shard=0
+if [[ ${FLECK_CI_SHARD_INDEX+x} || ${FLECK_CI_SHARD_GRAPH+x} ||
+  ${FLECK_CI_SHARD_RECEIPT+x} ]]; then
+  ci_shard=1
+  readonly ci_shard_index="${FLECK_CI_SHARD_INDEX:-}"
+  readonly ci_shard_graph="${FLECK_CI_SHARD_GRAPH:-}"
+  readonly ci_shard_receipt="${FLECK_CI_SHARD_RECEIPT:-}"
+  if [[ ! "$ci_shard_index" =~ ^[0-4]$ ||
+    ! "$ci_shard_graph" =~ ^(ordinary|repeat|enhanced)$ ||
+    "$ci_shard_receipt" != /*.json || "$ci_shard_receipt" == *$'\n'* ||
+    "$ci_shard_receipt" == *$'\r'* || -e "$ci_shard_receipt" || -L "$ci_shard_receipt" ]]; then
+    printf '%s\n' 'error: CI sharding requires an index from 0 to 4, a named graph, and a new absolute JSON receipt path' >&2
+    exit 2
+  fi
+  if (( target_selected )) ||
+    [[ "$identifier_regex" != '^.+$' || -z "$preflight_regex" ||
+      ${FLECK_PERF_RUN+x} || ${FLECK_PERF_PREBUILT_RECEIPT+x} ||
+      ( "$ci_shard_graph" = enhanced && "${FLECK_ENHANCED_CANDIDATE:-}" != 1 ) ||
+      ( "$ci_shard_graph" != enhanced && "${FLECK_ENHANCED_CANDIDATE:-}" = 1 ) ]]; then
+    printf '%s\n' 'error: CI sharding requires its matching full test graph and native preflight, without a target or performance mode' >&2
+    exit 2
+  fi
+fi
+readonly ci_shard
 prebuilt_mode=0
 prebuilt_receipt=''
 prebuilt_configuration_set=0
@@ -354,8 +378,10 @@ watch_host() {
   local next_report="$SECONDS"
   local pid rss output_bytes memory_free_percent swap_used_mib
   local stream_host_log=0 line partial_line=''
+  local poll_delay
+  local brief_polls=1
   trap '' HUP INT TERM
-  if [[ "${GITHUB_ACTIONS:-}" = true && "$mode" = run ]] &&
+  if [[ "${GITHUB_ACTIONS:-}" = true && ( "$mode" = run || "$mode" = shard-* ) ]] &&
     exec 4< "$active_host_log_path"; then
     stream_host_log=1
   fi
@@ -369,7 +395,7 @@ watch_host() {
       done
       partial_line+="$line"
     fi
-    if [[ "${GITHUB_ACTIONS:-}" = true && "$mode" = run ]] &&
+    if [[ "${GITHUB_ACTIONS:-}" = true && ( "$mode" = run || "$mode" = shard-* ) ]] &&
       (( SECONDS >= next_report )); then
       rss=unavailable
       if pid="$(read_owned_host_pid)" && owned_host_is_running "$pid"; then
@@ -389,7 +415,16 @@ watch_host() {
         "$(ci_lifecycle_fields)" >&3 || true
       next_report=$((SECONDS + 60))
     fi
-    /bin/sleep 1
+    if (( brief_polls )); then
+      brief_polls=0
+      for poll_delay in 0.1 0.2 0.3 0.4; do
+        /bin/sleep "$poll_delay"
+        [[ -e "$active_completion_path" ]] && return 0
+        /bin/kill -0 "$open_pid" 2>/dev/null || return 0
+      done
+    else
+      /bin/sleep 1
+    fi
   done
   [[ -e "$active_completion_path" ]] && return 0
   : > "$active_claim_path/timeout"
@@ -466,6 +501,14 @@ hosted_backlinks_ci() {
     *) return 1 ;;
   esac
 }
+
+if (( ci_shard )) &&
+  { [[ "${FLECK_CI_PARALLEL_TRIAL:-}" != 1 ||
+    ( "${GITHUB_EVENT_NAME:-}" != pull_request && "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ) ]] ||
+    ! hosted_backlinks_ci; }; then
+  printf '%s\n' 'error: CI sharding requires an opted-in hosted workflow dispatch or same-repository pull request with a fresh AppKit host' >&2
+  exit 2
+fi
 
 readonly vocabulary_diagnostic_selector='^FleckAppTests[.].*(PromptsAre|RoutesTheShared|OneTeaching|ModelSourcesUse|SharedSettingsHeader|ToolbarUsesPadded|StarStaysVisible|EightNamed|FocusAndGlass).*$'
 readonly vocabulary_isolation_selector='^FleckAppTests[.]vocabularyIsolationHostPreflight[(][)]$'
@@ -786,6 +829,16 @@ if (( target_selected )); then
   build_arguments+=(-Xswiftc -enable-testing)
   bin_arguments+=(-Xswiftc -enable-testing)
 fi
+if (( ci_shard )) && [[ "${FLECK_CI_SWIFT_CAS:-0}" = 1 ]]; then
+  readonly compiler_cache="${RUNNER_TEMP:?}/fleck-swift-cas"
+  if [[ "$compiler_cache" != /* || -L "$compiler_cache" ]]; then
+    printf '%s\n' 'error: invalid trial compiler cache directory' >&2
+    exit 2
+  fi
+  /bin/mkdir -p "$compiler_cache"
+  build_arguments+=(-Xswiftc -explicit-module-build -Xswiftc -cache-compile-job
+    -Xswiftc -cas-path -Xswiftc "$compiler_cache" -Xswiftc -Rcache-compile-job)
+fi
 
 if (( prebuilt_mode )); then
   if ! swift_version_output="$(swift --version)"; then
@@ -808,14 +861,31 @@ if (( prebuilt_mode )); then
     exit 1
   fi
 else
+  build_start="$SECONDS"
   set +e
   (
-    cd "$package_root"
-    swift "${build_arguments[@]}"
+    cd "$package_root" || exit 1
+    if (( ci_shard )) && [[ "${FLECK_CI_SWIFT_CAS:-0}" = 1 ]]; then
+      swift "${build_arguments[@]}" 2>&1 | /usr/bin/tee "$state_dir/build.log"
+    else
+      swift "${build_arguments[@]}"
+    fi
   )
   build_status=$?
   set -e
   (( build_status == 0 )) || exit "$build_status"
+  if (( ci_shard )); then
+    printf 'Swift test build: %ss (graph=%s, shard=%s, compiler cache requested=%s)\n' \
+      "$((SECONDS - build_start))" "$ci_shard_graph" "$ci_shard_index" \
+      "${FLECK_CI_SWIFT_CAS:-0}" >> "$GITHUB_STEP_SUMMARY"
+    if [[ -f "$state_dir/build.log" ]]; then
+      /usr/bin/awk '
+        /remark:/ && /cache hit/ { hits++ }
+        /remark:/ && /cache miss/ { misses++ }
+        END { printf "Compiler remarks observed: %d hits, %d misses\n", hits, misses }
+      ' "$state_dir/build.log" >> "$GITHUB_STEP_SUMMARY"
+    fi
+  fi
 
   set +e
   bin_path="$({
@@ -972,7 +1042,7 @@ LC_ALL=C /usr/bin/grep -E \
 run_test_selection() {
   local selection_regex="$1"
   local phase="$2"
-  local match_status matched_count identifier run_filter test_status output_status final_output_line
+  local match_status matched_count
   set +e
   /usr/bin/grep -E -- "$selection_regex" "$canonical_output" > "$matches"
   match_status=$?
@@ -1005,6 +1075,14 @@ run_test_selection() {
     /bin/mv "$state_dir/remainder" "$matches"
     matched_count=$((matched_count - 1))
   fi
+  run_matched_tests "$selection_regex" "$phase" "$matched_count"
+}
+
+run_matched_tests() {
+  local selection_regex="$1"
+  local phase="$2"
+  local matched_count="$3"
+  local identifier run_filter test_status output_status final_output_line
   printf 'matched test count: %s\n' "$matched_count"
   while IFS= read -r identifier; do
     printf 'matched test: %s\n' "$identifier"
@@ -1063,7 +1141,8 @@ run_test_selection() {
       'error: Swift test exited successfully without a final non-empty passing test summary' >&2
     exit 1
   fi
-  if [[ "$phase" = backlinks || ( "$phase" = run && -n "$completed_backlinks_filter" ) ]] &&
+  if [[ "$phase" = backlinks || "$phase" = shard-* || ( "$ci_shard" = 1 && "$phase" = preflight ) ||
+    ( "$phase" = run && -n "$completed_backlinks_filter" ) ]] &&
     [[ "$final_output_line" != "✔ Test run with $matched_count test in "* &&
       "$final_output_line" != "✔ Test run with $matched_count tests in "* ]]; then
     printf 'error: %s test partition must pass exactly %s tests\n' "$phase" "$matched_count" >&2
@@ -1072,8 +1151,77 @@ run_test_selection() {
   if [[ "$phase" = backlinks ]]; then
     /bin/cp "$matches" "$completed_backlinks_id"
     completed_backlinks_filter="$run_filter"
+  elif [[ "$phase" = shard-* ]]; then
+    /bin/cat "$matches" >> "$state_dir/shard-completed"
   fi
 }
+
+run_ci_shard() {
+  local selected="$state_dir/shard-selected"
+  local discovery="$state_dir/shard-discovery"
+  local -r max_batch_tests=64 max_filter_bytes=8192
+  local batch=1 batch_count=0 filter_size=3 identifier identifier_size
+  python3 -B - "$list_output" "$discovery" <<'PY'
+from pathlib import Path
+import sys
+
+prologue = (
+    b"MODELS_CLICK_PROBE_INSTALL class=AppKitTestProbeApplication "
+    b"exactPrincipalClass=true beforeTestBundle=true\n"
+)
+Path(sys.argv[2]).write_bytes(Path(sys.argv[1]).read_bytes().removeprefix(prologue))
+PY
+  if ! /usr/bin/cmp -s "$canonical_output" "$discovery"; then
+    printf '%s\n' 'error: Swift discovery contained output outside the canonical test inventory' >&2
+    LC_ALL=C /usr/bin/grep -Fnvx -f "$canonical_output" "$discovery" |
+      /usr/bin/awk 'NR <= 5 { printf "Unexpected discovery line: %.200s\n", $0 }' >&2 || true
+    exit 3
+  fi
+  python3 -B "$script_dir/ci-shards.py" select --list "$canonical_output" \
+    --graph "$ci_shard_graph" --index "$ci_shard_index" --out "$selected"
+  if [[ ! -s "$selected" ]]; then
+    printf '%s\n' 'error: CI shard selected zero test identifiers' >&2
+    exit 3
+  fi
+  if [[ "$ci_shard_index" = 0 ]]; then
+    printf '%s\n' 'Running the native Backlinks regression in a fresh AppKit host.'
+    run_test_selection "$backlinks_selector" backlinks
+  fi
+  printf '%s\n' 'Running focused native preflight before the CI shard.'
+  run_test_selection "$preflight_regex" preflight
+
+  : > "$matches"
+  while IFS= read -r identifier || [[ -n "$identifier" ]]; do
+    identifier_size=$((2 * ${#identifier} + 2))
+    if (( identifier_size + 3 > max_filter_bytes )); then
+      printf '%s\n' 'error: CI shard identifier exceeds the AppKit filter limit' >&2
+      exit 3
+    fi
+    if (( batch_count == max_batch_tests || filter_size + identifier_size > max_filter_bytes )); then
+      run_matched_tests '' "shard-$batch" "$batch_count" < /dev/null
+      batch=$((batch + 1))
+      batch_count=0
+      filter_size=3
+      : > "$matches"
+    fi
+    printf '%s\n' "$identifier" >> "$matches"
+    batch_count=$((batch_count + 1))
+    filter_size=$((filter_size + identifier_size))
+  done < "$selected"
+  if (( batch_count == 0 )); then
+    printf '%s\n' 'error: CI shard did not produce a non-empty final batch' >&2
+    exit 3
+  fi
+  run_matched_tests '' "shard-$batch" "$batch_count"
+  python3 -B "$script_dir/ci-shards.py" record --list "$canonical_output" \
+    --selected "$state_dir/shard-completed" --graph "$ci_shard_graph" --index "$ci_shard_index" \
+    --out "$ci_shard_receipt"
+}
+
+if (( ci_shard )); then
+  run_ci_shard
+  exit 0
+fi
 
 if [[ "$identifier_regex" = '^.+$' ]] && hosted_backlinks_ci; then
   printf '%s\n' 'Running the native Backlinks regression in a fresh AppKit host.'
