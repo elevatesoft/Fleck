@@ -252,29 +252,22 @@ struct FleckErrorCanvas: View {
 
   private var layout: FleckErrorLayout { presentation.layout }
 
-  private var shellGeometry: FleckErrorShellGeometry {
-    FleckErrorGeometry.shell(
-      dismissal: presentation.dismissal,
-      target: presentation.target,
-      layout: layout
-    )
-  }
-
   var body: some View {
     ZStack {
       shellCanvas
     }
-    .frame(width: layout.canvasWidth, height: layout.canvasHeight)
+    .frame(width: presentation.canvasSize.width, height: presentation.canvasSize.height)
     .accessibilityHidden(true)
   }
 
   private var shellCanvas: some View {
-    Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
-      let geometry = FleckErrorGeometry.shell(
-        dismissal: presentation.dismissal,
-        target: presentation.target,
-        layout: layout
+    Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { canvasContext, _ in
+      var context = canvasContext
+      context.translateBy(
+        x: (presentation.canvasSize.width - layout.canvasWidth) / 2,
+        y: presentation.canvasSize.height - layout.canvasHeight
       )
+      let geometry = presentation.shell
       let errorOpacity = 1 - presentation.dismissal * presentation.dismissal
       if errorOpacity != 0 {
         context.drawLayer { error in
@@ -285,6 +278,7 @@ struct FleckErrorCanvas: View {
             shoulders: !reduceTransparency,
             increaseContrast: increaseContrast,
             colors: colors,
+            isMorphing: presentation.origin != nil,
             in: error
           )
         }
@@ -310,7 +304,7 @@ struct FleckErrorCanvas: View {
         )
       }
     }
-    .frame(width: layout.canvasWidth, height: layout.canvasHeight)
+    .frame(width: presentation.canvasSize.width, height: presentation.canvasSize.height)
     .accessibilityHidden(true)
   }
 }
@@ -491,6 +485,7 @@ private enum FleckPillPainter {
     shoulders: Bool,
     increaseContrast: Bool,
     colors: FleckRailColors,
+    isMorphing: Bool,
     in context: GraphicsContext
   ) {
     let transform = CGAffineTransform(
@@ -520,9 +515,18 @@ private enum FleckPillPainter {
       let left = (layout.isRouting ? 38.928 : 29.716) * fullRim
       let right = (layout.isRouting ? 41.942 : 29.716) * fullRim
       var rim = context
-      rim.clip(to: Path(CGRect(
+      var clip = CGRect(
         x: left - 0.5, y: 0, width: layout.canvasWidth - left - right + 1, height: layout.canvasHeight
-      )))
+      )
+      if isMorphing {
+        let overhang = max(0, (geometry.width - layout.visibleWidth) / 2)
+        let rise = max(0, geometry.height + 1 - geometry.baseline)
+        clip = CGRect(
+          x: clip.minX - overhang, y: -rise,
+          width: clip.width + 2 * overhang, height: clip.height + rise
+        )
+      }
+      rim.clip(to: Path(clip))
       rim.stroke(
         contour,
         with: .color(color(0x29292B)),

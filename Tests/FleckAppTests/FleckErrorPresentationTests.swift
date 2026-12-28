@@ -222,7 +222,7 @@
       #expect(FleckErrorActionStyle.animationDuration(duration, reduceMotion: true) == nil)
     }
     FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.copiedHoldDuration, 0.7)
-    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.dismissalDuration, 0.24)
+    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.dismissalDuration, 0.33)
     FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.retryMorphDuration, 0.32)
     FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.contentExitDuration, 0.11)
   }
@@ -1166,6 +1166,187 @@
     #expect(model.presentation?.dismissal == progress)
     #expect(!model.canBeginAction)
     model.returnToIdle(animated: false)
+    #expect(model.presentation == nil)
+  }
+
+  @Test @MainActor
+  func FleckErrorCollapseSurvivesIdleRenderAndInterruptionsKeepItsProgress() async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    func failed(_ sessionID: UUID) -> DictationCapsuleContext {
+      .init(status: .failed("Capture failed."), sessionID: sessionID, failureStage: .capture)
+    }
+    func reconcile(_ context: DictationCapsuleContext) {
+      model.reconcile(
+        context: context, action: nil, entryFrame: nil, animated: true, reduceMotion: false
+      )
+    }
+    func advanceHalfway() async throws -> Double {
+      clock.now += FleckPillLivePresentationModel.closeDuration / 2
+      for _ in 0..<8 {
+        if model.presentation?.dismissal != 0 { break }
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      return try #require(model.presentation?.dismissal)
+    }
+
+    reconcile(failed(UUID()))
+    reconcile(.init(status: .idle))
+    let progress = try await advanceHalfway()
+    #expect(abs(progress - 0.5) < 1e-6)
+    reconcile(.init(status: .idle))
+    #expect(model.presentation?.dismissal == progress)
+    #expect(!model.canBeginAction)
+
+    let replacement = UUID()
+    reconcile(failed(replacement))
+    #expect(model.presentation?.sessionID == replacement)
+    #expect(model.presentation?.dismissal == progress)
+    #expect(model.presentation?.sourceFrame == nil)
+
+    model.clear()
+    reconcile(failed(UUID()))
+    model.returnToIdle(animated: true)
+    _ = try await advanceHalfway()
+    let before = try #require(model.presentation)
+    reconcile(.init(status: .arming, sessionID: UUID(), pipelineStage: .capture))
+    let after = try #require(model.presentation)
+    #expect(after.target == .activating)
+    #expect(after.dismissal == before.dismissal)
+    #expect(abs(after.shell.width - before.shell.width) < 1e-6)
+    #expect(abs(after.shell.height - before.shell.height) < 1e-6)
+    #expect(after.contentOpacity == before.contentOpacity)
+    #expect(!model.canBeginAction)
+
+    let pillFrame = FleckPillArtworkFrame(
+      expansion: 0.3, energy: 0, phase: 0, activationMix: 0,
+      processingMix: 0, signalOpacity: 0.1, glint: 0, glintOpacity: 0
+    )
+    model.reconcile(
+      context: .init(status: .noSpeech, sessionID: UUID(), failureStage: .capture),
+      action: nil, entryFrame: pillFrame, animated: true, reduceMotion: false
+    )
+    let failedRetry = try #require(model.presentation)
+    #expect(failedRetry.kind == .noSpeech)
+    #expect(failedRetry.sourceFrame == pillFrame)
+    #expect(abs(failedRetry.shell.width - after.shell.width) < 1e-6)
+    #expect(failedRetry.contentOpacity == 0)
+  }
+
+  @Test(arguments: [false, true], [false, true]) @MainActor
+  func FleckErrorCrossKindReplacementStartsFromTheFrozenContour(
+    wideFirst: Bool, sameTurn: Bool
+  ) async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    var settledCount = 0
+    model.onReplacementSettled = { settledCount += 1 }
+    defer { model.clear() }
+    func reconcile(_ status: DictationCapsuleStatus) {
+      model.reconcile(
+        context: .init(status: status, sessionID: UUID(), failureStage: .capture),
+        action: nil, entryFrame: nil, animated: true, reduceMotion: false
+      )
+    }
+    func anchoredPoints(_ presentation: FleckErrorPresentation) -> [Double] {
+      presentation.shell.contour.commands.flatMap { command -> [FleckPillPoint] in
+        switch command {
+        case .move(let point), .line(let point): [point]
+        case .cubic(let first, let second, let end): [first, second, end]
+        case .close: []
+        }
+      }.flatMap {
+        [$0.x - presentation.layout.canvasWidth / 2, $0.y - presentation.layout.baseline]
+      }
+    }
+    func wait(until condition: () -> Bool) async throws {
+      for _ in 0..<32 where !condition() {
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      #expect(condition())
+    }
+
+    let statuses: [DictationCapsuleStatus] = [.noSpeech, .failed("Capture failed.")]
+    reconcile(statuses[0])
+    let firstWidth = try #require(model.presentation).layout.canvasWidth
+    reconcile(statuses[1])
+    let secondWidth = try #require(model.presentation).layout.canvasWidth
+    try #require(firstWidth != secondWidth)
+    let narrowIndex = firstWidth < secondWidth ? 0 : 1
+    let old = statuses[wideFirst ? 1 - narrowIndex : narrowIndex]
+    let new = statuses[wideFirst ? narrowIndex : 1 - narrowIndex]
+
+    model.clear()
+    reconcile(old)
+    model.returnToIdle(animated: true)
+    if !sameTurn {
+      clock.now += FleckPillLivePresentationModel.closeDuration / 2
+      try await wait { (model.presentation?.dismissal ?? 0) > 0 }
+    }
+    let before = try #require(model.presentation)
+    reconcile(new)
+    let after = try #require(model.presentation)
+    #expect((before.dismissal == 0) == sameTurn)
+    #expect(after.dismissal == before.dismissal)
+    #expect(after.kind != before.kind)
+    #expect(after.contentOpacity == 0)
+    #expect(abs(after.shell.width - before.shell.width) < 1e-6)
+    #expect(abs(after.shell.height - before.shell.height) < 1e-6)
+    let oldPoints = anchoredPoints(before)
+    let newPoints = anchoredPoints(after)
+    #expect(oldPoints.count == newPoints.count)
+    #expect(zip(oldPoints, newPoints).allSatisfy { abs($0 - $1) < 1e-6 })
+    let containingCanvas = CGSize(
+      width: max(before.layout.canvasWidth, after.layout.canvasWidth),
+      height: max(before.layout.canvasHeight, after.layout.canvasHeight)
+    )
+    #expect(after.canvasSize == containingCanvas)
+
+    clock.now += 0.12
+    try await wait { (model.presentation?.origin?.progress ?? 0) > 0 }
+    let midway = try #require(model.presentation)
+    #expect(abs(midway.shell.width - (before.shell.width + after.layout.visibleWidth) / 2) < 1e-6)
+    #expect(abs(midway.dismissal - before.dismissal / 2) < 1e-6)
+
+    clock.now += 0.13
+    try await wait { model.presentation?.origin == nil }
+    let settled = try #require(model.presentation)
+    #expect(settled.dismissal == 0)
+    #expect(settled.canvasSize == settled.layout.canvasSize)
+    #expect(settled.shell.width == settled.layout.visibleWidth)
+    #expect(settled.shell.height == settled.layout.visibleHeight)
+    #expect(settledCount == 1)
+  }
+
+  @Test @MainActor
+  func FleckErrorReducedMotionReplacesAndCollapsesWithoutInterpolation() async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    func reconcile(_ status: DictationCapsuleStatus) {
+      model.reconcile(
+        context: .init(status: status, sessionID: UUID(), failureStage: .capture),
+        action: nil, entryFrame: nil, animated: true, reduceMotion: true
+      )
+    }
+
+    reconcile(.noSpeech)
+    reconcile(.idle)
+    #expect(model.presentation == nil)
+
+    reconcile(.noSpeech)
+    model.returnToIdle(animated: true)
+    clock.now += FleckPillLivePresentationModel.closeDuration / 2
+    for _ in 0..<32 where model.presentation?.dismissal == 0 {
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    reconcile(.failed("Capture failed."))
+    let replacement = try #require(model.presentation)
+    #expect(replacement.dismissal == 0)
+    #expect(replacement.origin == nil)
+    #expect(replacement.canvasSize == replacement.layout.canvasSize)
+    reconcile(.idle)
     #expect(model.presentation == nil)
   }
 

@@ -417,6 +417,16 @@ struct FleckErrorLayout: Equatable, Sendable {
   }
 }
 
+struct FleckErrorShellOrigin: Equatable, Sendable {
+  let contour: FleckPillVectorPath
+  let width: Double
+  let height: Double
+  let canvasSize: CGSize
+  let settlesOnError: Bool
+  let initialContentOpacity: Double
+  var progress = 0.0
+}
+
 struct FleckErrorShellGeometry: Equatable, Sendable {
   let contour: FleckPillVectorPath
   let fill: FleckPillVectorPath
@@ -548,7 +558,7 @@ enum FleckErrorGeometry {
   static let retryMorphDuration = 0.32
   static let labelFadeDuration = 0.12
   static let copiedHoldDuration = 0.7
-  static let dismissalDuration = 0.24
+  static let dismissalDuration = FleckPillLivePresentationModel.closeDuration
   static let contentExitDuration = 0.11
   static let repairProgressScale = 0.75
   static let repairProgressSourceCenterX = 112.0
@@ -634,17 +644,36 @@ enum FleckErrorGeometry {
   static func shell(
     dismissal: Double = 0,
     target: FleckErrorShellTarget = .standby,
+    origin: FleckErrorShellOrigin? = nil,
     layout: FleckErrorLayout = .approved
   ) -> FleckErrorShellGeometry {
     let q = FleckPillGeometry.clamp(dismissal)
     let start = logicalErrorContour(layout: layout)
     let end = normalContour(target: target, layout: layout)
-    let contour = zip(start.commands, end.commands).map { first, second in
-      interpolate(first, second, progress: q)
+    let contour: [FleckPillPathCommand]
+    let width: Double
+    let height: Double
+    if let origin {
+      let anchored = map(origin.contour) { point in
+        FleckPillPoint(x: point.x + layout.canvasWidth / 2, y: point.y + layout.baseline)
+      }
+      contour = zip(anchored.commands, (origin.settlesOnError ? start : end).commands).map { first, second in
+        interpolate(first, second, progress: origin.progress)
+      }
+      width = FleckPillGeometry.mix(
+        origin.width, origin.settlesOnError ? layout.visibleWidth : target.width, origin.progress
+      )
+      height = FleckPillGeometry.mix(
+        origin.height, origin.settlesOnError ? layout.visibleHeight : target.height, origin.progress
+      )
+    } else {
+      contour = zip(start.commands, end.commands).map { first, second in
+        interpolate(first, second, progress: q)
+      }
+      width = FleckPillGeometry.mix(layout.visibleWidth, target.width, q)
+      height = FleckPillGeometry.mix(layout.visibleHeight, target.height, q)
     }
     let path = FleckPillVectorPath(commands: contour)
-    let width = FleckPillGeometry.mix(layout.visibleWidth, target.width, q)
-    let height = FleckPillGeometry.mix(layout.visibleHeight, target.height, q)
     let left = (layout.artworkWidth - width / layout.scale) / 2
     let right = left + width / layout.scale
     let artworkContour = unmapErrorContour(path, layout: layout)
@@ -779,6 +808,25 @@ enum FleckErrorGeometry {
       .cubic(right(98.555, top), right(89.612, 9.929 + lift), right(67.854, 44.361 + lift)),
       .cubic(right(57.023, base), right(30.888, base), right(-1.223, base)),
     ])
+  }
+
+  static func freeze(
+    _ shell: FleckErrorShellGeometry,
+    layout: FleckErrorLayout,
+    canvasSize: CGSize,
+    settlesOnError: Bool,
+    initialContentOpacity: Double
+  ) -> FleckErrorShellOrigin {
+    FleckErrorShellOrigin(
+      contour: map(shell.contour) { point in
+        FleckPillPoint(x: point.x - layout.canvasWidth / 2, y: point.y - layout.baseline)
+      },
+      width: shell.width,
+      height: shell.height,
+      canvasSize: canvasSize,
+      settlesOnError: settlesOnError,
+      initialContentOpacity: initialContentOpacity
+    )
   }
 
   private static func normalContour(

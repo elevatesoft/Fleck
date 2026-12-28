@@ -645,11 +645,15 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   #expect(model.frame == listeningFrame)
 }
 
-@Test @MainActor func DictationCapsuleUsesRealCoordinatorPhasesAndRetainsLegacyFallbacks() throws {
+@Test @MainActor func DictationCapsuleUsesRealCoordinatorPhasesAndRetainsLegacyFallbacks() async throws {
+  @MainActor final class Clock {
+    var now = 50.0
+  }
+  let clock = Clock()
   let panel = DictationCapsulePanel()
   let controller = DictationCapsuleController(
     panel: panel,
-    monotonicNow: { 50 },
+    monotonicNow: { clock.now },
     automaticallyAdvancesLivePill: false
   )
   controller.setReduceMotionOverrideForTesting(false)
@@ -780,11 +784,26 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
     failureStage: .organize,
     failureKind: .generic
   )
+  var collapseCompleted = false
+  let onTransitionComplete = controller.errorPresentationModel.onTransitionComplete
+  controller.errorPresentationModel.onTransitionComplete = { target in
+    onTransitionComplete(target)
+    if target == .standby { collapseCompleted = true }
+  }
   controller.render(
     routingContext,
     chooser: DictationCapsuleChooser(ambiguity: .init(captureID: sessionID, choices: []))
   )
   #expect(controller.currentContext == .init(status: .idle, sessionID: sessionID))
+  let collapsing = try #require(controller.errorPresentationModel.presentation)
+  #expect(collapsing.target == .standby)
+  #expect(collapsing.dismissal < 1)
+  clock.now += FleckErrorGeometry.dismissalDuration + 0.01
+  let deadline = ContinuousClock.now + .seconds(1)
+  while !collapseCompleted, ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(16))
+  }
+  try #require(collapseCompleted, "Timed out waiting for the collapse to Standby")
   #expect(controller.errorPresentationModel.presentation == nil)
   #expect(controller.presentationModel.action == nil)
   #expect(!panel.hasShadow)

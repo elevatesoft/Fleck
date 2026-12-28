@@ -156,9 +156,9 @@ final class FleckPillFrameStore: ObservableObject {
 final class FleckPillLivePresentationModel: ObservableObject {
   static let openDuration = 0.30
   nonisolated static let flattenDuration = 0.31
-  static let closeDuration = 0.33
+  nonisolated static let closeDuration = 0.33
 
-  private struct Tween {
+  struct Tween {
     let from: Double
     let to: Double
     let start: TimeInterval

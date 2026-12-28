@@ -504,17 +504,21 @@ func WorkspaceSearchHostingKeepsThePanelInsideMinimumWidth() async throws {
 
 @Test @MainActor func workspaceSearchActivationRestoreRunsAfterDismissal() async throws {
   let controller = WorkspaceSearchController()
-  var restores = 0
+  var presentationsAtRestore: [Bool] = []
   controller.present()
   controller.setActivationFocusRestore {
-    restores += 1
+    presentationsAtRestore.append(controller.isPresented)
     return true
   }
 
+  #expect(presentationsAtRestore.isEmpty, "Focus restored before dismissal")
   controller.dismiss()
-  for _ in 0..<12 { await Task.yield() }
+  let restored = try await waitForWorkspaceSearchActivationRestore {
+    !presentationsAtRestore.isEmpty
+  }
 
-  #expect(restores == 1)
+  #expect(restored, "Timed out waiting for focus restoration")
+  #expect(presentationsAtRestore == [false])
 }
 
 @Test @MainActor func workspaceSearchActivationRestoreIsCancelledByReopening() async throws {
@@ -528,7 +532,7 @@ func WorkspaceSearchHostingKeepsThePanelInsideMinimumWidth() async throws {
 
   controller.dismiss()
   controller.present()
-  for _ in 0..<12 { await Task.yield() }
+  await settleWorkspaceSearchActivationRestore()
 
   #expect(restores == 0)
 }

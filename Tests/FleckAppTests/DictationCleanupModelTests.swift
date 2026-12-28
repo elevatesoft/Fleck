@@ -203,6 +203,158 @@ func cleanupCannotDropVocabularyInContentOrAnUnfiledHeading(request: NoteCleanup
   #expect(try await cleaner.clean(request) == .rejected)
 }
 
+private let statusLight = "We should add a small status light for the offline library."
+private let settingsPage =
+  "Start working on the settings page because the spacing feels a bit off, and I think the buttons should be the same size."
+
+private func cleanupDecision(
+  _ spoken: String, answer: String, title: String?, protected: [String]
+) async throws -> NoteCleanupDecision {
+  try await ModelNoteCleaner(engine: StubEngine(answer), mayLoad: { true })
+    .clean(NoteCleanupRequest(rawText: spoken, protectedForms: protected, destinationTitle: title))
+}
+
+@Test(arguments: [
+  (
+    "For Fleck features, um, we should, um, add a small status light for the offline library.",
+    "For Fleck features, we should, add a small status light for the offline library.",
+    statusLight, "Fleck"
+  ),
+  (
+    "For fleck features, I want to start working on the settings page because the spacing feels a bit off, and I think the buttons should be the same size.",
+    "For fleck features, I want to start working on the settings page because the spacing feels a bit off, and I think the buttons should be the same size.",
+    settingsPage, "fleck"
+  ),
+  (
+    "For Fleck features, I want to start working on the settings page because the spacing feels a bit off, and I think the buttons should be the same size.",
+    "For Fleck features, I want to start working on the settings page because the spacing feels a bit off, and I think the buttons should be the same size.",
+    settingsPage, "Fleck"
+  ),
+  (
+    "Fleck features, I want to start working on the settings page because the spacing feels a bit off, and I think the buttons should be the same size",
+    "Fleck features, I want to start working on the settings page because the spacing feels a bit off, and I think the buttons should be the same size.",
+    settingsPage, "Fleck"
+  ),
+])
+func cleanupKeepsTheReplayedAnswersThatDroppedAFullTitleOpening(
+  dictated: String, rules: String, answer: String, form: String
+) async throws {
+  let cleaner = ModelNoteCleaner(engine: StubEngine(answer), mayLoad: { true })
+  let request = NoteCleanupRequest(
+    rawText: rules, protectedForms: [form], destinationTitle: "fleck features", dictatedText: dictated
+  )
+  #expect(try await cleaner.clean(request) == .accepted(answer))
+}
+
+@Test(arguments: [
+  ("Fleck features: order samples.", "fleck features", ["Fleck"]),
+  ("um, Fleck features, order samples.", "fleck features", ["Fleck"]),
+  ("Um, uh, so, Fleck features, order samples.", "fleck features", ["Fleck"]),
+  ("okay right er Fleck features : order samples.", "fleck features", ["Fleck"]),
+  ("uh For the Fleck feature ideas, order samples.", "fleck feature ideas", ["Fleck"]),
+  ("Erm, Fleck feature ideas: order samples.", "Fleck Feature Ideas", ["Fleck"]),
+  ("In Fleck features, order samples.", "Fleck features", ["Fleck"]),
+  ("Add to Fleck features: order samples.", "Fleck features", ["Fleck"]),
+  ("To my Fleck features note, order samples.", "Fleck features", ["Fleck"]),
+  ("For Harry’s Fleck ideas, order samples.", "Harry's Fleck ideas", ["Harry’s", "Fleck"]),
+  ("Harry's Fleck ideas, order samples.", "harry’s fleck ideas", ["Harry's", "Fleck"]),
+  ("For Fleck and Fleck, order samples.", "Fleck and Fleck", ["Fleck", "Fleck"]),
+])
+func cleanupForgivesTheVocabularyInsideADroppedFullTitle(
+  spoken: String, title: String, protected: [String]
+) async throws {
+  let answer = "Order samples."
+  #expect(try await cleanupDecision(spoken, answer: answer, title: title, protected: protected) == .accepted(answer))
+}
+
+@Test(arguments: [
+  "For Flek features, order samples.", "Flek features, order samples.", "For features, order samples.",
+])
+func cleanupCannotKeepADamagedFullTitleOpening(answer: String) async throws {
+  #expect(try await cleanupDecision(
+    "For Fleck features, order samples.", answer: answer, title: "fleck features", protected: ["Fleck"]
+  ) == .rejected)
+}
+
+@Test(arguments: [
+  ("For New York, I think New York is lovely.", "New York is lovely.", "New York", "New York"),
+  ("Fleck features, I think Fleck is slow.", "Fleck is slow.", "fleck features", "Fleck"),
+  ("For Fleck features I think Fleck is slow.", "I think Fleck is slow.", "fleck features", "Fleck"),
+])
+func cleanupKeepsAPhraseThatTheSpokenBodyReallyHas(
+  spoken: String, answer: String, title: String, form: String
+) async throws {
+  #expect(try await cleanupDecision(spoken, answer: answer, title: title, protected: [form, form]) == .accepted(answer))
+}
+
+@Test func cleanupKeepsAnAnswerWhoseBodyStillNamesTheDroppedTitle() async throws {
+  let answer = "Fleck features are slow."
+  #expect(try await cleanupDecision(
+    "For Fleck features, Fleck features are slow.", answer: answer, title: "fleck features", protected: ["Fleck", "Fleck"]
+  ) == .accepted(answer))
+}
+
+@Test(arguments: [
+  "For Fleck features, the Fleck pill is slow.",
+  "Fleck features, the Fleck pill is slow.",
+])
+func cleanupCannotLoseABodyWordToTheOpeningTitle(spoken: String) async throws {
+  for answer in [
+    "The pill is slow.",
+    "The fleck pill is slow.",
+    "The Flec pill is slow.",
+    "For Fleck features, the pill is slow.",
+    "Fleck features, the pill is slow.",
+    "fleck features: the pill is slow.",
+    "Fleck features. The pill is slow.",
+    "Fleck features the pill is slow.",
+    "So, Fleck features, the pill is slow.",
+    "The pill is slow for Fleck features.",
+    "Fleck, the pill is slow.",
+    "For Fleck feature, the pill is slow.",
+    "um, Fleck feature the pill is slow.",
+  ] {
+    #expect(
+      try await cleanupDecision(spoken, answer: answer, title: "fleck features", protected: ["Fleck", "Fleck"])
+        == .rejected,
+      "\(answer)")
+  }
+}
+
+@Test(arguments: ["Fleck features, I want faster.", "Fleck features I want faster.", "um, fleck features I want faster."])
+func cleanupCannotKeepTheHeadingInsteadOfARepeatedTitleInTheBody(answer: String) async throws {
+  #expect(try await cleanupDecision(
+    "Fleck features, I want Fleck features faster.", answer: answer,
+    title: "fleck features", protected: ["Fleck", "Fleck"]
+  ) == .rejected)
+}
+
+@Test(arguments: ["Northstar, order samples.", "Northstar: order samples."])
+func cleanupDoesNotTreatABareSingleWordTitleAsAnOpening(spoken: String) async throws {
+  #expect(try await cleanupDecision(spoken, answer: "Order samples.", title: "Northstar", protected: ["Northstar"]) == .rejected)
+}
+
+@Test func cleanupDoesNotForgiveAWordThatIsOnlyPartOfASingleWordTitle() async throws {
+  #expect(try await cleanupDecision(
+    "For Fleck-beta, order samples.", answer: "Order samples.", title: "Fleck-beta", protected: ["Fleck"]
+  ) == .rejected)
+}
+
+@Test(arguments: [
+  NoteCleanupRequest(rawText: "Fleck features, order samples.", protectedForms: ["Fleck"]),
+  .init(rawText: "Fleck features, order samples.", protectedForms: ["Fleck"], destinationTitle: "Fleck roadmap"),
+  .init(rawText: "For Fleck features, order samples.", protectedForms: ["Fleck"], destinationTitle: "Supplies"),
+  .init(rawText: "Fleck features and Linear both need work.", protectedForms: ["Fleck", "Linear"], destinationTitle: "Fleck features"),
+  .init(rawText: "Fleck features need work.", protectedForms: ["Fleck"], destinationTitle: "Fleck features"),
+  .init(rawText: "Fleck features, Linear, and Notion need work.", protectedForms: ["Fleck"], destinationTitle: "Fleck features"),
+  .init(rawText: "Order samples, Fleck features, today.", protectedForms: ["Fleck"], destinationTitle: "Fleck features"),
+  .init(rawText: "For Fleck features, order samples.", protectedForms: ["fleck"], destinationTitle: "Fleck features"),
+])
+func cleanupCannotDropAFullTitleThatIsContentOrNotTheFiledNote(request: NoteCleanupRequest) async throws {
+  let cleaner = ModelNoteCleaner(engine: StubEngine("Order samples."), mayLoad: { true })
+  #expect(try await cleaner.clean(request) == .rejected)
+}
+
 @Test func memoryPressureKeepsTheModelUnloaded() async throws {
   let engine = StubEngine("Buy tea")
   let cleaner = ModelNoteCleaner(engine: engine, mayLoad: { false })

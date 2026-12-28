@@ -53,7 +53,16 @@ func activationSharesOneManagerWithInstallerAndBindsExactRecommendation() throws
   defer { TestPaths.remove(root) }
 
   let activation = ParakeetTDTTestActivation.make(
-    applicationSupportURL: root
+    applicationSupportURL: root,
+    configurationFactory: { baseRoot, hooks in
+      try ParakeetTDTTestConfiguration.make(
+        admittedBaseRoot: baseRoot,
+        capacityProvider: { 64 << 30 },
+        modelMutationWillBegin: hooks.modelMutationWillBegin,
+        startup: hooks.startup,
+        calibrate: hooks.calibrate
+      )
+    }
   )
   let installer = try #require(
     activation.installer as? EnhancedModelManagerInstaller

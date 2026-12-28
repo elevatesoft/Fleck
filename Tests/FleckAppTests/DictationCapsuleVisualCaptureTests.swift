@@ -1066,7 +1066,17 @@
         action: action,
         chooser: chooser
       )
+      let deadline = ContinuousClock.now + .seconds(1)
       try await Task.sleep(for: .milliseconds(250))
+      if controller.currentContext.status == .idle {
+        while controller.errorPresentationModel.presentation != nil, ContinuousClock.now < deadline {
+          try await Task.sleep(for: .milliseconds(16))
+        }
+        try #require(
+          controller.errorPresentationModel.presentation == nil,
+          "\(scenario) timed out waiting for the collapse to Standby"
+        )
+      }
       for _ in 0..<5 { await Task.yield() }
       panel.contentView?.layoutSubtreeIfNeeded()
       try record(

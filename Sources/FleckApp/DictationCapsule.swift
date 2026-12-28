@@ -370,6 +370,28 @@
     var chooser: DictationCapsuleChooser? = nil
     var repairStartedAt: TimeInterval? = nil
     var isRoutingFailure = false
+    var origin: FleckErrorShellOrigin? = nil
+
+    var canvasSize: CGSize {
+      guard let origin else { return layout.canvasSize }
+      return CGSize(
+        width: max(layout.canvasSize.width, origin.canvasSize.width),
+        height: max(layout.canvasSize.height, origin.canvasSize.height)
+      )
+    }
+
+    var shell: FleckErrorShellGeometry {
+      FleckErrorGeometry.shell(
+        dismissal: dismissal, target: target, origin: origin, layout: layout
+      )
+    }
+
+    func frozenShell(settlesOnError: Bool) -> FleckErrorShellOrigin {
+      FleckErrorGeometry.freeze(
+        shell, layout: layout, canvasSize: canvasSize, settlesOnError: settlesOnError,
+        initialContentOpacity: settlesOnError ? 0 : contentOpacity
+      )
+    }
 
     var message: String { messageOverride ?? sourceMessage ?? kind.message }
     var layout: FleckErrorLayout { kind.paperLayout ?? (isRoutingFailure ? .routing : .approved) }
@@ -465,7 +487,10 @@
     }
 
     var contentOpacity: Double {
-      1 - FleckPillGeometry.smooth(dismissal / 0.48)
+      let opacity = 1 - FleckPillGeometry.smooth(dismissal / 0.48)
+      guard let origin else { return opacity }
+      if origin.settlesOnError { return opacity * origin.progress }
+      return min(opacity, origin.initialContentOpacity * (1 - origin.progress))
     }
 
   }
@@ -476,6 +501,7 @@
     @Published private(set) var isActionPressed = false
 
     var onTransitionComplete: @MainActor (FleckErrorShellTarget) -> Void = { _ in }
+    var onReplacementSettled: @MainActor () -> Void = {}
     weak var animationWindow: NSWindow?
     private let monotonicNow: @MainActor () -> TimeInterval
     private var transitionTask: Task<Void, Never>?
@@ -483,6 +509,7 @@
     private var actionGeneration: UInt64 = 0
     private var readinessTransitionInProgress = false
     private var returningToIdle = false
+    private var isCollapsing = false
     private var reduceMotion = false
     private var isActionInFlight = false
 
@@ -514,16 +541,27 @@
       reduceMotion: Bool
     ) {
       self.reduceMotion = reduceMotion
+      let displayableChooser = context.displayableChooser(chooser)
+      let resolvedKind = FleckErrorKind.resolve(
+        context: context,
+        action: action,
+        chooser: displayableChooser
+      )
+      if context.status == .idle, resolvedKind == nil {
+        if presentation != nil { returnToIdle(animated: animated && !reduceMotion) }
+        return
+      }
+      let incomingFrame = presentation == nil ? entryFrame : nil
+      let interrupted = animated && !reduceMotion
+        ? presentation.flatMap {
+          (isCollapsing || $0.origin != nil) && $0.dismissal < 1 ? $0 : nil
+        }
+        : nil
       if returningToIdle {
         returningToIdle = false
         if context.status != .arming && context.status != .listening { clear() }
       }
-      let displayableChooser = context.displayableChooser(chooser)
-      if let kind = FleckErrorKind.resolve(
-        context: context,
-        action: action,
-        chooser: displayableChooser
-      ) {
+      if let kind = resolvedKind {
         guard readinessTransitionInProgress
           || presentation?.kind != kind
           || presentation?.sessionID != context.sessionID
@@ -532,23 +570,27 @@
         transitionGeneration &+= 1
         actionGeneration &+= 1
         readinessTransitionInProgress = false
-        let target = entryFrame.map {
+        let target = incomingFrame.map {
           $0.expansion > 0.5 ? FleckErrorShellTarget.activating : .standby
         } ?? .standby
-        let shouldAnimate = animated && !reduceMotion && entryFrame != nil
+        let shouldAnimate = animated && !reduceMotion && incomingFrame != nil
         isActionPressed = false
         isActionInFlight = false
+        isCollapsing = false
         presentation = FleckErrorPresentation(
           kind: kind,
           sessionID: context.sessionID,
           phase: .default,
-          dismissal: shouldAnimate ? 1 : 0,
-          target: target,
-          sourceFrame: shouldAnimate ? entryFrame : nil,
+          dismissal: interrupted?.dismissal ?? (shouldAnimate ? 1 : 0),
+          target: interrupted?.target ?? target,
+          sourceFrame: interrupted == nil
+            ? (shouldAnimate ? incomingFrame : nil)
+            : (interrupted?.sourceFrame ?? entryFrame),
           messageOverride: nil,
-          actionToken: nil
+          actionToken: nil,
+          origin: interrupted?.frozenShell(settlesOnError: true)
         )
-        if shouldAnimate {
+        if shouldAnimate || interrupted != nil {
           animateDismissal(to: 0, duration: 0.24, generation: transitionGeneration)
         }
         return
@@ -611,6 +653,7 @@
       transitionTask?.cancel()
       transitionTask = nil
       returningToIdle = false
+      isCollapsing = false
       transitionGeneration &+= 1
       actionGeneration &+= 1
       readinessTransitionInProgress = false
@@ -626,6 +669,7 @@
       }
       guard !returningToIdle else { return }
       returningToIdle = true
+      guard !isCollapsing else { return }
       transition(to: .standby, sessionID: nil, animated: true, reduceMotion: false)
     }
 
@@ -685,12 +729,21 @@
       reduceMotion: Bool
     ) {
       guard var presentation else { return }
+      let wasCollapsing = isCollapsing
       isActionPressed = false
       isActionInFlight = false
       readinessTransitionInProgress = target == .activating
+      isCollapsing = target == .standby
       transitionTask?.cancel()
       transitionGeneration &+= 1
       actionGeneration &+= 1
+      if !animated || reduceMotion || presentation.dismissal >= 1 {
+        presentation.origin = nil
+      } else if presentation.origin != nil
+        || (presentation.target != target && (wasCollapsing || presentation.dismissal > 0))
+      {
+        presentation.origin = presentation.frozenShell(settlesOnError: false)
+      }
       presentation.target = target
       presentation.sessionID = sessionID
       presentation.sourceFrame = nil
@@ -722,7 +775,9 @@
     private func animateDismissal(to target: Double, duration: Double, generation: UInt64) {
       guard let presentation else { return }
       let startValue = presentation.dismissal
-      let startTime = monotonicNow()
+      let tween = FleckPillLivePresentationModel.Tween(
+        from: 0, to: 1, start: monotonicNow(), duration: duration
+      )
       transitionTask?.cancel()
       transitionTask = Task { @MainActor [weak self] in
         let ticks = DisplayTicks()
@@ -742,15 +797,17 @@
           guard let self, !Task.isCancelled, self.transitionGeneration == generation,
             var current = self.presentation
           else { return }
-          let progress = min(max((self.monotonicNow() - startTime) / duration, 0), 1)
-          current.dismissal = FleckPillGeometry.mix(
-            startValue,
-            target,
-            FleckPillGeometry.smooth(progress)
-          )
+          let now = self.monotonicNow()
+          let progress = tween.value(at: now)
+          current.dismissal = FleckPillGeometry.mix(startValue, target, progress)
+          current.origin?.progress = progress
+          let isComplete = now - tween.start >= tween.duration
+          let replacementSettled = isComplete && target == 0 && current.origin != nil
+          if replacementSettled { current.origin = nil }
           self.presentation = current
-          if progress == 1 {
+          if isComplete {
             if target == 1 { self.onTransitionComplete(current.target) }
+            if replacementSettled { self.onReplacementSettled() }
             return
           }
         }
@@ -2362,6 +2419,10 @@
       inputRouter.onDragEnded = { [weak self] point, cancelled in
         self?.dragEnded(at: point, cancelled: cancelled)
       }
+      errorPresentationModel.onReplacementSettled = { [weak self] in
+        guard let self else { return }
+        self.applyCurrentFrame(animated: false, from: self.currentContext.status)
+      }
       errorPresentationModel.onTransitionComplete = { [weak self] target in
         guard let self else { return }
         if target == .standby, self.currentContext.status != .idle {
@@ -2570,9 +2631,7 @@
       let now = monotonicNow()
       let displayedSessionID = displayedContext.sessionID ?? currentContext.sessionID ?? fleckPillModel.sessionID
       let renderedFrame = displayedSessionID.flatMap(fleckPillModel.displayedFrame(for:))
-      let entryFrame = errorPresentationModel.presentation == nil
-        ? (renderedFrame ?? (fleckPillModel.isVisible ? fleckPillModel.frame : nil))
-        : nil
+      let entryFrame = renderedFrame ?? (fleckPillModel.isVisible ? fleckPillModel.frame : nil)
       var displayedEnergy = waveformModel.displayedEnergy(monotonicNow: now)
       currentContext = displayedContext
       lastCoordinatorEvent = coordinatorEvent
@@ -2613,7 +2672,7 @@
       currentChooser = displayableChooser
       currentChoiceHandler = onChoice
       panel.allowsActions = visibleAction != nil
-        || errorPresentationModel.presentation != nil
+        || (displayedContext.status != .idle && errorPresentationModel.presentation != nil)
         || displayableChooser?.choices.isEmpty == false
         || displayableChooser?.allowsKeepInInbox == true
       presentationModel.update(
@@ -2950,10 +3009,12 @@
     nonisolated static func errorSurfaceFrame(
       for dock: DictationCapsuleDock,
       in visibleFrame: CGRect,
-      layout: FleckErrorLayout = .approved
+      layout: FleckErrorLayout = .approved,
+      canvasSize: CGSize? = nil
     ) -> CGRect {
-      let width = min(max(CGFloat(layout.canvasWidth), 0), max(visibleFrame.width, 0))
-      let height = min(max(CGFloat(layout.canvasHeight), 0), max(visibleFrame.height, 0))
+      let size = canvasSize ?? layout.canvasSize
+      let width = min(max(size.width, 0), max(visibleFrame.width, 0))
+      let height = min(max(size.height, 0), max(visibleFrame.height, 0))
       let x: CGFloat
       let y: CGFloat
       switch dock {
@@ -3109,7 +3170,7 @@
       let finalFrame: CGRect = usesLivePillHost
         ? Self.livePillFrame(in: screen.visibleFrame)
         : usesErrorSurface
-          ? Self.errorSurfaceFrame(for: currentDock, in: screen.visibleFrame, layout: error?.layout ?? .approved)
+          ? Self.errorSurfaceFrame(for: currentDock, in: screen.visibleFrame, layout: error?.layout ?? .approved, canvasSize: error?.canvasSize)
         : Self.frame(
           for: currentDock,
           size: Self.size(
@@ -3776,12 +3837,6 @@
     var body: some View {
       let layout = presentation.layout
       ZStack {
-        FleckErrorLiveCanvas(
-          frames: pillFrames, presentation: presentation,
-          increaseContrast: increaseContrast, reduceTransparency: reduceTransparency, colors: colors
-        )
-        .allowsHitTesting(false)
-        .background(FleckRailFrameProbe(identifier: "fleck-error-surface"))
         if let actionTitle = presentation.actionTitle {
           FleckPaperErrorRow(
             message: presentation.message, layout: layout, ink: colors.paperErrorInk,
@@ -3805,6 +3860,18 @@
         }
       }
       .frame(width: layout.canvasWidth, height: layout.canvasHeight)
+      .background(alignment: .bottom) {
+        FleckErrorLiveCanvas(
+          frames: pillFrames, presentation: presentation,
+          increaseContrast: increaseContrast, reduceTransparency: reduceTransparency, colors: colors
+        )
+        .allowsHitTesting(false)
+        .background(FleckRailFrameProbe(identifier: "fleck-error-surface"))
+      }
+      .frame(
+        width: presentation.canvasSize.width, height: presentation.canvasSize.height,
+        alignment: .bottom
+      )
       .accessibilityElement(children: .contain)
     }
   }
@@ -4279,16 +4346,16 @@
         if hostingView.actionRegion(at: actionPoint) != nil {
           return super.hitTest(point)
         }
-        let geometry = FleckErrorGeometry.shell(
-          dismissal: error.dismissal,
-          target: error.target,
-          layout: error.layout
-        )
+        let geometry = error.shell
         let path = NSBezierPath()
+        let inset = CGPoint(
+          x: (error.canvasSize.width - error.layout.canvasSize.width) / 2,
+          y: error.canvasSize.height - error.layout.canvasSize.height
+        )
         func local(_ point: FleckPillPoint) -> NSPoint {
           NSPoint(
-            x: bounds.minX + point.x,
-            y: isFlipped ? bounds.minY + point.y : bounds.maxY - point.y
+            x: bounds.minX + inset.x + point.x,
+            y: isFlipped ? bounds.minY + inset.y + point.y : bounds.maxY - inset.y - point.y
           )
         }
         for command in geometry.fill.commands {

@@ -94,46 +94,93 @@
     }
 
     private func preservesVocabulary(_ request: NoteCleanupRequest, in text: String) -> Bool {
-      var required = request.protectedForms
+      let required = request.protectedForms
       if PersonalDictionaryResolver.cleanupPreserves(required, in: text) { return true }
       guard let title = request.destinationTitle, !title.isEmpty,
-            required.contains(where: { $0.caseInsensitiveCompare(title) == .orderedSame }),
-            let leadIn = Self.filedTitle(in: request.rawText, matching: title)
+            let spoken = Self.filedTitle(in: request.rawText, matching: title)
               ?? Self.filedTitle(in: request.dictatedText, matching: title),
-            Self.filedTitle(in: text, matching: title, requiresClauseBoundary: false) == nil,
-            let occurrence = required.firstIndex(of: leadIn)
+            Self.filedTitle(in: text, matching: title, requiresClauseBoundary: false) == nil
       else { return false }
-      required.remove(at: occurrence)
-      return PersonalDictionaryResolver.cleanupPreserves(required, in: text)
+      guard Self.isMultiword(title) else {
+        guard required.contains(where: { $0.caseInsensitiveCompare(title) == .orderedSame }),
+              let occurrence = required.firstIndex(of: spoken.title)
+        else { return false }
+        var remaining = required
+        remaining.remove(at: occurrence)
+        return PersonalDictionaryResolver.cleanupPreserves(remaining, in: text)
+      }
+      var forgiven: [String] = []
+      let remaining = required.filter { form in
+        guard !form.isEmpty,
+              PersonalDictionaryResolver.cleanupPreserves(forgiven + [form], in: spoken.title)
+        else { return true }
+        forgiven.append(form)
+        return false
+      }
+      return !forgiven.isEmpty && Self.removedOpening(of: title, from: text, spokenBody: spoken.body)
+        && PersonalDictionaryResolver.cleanupPreserves(remaining, in: text)
     }
 
-    private static func filedTitle(in text: String, matching title: String, requiresClauseBoundary: Bool = true) -> String? {
+    private static func pattern(matching title: String) -> String {
+      NSRegularExpression.escapedPattern(for: title)
+        .replacingOccurrences(of: "’", with: "'")
+        .replacingOccurrences(of: "'", with: "['’]")
+    }
+
+    private static func isMultiword(_ title: String) -> Bool {
+      title.split(whereSeparator: \.isWhitespace).count > 1
+    }
+
+    private static func removedOpening(of title: String, from text: String, spokenBody: Substring) -> Bool {
+      func words(_ value: some StringProtocol) -> [String] {
+        value.lowercased().replacingOccurrences(of: "’", with: "'")
+          .split { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == "'") }.map(String.init)
+      }
+      let title = Set(words(title)), answer = words(text), body = words(spokenBody)
+      guard title.allSatisfy({ word in answer.count { $0 == word } <= body.count { $0 == word } }) else { return false }
+      let fillers: Set = ["um", "uh", "er", "erm", "so", "well", "okay", "ok", "hey", "right", "and", "now", "then", "actually"]
+      let start = answer.drop(while: { fillers.contains($0) })
+      let cues = [["for", "the"], ["for"], ["in", "the"], ["in"], ["add", "to"], ["to", "my"]]
+      var length = cues.first { start.starts(with: $0) }?.count ?? 0
+      length += start.dropFirst(length).prefix(while: { title.contains($0) }).count
+      guard length > 0 else { return true }
+      let opening = start.prefix(length + 1)
+      return body.indices.contains { body[$0...].starts(with: opening) }
+    }
+
+    private static func filedTitle(
+      in text: String, matching title: String, requiresClauseBoundary: Bool = true
+    ) -> (title: String, body: Substring)? {
       let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
       let leadIn = requiresClauseBoundary ? #"^(?:(?:um|uh|erm),?[ \t]+)?"#
         : #"^(?:(?:um|uh|erm|so|well|okay|and|now|then|actually),?[ \t]+)*"#
-      let escapedTitle = NSRegularExpression.escapedPattern(for: title)
-      let forms: [(opening: String, suffix: String, boundary: String)] = [
-        (#"for[ \t]+(?:the[ \t]+)?"#, "", #",|[ \t]+(?:I|we)[ \t]+\p{L}"#),
+      let escapedTitle = isMultiword(title) ? pattern(matching: title) : NSRegularExpression.escapedPattern(for: title)
+      var forms: [(opening: String, suffix: String, boundary: String)] = [
+        (#"for[ \t]+(?:the[ \t]+)?"#, "",
+         isMultiword(title) ? #",|(?=[ \t]+(?:I|we)[ \t]+\p{L})"# : #",|[ \t]+(?:I|we)[ \t]+\p{L}"#),
         (#"in[ \t]+(?:the[ \t]+)?"#, "", ","),
         (#"add[ \t]+to[ \t]+"#, "", ":"),
         (#"to[ \t]+my[ \t]+"#, #"[ \t]+note"#, ","),
       ]
+      let bare = #"(?:(?:um|uh|er|erm|so|okay|ok|well|hey|right)[, \t]+)*"#
+      if requiresClauseBoundary, isMultiword(title) { forms.append((bare, "", #"[ \t]*[,:]"#)) }
       let name = #"\p{Lu}[\p{L}'’-]*(?:[ \t]+\p{Lu}[\p{L}'’-]*)*"#
       for form in forms {
         let boundary = requiresClauseBoundary ? "(?:\(form.boundary))" : #"(?![\p{L}\p{N}_])"#
-        let pattern = "\(leadIn)\(form.opening)(\(escapedTitle))\(requiresClauseBoundary ? form.suffix : "")\(boundary)"
+        let pattern = "\(form.opening == bare ? "^" : leadIn)\(form.opening)(\(escapedTitle))\(requiresClauseBoundary ? form.suffix : "")\(boundary)"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
               let titleRange = Range(match.range(at: 1), in: text),
               let matchRange = Range(match.range, in: text)
         else { continue }
-        if !requiresClauseBoundary { return String(text[titleRange]) }
         let tail = text[matchRange.upperBound...]
+        let found = (title: String(text[titleRange]), body: tail)
+        if !requiresClauseBoundary { return found }
         let startsWithNameList = tail.range(
           of: #"^\s*\#(name)(?:[ \t]+(?:and|or)[ \t]+\#(name))*,"#, options: .regularExpression
         ) != nil
         if !startsWithNameList, tail.contains(where: \.isLetter) {
-          return String(text[titleRange])
+          return found
         }
       }
       return nil

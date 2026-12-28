@@ -103,7 +103,16 @@ func gemmaActivationUsesCleanupRootRoleAndCanonicalPackagedHelper() throws {
 
   let activation = GemmaCleanupTestActivation.make(
     applicationSupportURL: root,
-    bundleURL: bundle
+    bundleURL: bundle,
+    configurationFactory: { baseRoot, hooks in
+      try GemmaCleanupTestConfiguration.make(
+        admittedBaseRoot: baseRoot,
+        capacityProvider: { 64 << 30 },
+        modelMutationWillBegin: hooks.modelMutationWillBegin,
+        startup: hooks.startup,
+        calibrate: hooks.calibrate
+      )
+    }
   )
   let installer = try #require(
     activation.installer as? EnhancedModelManagerInstaller
