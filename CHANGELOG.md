@@ -14,7 +14,7 @@ add a changelog entry.
 - You can download NVIDIA's Parakeet voice model, which runs on your Mac. Without it, Fleck uses Apple's on-device speech recognition.
 - With the voice model, Fleck also downloads a cleanup model of about 1 GB that improves the wording on your Mac. You can turn it off in Settings → Dictation.
 - Fleck can file a dictation in the note it belongs to. If it isn't sure, the words go to Inbox.
-- Fleck gets a few more saved multi-word names right.
+- Fleck uses the spellings you add to Vocabulary when it hears a match, even if it sounds like an ordinary word. Fleck is more cautious with spellings it suggests.
 
 ### A new start, and a fresh look
 - New setup screens walk you through your first note, the voice model, permissions, your talk key and connecting an AI app.

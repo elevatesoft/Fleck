@@ -5,9 +5,9 @@ to an edit, and how dictation and the Agent Connector stay inside their
 limits. For the short version, see the [README](../README.md). For the system
 boundaries, see [Architecture](../ARCHITECTURE.md).
 
-This page describes Fleck 2.0.0. Release packaging uses the **full edition**.
-A plain source build uses the Apple Speech-only graph described
-[below](#the-full-edition-and-its-models).
+This page describes Fleck 2.0.0. The release build supports downloadable voice,
+filing and wording models. A plain source build uses the Apple Speech-only
+graph described [below](#the-release-build-and-its-models).
 
 ## Three everyday flows
 
@@ -48,7 +48,7 @@ flowchart TB
 
   MCP[("MCP Swift SDK<br/>pinned revision")]
   Sparkle[("Sparkle<br/>pinned update framework")]
-  Enhanced[("Enhanced candidate package<br/>full edition (2.0.0)")]
+  Enhanced[("Enhanced candidate package<br/>release build (2.0.0)")]
 
   App --> Core
   App --> Protocol
@@ -61,7 +61,7 @@ flowchart TB
   Evaluation --> Core
   Eval --> Evaluation
   Lab --> Core
-  App -. "FLECK_ENHANCED_CANDIDATE=1 (full edition)" .-> Enhanced
+  App -. "FLECK_ENHANCED_CANDIDATE=1 (release build)" .-> Enhanced
 ```
 
 `FleckCore` has no UI dependency, and `FleckAgentProtocol` depends only on core value types. The app and the bridge never import each other: they meet across the protocol. See [the package manifest](../Package.swift) for the full graph and [the lockfile](../Package.resolved) for exact dependency pins.
@@ -159,12 +159,22 @@ flowchart TB
   `SpeechAnalyzer` with `DictationTranscriber`; earlier versions use
   `SFSpeechRecognizer` in on-device mode. None of them sends audio to a cloud
   recognizer.
+- **Vocabulary.** Fleck uses the spellings you add to Vocabulary when it hears
+  a match, even if it sounds like an ordinary word. Fleck is more cautious
+  with spellings it suggests. It can leave matches unchanged in quotes, code,
+  or existing note titles.
 - **Saved first, reworded after.** The rule-based text is saved right away. If
   **Improve wording** is on and its model is ready, the model then rewords that
   saved text. It has a time limit, and its answer is checked against what was
-  heard. If it is late, rejected or unavailable, the saved text stays.
-- **Filing.** Two small Core ML models compare a dictation with your notes. If
-  the match isn't clear, the words stay in Inbox.
+  heard. If it is late, rejected or unavailable, the saved text stays. If the
+  dictation is too long for the model, Fleck can still remove standalone
+  hesitations such as ‘um’ and ‘uh’ when the rules can do so safely.
+- **Filing.** With the filing models installed, start with a note's name to
+  help Fleck file the rest there. You don't have to pause after the name, even
+  in a long dictation. If Fleck files the text using that opening as a filing
+  instruction, it can leave the name out of the saved text. Two small Core ML
+  models compare what you said with your notes on your Mac. If the match isn't
+  clear, the words stay in Inbox.
 - **Audio.** Recordings aren't kept once they're text. One that couldn't be
   transcribed stays in Dictation History while Fleck is open, to export or
   delete. History keeps text and outcomes for 30 days.
@@ -225,9 +235,9 @@ Safety properties built into the protocol:
 
 Public `main` also contains opt-in note and task event subscriptions. Observation is off by default. Outbound, signed callbacks require scoped owner consent and a verified HTTPS endpoint. See the [changelog](../CHANGELOG.md).
 
-## The full edition and its models
+## The release build and its models
 
-The 2.0.0 full edition includes the local Enhanced graph: **NVIDIA Parakeet TDT
+The 2.0.0 release build includes the local Enhanced graph: **NVIDIA Parakeet TDT
 0.6B v2** (Core ML) for local transcription and the bundled **E5-small-v2** and
 **ms-marco-MiniLM-L6-v2** Core ML models for on-device content filing. Parakeet
 is optional. It is downloaded separately from its pinned upstream repository (CC BY 4.0; see
@@ -235,19 +245,19 @@ is optional. It is downloaded separately from its pinned upstream repository (CC
 filing model graphs, vocabulary and `recipe.json` are in
 `Contents/Resources/FilingModelSource`; the two weight files download from
 their pinned Hugging Face revisions like the voice model, and their license
-texts are in `Contents/Resources/Licenses`; they are not MPL-covered. The full
-edition also ships a cleanup helper and adapter; the base model,
+texts are in `Contents/Resources/Licenses`; they are not MPL-covered. The release
+build also ships a cleanup helper and adapter; the base model,
 `mlx-community/Qwen3-1.7B-4bit` (Apache-2.0), downloads at a pinned revision
 with the voice model and is not MPL-covered either. The Gemma cleanup
 model is not offered or downloaded in 2.0.0; its notice and manifest remain in
 the source for a future enablement. The Apple Speech-only edition keeps the
 Enhanced graph out.
 
-| | Apple Speech-only build | Full edition (2.0.0) |
+| | Apple Speech-only build | Release build (2.0.0) |
 | --- | --- | --- |
 | Dependencies | The pinned [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) and Sparkle, with resolutions in [`Package.resolved`](../Package.resolved) | Adds the candidate dependency package (FluidAudio) and its reviewed pins |
 | Enhanced source files | `EnhancedModelManager.swift` and `EnhancedSpeechCapture.swift` are excluded from the app target | Included, and app resources are processed |
-| Compile flags | None | `CLEAN_DICTATION_ENHANCED_CANDIDATE_REQUESTED` and `CLEAN_DICTATION_ENHANCED_CANDIDATE` in the full-edition Release build |
+| Compile flags | None | `CLEAN_DICTATION_ENHANCED_CANDIDATE_REQUESTED` and `CLEAN_DICTATION_ENHANCED_CANDIDATE` in the packaged Release build |
 | Distribution | Default source graph; a build from it isn't necessarily a release | The edition selected for 2.0.0 packaging, with pinned filing model sources and notices; model weights are not bundled |
 
 See the [Enhanced Local test guidance](../TESTING.md#enhanced-local-candidate)
@@ -262,7 +272,7 @@ download.
 - **Bounded integration.** Dictation and agent access fail closed or fall back to a safe local result rather than broadening access.
 - **Accessible and efficient.** Keyboard use, VoiceOver, Reduce Motion, contrast, idle CPU, memory pressure, and thermal state are architectural inputs, not afterthoughts.
 
-Dependencies stay rare: a new one needs a concrete runtime or maintenance benefit, compatible licensing, a reviewed immutable resolution, and no unnecessary effect on the ordinary app's size, network behavior, or idle resources. The ordinary package pins the Model Context Protocol Swift SDK and Sparkle; the full edition also pins FluidAudio through [`Packages/FleckEnhancedCandidateDependencies`](../Packages/FleckEnhancedCandidateDependencies/Package.resolved). Their resolutions are recorded in the lockfiles.
+Dependencies stay rare: a new one needs a concrete runtime or maintenance benefit, compatible licensing, a reviewed immutable resolution, and no unnecessary effect on the ordinary app's size, network behavior, or idle resources. The ordinary package pins the Model Context Protocol Swift SDK and Sparkle; the release build also pins FluidAudio through [`Packages/FleckEnhancedCandidateDependencies`](../Packages/FleckEnhancedCandidateDependencies/Package.resolved). Their resolutions are recorded in the lockfiles.
 
 ## Repository map
 

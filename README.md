@@ -40,9 +40,9 @@ Click the menu bar icon and write the thing down, or hold a key and say it. Flec
 Dictation is optional and works in English (US).
 
 - **Hold a key, in any app.** Pick a talk key, hold it, speak and let go. A small pill shows while Fleck listens. Double-tap the key to go hands-free.
-- **Filing.** With your cursor in a Fleck note, the words go there. Otherwise Fleck looks for a matching note and uses Inbox when it isn't sure.
+- **Filing.** With your cursor in a Fleck note, the words go there. Otherwise Fleck looks for a matching note and uses Inbox when it isn't sure. With the filing models installed, start with a note's name to help Fleck file the rest there. You don't have to pause after the name, even in a long dictation.
 - **Improve wording.** An optional local model can fix grammar and remove filler words after you dictate. If its rewrite isn't used, Fleck keeps the text it already saved.
-- **Vocabulary.** Teach Fleck the names and terms it should spell your way.
+- **Vocabulary.** Fleck uses the spellings you add to Vocabulary when it hears a match, even if it sounds like an ordinary word. Fleck is more cautious with spellings it suggests.
 - **Dictation History.** Fleck keeps your text for 30 days. If a recording couldn't be transcribed, you can export it while Fleck is open.
 
 All of this runs on your Mac. During setup you can download NVIDIA's Parakeet voice model, which brings the filing models and a wording model of about 1 GB with it. Without them, Fleck uses Apple's on-device speech recognition.
@@ -168,7 +168,7 @@ cd Fleck
 Scripts/run-nonempty-swift-tests.sh '^.+$'   # build the package and run its tests
 ```
 
-The tests can open windows and change focus, so run them in a separate macOS account or session with sample content. [Testing](TESTING.md) covers focused tests and packaging the app. This builds the Apple Speech-only version. [How Fleck works](docs/how-it-works.md#the-full-edition-and-its-models) explains how the full download differs, and `main` can be ahead of it.
+The tests can open windows and change focus, so run them in a separate macOS account or session with sample content. [Testing](TESTING.md) covers focused tests and packaging the app. This builds the Apple Speech-only version. [How Fleck works](docs/how-it-works.md#the-release-build-and-its-models) explains how the release build differs, and `main` can be ahead of it.
 
 ## Contributing
 

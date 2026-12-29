@@ -13,7 +13,7 @@
             {
               "type": "text",
               "lead": "",
-              "text": "The models in 2.0.0 are chosen to run on Macs with 8 GB of memory, so dictation, cleanup and filing work on the smallest Macs Fleck supports. Larger, more accurate models for Macs with more memory are planned for later releases."
+              "text": "The models in 2.0.0 are chosen to run on Macs with 8 GB of memory, so dictation, cleanup and filing work on the smallest Macs Fleck supports. Larger models for Macs with more memory are planned for later releases."
             }
           ]
         },
@@ -33,17 +33,17 @@
             {
               "type": "text",
               "lead": "Improve wording.",
-              "text": "With the voice model, Fleck also downloads a cleanup model of about 1 GB from Hugging Face. It runs on your Mac and fixes grammar and drops filler words after you dictate. Turn it off in **Settings → Dictation**."
+              "text": "With the voice model, Fleck also downloads a cleanup model of about 1 GB from Hugging Face. It runs on your Mac and can fix grammar and drop filler words after you dictate. If the dictation is too long for the model, rules can still remove standalone ‘um’ and ‘uh’. Turn off **Improve wording** in **Settings → Dictation**."
             },
             {
               "type": "text",
               "lead": "Filing by content.",
-              "text": "Fleck can file a dictation in the note it belongs to, using small models that run on your Mac. If it is not sure, the words go to Inbox."
+              "text": "The filing models run on your Mac. Start with a note's name to help Fleck file the rest there. You don't have to pause after the name, even in a long dictation. If it isn't sure, the words go to Inbox."
             },
             {
               "type": "text",
               "lead": "Vocabulary.",
-              "text": "Fleck gets a few more saved multi-word names right."
+              "text": "Fleck uses the spellings you add to Vocabulary when it hears a match, even if it sounds like an ordinary word. Fleck is more cautious with spellings it suggests."
             },
             {
               "type": "text",
@@ -118,7 +118,7 @@
             {
               "type": "text",
               "lead": "",
-              "text": "Purely anonymous, basic usage reports are on by default. They are used only to improve Fleck. Fleck sends:"
+              "text": "Purely anonymous, basic usage reports are on by default unless you turned them off before. They are used only to improve Fleck. Fleck sends:"
             },
             {
               "type": "text",
