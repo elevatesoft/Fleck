@@ -4,7 +4,7 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
-## [2.0.0] - 2026-12-27
+## [2.0.0] - 2026-12-29
 
 ### Made for every Apple silicon Mac
 - The models are chosen to run on Macs with 8 GB of memory. Larger ones for Macs with more memory are planned.
