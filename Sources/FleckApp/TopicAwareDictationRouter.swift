@@ -136,6 +136,38 @@ struct TopicAwareDictationRouter: DestinationRouting {
       return await decisionWithoutModels(analysis, transcript: transcript, candidates: candidates, inboxID: inboxID)
     }
     let deadline = contentFiling.deadline()
+    let legacy = await checkedFilingDecision(
+      analysis, transcript: transcript, candidates: candidates, inboxID: inboxID,
+      contentFiling: contentFiling, deadline: deadline)
+    switch legacy {
+    case .resolved, .filing: return legacy
+    case .inbox, .ambiguous: break
+    }
+    guard allowInferredFiling, analysis.abstention != .cancelled, analysis.acceptedCuts.isEmpty,
+      contentFiling.isUsable, !Task.isCancelled, ContinuousClock().now < deadline,
+      let heard = RecognizedCapture.text, !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard)
+    else { return legacy }
+    if case .filing(let plan) = analysis.decision, plan.outputs.count > 1 || plan.reviewInboxID != nil {
+      return legacy
+    }
+    guard let proof = OpeningProof.explicitIntent(
+      transcript: transcript, heard: heard, candidates: candidates, inboxID: inboxID),
+      Self.notes(filedBy: analysis.decision, inboxID: inboxID).allSatisfy({ $0 == proof.noteID }),
+      !(await contentFiling.lockedNoteIDs()).contains(proof.noteID),
+      await contentFiling.check(
+        proof.heardPayload, filing: proof.noteID, byRules: false, exactOpening: false, allowingPoorFit: true,
+        in: candidates, until: deadline) == .keep,
+      !(await contentFiling.lockedNoteIDs()).contains(proof.noteID),
+      contentFiling.isUsable, !Task.isCancelled, ContinuousClock().now < deadline,
+      !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard)
+    else { return legacy }
+    return .resolved(proof.noteID)
+  }
+
+  private func checkedFilingDecision(
+    _ analysis: TopicRoutingAnalysis, transcript: String, candidates: [DictationRoutingCandidate], inboxID: UUID?,
+    contentFiling: any ContentFiling, deadline: ContinuousClock.Instant
+  ) async -> DictationRoutingDecision {
     let proposed = await decision(analysis, transcript: transcript, candidates: candidates, inboxID: inboxID,
       engine: (contentFiling, deadline))
     let notes = Self.notes(filedBy: proposed, inboxID: inboxID)
@@ -347,6 +379,12 @@ struct TopicAwareDictationRouter: DestinationRouting {
     default: return nil
     }
     guard case .verified(let opening) = proof, opening.guardsPass else { return nil }
+    if !opening.delimited, !opening.directOrder {
+      let recognized = RecognizedCapture.trustedRoutingText ?? heard
+      guard OpeningProof.filedPayload(transcript, title: opening.title) != nil,
+        recognized == transcript || OpeningProof.filedPayload(recognized, title: opening.title) != nil
+      else { return nil }
+    }
     let punctuatedSingleWord = opening.delimited && SecondTopicCheck.titleWords(opening.title).count == 1
     guard (!punctuatedSingleWord || filed.isEmpty),
       filed.first.map({ $0 == opening.noteID }) ?? allowInferredFiling,

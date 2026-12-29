@@ -8500,7 +8500,7 @@ func parkedReplayWithTheRealRouterFilesASpokenCueToItsNoteWithoutReview() async 
   await queue.refresh()
   await queue.drain()
 
-  #expect(fixture.saver.savedTexts == [spoken])
+  #expect(fixture.saver.savedTexts == ["I wanna start working upon more sanding and sealing"])
   #expect(fixture.saver.destinationIDs == [bat.noteID])
   let record = try #require(await fixture.history.list().first)
   #expect(record.destination == bat)
@@ -9507,6 +9507,41 @@ func noteCleanIsInertWithoutACleaner() async throws {
   #expect(log.outcomes.isEmpty)
   #expect(fixture.saver.replaceCalls.isEmpty)
   #expect(fixture.saver.savedTexts == ["um buy tea tomorrow"])
+}
+
+@Test(arguments: [
+  NoteCleanupDecision.accepted("Garden cover the lettuce with paper."),
+  .rejected, .helperCold, nil,
+]) @MainActor
+func filedCaptureWordingReplacesOnlyTheFiledSpanAndKeepsOneUndo(answer: NoteCleanupDecision?) async throws {
+  let raw = "Garden cover the lettuce before lunch"
+  let target = DictationDestination(noteID: UUID(), title: "Garden")
+  let (fixture, log) = try noteCleanFixture(answer.map { FakeNoteCleaner($0) }, text: raw)
+  fixture.saver.destinations.append(target)
+  fixture.router.result = .resolved(target.noteID)
+
+  await dictate(fixture)
+  #expect(await log.wait())
+  let replacement = try #require(fixture.saver.replaceCalls.first)
+  #expect(replacement.receipt.noteID == target.noteID)
+  #expect(replacement.old == raw)
+  let expected = answer == .accepted("Garden cover the lettuce with paper.")
+    ? "Cover the lettuce with paper." : "Cover the lettuce before lunch"
+  #expect(replacement.new == expected)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(fixture.saver.savedTexts.isEmpty)
+}
+
+@Test @MainActor
+func filedCaptureWordingDoesNotRemoveATitleWhenRoutingStayedInInbox() async throws {
+  let raw = "Garden cover the lettuce before lunch"
+  let (fixture, log) = try noteCleanFixture(FakeNoteCleaner(.accepted(raw)), text: raw)
+  fixture.saver.destinations.append(.init(noteID: UUID(), title: "Garden"))
+  fixture.router.result = .inbox
+  await dictate(fixture)
+  #expect(await log.wait())
+  #expect(fixture.saver.replaceCalls.isEmpty)
 }
 
 @Test @MainActor

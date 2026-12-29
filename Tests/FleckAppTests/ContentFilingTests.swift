@@ -1197,6 +1197,164 @@ private func outputs(_ decision: DictationRoutingDecision) -> [UUID] {
   }
 }
 
+private let explicitNamedNotes = [
+  "Orchard", "Orchard Journal", "Project Atlas", "Receipts", "Retrospective", "Lab Records",
+  "Art Books", "Lighting", "Print Queue", "Research Log", "Inventory", "Maintenance", "Desk Notes",
+  "Backlog", "Toolbox", "Volunteers", "Running", "Cameras", "To File", "Inbox",
+].map { filingCandidate($0, "Earlier unrelated note material") }
+
+@Test(arguments: [
+  ["Orchard water the tomato seedlings on Friday.", "Orchard"],
+  ["Orchard journal check the grafts after lunch.", "Orchard Journal"],
+  ["Project Atlas confirm the courier pickup.", "Project Atlas"],
+  ["ProjectAtlas check the printer cartridge.", "Project Atlas"],
+  ["project-atlas reserve the small conference room.", "Project Atlas"],
+  ["Receipts what did the clerk charge for shipping?", "Receipts"],
+  ["For Retrospective, a checklist for rotating meeting facilitators.", "Retrospective"],
+  ["Add to Lab Records. Bring two clean sample vials.", "Lab Records"],
+  ["Add this to Lab Records: the red lead broke during setup.", "Lab Records"],
+  ["Please file the warranty slip in Receipts.", "Receipts"],
+  ["Can you add the botanical sketchbook to Art Books?", "Art Books"],
+  ["Lighting schedule the inspection May 4, actually no, May 5.", "Lighting"],
+  ["Print queue print the blue labels instead of the green ones.", "Print Queue"],
+  ["Research Log I saw six finches at the feeder.", "Research Log"],
+  ["For Inventory we need another spare cable.", "Inventory"],
+  ["Maintenance the garage shutter will not close fully.", "Maintenance"],
+  ["Desk notes my copper lamp stopped working.", "Desk Notes"],
+  ["Maintenance no more batteries from that supplier.", "Maintenance"],
+  ["Volunteers someone needs to collect the name badges.", "Volunteers"],
+  ["Cameras half the images have a bright spot.", "Cameras"],
+  ["Backlog, review the export screen on Tuesday.", "Backlog"],
+  ["Toolbox let’s put fresh blades in the utility knife.", "Toolbox"],
+  ["To File review the school permission slip.", "To File"],
+  ["Add to Art Books. Pack spare pens and the green notebook.", "Art Books"],
+  ["Put this in Research Log. Shake the container before it goes in the bath.", "Research Log"],
+  ["Receipts charge Aster 540 instead of 450.", "Receipts"],
+])
+func aStandalonePayloadProvesACompleteOpeningTitle(_ input: [String]) throws {
+  let inbox = explicitNamedNotes.last?.destination.noteID
+  let target = try #require(explicitNamedNotes.first { $0.destination.title == input[1] })
+  #expect(OpeningProof.explicitIntent(
+    transcript: input[0], heard: input[0], candidates: explicitNamedNotes, inboxID: inbox
+  )?.noteID == target.destination.noteID)
+}
+
+@Test(arguments: [
+  "Orchard fences look crooked after the storm.",
+  "Orchard cover protects the plants all winter.",
+  "Orchard Cover Protects The Plants All Winter.",
+  "Orchard is busier when the sun’s out.",
+  "Orchard Journal was delivered twice.",
+  "Project Atlas is behind schedule.",
+  "Project Atlas reports came in overnight.",
+  "Retrospective photos were printed last week.",
+  "Retrospective can be awkward when the room is full.",
+  "Lab Records are locked before noon.",
+  "Lighting is brighter in the next room.",
+  "Print Queue problems are easy to spot.",
+  "Research Log entries are useful in court.",
+  "Inventory counts are inconsistent this month.",
+  "Maintenance is noisy at the end of the day.",
+  "Backlog might get worse at the next milestone.",
+  "Toolbox handles are often rubber.",
+  "Volunteers keep bringing paper cups.",
+  "Running on wet gravel bothers my knees.",
+  "Cameras in winter drain batteries faster.",
+  "Receipts can be worth tracking for returns.",
+  "Art Bookshelves need more dusting.",
+  "Orchard check the gate. Buy noodles for dinner.",
+  "Orchard check the gate and then schedule a medical checkup.",
+  "Orchard water the trees. Actually file it in the archive.",
+  "Orchard water the trees, put this in Inventory.",
+  "Orchard water the trees. Cancel this capture.",
+  "Orchard water the trees. For Lab Records, check the labels.",
+  "Put the spare cable in Inventory and in Backlog.",
+  "Add a spare bulb to Inbox.",
+  "To file the new contracts you need a secure cabinet.",
+  "Put this in Research Log. Shake the container before it goes in the team archive.",
+  "Orchard check the gate for Inventory.",
+])
+func ordinaryOpeningsAndRealRedirectsAreNotExplicitFiling(_ text: String) {
+  #expect(OpeningProof.explicitIntent(
+    transcript: text, heard: text, candidates: explicitNamedNotes,
+    inboxID: explicitNamedNotes.last?.destination.noteID
+  ) == nil)
+}
+
+@Test(arguments: [
+  ["Camping gear straps never stay tight in heavy rain.", "Camping gear"],
+  ["Billing updates take longer in December.", "Billing updates"],
+  ["West exhibit the curator needs is no longer available.", "West exhibit"],
+  ["West exhibit they want to show the guests costs too much.", "West exhibit"],
+])
+func anOrdinaryTitleSubjectDoesNotGetAnUnpunctuatedRescue(_ example: [String]) async {
+  let candidates = [filingCandidate(example[1], ""), filingCandidate("Inbox", "")]
+  let service = ContentFilingService(engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  let text = example[0]
+  #expect(isHeld(await RecognizedCapture.$text.withValue(text) { await route(text, service, candidates) }))
+  #expect(OpeningProof.filedPayload(text, title: example[1]) == nil)
+}
+
+@Test(arguments: [
+  ["Garden prune the roses behind the shed.", "Garden", "prune the roses behind the shed."],
+  ["Recipes marinate the chicken overnight.", "Recipes", "marinate the chicken overnight."],
+  ["Shopping list eggs, oat milk and bread", "Shopping list", "eggs, oat milk and bread"],
+  ["Um Weekend plans Mateo can't leave until Saturday.", "Weekend plans", "Mateo can't leave until Saturday."],
+  ["Hiring Priyanka should sit in on the review.", "Hiring", "Priyanka should sit in on the review."],
+  ["Cedar website the footer needs their opening hours.", "Cedar website", "the footer needs their opening hours."],
+  ["Volunteer rota I need to forward the permits this week.", "Volunteer rota", "I need to forward the permits this week."],
+  ["Community hall the front gate open at noon.", "Community hall", "the front gate open at noon."],
+  ["Uh put this in Reading list: Borrow the exhibition catalog.", "Reading list", "Borrow the exhibition catalog."],
+  ["Add the exhibition catalog to Reading list.", "Reading list", ""],
+  ["Workshop air out the room —", "Workshop", "air out the room —"],
+])
+func filedPayloadUsesTheSameOpeningShapeWithoutRewritingTheSuffix(_ example: [String]) {
+  #expect(OpeningProof.filedPayload(example[0], title: example[1]) == (example[2].isEmpty ? nil : example[2]))
+}
+
+@Test func explicitOpeningNeedsTheSameUniqueTitleInBothViews() {
+  let text = "Project Atlas confirm the courier pickup."
+  let inbox = explicitNamedNotes.last?.destination.noteID
+  #expect(OpeningProof.explicitIntent(
+    transcript: text, heard: "Orchard confirm the courier pickup.",
+    candidates: explicitNamedNotes, inboxID: inbox
+  ) == nil)
+  #expect(OpeningProof.explicitIntent(
+    transcript: text, heard: text, candidates: explicitNamedNotes + [filingCandidate("Project-Atlas", "")],
+    inboxID: inbox
+  ) == nil)
+}
+
+@Test(arguments: [
+  "Orchard check the south gate before lunch.",
+  "Log this in Orchard. Check the south gate before lunch.",
+])
+func explicitOpeningWinsOverPoorFitButNotAnotherTopicOrAFailedCheck(_ text: String) async {
+  for verdict in [SecondTopicResult.hold(.piecePoorFit), .hold(.pieceElsewhere), .hold(.failedCall), .notReady] {
+    let engine = FakeEngine(verdict: verdict) { _ in .hold(.leadTooSmall, lead: nil) }
+    let service = ContentFilingService(engine: engine, undone: emptyUndone())
+    let decision = await RecognizedCapture.$text.withValue(text) { await route(text, service, explicitNamedNotes) }
+    #expect(engine.state_.withLock { $0.optIns.contains { $0.text == "check the south gate before lunch" } })
+    if verdict == .hold(.piecePoorFit) {
+      #expect(decision == .resolved(explicitNamedNotes[0].destination.noteID))
+    } else {
+      #expect(isHeld(decision))
+    }
+  }
+}
+
+@Test func explicitOpeningStillHonorsLocksAndUndo() async {
+  let text = "Orchard check the south gate before lunch."
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  let undone = emptyUndone()
+  undone.insert(text, captureID: UUID())
+  let id = explicitNamedNotes[0].destination.noteID
+  for service in [ContentFilingService(engine: engine, undone: undone),
+                  ContentFilingService(engine: engine, undone: emptyUndone(), locked: { [id] })] {
+    #expect(isHeld(await RecognizedCapture.$text.withValue(text) { await route(text, service, explicitNamedNotes) }))
+  }
+}
+
 private let oneActionCaptures = [
   "For School, today I'm going to email my teacher about the lab before I leave.",
   "For school today I'm going to email my teacher about the lab before I leave",

@@ -2011,10 +2011,11 @@ final class DictationCoordinator {
         receipt: receipt,
         rawText: text,
         dictatedText: dictatedText,
+        heardText: record.rawTranscript,
         protectedForms: protectedDictionaryForms,
-        destinationTitle: hasUnresolvedInbox || receipt.noteID == inbox?.destination.noteID
-          ? nil
-          : candidates.first { $0.destination.noteID == receipt.noteID }?.destination.title,
+        destinationTitle: !hasUnresolvedInbox && destinationID == receipt.noteID && receipt.noteID != inbox?.destination.noteID
+          ? destinationSnapshot.first { $0.destination.noteID == receipt.noteID }?.destination.title
+          : nil,
         savesHistory: savesHistory,
         ownsPresentation: !keepsReviewOnScreen,
         eligible: filingPlan == nil && receipt.filing == nil,
@@ -2669,6 +2670,7 @@ final class DictationCoordinator {
     receipt: DictationInsertionReceipt,
     rawText: String,
     dictatedText: String,
+    heardText: String,
     protectedForms: [String],
     destinationTitle: String?,
     savesHistory: Bool,
@@ -2676,30 +2678,43 @@ final class DictationCoordinator {
     eligible: Bool,
     afterwards: @escaping @MainActor (DictationInsertionReceipt) -> Void
   ) -> Bool {
-    guard let noteCleaner else { return false }
+    let noteCleaner = self.noteCleaner
     guard eligible, nonempty(rawText) != nil,
       !ownsPresentation || (recoveryReceipt == receipt && recoveryAction == .undo)
     else {
-      reportNoteClean(id, replaced: false, reason: .unsupported, since: clock.now())
+      if noteCleaner != nil { reportNoteClean(id, replaced: false, reason: .unsupported, since: clock.now()) }
       return false
     }
+    let request = NoteCleanupRequest(
+      rawText: rawText, protectedForms: protectedForms, destinationTitle: destinationTitle,
+      dictatedText: dictatedText
+    )
+    let rulesWording = noteCleaner == nil
+      ? FiledCaptureWording.finalText(rawText, request: request, heard: heardText)
+      : rawText
+    guard noteCleaner != nil || rulesWording != rawText else { return false }
     if !ownsPresentation, pendingNoteClean?.ownsPresentation == true {
       reportNoteClean(id, replaced: false, reason: .superseded, since: clock.now())
       return false
     }
     finishNoteClean(reason: .superseded)
     let startedAt = clock.now()
-    let request = NoteCleanupRequest(
-      rawText: rawText, protectedForms: protectedForms, destinationTitle: destinationTitle,
-      dictatedText: dictatedText
-    )
     let timeout = noteCleanTimeout
     let task = Task { @MainActor [weak self] in
       var decision: NoteCleanupDecision?
       var failure: NoteCleanOutcome.Reason?
       do {
-        decision = try await runWithinDictationDeadline(after: timeout) {
-          try await noteCleaner.clean(request)
+        if let noteCleaner {
+          decision = try await runWithinDictationDeadline(after: timeout) {
+            let outcome = try await noteCleaner.clean(request)
+            if case .accepted(let text) = outcome {
+              return .accepted(FiledCaptureWording.finalText(text, request: request, heard: heardText))
+            }
+            let rules = FiledCaptureWording.finalText(rawText, request: request, heard: heardText)
+            return rules == rawText ? outcome : .accepted(rules)
+          }
+        } else {
+          decision = .accepted(rulesWording)
         }
       } catch is CancellationError {
         return

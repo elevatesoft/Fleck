@@ -1092,7 +1092,7 @@
         decoderLayers: await manager.decoderLayerCount
       )
       let result = try await manager.transcribe(
-        samples,
+        try await ParakeetRecognitionAudio.prepare(samples),
         decoderState: &decoderState
       )
       let swaps = await vocabularySwaps(samples, result: result)
