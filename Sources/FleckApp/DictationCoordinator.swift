@@ -232,6 +232,15 @@ final class DictationCoordinator {
   private let offersInboxReview: Bool
   /// Told the capture and its routed text when the user undoes a capture that was filed out of Inbox.
   var onFilingUndone: ((UUID, String) -> Void)?
+  #if !FLECK_APPLE_DICTATION_ONLY
+    weak var receiptHistory: DictationUndoHistory?
+  #endif
+  var commitFocusedDictation: @MainActor (UUID, any FocusedDictationEditing, String)
+    -> FocusedDictationCommitReceipt? = { _, editor, text in
+      editor.commitFocusedDictation(text: text)
+    }
+  var focusedDictationDidPersist: (@MainActor (UUID) -> Void)?
+  var focusedDictationDidFail: (@MainActor (UUID) -> Void)?
   private var filedCapture: (id: UUID, text: String)?
   private let inboxAdvisor: (any DictationInboxAdvising)?
   private let inboxAdviceLexicalGuard = InboxAdviceLexicalGuard()
@@ -286,6 +295,7 @@ final class DictationCoordinator {
   private var replayCommitInFlight = false
   private var lastTerminalOutcome: (id: UUID, outcome: DictationTerminalOutcome)?
   private var replayAwaitingModel = false
+  private var replayUnsavedCaptureID: UUID?
 
   private(set) var phase: DictationPhase = .idle
   private(set) var copyableTranscript: String?
@@ -309,6 +319,15 @@ final class DictationCoordinator {
     capture == nil && shortcutID == nil && activeShortcutSessions.isEmpty
       && !recoveryOperationInFlight && !noteCleanSwapInFlight
   }
+
+  var isReceiptSaveInFlight: Bool { noteCleanSwapInFlight || adviceMoveInFlight }
+
+  var isNewCaptureActive: Bool {
+    guard let capture else { return false }
+    return !capture.isTerminating
+  }
+
+  var pendingNoteCleanCaptureID: UUID? { pendingNoteClean?.captureID }
 
   var canProvideInboxAdvice: Bool { inboxAdvisor != nil }
 
@@ -870,7 +889,10 @@ final class DictationCoordinator {
     }
     let engine: any SpeechEngine
     do {
-      engine = try await engineProvider.engineForCapture(preferred: selectedEngine)
+      engine = try await engineProvider.engineForCapture(
+        preferred: selectedEngine,
+        captureID: id
+      )
     } catch {
       await handleStartupFailure(id, error: error)
       return
@@ -1377,6 +1399,7 @@ final class DictationCoordinator {
         record: record,
         vocabularySwaps: result.vocabularySwaps,
         protectedDictionaryForms: result.protectedDictionaryForms,
+        trustedRoutingText: result.trustedRoutingText,
         savesHistory: savesHistory,
         historyIsDurable: historyIsDurable
       )
@@ -1660,7 +1683,9 @@ final class DictationCoordinator {
     guard let capture, capture.id == id else { return }
     var record = record
     setPipelineStage(.save, captureID: id)
-    guard let commitReceipt = capture.editor?.commitFocusedDictation(text: text) else {
+    guard let editor = capture.editor, let commitReceipt = commitFocusedDictation(id, editor, text)
+    else {
+      focusedDictationDidFail?(id)
       record.insertionOutcome = .unsaved
       guard let durable = await updateHistory(record, captureID: id, enabled: savesHistory)
       else { return }
@@ -1684,13 +1709,21 @@ final class DictationCoordinator {
       recordMeasurement(.persistenceCompleted, at: clock.now(), captureID: id)
       setFocusedPersistenceReceipt(persistenceReceipt, captureID: id)
       if isCancellationRequested(id) {
+        focusedDictationDidFail?(id)
         _ = await compensateFocusedPersistence(id)
         await completeCancellation(id)
         return
       }
-      guard await continueCapture(id) else { return }
+      guard await continueCapture(id) else {
+        focusedDictationDidFail?(id)
+        return
+      }
       record.insertionOutcome = .saved
-      guard await updateHistory(record, captureID: id, enabled: savesHistory) != nil else { return }
+      guard await updateHistory(record, captureID: id, enabled: savesHistory) != nil else {
+        focusedDictationDidFail?(id)
+        return
+      }
+      focusedDictationDidPersist?(id)
       finalizeFocusedCommit(id)
       if noteCleaner != nil { reportNoteClean(id, replaced: false, reason: .focused, since: clock.now()) }
       saver.learnFromFocusedDictation(
@@ -1707,6 +1740,7 @@ final class DictationCoordinator {
         )
       )
     } catch {
+      focusedDictationDidFail?(id)
       guard await continueCapture(id) else { return }
       record.insertionOutcome = .unsaved
       guard let durable = await updateHistory(record, captureID: id, enabled: savesHistory)
@@ -1728,6 +1762,7 @@ final class DictationCoordinator {
     record: DictationHistoryRecord,
     vocabularySwaps: [VocabularySwap] = [],
     protectedDictionaryForms: [String] = [],
+    trustedRoutingText: String? = nil,
     savesHistory: Bool,
     historyIsDurable: Bool
   ) async {
@@ -1752,6 +1787,7 @@ final class DictationCoordinator {
               transcript: text,
               vocabularySwaps: vocabularySwaps,
               protectedDictionaryForms: protectedDictionaryForms,
+              trustedRoutingText: trustedRoutingText,
               candidates: candidates,
               inboxID: inbox?.destination.noteID,
               onShortlist: { if !Task.isCancelled { shortlist.choices = $0 } }
@@ -2015,6 +2051,7 @@ final class DictationCoordinator {
     copyableTranscriptCaptureID = id
     if !preservesPreviousUndo {
       recoveryAction = historyIsDurable ? .openHistory : .copy
+      if replayingPendingDictationID == id { replayUnsavedCaptureID = id }
     }
     await terminate(
       id,
@@ -2354,9 +2391,16 @@ final class DictationCoordinator {
 
   private func rollbackEditor(_ id: UUID) {
     guard var capture, capture.id == id, !capture.editorCancelled else { return }
+    focusedDictationDidFail?(id)
     if let receipt = capture.focusedCommitReceipt {
-      capture.focusedEditorRollbackSucceeded =
-        capture.editor?.rollbackCommittedFocusedDictation(receipt) == true
+      capture.focusedEditorRollbackSucceeded = capture.editor.map { editor in
+        #if !FLECK_APPLE_DICTATION_ONLY
+          if let receiptHistory {
+            return receiptHistory.rollbackFocused(editor: editor, receipt: receipt)
+          }
+        #endif
+        return editor.rollbackCommittedFocusedDictation(receipt)
+      } ?? false
     } else {
       capture.editor?.cancelFocusedDictation()
       capture.focusedEditorRollbackSucceeded = true
@@ -2373,6 +2417,8 @@ final class DictationCoordinator {
     let compensated = await saver.compensateFocusedDictationSave(receipt)
     if compensated {
       recordMeasurement(.compensationCompleted, at: clock.now(), captureID: id)
+    } else {
+      focusedDictationDidFail?(id)
     }
     guard var latest = capture, latest.id == id else { return false }
     latest.focusedPersistenceCompensated = compensated
@@ -2521,6 +2567,7 @@ final class DictationCoordinator {
     guard !isShuttingDown, canConfigureShortcut, historyController.temporaryRecoveryRecord == nil,
       pendingRecognitionRetry == nil,
       recoveryAction == nil || recoveryAction == .undo
+        || replayUnsavedCaptureID != nil && replayUnsavedCaptureID == copyableTranscriptCaptureID
     else {
       return .notStarted
     }
@@ -2565,6 +2612,10 @@ final class DictationCoordinator {
     draft: String?,
     retry: DictationRecognitionRetry?
   ) -> String? {
+    if replayingPendingDictationID == id {
+      retry?.audio.discard()
+      return nil
+    }
     if let draft {
       copyableTranscript = draft
       copyableTranscriptCaptureID = id
@@ -2892,6 +2943,29 @@ final class DictationCoordinator {
       if let move = automaticAdviceMove, move.captureID == receipt.captureID {
         return await undoAutomaticAdviceMove(move, receipt: receipt)
       }
+      #if !FLECK_APPLE_DICTATION_ONLY
+        if let history = receiptHistory,
+          history.canHandleRecoveryUndo(captureID: receipt.captureID)
+        {
+          let result = await history.performRecoveryUndo(captureID: receipt.captureID)
+          switch result {
+          case .completed:
+            return .completed
+          case .openHistory:
+            recoveryAction = .openHistory
+            return .openHistory
+          case .openDestination(let noteID):
+            recoveryAction = .openDestination(noteID)
+            return .openDestination(noteID)
+          case .refused:
+            if case .openDestination(let noteID)? = recoveryAction {
+              return .openDestination(noteID)
+            }
+            recoveryAction = .undo
+            return nil
+          }
+        }
+      #endif
       finishNoteClean(reason: .undone)
       localCorrections.remove(receipt.captureID)
       if await saver.undoSmartCapture(receipt) {
@@ -2917,6 +2991,60 @@ final class DictationCoordinator {
     case .openDestination(let noteID):
       return .openDestination(noteID)
     }
+  }
+
+  func prepareReceiptUndo(captureID: UUID) {
+    if pendingNoteClean?.captureID == captureID {
+      finishNoteClean(reason: .undone)
+    }
+    if pendingRoutingAmbiguity?.ambiguity.captureID == captureID {
+      cancelInboxAdvice()
+    }
+  }
+
+  func completeReceiptUndo(captureID: UUID) {
+    recordMeasurement(.compensationCompleted, at: clock.now(), captureID: captureID)
+    localCorrections.remove(captureID)
+    if let filedCapture, filedCapture.id == captureID {
+      onFilingUndone?(filedCapture.id, filedCapture.text)
+      self.filedCapture = nil
+    }
+    clearRoutingAmbiguity(captureID: captureID)
+    if recoveryReceipt?.captureID == captureID {
+      recoveryReceipt = nil
+      recoveryAction = nil
+      copyableTranscript = nil
+      copyableTranscriptCaptureID = nil
+    }
+  }
+
+  func failReceiptUndo(captureID: UUID, noteID: UUID) {
+    if recoveryReceipt?.captureID == captureID {
+      recoveryAction = .openDestination(noteID)
+    }
+  }
+
+  func markReceiptHistoryFailure() {
+    recoveryAction = .openHistory
+  }
+
+  func restoreReceiptRecoveryState(
+    captureID: UUID,
+    noteID: UUID,
+    insertedSuffix: String,
+    filing: DictationFilingCommit?
+  ) {
+    guard capture == nil, shortcutID == nil, !recoveryOperationInFlight, !adviceMoveInFlight
+    else { return }
+    recoveryReceipt = DictationInsertionReceipt(
+      captureID: captureID,
+      noteID: noteID,
+      insertedSuffix: insertedSuffix,
+      filing: filing
+    )
+    recoveryAction = .undo
+    copyableTranscript = nil
+    copyableTranscriptCaptureID = nil
   }
 
   private func undoAutomaticAdviceMove(

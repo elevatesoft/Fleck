@@ -185,6 +185,14 @@ public final class FilingEngine: Sendable {
     /// The second-topic check. Unlike `decide`, it waits for loading and for every library handed to `index`
     /// before this call. It has no time limit of its own: cancel the task to stop it, which returns `.notReady`.
     public func secondTopicCheck(_ text: String, destination: String, byRules: Bool) async -> SecondTopicResult {
+        await secondTopicCheck(text, destination: destination, byRules: byRules, allowingPoorFit: false)
+    }
+
+    /// The second-topic check with the verified-opening poor-fit policy. `allowingPoorFit` skips the
+    /// early poor-fit return and still runs the full elsewhere check.
+    public func secondTopicCheck(
+        _ text: String, destination: String, byRules: Bool, allowingPoorFit: Bool
+    ) async -> SecondTopicResult {
         let wanted = status.withLock { $0.handed }
         var hurried = false
         while true {
@@ -199,7 +207,8 @@ public final class FilingEngine: Sendable {
             if let filer, indexed >= wanted {
                 if status.withLock({ $0.rejected }) { return .hold(.notIndexed) }
                 do {
-                    let hold = try await filer.secondTopicHold(text, destination: destination, byRules: byRules)
+                    let hold = try await filer.secondTopicHold(
+                        text, destination: destination, byRules: byRules, allowingPoorFit: allowingPoorFit)
                     return hold.map { .hold($0) } ?? .file
                 } catch is CancellationError {
                     return .notReady

@@ -121,6 +121,341 @@ import Testing
     await gate.openGate()
   }
 
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func warmSmartTakeParksBehindEarlierPendingAutomaticWorkAndReplaysInSpokenOrder() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    var ready = false
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { ready },
+      publish: { _ in }
+    )
+    let loadGate = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: loadGate)
+    let samplesA: [Float] = [0.25, -0.5]
+    let samplesB: [Float] = [0.5, 0.75]
+    let idA = UUID()
+    let idB = UUID()
+
+    let makeCapture: @MainActor (UUID, [Float]) -> EnhancedSpeechCapture = { id, samples in
+      let capture = EnhancedSpeechCapture(
+        verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+        makeInference: { inference },
+        makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+        canReplayWithApple: { _, _ in false },
+        defersColdRecording: true
+      )
+      capture.checkpointColdRecording = { recording in
+        await queue.checkpoint(recording, id: id, automaticallyFiles: true)
+      }
+      capture.shouldDeferRecording = {
+        await queue.hasEarlierReplayableAutomaticWork(excluding: id)
+      }
+      return capture
+    }
+
+    let captureA = makeCapture(idA, samplesA)
+    try await captureA.start(provisional: { _ in }, level: { _ in })
+    await loadGate.waitUntilWaiting()
+    do {
+      _ = try await captureA.finish()
+      Issue.record("Expected cold A to hand back its recording")
+    } catch let recording as UntranscribedDictationRecording {
+      #expect(recording.samples == samplesA)
+    }
+    await queue.releaseCheckpoint(idA, outcome: nil)
+    #expect(store.pending().map(\.id) == [idA])
+    for _ in 0..<100 where inference.abandonCount == 0 {
+      await Task.yield()
+    }
+    #expect(inference.abandonCount == 1)
+    #expect(inference.cancelCount == 1)
+
+    await loadGate.openGate()
+    let captureB = makeCapture(idB, samplesB)
+    try await captureB.start(provisional: { _ in }, level: { _ in })
+    for _ in 0..<100 where captureB.runtimeMeasurements.modelReadyAt == nil {
+      await Task.yield()
+    }
+    #expect(captureB.runtimeMeasurements.modelReadyAt != nil)
+    do {
+      _ = try await captureB.finish()
+      Issue.record("Expected warm B to park behind earlier pending A")
+    } catch let recording as UntranscribedDictationRecording {
+      #expect(recording.samples == samplesB)
+    }
+    #expect(queue.isCheckpointed(idB))
+    for _ in 0..<20 { await Task.yield() }
+    #expect(inference.abandonCount == 1)
+    #expect(inference.cancelCount == 1)
+    await queue.releaseCheckpoint(idB, outcome: nil)
+    #expect(store.pending().map(\.id) == [idA, idB])
+
+    ready = true
+    let replayer = OrderedPendingReplaySpy(queue: queue)
+    queue.replayer = replayer
+    await queue.drain()
+
+    #expect(replayer.replayed == [idA, idB])
+    #expect(replayer.consumedSamples == [samplesA, samplesB])
+    #expect(!replayer.consumedSamplesForAnotherID)
+    #expect(store.pending().isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func warmSmartTakeSavesDirectlyWithoutEarlierPendingWork() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { true },
+      publish: { _ in }
+    )
+    let inference = AudioFirstInferenceSpy()
+    let samples: [Float] = [0.25, -0.5]
+    let id = UUID()
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+      canReplayWithApple: { _, _ in false },
+      defersColdRecording: true
+    )
+    capture.checkpointColdRecording = { recording in
+      await queue.checkpoint(recording, id: id, automaticallyFiles: true)
+    }
+    capture.shouldDeferRecording = {
+      await queue.hasEarlierReplayableAutomaticWork(excluding: id)
+    }
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    for _ in 0..<100 where capture.runtimeMeasurements.modelReadyAt == nil {
+      await Task.yield()
+    }
+    #expect(capture.runtimeMeasurements.modelReadyAt != nil)
+    #expect(try await capture.finish() == "Transcript")
+    #expect(inference.transcribedSamples == [samples])
+    #expect(!queue.isCheckpointed(id))
+    #expect(store.pending().isEmpty)
+  }
+
+  @Test @MainActor
+  func earlierPendingWorkPredicateIgnoresExportOnlyAndOwnCheckpoint() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { true },
+      publish: { _ in }
+    )
+    let exportOnly = UUID()
+    let automatic = UUID()
+    try store.persist(
+      id: exportOnly, samples: [0.25], sampleRate: 16_000, capturedAt: Date(),
+      automaticallyFiles: false
+    )
+    try store.persist(
+      id: automatic, samples: [0.5], sampleRate: 16_000,
+      capturedAt: Date().addingTimeInterval(1)
+    )
+    await queue.refresh()
+
+    #expect(await queue.hasEarlierReplayableAutomaticWork(excluding: UUID()))
+    let excludingOwn = await queue.hasEarlierReplayableAutomaticWork(excluding: automatic)
+    #expect(!excludingOwn)
+
+    await queue.checkpoint(
+      .init(samples: [0.75], sampleRate: 16_000), id: automatic, automaticallyFiles: true
+    )
+    let excludingLiveCheckpoint = await queue.hasEarlierReplayableAutomaticWork(excluding: UUID())
+    #expect(!excludingLiveCheckpoint)
+    await queue.releaseCheckpoint(automatic, outcome: nil)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func earlierPendingWorkStopsDeferringAfterFailedReplayAttemptsExhaust() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    let first = UUID()
+    let second = UUID()
+    try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+    try store.persist(
+      id: second, samples: [0.5], sampleRate: 16_000,
+      capturedAt: Date().addingTimeInterval(1)
+    )
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { true },
+      publish: { _ in }
+    )
+    let replayer = FailingFirstPendingReplaySpy(failing: first)
+    queue.replayer = replayer
+
+    await queue.drain()
+    #expect(replayer.replayed == [first, first, first, second])
+    let stillEligible = await queue.hasEarlierReplayableAutomaticWork(excluding: UUID())
+    #expect(!stillEligible)
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+  func coldSmartTakeBehindBacklogParksBeforeAppleFallbackUnlessEmpty(empty: Bool) async throws {
+    let loadGate = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: loadGate)
+    let samples: [Float] = empty ? [] : [0.25, -0.5]
+    var appleAttempts = 0
+    var checkpoints: [[Float]] = []
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+      appleFallbackReadinessBound: .zero,
+      replayWithApple: { _, _ in
+        appleAttempts += 1
+        return "Apple transcript"
+      },
+      canReplayWithApple: { _, _ in true },
+      defersColdRecording: true
+    )
+    capture.shouldDeferRecording = { true }
+    capture.checkpointColdRecording = {
+      checkpoints.append($0.samples)
+      return true
+    }
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    await loadGate.waitUntilWaiting()
+    let finish = Task { @MainActor in try await capture.finish() }
+    for _ in 0..<100 where inference.abandonCount == 0 { await Task.yield() }
+    await loadGate.openGate()
+
+    if empty {
+      #expect(try await finish.value == nil)
+      #expect(checkpoints.isEmpty)
+    } else {
+      await #expect(throws: UntranscribedDictationRecording.self) { try await finish.value }
+      #expect(checkpoints == [samples])
+      #expect(inference.abandonCount == 1)
+    }
+    #expect(appleAttempts == 0)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func exhaustedTakeIsPassedThenSavesLateAfterRetryResetAcrossReopen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = UUID()
+    let second = UUID()
+    let now = Date()
+    let writer = PendingDictationStore(rootURL: root)
+    try writer.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+    try writer.persist(
+      id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+    )
+    let store = PendingDictationStore(rootURL: root)
+    let queue = PendingDictationQueue(
+      store: store, isFiled: { _ in false }, canReplay: { true }, publish: { _ in }
+    )
+    let replayer = ScriptedPendingReplaySpy()
+    replayer.result = { id in
+      id == first
+        ? .finished(.failed("engine"))
+        : .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+    queue.replayer = replayer
+
+    await queue.drain()
+    #expect(replayer.replayed == [first, first, first, second])
+    #expect(store.pending().map(\.id) == [first])
+    #expect(try store.samples(for: first) == [0.25])
+    let reopened = PendingDictationStore(rootURL: root)
+    #expect(reopened.pending().map(\.id) == [first])
+    #expect(try reopened.samples(for: first) == [0.25])
+
+    replayer.result = { _ in
+      .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+    queue.resetReplayFailures()
+    await queue.drain()
+    #expect(replayer.replayed == [first, first, first, second, first])
+    #expect(store.pending().isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func silentTakeIsPassedAndItsAudioSurvivesReopen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = UUID()
+    let second = UUID()
+    let now = Date()
+    let store = PendingDictationStore(rootURL: root)
+    try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+    try store.persist(
+      id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+    )
+    let queue = PendingDictationQueue(
+      store: store, isFiled: { _ in false }, canReplay: { true }, publish: { _ in }
+    )
+    let replayer = ScriptedPendingReplaySpy()
+    replayer.result = { id in
+      id == first
+        ? .finished(.noSpeech)
+        : .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+    queue.replayer = replayer
+
+    await queue.drain()
+    #expect(replayer.replayed == [first, second])
+    let reopened = PendingDictationStore(rootURL: root)
+    #expect(reopened.pending().map(\.id) == [first])
+    #expect(try reopened.samples(for: first) == [0.25])
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func waitingForTheModelNeverCountsAsAFailedAttempt() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = UUID()
+    let second = UUID()
+    let now = Date()
+    let store = PendingDictationStore(rootURL: root)
+    try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+    try store.persist(
+      id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+    )
+    let queue = PendingDictationQueue(
+      store: store, isFiled: { _ in false }, canReplay: { true }, publish: { _ in }
+    )
+    defer { queue.stop() }
+    let replayer = ScriptedPendingReplaySpy()
+    replayer.result = { _ in .awaitingModel }
+    queue.replayer = replayer
+
+    for _ in 0..<5 { await queue.drain() }
+
+    #expect(replayer.replayed == Array(repeating: first, count: 5))
+    #expect(store.pending().map(\.id) == [first, second])
+  }
+
+  @MainActor
+  private final class ScriptedPendingReplaySpy: PendingDictationReplaying {
+    var replayed: [UUID] = []
+    var result: (UUID) -> PendingDictationReplayResult = { _ in .notStarted }
+
+    func replayPendingDictation(
+      id: UUID, audioDuration _: Duration
+    ) async -> PendingDictationReplayResult {
+      replayed.append(id)
+      return result(id)
+    }
+  }
+
   @Test @MainActor
   func enhancedSpeechStartupReturnsWithAudioActiveWhileModelLoadIsSuspended() async throws {
     let loadGate = Gate()
@@ -760,6 +1095,7 @@ import Testing
     private(set) var loadCount = 0
     private(set) var cancelCount = 0
     private(set) var releaseCount = 0
+    private(set) var abandonCount = 0
     var loadError: Error?
 
     func loadDisposition(for _: URL) -> DictationRuntimeMeasurements.LoadDisposition? {
@@ -789,6 +1125,56 @@ import Testing
     func releaseResources() async {
       releaseCount += 1
       await releaseGate?.wait()
+    }
+
+    func abandonPendingLoad() async {
+      abandonCount += 1
+      await cancel()
+      await releaseResources()
+    }
+  }
+
+  @MainActor
+  private final class OrderedPendingReplaySpy: PendingDictationReplaying {
+    private let queue: PendingDictationQueue
+    private(set) var replayed: [UUID] = []
+    private(set) var consumedSamples: [[Float]] = []
+    private(set) var consumedSamplesForAnotherID = false
+
+    init(queue: PendingDictationQueue) {
+      self.queue = queue
+    }
+
+    func replayPendingDictation(
+      id: UUID, audioDuration _: Duration
+    ) async -> PendingDictationReplayResult {
+      replayed.append(id)
+      if queue.takeReplaySamples(for: UUID()) != nil {
+        consumedSamplesForAnotherID = true
+      }
+      if let samples = queue.takeReplaySamples(for: id) {
+        consumedSamples.append(samples)
+      }
+      return .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+  }
+
+  @MainActor
+  private final class FailingFirstPendingReplaySpy: PendingDictationReplaying {
+    private let failing: UUID
+    private(set) var replayed: [UUID] = []
+
+    init(failing: UUID) {
+      self.failing = failing
+    }
+
+    func replayPendingDictation(
+      id: UUID, audioDuration _: Duration
+    ) async -> PendingDictationReplayResult {
+      replayed.append(id)
+      return id == failing
+        ? .finished(.failed("engine"))
+        : .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
     }
   }
 

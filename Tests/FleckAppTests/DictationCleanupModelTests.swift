@@ -121,6 +121,58 @@ private func request(_ protected: [String] = []) -> NoteCleanupRequest {
   .init(rawText: "Um buy tea.", protectedForms: protected, destinationTitle: "Shopping", dictatedText: "um buy tea")
 }
 
+struct LongHesitationTestEngine: DictationCleanupEngine {
+  var path = "tooLong"
+
+  func prewarm() async {}
+  func unload() async {}
+  func clean(
+    dictated: String, rules: String, destination: String?, deadline: ContinuousClock.Instant
+  ) async -> DictationCleanupAnswer {
+    .init(text: nil, path: path)
+  }
+}
+
+@Test func onlyTooLongCanUseTheHesitationPass() async throws {
+  let raw = "Renovation. Um. So I met the contractor, umm, and kept the sink."
+  let request = NoteCleanupRequest(rawText: raw, protectedForms: [])
+  let tooLong = ModelNoteCleaner(engine: LongHesitationTestEngine(), mayLoad: { true })
+  #expect(try await tooLong.clean(request) ==
+    .accepted("Renovation. So I met the contractor, and kept the sink."))
+  for path in ["timedOut", "notInstalled", "badOutput"] {
+    let cleaner = ModelNoteCleaner(engine: LongHesitationTestEngine(path: path), mayLoad: { true })
+    #expect(try await cleaner.clean(request) == .rejected)
+  }
+}
+
+@Test(arguments: [
+  ("Uh, then I called. Erm. Umm, continue.", "Then I called. Continue."),
+  ("I checked, um, uhh, and she agreed.", "I checked, and she agreed."),
+  ("They went to the ER. Uh-huh. Well, okay, I like it, so I'll go.", nil),
+  ("She wrote “um” and 'uh'. Um, keep the literal wording.", nil),
+  ("Keep `um` verbatim. Uh, this is formatted text.", nil),
+  ("    print(um, uh, value)", nil),
+  ("# Notes, um, and other words", nil),
+  ("Ask Um to call. Call Erm, too. UM is an acronym.", nil),
+  ("I want to learn bookbinding. No wait, I want to try both.", nil),
+  (" No hesitation.  Café\twith\u{00a0}spaces.\n", nil),
+  ("Um. Uh. Erm.", nil),
+] as [(String, String?)])
+func longHesitationPassPreservesEverythingElse(row: (String, String?)) {
+  let (raw, expected) = row
+  let output = LongDictationHesitations.clean(raw, protectedForms: [], destinationTitle: nil)
+  #expect(output.utf8.elementsEqual((expected ?? raw).utf8))
+}
+
+@Test func longHesitationPassDoesNotAlterVocabularyOrTitles() async throws {
+  let raw = "Um, help with the notes. I spoke to Um, then left."
+  let cleaner = ModelNoteCleaner(engine: LongHesitationTestEngine(), mayLoad: { true })
+  let vocabulary = NoteCleanupRequest(rawText: raw, protectedForms: ["Um"])
+  let title = NoteCleanupRequest(rawText: raw, protectedForms: [], destinationTitle: "Um Projects")
+  #expect(try await cleaner.clean(vocabulary) == .rejected)
+  #expect(try await cleaner.clean(title) == .rejected)
+}
+
 @Test func theEnginesTextIsSavedExactlyAndEveryDoubtKeepsTheRules() async throws {
   let engine = StubEngine("Buy tea")
   let cleaner = ModelNoteCleaner(engine: engine, mayLoad: { true })

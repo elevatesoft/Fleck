@@ -5686,6 +5686,68 @@ private func isRepairRequired(_ state: EnhancedModelState) -> Bool {
   if case .repairRequired = state { return true }
   return false
 }
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func warmTakeThatCannotBeParkedIsSavedOnceDespiteEarlierPendingWork(hasCheckpoint: Bool)
+  async throws
+{
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PendingDictationStore(
+    rootURL: root,
+    limits: PendingDictationLimits(maximumCount: 1, maximumBytes: 1_000, maximumAge: 60)
+  )
+  let first = UUID()
+  try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { false }, publish: { _ in }
+  )
+  let fixture = try Fixture(preferred: .enhancedLocal)
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let inference = EnhancedInferenceSpy()
+  let samples: [Float] = [0.5, 0.75]
+  let capture = EnhancedSpeechCapture(
+    verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+    makeInference: { inference },
+    makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+    canReplayWithApple: { _, _ in false },
+    defersColdRecording: true
+  )
+  let provider = fixture.provider
+  provider.engines[.enhancedLocal] = capture
+  var checkpointResults: [Bool] = []
+  if hasCheckpoint {
+    capture.checkpointColdRecording = { recording in
+      guard let id = provider.captureIDs.last else { return false }
+      let stored = await queue.checkpoint(recording, id: id, automaticallyFiles: true)
+      checkpointResults.append(stored)
+      return stored
+    }
+  }
+  var backlogResults: [Bool] = []
+  capture.shouldDeferRecording = {
+    guard let id = provider.captureIDs.last else { return false }
+    let waiting = await queue.hasEarlierReplayableAutomaticWork(excluding: id)
+    backlogResults.append(waiting)
+    return waiting
+  }
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  let second = try #require(provider.captureIDs.last)
+  while capture.runtimeMeasurements.modelReadyAt == nil {
+    try Task.checkCancellation()
+    await Task.yield()
+  }
+  await fixture.coordinator.finish()
+
+  #expect(backlogResults == [true])
+  #expect(checkpointResults == (hasCheckpoint ? [false] : []))
+  #expect(inference.transcribedSamples == [samples])
+  #expect(fixture.saver.savedTexts == ["Transcript"])
+  #expect(fixture.saver.savedCaptureIDs == [second])
+  #expect(!queue.isCheckpointed(second))
+  #expect(store.pending().map(\.id) == [first])
+}
 #endif
 
 @Test(arguments: [false, true]) @MainActor
@@ -6339,7 +6401,15 @@ private final class FakeEngineProvider: SpeechEngineProviding {
   var engines: [DictationSpeechEngine: any SpeechEngine] = [:]
   var requestedKinds: [DictationSpeechEngine] = []
   var gate: Gate?
+  private(set) var captureIDs: [UUID] = []
   private var requestWaiters: [CheckedContinuation<Void, Never>] = []
+
+  func engineForCapture(
+    preferred: DictationSpeechEngine, captureID: UUID?
+  ) async throws -> any SpeechEngine {
+    if let captureID { captureIDs.append(captureID) }
+    return try await engineForCapture(preferred: preferred)
+  }
 
   func engineForCapture(preferred: DictationSpeechEngine) async throws -> any SpeechEngine {
     requestedKinds.append(preferred)
@@ -6790,6 +6860,7 @@ private final class FakeSaver: DictationSaving {
   var flushGate: Gate?
   var flushError: Error?
   var savedTexts: [String] = []
+  var savedCaptureIDs: [UUID] = []
   var deferredCaptureIDs: [UUID] = []
   var savedFilingPlans: [DictationFilingPlan] = []
   var undoReceipts: [DictationInsertionReceipt] = []
@@ -6842,6 +6913,7 @@ private final class FakeSaver: DictationSaving {
     if let saveGate { await saveGate.wait() }
     if let saveError { throw saveError }
     savedFilingPlans.append(plan)
+    savedCaptureIDs.append(captureID)
     savedTexts.append(plan.text)
     if let newInboxID = plan.newInboxID {
       destinations.append(DictationDestination(noteID: newInboxID, title: "Inbox"))
@@ -6865,6 +6937,7 @@ private final class FakeSaver: DictationSaving {
 
   func saveSmartCapture(text: String, captureID: UUID, destinationID: UUID?) async throws -> DictationInsertionReceipt {
     if let saveGate { await saveGate.wait() }
+    savedCaptureIDs.append(captureID)
     savedTexts.append(text)
     destinationIDs.append(destinationID)
     if let saveError { throw saveError }
@@ -8784,6 +8857,38 @@ func pendingDictationFilingFailureKeepsTranscriptAndRecordingAccessibleInHistory
   #expect(await fixture.historyController.delete(id))
   #expect(fixture.historyController.visibleRecords.isEmpty)
   #expect(store.pending().isEmpty)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func pendingDictationReplayThatCannotFileDoesNotHoldTheNextOne(historyEnabled: Bool) async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PendingDictationStore(rootURL: root)
+  let first = UUID()
+  let second = UUID()
+  let now = Date()
+  try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+  try store.persist(
+    id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+  )
+  let fixture = try Fixture(
+    processing: ProcessingProbe(result: processingResult("Recovered speech")),
+    historyEnabled: historyEnabled
+  )
+  fixture.saver.deniedDeferredCaptureID = first
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { true },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+
+  await queue.drain()
+
+  #expect(fixture.saver.deferredCaptureIDs == [first, first, first, second])
+  #expect(store.pending().map(\.id) == [first])
+  #expect(try store.samples(for: first) == [0.25])
 }
 
 @MainActor

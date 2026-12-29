@@ -207,10 +207,20 @@ public struct CompiledPersonalDictionary: Equatable, Sendable {
       .filter { excludedEntryIDs.contains($0.id) }
       .flatMap(\.aliases)
       + aliasesAfterPreferredCollisions.filter { ambiguousAliasKeys.contains($0.canonical) }
+    let manualEntryIDs = Set(remainingEntries.filter(\.isManual).map(\.id))
+    let existingClaims = Dictionary(grouping: effectiveEntries.flatMap { [$0.preferred] + $0.aliases }) {
+      $0.canonical.replacingOccurrences(of: "-", with: " ")
+    }
     let resolverRules = (
       safeClaimsByEntry.values.flatMap { claims in
         claims.map {
-          ResolverRule(
+          let manualPreferred = $0.aliasOrigin == nil && manualEntryIDs.contains($0.entryID)
+            && !aliasPreferredCollisionKeys.contains($0.canonical)
+          let parts = manualPreferred ? PersonalDictionaryResolver.preferredWordParts($0.exact) : []
+          let splitKey = PersonalDictionaryText.normalized(parts.joined(separator: " "))
+          let entryID = $0.entryID
+          let claimedByAnotherEntry = existingClaims[splitKey]?.contains { $0.entryID != entryID } == true
+          return ResolverRule(
             exactForm: $0.exact,
             canonicalClaim: $0.canonical,
             preferredForm: $0.preferredForm,
@@ -219,7 +229,9 @@ public struct CompiledPersonalDictionary: Equatable, Sendable {
             isCorrection: typedClaims.contains(
               TypedClaim(entryID: $0.entryID, canonical: $0.canonical)
             ),
-            aliasOrigin: $0.aliasOrigin
+            aliasOrigin: $0.aliasOrigin,
+            isManualPreferred: manualPreferred,
+            preferredParts: claimedByAnotherEntry ? [] : parts
           )
         }
       }
@@ -347,6 +359,8 @@ public struct CompiledPersonalDictionary: Equatable, Sendable {
       append("resolverPreferred", rule.preferredForm, to: &preimage)
       append("resolverEntryID", rule.entryID.uuidString.lowercased(), to: &preimage)
       append("resolverBlocker", rule.isBlocker ? "1" : "0", to: &preimage)
+      append("resolverManualPreferred", rule.isManualPreferred ? "1" : "0", to: &preimage)
+      append("resolverPreferredParts", rule.preferredParts.joined(separator: " "), to: &preimage)
     }
     append("protectedCount", String(protectedLexicon.count), to: &preimage)
     for value in protectedLexicon { append("protected", value, to: &preimage) }
@@ -419,6 +433,8 @@ extension CompiledPersonalDictionary {
     let isBlocker: Bool
     var isCorrection = false
     var aliasOrigin: PersonalDictionaryOrigin? = nil
+    var isManualPreferred = false
+    var preferredParts: [String] = []
   }
 
   private struct TypedClaim: Hashable {
@@ -438,12 +454,14 @@ extension CompiledPersonalDictionary {
     let id: UUID
     let preferred: Claim
     let aliases: [Claim]
+    let isManual: Bool
     let isPriority: Bool
     let usage: PersonalDictionaryUsage
 
     init(_ entry: PersonalDictionaryEntry) {
       let preferredForm = Self.exact(entry.preferredForm)
       id = entry.id
+      isManual = entry.origin == .manual
       preferred = Claim(
         exact: preferredForm,
         canonical: Self.canonical(preferredForm),

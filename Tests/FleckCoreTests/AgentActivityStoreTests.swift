@@ -28,6 +28,7 @@ import Testing
 @Test func agentActivityStoreCommitCreatesRecordAndActorScopedTombstone() throws {
   let root = temporaryAgentActivityURL()
   defer { try? FileManager.default.removeItem(at: root) }
+  #expect(!FileManager.default.fileExists(atPath: root.path))
   let store = AgentActivityStore(rootURL: root)
   let transaction = preparedTransaction()
   let receipt = receipt(for: transaction)
@@ -586,6 +587,124 @@ import Testing
   #expect(
     store.list(profileID: nil, visibleNoteIDs: [older.noteID]).map(\.changeID)
       == [newer.changeID, older.changeID]
+  )
+}
+
+@Test func agentActivityStoreMissingRootReturnsEmptyWithoutCreatingRoot() {
+  let root = temporaryAgentActivityURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = AgentActivityStore(
+    rootURL: root,
+    now: { Date(timeIntervalSince1970: 300) }
+  )
+  #expect(!FileManager.default.fileExists(atPath: root.path))
+
+  let records = store.list(profileID: nil, visibleNoteIDs: [UUID()])
+
+  #expect(records.isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: root.path))
+}
+
+@Test func agentActivityStoreDelayedListAfterRootDeletionReturnsEmptyWithoutRecreatingRoot()
+  async throws
+{
+  let root = temporaryAgentActivityURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+  let store = AgentActivityStore(rootURL: root, now: { createdAt })
+  let transaction = preparedTransaction(createdAt: createdAt)
+  try store.prepare(transaction)
+  try store.commit(changeID: transaction.changeID, receipt: receipt(for: transaction))
+  #expect(try directoryFiles(root, "AgentActivity/Records").count == 1)
+
+  let (release, continuation) = AsyncStream<Void>.makeStream()
+  async let listed: [AgentActivityRecord] = {
+    for await _ in release {
+      return store.list(profileID: nil, visibleNoteIDs: [transaction.noteID])
+    }
+    return []
+  }()
+  defer { continuation.finish() }
+  try FileManager.default.removeItem(at: root)
+  #expect(!FileManager.default.fileExists(atPath: root.path))
+  continuation.yield(())
+  continuation.finish()
+
+  let records = await listed
+  #expect(records.isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: root.path))
+}
+
+@Test func agentActivityStoreListAtThirtyDaysPurgesExpiredPreparedRecordsAndTombstones() throws {
+  let root = temporaryAgentActivityURL()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+  let expiry = createdAt.addingTimeInterval(30 * 24 * 60 * 60)
+  let clock = AgentActivityTestClock(createdAt)
+  let store = AgentActivityStore(rootURL: root, now: { clock.now })
+
+  let expiredPrepared = preparedTransaction(createdAt: createdAt)
+  try store.prepare(expiredPrepared)
+  let expiredCommitted = preparedTransaction(createdAt: createdAt)
+  try store.prepare(expiredCommitted)
+  try store.commit(
+    changeID: expiredCommitted.changeID,
+    receipt: receipt(for: expiredCommitted)
+  )
+  clock.now = createdAt.addingTimeInterval(1)
+  let freshPrepared = preparedTransaction(createdAt: clock.now)
+  try store.prepare(freshPrepared)
+  let freshCommitted = preparedTransaction(createdAt: clock.now)
+  try store.prepare(freshCommitted)
+  try store.commit(
+    changeID: freshCommitted.changeID,
+    receipt: receipt(for: freshCommitted)
+  )
+
+  let expiredPreparedFile = "\(expiredPrepared.changeID.uuidString.lowercased()).json"
+  let freshPreparedFile = "\(freshPrepared.changeID.uuidString.lowercased()).json"
+  let expiredCommittedFile = "\(expiredCommitted.changeID.uuidString.lowercased()).json"
+  let freshCommittedFile = "\(freshCommitted.changeID.uuidString.lowercased()).json"
+  let visible = Set([expiredCommitted.noteID, freshCommitted.noteID])
+
+  clock.now = expiry.addingTimeInterval(-1)
+  #expect(
+    Set(store.list(profileID: nil, visibleNoteIDs: visible).map(\.changeID))
+      == [expiredCommitted.changeID, freshCommitted.changeID]
+  )
+  #expect(
+    try directoryFiles(root, "AgentActivity/Prepared").map(\.lastPathComponent)
+      == [expiredPreparedFile, freshPreparedFile].sorted()
+  )
+  #expect(
+    try directoryFiles(root, "AgentActivity/Records").map(\.lastPathComponent)
+      == [expiredCommittedFile, freshCommittedFile].sorted()
+  )
+  #expect(
+    try directoryFiles(root, "AgentActivity/Tombstones").map(\.lastPathComponent)
+      == [expiredCommittedFile, freshCommittedFile].sorted()
+  )
+
+  clock.now = expiry
+  let listed = store.list(profileID: nil, visibleNoteIDs: visible)
+
+  #expect(listed.map(\.changeID) == [freshCommitted.changeID])
+  #expect(
+    try directoryFiles(root, "AgentActivity/Prepared").map(\.lastPathComponent)
+      == [freshPreparedFile]
+  )
+  #expect(
+    try directoryFiles(root, "AgentActivity/Records").map(\.lastPathComponent)
+      == [freshCommittedFile]
+  )
+  #expect(
+    try directoryFiles(root, "AgentActivity/Tombstones").map(\.lastPathComponent)
+      == [freshCommittedFile]
+  )
+  #expect(store.record(id: freshCommitted.changeID)?.receipt == receipt(for: freshCommitted))
+  #expect(
+    store.priorReceipt(actor: freshCommitted.actor, operationID: freshCommitted.operationID)
+      == receipt(for: freshCommitted)
   )
 }
 

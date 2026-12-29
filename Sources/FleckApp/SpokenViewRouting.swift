@@ -4,6 +4,9 @@ import FleckCore
 /// Routes the inserted text, then confirms the same per-chunk destinations come from what was
 /// actually spoken. A vocabulary swap may sharpen the text but can never be what turns a spoken
 /// command into an exact destination match; a decision that only exists because of a swap goes to review.
+/// Explicit typed aliases that were already resolved are neutral and do not trigger the reversal;
+/// learned and fuzzy swaps remain strict, and untrusted swaps still reverse to the spoken text
+/// before the second look.
 enum SpokenViewRouting {
   struct Slot: Equatable {
     let noteID: UUID?
@@ -16,16 +19,19 @@ enum SpokenViewRouting {
     transcript: String,
     vocabularySwaps: [VocabularySwap],
     protectedDictionaryForms: [String] = [],
+    trustedRoutingText: String? = nil,
     candidates: [DictationRoutingCandidate],
     inboxID: UUID?,
     onShortlist: @escaping @MainActor @Sendable ([DictationRoutingChoice]) -> Void
   ) async -> DictationRoutingDecision {
     // Both looks at this capture share one wait for content filing.
     await RecognizedCapture.$started.withValue(ContinuousClock().now) {
-      await routeBothViews(
-        router: router, transcript: transcript, vocabularySwaps: vocabularySwaps,
-        protectedDictionaryForms: protectedDictionaryForms, candidates: candidates, inboxID: inboxID,
-        onShortlist: onShortlist)
+      await RecognizedCapture.$trustedRoutingText.withValue(trustedRoutingText) {
+        await routeBothViews(
+          router: router, transcript: transcript, vocabularySwaps: vocabularySwaps,
+          protectedDictionaryForms: protectedDictionaryForms, candidates: candidates, inboxID: inboxID,
+          onShortlist: onShortlist)
+      }
     }
   }
 

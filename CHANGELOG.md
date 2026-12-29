@@ -6,6 +6,9 @@ add a changelog entry.
 
 ## [2.0.0] - 2026-12-27
 
+### Made for every Apple silicon Mac
+- The models are chosen to run on Macs with 8 GB of memory. Larger ones for Macs with more memory are planned.
+
 ### Talk instead of type
 - Hold your talk key in any app, speak, and let go. What you said is saved to your notes.
 - You can download NVIDIA's Parakeet voice model, which runs on your Mac. Without it, Fleck uses Apple's on-device speech recognition.

@@ -88,20 +88,22 @@ struct SpokenTopicRouting {
       default: return leadingCommandWithUnresolvedCue(in: hostChunks)
       }
     }
-    guard let cues = cues(after: first) else { return .contested }
+    guard let (cues, subordinate) = cues(after: first) else { return .contested }
     if hasFalseStart, cues.count < 2 { return .contested }
     let titles = self.titles
     var thoughts: [Thought] = []
     for (index, cue) in cues.enumerated() {
       let end = index + 1 < cues.count ? cues[index + 1].start : tokens.count
-      guard let thought = thought(cue, endingAt: end, titles: titles) else { return .contested }
+      guard let thought = thought(cue, endingAt: end, titles: titles, subordinate: subordinate)
+      else { return .contested }
       thoughts.append(thought)
     }
     return .thoughts(thoughts)
   }
 
-  private func cues(after first: Cue) -> [Cue]? {
+  private func cues(after first: Cue) -> (cues: [Cue], subordinate: Set<Int>)? {
     var cues = [first]
+    var subordinate: Set<Int> = []
     var cursor = first.body ?? first.name + 1
     while cursor < tokens.count {
       let before = gap(at: cursor)
@@ -110,6 +112,11 @@ struct SpokenTopicRouting {
       if separated || word == "on" || Self.prepositions.contains(word),
         let next = cue(at: cursor), separated || isRunOnTransition(next)
       {
+        if !separated, let subject = subordinateSubject(of: next) {
+          subordinate.insert(subject)
+          cursor += 1
+          continue
+        }
         guard cues.count < DictationFilingPlan.maximumCutChunkCount else { return nil }
         cues.append(next)
         cursor = next.body ?? next.name + 1
@@ -117,7 +124,7 @@ struct SpokenTopicRouting {
         cursor += 1
       }
     }
-    return cues
+    return (cues, subordinate)
   }
 
   private var titles: [Title] {
@@ -176,7 +183,7 @@ struct SpokenTopicRouting {
   func unresolvedForCueShortlist() -> LeadingCueShortlist? {
     guard !hasFalseStart, let first = cue(at: 0), first.marker < tokens.count,
       tokens[first.marker].lowered == "for", first.end == nil, first.body == nil,
-      let cues = cues(after: first), cues.count == 1,
+      let cues = cues(after: first)?.cues, cues.count == 1,
       TopicCorrectionDetector.signal(in: tokens) == .none,
       TopicSegmenter.markerCutTokenIndexes(in: tokens).isEmpty,
       DictationFilingPlan.sentenceCuts(in: source as String).isEmpty,
@@ -391,6 +398,29 @@ struct SpokenTopicRouting {
     return ["i", "i'm", "i've", "i'll", "we", "we're", "we've", "there's"].contains(tokens[body].lowered)
   }
 
+  /// The subject of a short `before`, `after` or `because` clause that ends its sentence. It opens no new thought.
+  private func subordinateSubject(of cue: Cue) -> Int? {
+    guard cue.body == nil, cue.name + 1 < tokens.count else { return nil }
+    let subject = topicEnd(from: cue.name, until: tokens.count)
+    guard subject > cue.name + 1,
+      ["i", "i'm", "i've", "i'll", "we", "we're", "we've"].contains(tokens[subject].lowered),
+      ["before", "after", "because"].contains(tokens[subject - 1].lowered)
+    else { return nil }
+    var end = subject + 1
+    while end < tokens.count, !gap(at: end).contains(where: { ".!?".contains($0) }) { end += 1 }
+    // A verb and at most one more word; anything longer may be a clause of its own.
+    let clause = (subject + 1)..<end
+    guard (1...2).contains(clause.count),
+      ((cue.name + 1)..<end).allSatisfy({ gap(at: $0).allSatisfy(\.isWhitespace) }),
+      clause.dropFirst().allSatisfy({ index in
+        let word = tokens[index].lowered
+        return !TopicSegmenter.possibleActions.contains(word) && !Self.transitions.contains(word)
+          && !Self.subjects.contains(word)
+      })
+    else { return nil }
+    return subject
+  }
+
   private func cue(at start: Int) -> Cue? {
     var index = start == 0 && hasFalseStart ? 2 : start
     while index < tokens.count,
@@ -457,7 +487,9 @@ struct SpokenTopicRouting {
     return true
   }
 
-  private func thought(_ cue: Cue, endingAt end: Int, titles: [Title], unresolvedCueOnly: Bool = false) -> Thought? {
+  private func thought(
+    _ cue: Cue, endingAt end: Int, titles: [Title], unresolvedCueOnly: Bool = false, subordinate: Set<Int> = []
+  ) -> Thought? {
     guard cue.name + 1 < end else { return nil }
     let isForCue = cue.end == nil && tokens[cue.marker].lowered == "for"
     let titleEnds = isForCue ? separatedTitleEnds(cue, until: end, titles: titles) : (named: nil, ambiguous: nil)
@@ -470,12 +502,13 @@ struct SpokenTopicRouting {
     let text = source.substring(with: NSRange(location: start, length: limit - start))
     let spokenWords = Array(tokens[body..<end])
     let spokenContent = spokenWords.map(\.lowered).filter { !Self.fillers.contains($0) }
+    let restartWords = (body..<end).filter { !subordinate.contains($0) }.map { tokens[$0].lowered }
     let prefaced = cue.start == 0 && hasFalseStart
     if prefaced, !["i", "i'm", "i've", "i'll", "we", "we're", "we've"].contains(spokenContent.first ?? "") {
       return nil
     }
     guard !Self.containsQuotation(text),
-      !Self.hasUncuedRestart(spokenContent, raw: spokenWords.map(\.lowered)),
+      !Self.hasUncuedRestart(restartWords.filter { !Self.fillers.contains($0) }, raw: restartWords),
       TopicCorrectionDetector.signal(in: Array(tokens[cue.start..<end])) == .none,
       !["or", "and"].contains(spokenWords[0].lowered),
       !(["that", "saying"].contains(spokenWords[0].lowered) && spokenWords.count > 1

@@ -16,6 +16,9 @@ private final class FakeEngine: FilingDeciding, Sendable {
     var judgement: String?
     var stray = false
     var strayAsked = 0
+    var optIns: [(text: String, destination: String)] = []
+    var poorFitStaysClosed = false
+    var checkVerdicts: [String: SecondTopicResult] = [:]
   }
 
   let state_ = OSAllocatedUnfairLock(initialState: State())
@@ -23,15 +26,18 @@ private final class FakeEngine: FilingDeciding, Sendable {
   let delay: Duration
   let verdict: SecondTopicResult
   let checkDelay: Duration
+  let optInVerdict: SecondTopicResult?
 
   init(
     delay: Duration = .zero, verdict: SecondTopicResult = .file, checkDelay: Duration = .zero,
-    engine: FilingEngineState = .ready, answer: @escaping @Sendable ([FilingNote]) -> FilingDecision
+    engine: FilingEngineState = .ready, optInVerdict: SecondTopicResult? = nil,
+    answer: @escaping @Sendable ([FilingNote]) -> FilingDecision
   ) {
     self.delay = delay
     self.answer = answer
     self.verdict = verdict
     self.checkDelay = checkDelay
+    self.optInVerdict = optInVerdict
     state_.withLock { $0.engine = engine }
   }
 
@@ -45,7 +51,7 @@ private final class FakeEngine: FilingDeciding, Sendable {
   }
 
   func judgeMayReopen(_ text: String, destination: String, held: SecondTopicHold) async -> Bool {
-    held == .namesAnotherNote || held == .piecePoorFit
+    held == .namesAnotherNote || (held == .piecePoorFit && !state_.withLock { $0.poorFitStaysClosed })
   }
 
   func judge(_ capture: String, held: FilingJudgeReason?) async -> String? {
@@ -56,7 +62,10 @@ private final class FakeEngine: FilingDeciding, Sendable {
   }
 
   func secondTopicCheck(_ text: String, destination: String, byRules: Bool) async -> SecondTopicResult {
-    state_.withLock { $0.checks.append((text, destination, byRules)) }
+    let verdict = state_.withLock {
+      $0.checks.append((text, destination, byRules))
+      return $0.checkVerdicts[text] ?? self.verdict
+    }
     if checkDelay > .zero {
       await withCheckedContinuation { continuation in
         DispatchQueue.global().asyncAfter(
@@ -67,6 +76,17 @@ private final class FakeEngine: FilingDeciding, Sendable {
     // A failure after a good load leaves the engine failed for good.
     if verdict == .unusable { state_.withLock { $0.engine = .failed("test") } }
     return verdict
+  }
+
+  func secondTopicCheck(
+    _ text: String, destination: String, byRules: Bool, allowingPoorFit: Bool
+  ) async -> SecondTopicResult {
+    guard allowingPoorFit else {
+      return await secondTopicCheck(text, destination: destination, byRules: byRules)
+    }
+    state_.withLock { $0.optIns.append((text, destination)) }
+    if let optInVerdict { return optInVerdict }
+    return verdict == .hold(.piecePoorFit) ? .file : verdict
   }
 
   func index(_ notes: [FilingNote]) { state_.withLock { $0.libraries.append(notes) } }
@@ -606,6 +626,107 @@ func aFullTitleOpeningStillHoldsACorrectionOrASecondNote(_ text: String) async {
   #expect(seen.judged.map(\.held) == [.check])
 }
 
+private let settingsRivalBody =
+  "The buttons on the settings page should be the same size. Tighten spacing, align button margins and reduce vertical padding."
+private let settingsOpeningText =
+  "Fleck features: I want the settings buttons to be the same size and the spacing needs to be a bit tighter."
+
+private func settingsCandidates(_ rivalTitle: String) -> [DictationRoutingCandidate] {
+  let mixed = Array(
+    repeating:
+      "Search speed, capture history, editor undo, Markdown rendering, and palette selection. Reference formatting, exports and app launch performance.",
+    count: 18
+  ).joined(separator: " ")
+  return [
+    filingCandidate("Fleck features", mixed),
+    filingCandidate("Fleck roadmap", "Release milestones and dictation across notes."),
+    filingCandidate("School", "Chemistry and computing class notes."),
+    filingCandidate("SAT", "Math and reading practice."),
+    filingCandidate("Studio website", "Web design."),
+    filingCandidate("Travel planning", "Bookings."),
+    filingCandidate("Groceries", "Shopping."),
+    filingCandidate(rivalTitle, settingsRivalBody),
+    filingCandidate("Inbox", ""),
+  ]
+}
+
+@Test(arguments: ["Settings buttons", "Settings"])
+func aJudgeCannotMoveAVerifiedOpeningToAnotherNote(_ rivalTitle: String) async {
+  let candidates = settingsCandidates(rivalTitle)
+  let engine = FakeEngine(verdict: .hold(.namesAnotherNote), answer: filing("Fleck features"))
+  engine.state_.withLock { $0.judgement = candidates[7].destination.noteID.uuidString }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(settingsOpeningText) {
+    await route(settingsOpeningText, service, candidates)
+  }
+  #expect(decision == .inbox)
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.map(\.byRules) == [true])
+  #expect(seen.judged.map(\.held) == [.check])
+}
+
+@Test func aJudgeCanRescueAVerifiedOpeningToTheSameNote() async {
+  let candidates = settingsCandidates("Settings buttons")
+  let engine = FakeEngine(verdict: .hold(.namesAnotherNote), answer: filing("Fleck features"))
+  engine.state_.withLock { $0.judgement = candidates[0].destination.noteID.uuidString }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(settingsOpeningText) {
+    await route(settingsOpeningText, service, candidates)
+  }
+  #expect(decision == .resolved(candidates[0].destination.noteID))
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.map(\.byRules) == [true])
+  #expect(seen.judged.map(\.held) == [.check])
+}
+
+@Test func aJudgeCanRescueAVerifiedOpeningAfterFillerCleanup() async {
+  let candidates = settingsCandidates("Settings buttons")
+  let raw =
+    "Fleck features, um, I want the settings buttons to be the same size and the spacing needs to be a bit tighter."
+  let engine = FakeEngine(verdict: .hold(.namesAnotherNote), answer: filing("Fleck features"))
+  engine.state_.withLock { $0.judgement = candidates[0].destination.noteID.uuidString }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await route(settingsOpeningText, service, candidates)
+  }
+  #expect(decision == .resolved(candidates[0].destination.noteID))
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.map(\.byRules) == [true])
+  #expect(seen.judged.map(\.held) == [.check])
+}
+
+@Test func aVerifiedOpeningWithDivergentRawIsNotReassignedByTheJudge() async {
+  let candidates = settingsCandidates("Settings buttons")
+  let cleaned = "Fleck features, fix the toolbar spacing."
+  let raw =
+    "Fleck features, fix the toolbar spacing, and the Settings buttons should be the same size."
+  let engine = FakeEngine(verdict: .hold(.namesAnotherNote), answer: filing("Fleck features"))
+  engine.state_.withLock { $0.judgement = candidates[7].destination.noteID.uuidString }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await route(cleaned, service, candidates)
+  }
+  #expect(decision == .inbox)
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.judged.map(\.held) == [.check])
+}
+
+@Test func aLaterTimedTaskAfterAFullTitleStaysHeld() async {
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let text = "Fleck features tidy the toolbar and next week I need to call the plumber."
+  #expect(isHeld(await route(text, service, fullTitled)))
+}
+
+@Test func aTitleThatOnlyStartsWithATimeWordCanOpenACapture() async {
+  let candidates = [filingCandidate("Morning run", "park loops and pace"), filingCandidate("Inbox", "")]
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: filing("Morning run"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(
+    await route("Morning run we need to loop the park twice.", service, candidates)
+      == .resolved(candidates[0].destination.noteID))
+}
+
 private let noteAndInbox = "For Fleck features, fix the toolbar spacing. For Garden plans, order more seeds."
 
 @Test func anUnknownSecondTitleLeavesANoteAndInboxPlan() async {
@@ -712,4 +833,405 @@ func aSameAttributeOnlyOutweighsAContentHoldWithBothOpenings(_ rawNamesTitle: Bo
 func aSamePlaceDoesNotExcuseTheCorrectionCue(_ place: String) {
   let text = "Fleck features, the notes should be the same \(place)."
   #expect(SecondTopicCheck.isCorrection(text, filingTo: "Fleck features", allowingSameAttribute: true))
+}
+
+private let opening = [
+  filingCandidate("Fleck features", "settings page ideas and toolbar polish"),
+  filingCandidate("Bike repair", "chain lube, brake pads, rear wheel truing"),
+  filingCandidate("Inbox", ""),
+]
+private let openingFiled = DictationRoutingDecision.resolved(opening[0].destination.noteID)
+private let noPause = "Fleck features the toolbar spacing feels tight"
+
+@Test(arguments: [true, false])
+func aNoPauseExactOpeningRescuesALegacyHold(_ scorerNamesTheNote: Bool) async {
+  let answer: @Sendable ([FilingNote]) -> FilingDecision
+  if scorerNamesTheNote {
+    answer = filing("Fleck features")
+  } else {
+    answer = { _ in .hold(.leadTooSmall, lead: nil) }
+  }
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: answer)
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(noPause, service, opening) == openingFiled)
+  let optIns = engine.state_.withLock { $0.optIns }
+  #expect(optIns.map(\.destination) == [opening[0].destination.noteID.uuidString])
+}
+
+@Test(arguments: [
+  SecondTopicResult.hold(.pieceElsewhere), .hold(.namesAnotherNote), .hold(.correction),
+  .hold(.notIndexed), .hold(.failedCall), .hold(.piecePoorFit), .notReady, .unusable,
+])
+func aRescueCheckThatDoesNotFileKeepsTheLegacyHold(_ verdict: SecondTopicResult) async {
+  let engine = FakeEngine(
+    verdict: .hold(.piecePoorFit), optInVerdict: verdict, answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(noPause, service, opening) == .inbox)
+  #expect(engine.state_.withLock { $0.optIns.count } == 1)
+}
+
+@Test(arguments: [
+  SecondTopicResult.hold(.pieceElsewhere), .hold(.correction), .hold(.notIndexed), .hold(.failedCall),
+  .notReady,
+])
+func onlyALegacyPoorFitIsCheckedAgain(_ verdict: SecondTopicResult) async {
+  let engine = FakeEngine(verdict: verdict, optInVerdict: .file, answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(noPause, service, opening) == .inbox)
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test func aPunctuatedOpeningIsLeftToTheShippingRoute() async {
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route("Fleck features— the toolbar spacing feels tight", service, opening) == .inbox)
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test(arguments: [SecondTopicResult.file, .hold(.pieceElsewhere)])
+func aPoorFitTheJudgeCannotReopenIsStillCheckedElsewhere(_ optInVerdict: SecondTopicResult) async {
+  let engine = FakeEngine(
+    verdict: .hold(.piecePoorFit), optInVerdict: optInVerdict, answer: filing("Fleck features"))
+  engine.state_.withLock { $0.poorFitStaysClosed = true }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(noPause, service, opening) == (optInVerdict == .file ? openingFiled : .inbox))
+  #expect(engine.state_.withLock { $0.optIns.count } == 1)
+  #expect(engine.state_.withLock { $0.judged }.isEmpty)
+}
+
+@Test func aNoteLockedDuringTheOptInCheckIsNotFiled() async {
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: filing("Fleck features"))
+  let note = opening[0].destination.noteID
+  let service = ContentFilingService(
+    engine: engine, undone: emptyUndone(),
+    locked: { engine.state_.withLock { $0.optIns.isEmpty } ? [] : [note] })
+  #expect(await route(noPause, service, opening) == .inbox)
+  #expect(engine.state_.withLock { $0.optIns.count } == 1)
+}
+
+private struct SplitEvidence: TopicRoutingEvidenceProviding {
+  func evidence(
+    for span: String, candidates _: [DictationRoutingCandidate], limit _: Int
+  ) async -> [TopicRoutingEvidence] {
+    let index = span.contains("brake") ? 1 : 0
+    return [
+      TopicRoutingEvidence(
+        noteID: opening[index].destination.noteID, contentRevision: opening[index].contentRevision,
+        score: 400, exactTermMatches: 3, excerpt: "")
+    ]
+  }
+}
+
+@Test func anUnrepresentableSplitIsNotRescued() async {
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  let router = TopicAwareDictationRouter(
+    evidence: SplitEvidence(), adjudicator: nil, allowMultiNoteFiling: false,
+    contentFiling: ContentFilingService(engine: engine, undone: emptyUndone()))
+  let text = noPause + " also order new brake pads"
+  let inbox = opening[2].destination.noteID
+  let analysis = await router.analyze(transcript: text, candidates: opening, inboxID: inbox)
+  #expect(analysis.abstention == .unrepresentableSplit)
+  let decision = await router.route(transcript: text, candidates: opening, inboxID: inbox)
+  #expect(decision == .ambiguous(analysis.suggestedChoices))
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test func aStrayClauseStopsARescue() async {
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: { _ in .hold(.leadTooSmall, lead: nil) })
+  engine.state_.withLock { $0.stray = true }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let text = noPause + ". The boiler engineer visits on Friday."
+  #expect(isHeld(await route(text, service, opening)))
+}
+
+@Test func anOpeningTwoNotesShareIsNotRescued() async {
+  let shared = opening + [filingCandidate("Fleck features", "release notes")]
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(isHeld(await route(noPause, service, shared)))
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test func aLegacyFilingStaysWhenTheNewGuardsWouldBlockIt() async {
+  let engine = FakeEngine(answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let text = "Fleck features, I actually like the new toolbar spacing."
+  #expect(await route(text, service, opening) == openingFiled)
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test func aLegacyJudgeFilingStaysWhenCleanupDroppedASecondTitle() async {
+  let cleaned = "Fleck features, fix the toolbar spacing."
+  let raw = "Fleck features, fix the toolbar spacing, and the Bike repair brake pads arrived."
+  let engine = FakeEngine(verdict: .hold(.namesAnotherNote), answer: filing("Fleck features"))
+  engine.state_.withLock { $0.judgement = opening[0].destination.noteID.uuidString }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await route(cleaned, service, opening)
+  }
+  #expect(decision == openingFiled)
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test func aLegacyNoteAndInboxPlanIsRetained() async {
+  let engine = FakeEngine(answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await route(noteAndInbox, service, fullTitled)
+  guard case .filing(let plan) = decision else {
+    Issue.record("expected a plan, got \(decision)")
+    return
+  }
+  #expect(plan.reviewInboxID == fullTitled[3].destination.noteID)
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test func aBlockedRedirectionLeavesTheLegacyChoicesAlone() async {
+  let text = "Fleck features the toolbar spacing feels tight, actually put it in the archive"
+  let analysis = await TopicAwareDictationRouter(adjudicator: nil).analyze(
+    transcript: text, candidates: opening, inboxID: opening[2].destination.noteID)
+  #expect(analysis.abstention == .noEvidence || analysis.abstention == .contested)
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(text, service, opening) == .ambiguous(analysis.suggestedChoices))
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test func aRedirectionOnlyTheRecognizerHeardBlocksARescue() async {
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(noPause + " actually put it in the archive") {
+    await route(noPause, service, opening)
+  }
+  #expect(isHeld(decision))
+  #expect(engine.state_.withLock { $0.optIns }.isEmpty)
+}
+
+@Test(arguments: [true, false])
+func aTypedAliasRescuesOnlyThroughItsTrustedText(_ trusted: Bool) async {
+  let raw = "Flex features the toolbar spacing feels tight"
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit), answer: filing("Fleck features"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await RecognizedCapture.$trustedRoutingText.withValue(trusted ? noPause : nil) {
+      await route(noPause, service, opening)
+    }
+  }
+  #expect(decision == (trusted ? openingFiled : .inbox))
+  let seen = engine.state_.withLock { $0 }
+  #expect(seen.checks.map(\.text) == [raw])
+  #expect(seen.optIns.map(\.text) == (trusted ? [raw] : []))
+}
+
+private let errandNotes = [
+  filingCandidate("School", "homework, teachers and lab reports"),
+  filingCandidate("Bike repair", "chain lube, brake pads, rear wheel truing"),
+  filingCandidate("Inbox", ""),
+]
+
+@Test(arguments: [
+  ("Groceries, buy three apples, no wait, four apples", "Groceries"),
+  ("Groceries, add milk to the list, scratch that, add eggs.", "Groceries"),
+  ("invoices, add the Stripe invoice, no wait, use QuickBooks.", "Invoices"),
+  ("Add to appointments. The test flight build review is at 2 p.m., not 3 p.m.", "Appointments"),
+  ("Project plan. Quick update on the website. The homepage is done.", "Project Plan"),
+  ("Um, notes, add a reminder to call the bank.", "Notes"),
+  ("Uh, add the project plan. Move the launch to April 2nd.", "Project Plan"),
+  ("Add the tax notes, store the receipts and one password.", "Tax Notes"),
+  ("Ah, project plan, at the launch date, March 4th", "Project Plan"),
+])
+func aLiteralOpeningSurvivesRecognizerPunctuationAndPayloadRepairs(_ text: String, _ title: String) async {
+  let candidate = filingCandidate(title, "")
+  let candidates = [candidate, filingCandidate("Other arrangements", ""), filingCandidate("Inbox", "")]
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(text) {
+    await route(text, service, candidates)
+  }
+  #expect(outputs(decision) == [candidate.destination.noteID])
+}
+
+@Test(arguments: [
+  ("Groceries, buy three apples, no wait, Recipes, bake four apples.", "Groceries", "Recipes"),
+  ("Groceries, add milk to the list, scratch that, put this in Recipes.", "Groceries", "Recipes"),
+  ("Invoices, add the Stripe invoice, no wait, put this in Tax Notes.", "Invoices", "Tax Notes"),
+  ("Add to appointments. Put this in Groceries instead.", "Appointments", "Groceries"),
+  ("Project plan. Quick update. This goes in Meeting Notes.", "Project Plan", "Meeting Notes"),
+  ("Meeting notes, stand-up, design review, and client call.", "Meeting Notes", "Design Review"),
+  ("Um, notes, add a reminder, then put this in Appointments.", "Notes", "Appointments"),
+  ("Uh, add the project plan.", "Project Plan", "Meeting Notes"),
+  ("Add the tax notes, scratch that.", "Tax Notes", "Invoices"),
+  ("Ah, project plan, cancel this note.", "Project Plan", "Meeting Notes"),
+  ("Add to lecture notes, review the slides. Add this to Class Notes.", "Lecture Notes", "Class Notes"),
+  ("Add to thesis ideas, on Reading Notes, cite Anthropic.", "Thesis Ideas", "Reading Notes"),
+])
+func literalOpeningCannotRescueASecondNoteOrCancellation(_ text: String, _ title: String, _ rival: String) async {
+  let candidate = filingCandidate(title, "")
+  let candidates = [candidate, filingCandidate(rival, ""), filingCandidate("Inbox", "")]
+  let proof = OpeningProof.resolve(
+    transcript: text, heard: text, trusted: nil, candidates: candidates,
+    inboxID: candidates.last?.destination.noteID, punctuatedOnly: true)
+  if case .verified(let opening) = proof { #expect(!opening.guardsPass) }
+  let engine = FakeEngine(verdict: .hold(.namesAnotherNote)) { _ in .hold(.leadTooSmall, lead: nil) }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(text) {
+    await route(text, service, candidates)
+  }
+  #expect(isHeld(decision))
+}
+
+@Test(arguments: [
+  ("Add to lecture notes, post hog tracks the onboarding funnel", "Lecture Notes"),
+  ("Add to thesis ideas, on the reading list, cite Anthropic.", "Thesis Ideas"),
+])
+func onePayloadDirectOrdersDoNotDependOnContentFit(_ text: String, _ title: String) async {
+  let candidate = filingCandidate(title, "")
+  let candidates = [candidate, filingCandidate("Reading Notes", ""), filingCandidate("Inbox", "")]
+  let engine = FakeEngine(verdict: .hold(.piecePoorFit)) { _ in .hold(.leadTooSmall, lead: nil) }
+  engine.state_.withLock { $0.stray = true }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(outputs(await route(text, service, candidates)) == [candidate.destination.noteID])
+}
+
+@Test func aDirectOrderKeepsAnIndependentSecondPayloadHeld() async {
+  let candidates = [filingCandidate("Lecture Notes", ""), filingCandidate("Inbox", "")]
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  engine.state_.withLock { $0.stray = true }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(isHeld(await route("Add to lecture notes, review the slides. The freezer stopped working.", service, candidates)))
+}
+
+@Test func aFullStopOpeningKeepsAnAlreadyPassingContentCheck() async {
+  let capture = "Bike. The bell dropped off while she was riding through the underpass and she needs a new one."
+  let normalized = "bike, the bell dropped off while she was riding through the underpass and she needs a new one."
+  let note = filingCandidate("Bike", "bell, riding")
+  let candidates = [note, filingCandidate("Inbox", "")]
+  let engine = FakeEngine(answer: filing("Bike"))
+  engine.state_.withLock { $0.checkVerdicts[normalized] = .hold(.pieceElsewhere) }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(outputs(await route(capture, service, candidates)) == [note.destination.noteID])
+  #expect(engine.state_.withLock { $0.checks.map(\.text) } == [capture])
+}
+
+private let longRenovation = "Renovation. The contractor measured the kitchen cabinets. No, wait. The 10th. "
+  + String(repeating: "The contractor measured the kitchen cabinets today. ", count: 10)
+
+@Test func aLongNamedCaptureChecksTheOpeningAndKeepsTheWholePayload() async {
+  let capture = longRenovation + "The weather turned chilly after dinner."
+  let note = filingCandidate("Renovation", "Measurements for the kitchen cabinet remodel")
+  let candidates = [note, filingCandidate("Travel Packing", "Passports, sun cream and luggage"), filingCandidate("Inbox", "")]
+  let engine = FakeEngine { _ in .hold(.tooLong, lead: nil) }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(capture) { await route(capture, service, candidates) }
+  #expect(decision == .resolved(note.destination.noteID))
+  #expect(engine.state_.withLock { $0.checks.map(\.text) } == ["the contractor measured the kitchen cabinets."])
+}
+
+@Test(arguments: [
+  "Travel Packing, check the passport.", "For Travel Packing arrange the luggage.",
+  "Actually put this in the archive.", "Cancel this capture.", "Switching topics. Pick up the new tickets.",
+])
+func aLongOpeningDoesNotOverrideARealSecondDirection(_ ending: String) async {
+  let capture = longRenovation
+  let heard = capture + ending
+  let candidates = [
+    filingCandidate("Renovation", "Measurements for the kitchen cabinet remodel"),
+    filingCandidate("Travel Packing", "Passports, sun cream and luggage"), filingCandidate("Inbox", ""),
+  ]
+  let service = ContentFilingService(engine: FakeEngine { _ in .hold(.tooLong, lead: nil) }, undone: emptyUndone())
+  #expect(isHeld(await RecognizedCapture.$text.withValue(heard) {
+    await route(capture, service, candidates)
+  }))
+}
+
+@Test func aLongOpeningDoesNotOverrideLocksUndoOrAModelFailure() async {
+  let note = filingCandidate("Renovation", "Measurements for the kitchen cabinet remodel")
+  let candidates = [note, filingCandidate("Travel Packing", "Passports, sun cream and luggage"), filingCandidate("Inbox", "")]
+  let undone = emptyUndone()
+  undone.insert(longRenovation, captureID: UUID())
+  let engine = FakeEngine { _ in .hold(.tooLong, lead: nil) }
+  let broken = FakeEngine(verdict: .hold(.failedCall)) { _ in .hold(.tooLong, lead: nil) }
+  let services = [
+    ContentFilingService(engine: engine, undone: emptyUndone(), locked: { [note.destination.noteID] }),
+    ContentFilingService(engine: engine, undone: undone),
+    ContentFilingService(engine: broken, undone: emptyUndone()),
+  ]
+  for service in services {
+    #expect(isHeld(await RecognizedCapture.$text.withValue(longRenovation) {
+      await route(longRenovation, service, candidates)
+    }))
+  }
+}
+
+@Test func aLongRulesFilingSurvivesANonRoutingContrast() async {
+  let capture = "Hiring, I want to write up the interview with the second candidate before the debrief so the others don't sway me, um, overall I'd move her forward, she was strongest on debugging, we gave her the flaky upload test, and instead of guessing she asked how often it failed and on which machines, then added logging before touching any code."
+  let note = filingCandidate("Hiring", "Interview schedule and candidates.")
+  let candidates = [note, filingCandidate("Inbox", ""), filingCandidate("Groceries", "Fruit and drinks")]
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  engine.state_.withLock { $0.checkVerdicts[capture] = .hold(.correction) }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await RecognizedCapture.$text.withValue(capture) {
+    await route(capture, service, candidates)
+  } == .resolved(note.destination.noteID))
+  #expect(engine.state_.withLock { !$0.checks.contains { $0.text == capture } })
+}
+
+@Test(arguments: [
+  "Family calendar at 3 I'm picking up Layla at the station not the airport.",
+  "For family calendar set the oven timer at 3 so I don't forget before pickup.",
+])
+func anExactCalendarOpeningIsNotMadeAmbiguousByItsTimeOrPlace(_ capture: String) async {
+  let note = filingCandidate("Family calendar", "Appointments, pickups and shared events")
+  let candidates = [note, filingCandidate("SAT", "Study for the practice test"), filingCandidate("Inbox", "")]
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  #expect(await RecognizedCapture.$text.withValue(capture) {
+    await route(capture, service, candidates)
+  } == .resolved(note.destination.noteID))
+}
+
+private func outputs(_ decision: DictationRoutingDecision) -> [UUID] {
+  switch decision {
+  case .resolved(let id): [id]
+  case .filing(let plan): plan.outputs.map(\.destinationID)
+  case .inbox, .ambiguous: []
+  }
+}
+
+private let oneActionCaptures = [
+  "For School, today I'm going to email my teacher about the lab before I leave.",
+  "For school today I'm going to email my teacher about the lab before I leave",
+  "For School, tomorrow morning I will email my teacher about the quiz because I missed it.",
+  "For School, today we're going to ask the teacher about the trip after we finish.",
+]
+
+@Test(arguments: oneActionCaptures)
+func aShortClosingSubordinateClauseStaysWithItsAction(_ text: String) async {
+  let engine = FakeEngine(answer: filing("School"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let decision = await RecognizedCapture.$text.withValue(text) {
+    await route(text, service, errandNotes)
+  }
+  #expect(outputs(decision) == [errandNotes[0].destination.noteID])
+  #expect(engine.state_.withLock { $0.checks.map(\.text) } == [text])
+}
+
+@Test
+func aCaptureNamingTwoNotesStillStaysInInbox() async {
+  let text = "For School, email my teacher about Bike repair I need new brake pads."
+  let engine = FakeEngine(answer: filing("School"))
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  #expect(await route(text, service, errandNotes) == .inbox)
+  #expect(engine.state_.withLock { $0.checks }.isEmpty)
+}
+
+@Test(arguments: [
+  "For School, email my teacher about the picnic we need more cups.",
+  "For School, email my teacher about Bike repair before I forget order pads.",
+  "For School, email my teacher about the picnic before I forget the cups are dirty.",
+])
+func anIndependentClauseStillLeavesANoteAndInboxPlan(_ text: String) async {
+  let service = ContentFilingService(engine: FakeEngine(answer: filing("School")), undone: emptyUndone())
+  #expect(
+    outputs(await route(text, service, errandNotes))
+      == [errandNotes[0].destination.noteID, errandNotes[2].destination.noteID])
 }

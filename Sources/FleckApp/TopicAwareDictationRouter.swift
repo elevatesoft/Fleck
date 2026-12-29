@@ -140,9 +140,19 @@ struct TopicAwareDictationRouter: DestinationRouting {
       engine: (contentFiling, deadline))
     let notes = Self.notes(filedBy: proposed, inboxID: inboxID)
     guard let note = notes.first else {
-      return await judged(
-        proposed, checkHeld: false, analysis: analysis, transcript: transcript, candidates: candidates,
+      if let decision = await longNamedDecision(
+        analysis, transcript: transcript, candidates: candidates, inboxID: inboxID, deadline: deadline)
+      {
+        return decision
+      }
+      let held = await judged(
+        proposed, checkHeld: false, verifiedOpeningNote: nil, analysis: analysis,
+        transcript: transcript, candidates: candidates,
         inboxID: inboxID, deadline: deadline)
+      guard Self.notes(filedBy: held, inboxID: inboxID).isEmpty else { return held }
+      return await verifiedOpeningDecision(
+        proposed: proposed, analysis: analysis, transcript: transcript,
+        candidates: candidates, inboxID: inboxID, deadline: deadline) ?? held
     }
     // A capture filed into two or more notes is held whole.
     guard notes.count == 1 else { return .inbox }
@@ -154,10 +164,14 @@ struct TopicAwareDictationRouter: DestinationRouting {
     case .filing(let plan): wholeCapture = plan.outputs.count == 1 && plan.reviewInboxID == nil
     default: wholeCapture = false
     }
+    let exactOpening = wholeCapture
+      && Self.exactOpeningTitle(transcript, filingTo: note, candidates: candidates, inboxID: inboxID)
+    let exactHeardOpening = exactOpening
+      && Self.exactOpeningTitle(heard, filingTo: note, candidates: candidates, inboxID: inboxID)
+    let verifiedOpeningNote: UUID? = exactHeardOpening ? note : nil
     let allowTitleOverride: Bool
     var excusedSameAttribute = false
-    if wholeCapture,
-      Self.exactOpeningTitle(transcript, filingTo: note, candidates: candidates, inboxID: inboxID),
+    if exactOpening,
       let title = candidates.first(where: { $0.destination.noteID == note })?.destination.title,
       !Task.isCancelled, !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard),
       !(await contentFiling.lockedNoteIDs()).contains(note)
@@ -165,8 +179,7 @@ struct TopicAwareDictationRouter: DestinationRouting {
       let destination = SecondTopicCheck.titleWords(title)
       let others = candidates.filter { $0.destination.noteID != note && $0.destination.noteID != inboxID }
         .map { SecondTopicCheck.titleWords($0.destination.title) }
-      let allowingSameAttribute = heard == transcript
-        || Self.exactOpeningTitle(heard, filingTo: note, candidates: candidates, inboxID: inboxID)
+      let allowingSameAttribute = heard == transcript || exactHeardOpening
       allowTitleOverride = !(heard == transcript ? [transcript] : [transcript, heard]).contains { text in
         SpokenHoldGuards.cancelsCapture(text)
           || SecondTopicCheck.isCorrection(text, filingTo: title, allowingSameAttribute: allowingSameAttribute)
@@ -176,28 +189,193 @@ struct TopicAwareDictationRouter: DestinationRouting {
     } else {
       allowTitleOverride = false
     }
-    switch await contentFiling.check(
-      heard, filing: note, byRules: byRules && !excusedSameAttribute,
-      exactOpening: allowTitleOverride, in: candidates, until: deadline)
+    if byRules, !allowTitleOverride, case .resolved = proposed,
+      let decision = await longNamedDecision(
+        analysis, retainingRulesNote: note, transcript: transcript, candidates: candidates,
+        inboxID: inboxID, deadline: deadline)
     {
+      return decision
+    }
+    var literalCheck: VerifiedOpening?
+    if wholeCapture, !allowTitleOverride, OpeningProof.needsLiteralCheck(heard),
+      case .verified(let opening) = OpeningProof.resolve(
+        transcript: transcript, heard: heard, trusted: RecognizedCapture.trustedRoutingText,
+        candidates: candidates, inboxID: inboxID, punctuatedOnly: true),
+      opening.guardsPass, opening.noteID == note,
+      opening.localRepair || opening.heardForCheck != nil || opening.directOrder,
+      !Task.isCancelled, !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard),
+      !(await contentFiling.lockedNoteIDs()).contains(note)
+    {
+      literalCheck = opening
+    } else {
+      literalCheck = nil
+    }
+    let originalCheck: CaptureCheck?
+    if let literalCheck, !literalCheck.directOrder, !literalCheck.localRepair, literalCheck.heardForCheck != nil {
+      originalCheck = await contentFiling.check(
+        heard, filing: note, byRules: byRules && !excusedSameAttribute,
+        exactOpening: false, in: candidates, until: deadline)
+    } else {
+      originalCheck = nil
+    }
+    let keepOriginal = originalCheck == .keep || originalCheck == .unusable
+    if keepOriginal { literalCheck = nil }
+    let checkedHeard = literalCheck?.heardForCheck ?? heard
+    let checked = if keepOriginal, let originalCheck {
+      originalCheck
+    } else {
+      await contentFiling.check(
+        checkedHeard, filing: note, byRules: byRules && !excusedSameAttribute && literalCheck?.localRepair != true,
+        exactOpening: allowTitleOverride, allowingPoorFit: literalCheck?.directOrder == true,
+        in: candidates, until: deadline)
+    }
+    switch checked {
     case .keep:
+      if literalCheck != nil {
+        let locked = await contentFiling.lockedNoteIDs()
+        guard !locked.contains(note), !Task.isCancelled, ContinuousClock().now < deadline,
+          !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard)
+        else { return .inbox }
+      }
       // A note the rules or a lead-in name chose was named by the speaker; only the scorer's choice is guarded.
-      guard !allowTitleOverride, analysis.abstention != nil,
-        SecondTopicCheck.pieces(heard).count >= 2
+      guard !allowTitleOverride, literalCheck?.directSinglePayload != true,
+        literalCheck?.repairedSinglePayload != true, analysis.abstention != nil,
+        SecondTopicCheck.pieces(checkedHeard).count >= 2
       else { return proposed }
       let fileable = Self.fileable(candidates, inboxID: inboxID, locked: await contentFiling.lockedNoteIDs())
       guard LeadInNameResolver.resolve(notes: Self.leadInNotes(fileable), text: transcript).id == nil,
-        await leavesAPieceBehind(transcript, filing: note, deadline: deadline)
+        await leavesAPieceBehind(literalCheck?.transcriptForStrayCheck ?? transcript, filing: note, deadline: deadline)
       else { return proposed }
       return .inbox
     case .hold:
       return await judged(
-        .inbox, checkHeld: true, analysis: analysis, transcript: transcript, candidates: candidates,
+        .inbox, checkHeld: true, verifiedOpeningNote: verifiedOpeningNote, analysis: analysis,
+        transcript: transcript, candidates: candidates,
         inboxID: inboxID, deadline: deadline)
+    case .holdPoorFit:
+      let held = await judged(
+        .inbox, checkHeld: true, verifiedOpeningNote: verifiedOpeningNote, analysis: analysis,
+        transcript: transcript, candidates: candidates,
+        inboxID: inboxID, deadline: deadline)
+      guard Self.notes(filedBy: held, inboxID: inboxID).isEmpty else { return held }
+      return await verifiedOpeningDecision(
+        proposed: proposed, analysis: analysis, transcript: transcript,
+        candidates: candidates, inboxID: inboxID, deadline: deadline) ?? held
     case .veto: return .inbox
+    case .vetoPoorFit:
+      return await verifiedOpeningDecision(
+        proposed: proposed, analysis: analysis, transcript: transcript,
+        candidates: candidates, inboxID: inboxID, deadline: deadline) ?? .inbox
     case .unusable:
       return await decisionWithoutModels(analysis, transcript: transcript, candidates: candidates, inboxID: inboxID)
     }
+  }
+
+  private func longNamedDecision(
+    _ analysis: TopicRoutingAnalysis, retainingRulesNote: UUID? = nil, transcript: String,
+    candidates: [DictationRoutingCandidate], inboxID: UUID?, deadline: ContinuousClock.Instant
+  ) async -> DictationRoutingDecision? {
+    guard let contentFiling, allowInferredFiling,
+      analysis.abstention == .contested || analysis.abstention == .noEvidence || retainingRulesNote != nil,
+      !Task.isCancelled, ContinuousClock().now < deadline
+    else { return nil }
+    if case .filing = analysis.decision { return nil }
+    guard let heard = RecognizedCapture.text,
+      let proof = OpeningProof.longNamedOpening(
+        transcript: transcript, heard: heard, candidates: candidates, inboxID: inboxID)
+    else { return nil }
+    let id = proof.opening.noteID
+    if let retainingRulesNote {
+      guard retainingRulesNote == id, SecondTopicCheck.isCorrection(heard, filingTo: proof.opening.title)
+      else { return nil }
+    }
+    let singleWord = SecondTopicCheck.titleWords(proof.opening.title).count == 1
+    guard !contentFiling.isUndone(heard), !contentFiling.isUndone(transcript),
+      !(await contentFiling.lockedNoteIDs()).contains(id),
+      !singleWord || (
+        candidates.contains { $0.destination.noteID == id && Self.hasModelContent($0) }
+          && candidates.contains {
+            $0.destination.noteID != id && $0.destination.noteID != inboxID && Self.hasModelContent($0)
+          }
+      ),
+      await contentFiling.check(
+        proof.sample, filing: id, byRules: false, exactOpening: false, allowingPoorFit: !singleWord,
+        in: candidates, until: deadline) == .keep,
+      !(await contentFiling.lockedNoteIDs()).contains(id),
+      contentFiling.isUsable, !Task.isCancelled, ContinuousClock().now < deadline,
+      !contentFiling.isUndone(heard), !contentFiling.isUndone(transcript)
+    else { return retainingRulesNote == nil ? nil : .inbox }
+    return .resolved(id)
+  }
+
+  private static func hasModelContent(_ candidate: DictationRoutingCandidate) -> Bool {
+    let text = FilingText.normalized(candidate.semanticContext)
+    return text != FilingText.normalized(candidate.destination.title) && !LeadInNameResolver.terms(text).isEmpty
+  }
+
+  /// Runs only after the shipping route held a capture: files it to a note whose full title opens both the
+  /// inserted and the recognized text. Nil keeps the shipping decision.
+  private func verifiedOpeningDecision(
+    proposed: DictationRoutingDecision,
+    analysis: TopicRoutingAnalysis,
+    transcript: String,
+    candidates: [DictationRoutingCandidate],
+    inboxID: UUID?,
+    deadline: ContinuousClock.Instant
+  ) async -> DictationRoutingDecision? {
+    guard let contentFiling else { return nil }
+    for decision in [analysis.decision, proposed] {
+      if case .filing(let plan) = decision, plan.outputs.count > 1 || plan.reviewInboxID != nil { return nil }
+    }
+    let filed = Self.notes(filedBy: proposed, inboxID: inboxID)
+    switch analysis.abstention {
+    case .contested?, .noEvidence?: break
+    case nil where !filed.isEmpty: break
+    default: return nil
+    }
+    let heard = RecognizedCapture.text ?? transcript
+    let existing = OpeningProof.resolve(
+      transcript: transcript, heard: heard, trusted: RecognizedCapture.trustedRoutingText,
+      candidates: candidates, inboxID: inboxID)
+    let proof: OpeningProof.Resolution
+    switch existing {
+    case .verified(let opening) where !opening.delimited: proof = existing
+    case .verified, .none, .separateTask:
+      proof = OpeningProof.resolve(
+        transcript: transcript, heard: heard, trusted: RecognizedCapture.trustedRoutingText,
+        candidates: candidates, inboxID: inboxID, punctuatedOnly: true)
+    default: return nil
+    }
+    guard case .verified(let opening) = proof, opening.guardsPass else { return nil }
+    let punctuatedSingleWord = opening.delimited && SecondTopicCheck.titleWords(opening.title).count == 1
+    guard (!punctuatedSingleWord || filed.isEmpty),
+      filed.first.map({ $0 == opening.noteID }) ?? allowInferredFiling,
+      !Task.isCancelled, ContinuousClock().now < deadline,
+      !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard),
+      !(await contentFiling.lockedNoteIDs()).contains(opening.noteID)
+    else { return nil }
+    let excusedSameAttribute = !opening.templateTitle
+      && OpeningProof.excusesSameAttribute(heard, filingTo: opening.title)
+    let checkedHeard = opening.heardForCheck ?? heard
+    let check = await contentFiling.check(
+      checkedHeard, filing: opening.noteID,
+      byRules: !filed.isEmpty && analysis.abstention == nil && !excusedSameAttribute && !opening.localRepair,
+      exactOpening: false,
+      allowingPoorFit: opening.directOrder || (!opening.localRepair && !opening.templateTitle && !punctuatedSingleWord),
+      in: candidates, until: deadline)
+    guard check == .keep else { return nil }
+    if !opening.directSinglePayload, !opening.repairedSinglePayload,
+      !OpeningProof.structuralNoSplit(checkedHeard, title: opening.title),
+      await leavesAPieceBehind(opening.transcriptForStrayCheck ?? transcript, filing: opening.noteID, deadline: deadline)
+    {
+      return nil
+    }
+    // The capture can be cancelled or undone, or the note locked, while the models run.
+    let locked = await contentFiling.lockedNoteIDs()
+    guard !locked.contains(opening.noteID), !Task.isCancelled, ContinuousClock().now < deadline,
+      !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard)
+    else { return nil }
+    return filed.isEmpty ? .resolved(opening.noteID) : proposed
   }
 
   /// The judge's answer for a capture every other step leaves in Inbox. `checkHeld` is set when the second-topic
@@ -205,6 +383,7 @@ struct TopicAwareDictationRouter: DestinationRouting {
   private func judged(
     _ fallback: DictationRoutingDecision,
     checkHeld: Bool,
+    verifiedOpeningNote: UUID?,
     analysis: TopicRoutingAnalysis,
     transcript: String,
     candidates: [DictationRoutingCandidate],
@@ -252,6 +431,8 @@ struct TopicAwareDictationRouter: DestinationRouting {
     guard let id = await contentFiling.judge(transcript, held: held, in: fileable, until: deadline) else {
       return fallback
     }
+    // A verified unique whole opening is never reassigned by the judge.
+    if let verifiedOpeningNote, id != verifiedOpeningNote { return fallback }
     return await leavesAPieceBehind(transcript, filing: id, deadline: deadline) ? fallback : .resolved(id)
   }
 

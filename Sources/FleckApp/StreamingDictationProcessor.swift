@@ -746,7 +746,8 @@ final class StreamingDictationSession: DictationProcessingSession {
         recognitionContextAcknowledgement: recognitionContextAcknowledgement,
         protectedDictionaryForms: resolution.protectedForms,
         appliedDictionaryEntryIDs: resolution.appliedEntryIDs,
-        vocabularySwaps: resolution.vocabularySwaps
+        vocabularySwaps: resolution.vocabularySwaps,
+        trustedRoutingText: resolution.trustedRoutingText
       )
     case .baseline:
       return DictationProcessingResult(
@@ -760,7 +761,8 @@ final class StreamingDictationSession: DictationProcessingSession {
         recognitionContextAcknowledgement: recognitionContextAcknowledgement,
         protectedDictionaryForms: resolution.protectedForms,
         appliedDictionaryEntryIDs: resolution.appliedEntryIDs,
-        vocabularySwaps: resolution.vocabularySwaps
+        vocabularySwaps: resolution.vocabularySwaps,
+        trustedRoutingText: resolution.trustedRoutingText
       )
     case .serviceFallback:
       return DictationProcessingResult(
@@ -775,7 +777,8 @@ final class StreamingDictationSession: DictationProcessingSession {
         recognitionContextAcknowledgement: recognitionContextAcknowledgement,
         protectedDictionaryForms: resolution.protectedForms,
         appliedDictionaryEntryIDs: resolution.appliedEntryIDs,
-        vocabularySwaps: resolution.vocabularySwaps
+        vocabularySwaps: resolution.vocabularySwaps,
+        trustedRoutingText: resolution.trustedRoutingText
       )
     }
   }

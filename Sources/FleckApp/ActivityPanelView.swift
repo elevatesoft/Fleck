@@ -7,6 +7,7 @@
     @EnvironmentObject private var appState: AppState
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
+    @Environment(\.fleckThemeSnapshot) private var theme
     @ObservedObject var controller: WorkspaceSearchController
     let presentationID: UInt64
     let onOpenNote: (UUID) -> Bool
@@ -15,6 +16,9 @@
     @State private var readIDs: Set<UUID> = []
     @State private var showsClearConfirmation = false
     @State private var focusRequest: UInt64 = 0
+    @FocusState private var confirmationFocus: ConfirmationAction?
+
+    private enum ConfirmationAction { case cancel, clear }
 
     static func phrase(for record: AgentActivityRecord) -> String {
       switch record.operation {
@@ -219,13 +223,14 @@
         onRowButton: open,
         onUndo: undo,
         onTrailingAction: { showsClearConfirmation = true },
-        onDismiss: onDismiss
+        onDismiss: {
+          if showsClearConfirmation { cancelClear() } else { onDismiss() }
+        }
       )
-      .confirmationDialog("Clear Agent Activity?", isPresented: $showsClearConfirmation) {
-        Button("Clear Activity", role: .destructive) { appState.clearAgentActivity() }
-        Button("Cancel", role: .cancel) {}
-      } message: {
-        Text("This clears the changes for every note and app, not only the ones shown. You can’t undo them from Activity afterwards. Your notes stay as they are.")
+      .disabled(showsClearConfirmation)
+      .accessibilityHidden(showsClearConfirmation)
+      .overlay {
+        if showsClearConfirmation { clearConfirmation }
       }
       .task {
         readIDs = appState.agentActivityStore.inboxReadIDs()
@@ -233,9 +238,62 @@
       }
     }
 
+    private var clearConfirmation: some View {
+      let theme = NotesSolidPaint.resolve(
+        family: self.theme.notesSolidTheme?.rawValue ?? self.theme.colorTheme.rawValue,
+        appearance: self.theme.appearance
+      )?.applyToSettings(self.theme) ?? self.theme
+      return ZStack {
+        Color.black.opacity(0.6)
+          .contentShape(Rectangle())
+          .accessibilityHidden(true)
+        NotesConfirmationCard(
+          theme: theme,
+          title: "Clear Agent Activity?",
+          message: "This clears the changes for every note and app, not only the ones shown. You can’t undo them from Activity afterwards. Your notes stay as they are.",
+          fitsMessage: true
+        ) {
+          Button(role: .cancel, action: cancelClear) {
+            Text("Cancel").font(.system(size: 13))
+          }
+          .buttonStyle(NotesConfirmationStyle.neutral(theme))
+          .focused($confirmationFocus, equals: .cancel)
+          .fleckNeutralControlOutline(isFocused: confirmationFocus == .cancel, cornerRadius: 6)
+          .keyboardShortcut(.cancelAction)
+          Button(role: .destructive, action: confirmClear) {
+            Text("Clear Activity").font(.system(size: 13))
+          }
+          .buttonStyle(NotesConfirmationStyle.destructive(theme))
+          .focused($confirmationFocus, equals: .clear)
+          .fleckNeutralControlOutline(isFocused: confirmationFocus == .clear, cornerRadius: 6)
+        }
+        .padding(.horizontal, 16)
+        .accessibilityAddTraits(.isModal)
+      }
+      .background(NotesPanelFocusHolder(focusID: presentationID).frame(width: 0, height: 0))
+      .onExitCommand(perform: cancelClear)
+    }
+
+    private func cancelClear() {
+      guard showsClearConfirmation else { return }
+      showsClearConfirmation = false
+      focusRequest &+= 1
+    }
+
+    private func confirmClear() {
+      guard showsClearConfirmation else { return }
+      showsClearConfirmation = false
+      appState.clearAgentActivity()
+      focusRequest &+= 1
+    }
+
     private func handle(
       _ key: NotesPanelKey, selectedID: String?, content: NotesPanelContent
     ) -> Bool {
+      if showsClearConfirmation {
+        if key == .escape { cancelClear() }
+        return true
+      }
       switch key {
       case .right:
         guard let selectedID, controller.expandedRowID != selectedID else { return false }

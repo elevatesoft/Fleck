@@ -6,6 +6,8 @@ import os
 /// The recognizer's own text of the capture being routed, which cleanup may have changed.
 enum RecognizedCapture {
   @TaskLocal static var text: String?
+  /// The recognizer's text with only accepted explicit typed aliases resolved, for title evidence.
+  @TaskLocal static var trustedRoutingText: String?
   /// When routing the capture began, so a second look at the same capture gets no second wait.
   @TaskLocal static var started: ContinuousClock.Instant?
 }
@@ -14,6 +16,8 @@ enum CaptureCheck: Equatable, Sendable {
   case keep, hold
   /// Held, and not for the judge to look at again.
   case veto
+  /// `hold` and `veto` when a poor fit was the cause, the only hold a verified opening may check again.
+  case holdPoorFit, vetoPoorFit
   /// The models are missing or have failed: file only a one-clause capture that names its note.
   case unusable
 }
@@ -37,6 +41,11 @@ protocol ContentFiling: Sendable {
     _ text: String, filing noteID: UUID, byRules: Bool, exactOpening: Bool, in candidates: [DictationRoutingCandidate],
     until deadline: ContinuousClock.Instant
   ) async -> CaptureCheck
+  /// The check for a verified opening. `allowingPoorFit` has the engine look past a poor fit for a piece elsewhere.
+  func check(
+    _ text: String, filing noteID: UUID, byRules: Bool, exactOpening: Bool, allowingPoorFit: Bool,
+    in candidates: [DictationRoutingCandidate], until deadline: ContinuousClock.Instant
+  ) async -> CaptureCheck
   /// A second look at a capture about to stay in Inbox. A nil `held` is the scorer's own hold.
   func judge(
     _ text: String, held: FilingJudgeReason?, in candidates: [DictationRoutingCandidate],
@@ -46,14 +55,34 @@ protocol ContentFiling: Sendable {
   func hasStrayPiece(_ text: String, filing noteID: UUID, until deadline: ContinuousClock.Instant) async -> Bool
 }
 
+extension ContentFiling {
+  func check(
+    _ text: String, filing noteID: UUID, byRules: Bool, exactOpening: Bool, allowingPoorFit: Bool,
+    in candidates: [DictationRoutingCandidate], until deadline: ContinuousClock.Instant
+  ) async -> CaptureCheck {
+    await check(text, filing: noteID, byRules: byRules, exactOpening: exactOpening, in: candidates, until: deadline)
+  }
+}
+
 protocol FilingDeciding: Sendable {
   var state: FilingEngineState { get }
   func index(_ notes: [FilingNote])
   func decide(_ capture: String, history: [FilingFeedback]) async -> FilingDecision
   func secondTopicCheck(_ text: String, destination: String, byRules: Bool) async -> SecondTopicResult
+  func secondTopicCheck(
+    _ text: String, destination: String, byRules: Bool, allowingPoorFit: Bool
+  ) async -> SecondTopicResult
   func judge(_ capture: String, held: FilingJudgeReason?) async -> String?
   func judgeMayReopen(_ text: String, destination: String, held: SecondTopicHold) async -> Bool
   func hasStrayPiece(_ text: String, destination: String) async -> Bool
+}
+
+extension FilingDeciding {
+  func secondTopicCheck(
+    _ text: String, destination: String, byRules: Bool, allowingPoorFit: Bool
+  ) async -> SecondTopicResult {
+    await secondTopicCheck(text, destination: destination, byRules: byRules)
+  }
 }
 
 extension FilingEngine: FilingDeciding {}
@@ -228,10 +257,19 @@ final class ContentFilingService: ContentFiling, Sendable {
     _ text: String, filing noteID: UUID, byRules: Bool, exactOpening: Bool, in candidates: [DictationRoutingCandidate],
     until deadline: ContinuousClock.Instant
   ) async -> CaptureCheck {
+    await check(text, filing: noteID, byRules: byRules, exactOpening: exactOpening,
+      allowingPoorFit: false, in: candidates, until: deadline)
+  }
+
+  func check(
+    _ text: String, filing noteID: UUID, byRules: Bool, exactOpening: Bool, allowingPoorFit: Bool,
+    in candidates: [DictationRoutingCandidate], until deadline: ContinuousClock.Instant
+  ) async -> CaptureCheck {
     guard let engine, isUsable else { return .unusable }
     engine.index(Self.filingNotes(candidates))
     let result = await Self.value(until: deadline, otherwise: SecondTopicResult.notReady) {
-      await engine.secondTopicCheck(text, destination: noteID.uuidString, byRules: byRules)
+      await engine.secondTopicCheck(
+        text, destination: noteID.uuidString, byRules: byRules, allowingPoorFit: allowingPoorFit)
     }
     switch result {
     case .file: return .keep
@@ -241,6 +279,7 @@ final class ContentFilingService: ContentFiling, Sendable {
       let reopen = await Self.value(until: deadline, otherwise: false) {
         await engine.judgeMayReopen(text, destination: noteID.uuidString, held: why)
       }
+      if why == .piecePoorFit { return reopen ? .holdPoorFit : .vetoPoorFit }
       return reopen ? .hold : .veto
     case .notReady: return .veto
     case .unusable:

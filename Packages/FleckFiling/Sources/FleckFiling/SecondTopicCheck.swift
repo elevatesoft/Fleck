@@ -261,7 +261,11 @@ extension NoteFiler {
     /// piece is reported before a piece that points elsewhere.
     ///
     /// Uses the notes given to the last `update(notes:)`, which must be every note except Inbox.
-    public func secondTopicHold(_ text: String, destination: String, byRules: Bool) throws -> SecondTopicHold? {
+    /// `allowingPoorFit` skips the early poor-fit return so the full elsewhere check still runs; it
+    /// never waives an elsewhere, named-alternative, correction or index hold.
+    public func secondTopicHold(
+        _ text: String, destination: String, byRules: Bool, allowingPoorFit: Bool = false
+    ) throws -> SecondTopicHold? {
         try Task.checkCancellation()
         guard let chosen = cache.first(where: { FilingText.same($0.key, destination) })?.value else { return .notIndexed }
         if byRules, SecondTopicCheck.isCorrection(text, filingTo: chosen.title) { return .correction }
@@ -280,13 +284,17 @@ extension NoteFiler {
         if parts.count == 1, let scores = reusable(parts[0].tokens) {
             let found = scores.first { FilingText.same($0.noteID, own) }!
             if SecondTopicCheck.pointsElsewhere(scores, destination: found) { return .pieceElsewhere }
-            return SecondTopicCheck.fitsPoorly(parts[0].piece, similarity: found.similarity) ? .piecePoorFit : nil
+            if !allowingPoorFit, SecondTopicCheck.fitsPoorly(parts[0].piece, similarity: found.similarity) {
+                return .piecePoorFit
+            }
+            return nil
         }
         try Task.checkCancellation()
         let vectors = try embedQueries(parts.map(\.tokens))
         // Similarity alone settles a poor fit, so every piece is tried for it before anything is reranked.
         let similarities = vectors.map { similarity($0, to: own) }
-        if zip(parts, similarities).contains(where: { SecondTopicCheck.fitsPoorly($0.piece, similarity: $1) }) {
+        if !allowingPoorFit,
+           zip(parts, similarities).contains(where: { SecondTopicCheck.fitsPoorly($0.piece, similarity: $1) }) {
             return .piecePoorFit
         }
         let others = usableIDs.filter { !FilingText.same($0, own) }

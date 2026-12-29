@@ -103,6 +103,27 @@ func aVocabularySwapCannotMakeASpokenCommandAnExactDestination(_ raw: String) as
   #expect(SpokenViewRouting.filedSlots(decision, inboxID: nil)?.compactMap(\.noteID) == [candidates[0].destination.noteID])
 }
 
+@Test(arguments: [false, true])
+func typedPreferredSpellingPreservesRealRoutingAndExistingTitles(hasLiteralTitle: Bool) async throws {
+  let titles = hasLiteralTitle ? ["Test Flight", "TestFlight"] : ["TestFlight"]
+  let candidates = titles.map(candidate)
+  let compiled = try CompiledPersonalDictionary.compile(.init(revision: 1, entries: [
+    .init(preferredForm: "TestFlight"),
+  ]))
+  let raw = "File this in test flight: record a demo."
+  let resolution = PersonalDictionaryResolver.resolve(
+    raw, compiled: compiled, noteTitles: titles, editLearning: .init())
+  #expect(resolution.baseline == (hasLiteralTitle ? raw : "File this in TestFlight: record a demo."))
+  #expect(resolution.vocabularySwaps.isEmpty)
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await SpokenViewRouting.route(
+      router: TopicAwareDictationRouter(), transcript: resolution.baseline,
+      vocabularySwaps: resolution.vocabularySwaps, trustedRoutingText: resolution.trustedRoutingText,
+      candidates: candidates, inboxID: nil, onShortlist: { _ in })
+  }
+  #expect(SpokenViewRouting.filedSlots(decision, inboxID: nil)?.compactMap(\.noteID) == [candidates[0].destination.noteID])
+}
+
 @Test func aSwappedThoughtCannotHideBehindAnEqualOutputList() async throws {
   let inbox = candidate("Inbox")
   let fleckApp = candidate("Fleck app")
@@ -146,4 +167,47 @@ func aVocabularySwapCannotMakeASpokenCommandAnExactDestination(_ raw: String) as
     Issue.record("An unrelated body swap demoted the plan: \(decision)")
     return
   }
+}
+
+private struct TrustedAliasRouteProbe: DestinationRouting {
+  let log: RouteLog
+  let destinationID: UUID
+
+  func route(
+    transcript: String, candidates: [DictationRoutingCandidate], inboxID: UUID?
+  ) async -> DictationRoutingDecision {
+    log.record(RecognizedCapture.text ?? "")
+    log.record(RecognizedCapture.trustedRoutingText ?? "")
+    log.record(transcript)
+    return .resolved(destinationID)
+  }
+}
+
+@Test(arguments: [
+  ("Flex features: I want the settings buttons to be the same size and the spacing needs to be a bit tighter.",
+   "Fleck features: I want the settings buttons to be the same size and the spacing needs to be a bit tighter."),
+  ("Flec Roadmap after this release, we should work on filing one dictation into two notes.",
+   "Fleck Roadmap after this release, we should work on filing one dictation into two notes."),
+  ("Flag features, the flex pill needs more spacing.",
+   "Fleck features, the Fleck pill needs more spacing."),
+])
+func typedAliasesReachTitleEvidenceWithoutReplacingRawSpeech(_ raw: String, _ titleEvidence: String) async throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex", "Flec", "Flag"])
+  let compiled = try CompiledPersonalDictionary.compile(
+    PersonalDictionarySnapshotV2(revision: 1, entries: [entry]))
+  let log = RouteLog()
+  let candidates = [candidate("Fleck features"), candidate("Fleck Roadmap")]
+  let target = candidates[titleEvidence.hasPrefix("Fleck Roadmap") ? 1 : 0].destination.noteID
+  let resolution = PersonalDictionaryResolver.resolve(
+    raw, compiled: compiled, noteTitles: candidates.map(\.destination.title),
+    editLearning: VocabularyEditLearningState())
+  let decision = await RecognizedCapture.$text.withValue(raw) {
+    await SpokenViewRouting.route(
+      router: TrustedAliasRouteProbe(log: log, destinationID: target),
+      transcript: resolution.baseline, vocabularySwaps: resolution.vocabularySwaps,
+      trustedRoutingText: resolution.trustedRoutingText, candidates: candidates,
+      inboxID: nil, onShortlist: { _ in })
+  }
+  #expect(log.recorded == [raw, titleEvidence, titleEvidence])
+  #expect(decision == .resolved(target))
 }

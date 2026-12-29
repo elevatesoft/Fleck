@@ -16,10 +16,20 @@ extension Checker {
     private static let dashes = Pattern("[…—–]+")
     private static let leadingMarks = Pattern(#"^[\s,;:—–-]+"#)
     private static let trailingMarks = Pattern(#"(?:[\s,;:—–-]|\b(?:and|a|but|um|uh)\b)+$"#)
+    private static let correctedClock = Pattern(
+        #"(^|\bat[ \t]+)([0-9]{1,2})(?:[ \t]+|:)([0-5][0-9])([ \t]+(?:am|pm)\b)?((?:[ \t]*,[ \t]*|[ \t]+)sorry(?:[ \t]*,[ \t]*|[ \t]+))\2(?:[ \t]+|:)([0-5][0-9])([ \t]+(?:am|pm)\b)?(?=$|[,.!?;]|[ \t]+(?:on|at|today|tomorrow|tonight)\b)"#,
+        ignoringCase: true
+    )
     private static let possessiveEnd = Pattern("['’]s$")
     private static let possessiveStart = Pattern(#"['’]s\b"#)
     private static let spanJoin = Pattern("^ ?(?:to|until|till|and|-|–) ?(?:the )?\\z")
     private static let filed = Pattern("(?:For|At|In|On|Under) (?:the |my |our )?([^,:.]+)[,:] (?=[A-Za-z0-9])")
+    private static let headingCommands = Words.set("add buy call check email finish get include order pay pick remind remove review save send schedule update write")
+    private static let headingContinuation = Words.set("am is are was were has have had can could will would should may might must costs contains means includes which whose that and or")
+    private static let resumedRecipient = Pattern(
+        #"(\bfor[ \t]+)(?:mom|mum|dad|mother|father)[.,][ \t]+sorry,?[ \t]+i[ \t]+mean,?[ \t]+(mom|mum|dad|mother|father)(?=$|[.!?])"#,
+        ignoringCase: true
+    )
     private static let beforeIll = Words.set("been being feel feels feeling felt very seriously too quite not got fell")
     private static let afterIll = Words.set("ill and but so or because since as if when while though although until till after before with from on in at to of for during by last yesterday today tonight tomorrow again right now this that all the a my his her our their i he she we they it")
     private static let beforeShed = Words.set("the a my our your his her their this that new old garden tool bike")
@@ -62,6 +72,12 @@ extension Checker {
             let tail = out.cut(end)
             return out.cut(0, end) + (sentenceMark.found(in: tail) ? sentenceMark.replace(in: tail, limit: 1) { _ in mark } : mark + tail)
         case .gap(let n, let k):
+            if issue.kind == "question", issue.why == "withdrawn" {
+                return out.cut(0, os.spans[n - 1].upperBound) + " " + out.cut(os.spans[n].lowerBound)
+            }
+            if issue.kind == "address" {
+                return out.cut(0, os.spans[n - 1].upperBound) + issue.why + rs.words[k] + out.cut(os.spans[n].upperBound)
+            }
             var word = os.words[n]
             if Words.key(word) == Words.key(rs.words[k]), rs.words[k].startsLower { word = rs.words[k] }
             var gap = rs.gaps[k]
@@ -346,18 +362,53 @@ extension Checker {
     }
 
     private static func unfiled(_ text: String, _ destination: String?) -> String {
-        guard let destination, !destination.isEmpty, let found = filed.groups(in: text, anchored: true) else { return text }
-        let rest = text.cut(found[0].length)
-        guard keys(SplitText(found[1])) == keys(SplitText(destination)), SplitText(rest).words.count >= 3 else { return text }
-        return rest.capitalizedFirst
+        guard let destination else { return text }
+        let title = keys(SplitText(destination))
+        guard !title.isEmpty, title != ["inbox"] else { return text }
+        if let found = filed.groups(in: text, anchored: true), keys(SplitText(found[1])) == title {
+            let rest = text.cut(found[0].length)
+            if SplitText(rest).words.count >= 3 { return rest.capitalizedFirst }
+        }
+        let split = SplitText(text)
+        let words = keys(split)
+        let wrapped = words.starts(with: ["add", "to"])
+        let start = wrapped ? 2 : 0
+        let end = start + title.count
+        guard end < words.count, words[start..<end].elementsEqual(title),
+              split.gaps[0].strippedOfSpace.isEmpty, !headingContinuation.contains(words[end])
+        else { return text }
+        let separator = split.gaps[end]
+        guard separator.unicodeScalars.allSatisfy({ $0.isSpace || ",.:—–".unicodeScalars.contains($0) }),
+              wrapped || separator.hasAny(",.:—–") || headingCommands.contains(words[end])
+        else { return text }
+        return text.cut(split.spans[end].lowerBound).capitalizedFirst
     }
 
     static func final(
         _ raw: String, _ out: String, _ rules: String, _ destination: String?
     ) -> (text: String, source: CleanupResult.Source, issues: [Issue]) {
-        let saved = checked(raw, out, rules, destination)
+        var saved = checked(raw, out, rules, destination)
+        let original = rules.strippedOfSpace.isEmpty ? raw : rules
+        if saved.source != .empty, saved.source != .bounds,
+            (saved.text == original ? !out.strippedOfSpace.isEmpty && losesNegation(raw, out) : losesNegation(raw, saved.text)) {
+            let issues = saved.issues.contains { $0.kind == "negation" } ? saved.issues : saved.issues + [Issue("negation", .none)]
+            saved = (original, .rules, issues)
+        }
         let isRules = [.empty, .bounds, .rules, .rulesPlain, .rulesUnchecked].contains(saved.source)
-        return !isRules && !rules.strippedOfSpace.isEmpty && unsure(raw, saved.text) ? (rules, .rules, saved.issues) : saved
+        if !isRules && !rules.strippedOfSpace.isEmpty && unsure(raw, saved.text) {
+            saved = (rules, .rules, saved.issues)
+        }
+        if saved.source != .empty, saved.source != .bounds, losesAddressRecipient(raw, saved.text) {
+            let safe = losesAddressRecipient(raw, original) || losesNegation(raw, original) ? raw : original
+            saved = (safe, .rules, saved.issues + [Issue("address-recipient", .none)])
+        }
+        if saved.source != .empty, saved.source != .bounds {
+            saved.text = unfiled(saved.text, destination)
+            if !raw.hasAny(quoteMarks), !saved.text.hasAny(quoteMarks), resumedRecipient.found(in: raw) {
+                saved.text = resumedRecipient.replace(in: saved.text) { $0[1] + $0[2] }
+            }
+        }
+        return saved
     }
 
     private static func checked(
@@ -367,8 +418,9 @@ extension Checker {
         if [spoken, out, rules].contains(where: { $0.length > 8192 || SplitText($0).words.count > 200 }) {
             return (rules.isEmpty ? spoken : rules, .bounds, [])
         }
-        let raw = restored(spoken, out)
-        let plainRules = rules.isEmpty ? raw : rules
+        let restoredSpeech = restored(spoken, out)
+        let raw = atomicCorrectedClocks(restoredSpeech)
+        let plainRules = rules.isEmpty ? restoredSpeech : rules
         var first: [Issue] = []
         var fallbacks: [(String, CleanupResult.Source)] = []
         if !SplitText(out).words.isEmpty {
@@ -380,14 +432,25 @@ extension Checker {
                 var saved = settles ? done : text
                 if !first.isEmpty { saved = better(raw, saved, commas(raw, saved), destination) }
                 saved = better(raw, saved, Polish.polish(saved), destination)
-                return (unfiled(saved, destination), settles ? .settled : first.isEmpty ? .model : .mended, first)
+                return (saved, settles ? .settled : first.isEmpty ? .model : .mended, first)
             }
             fallbacks.append((rebuild(raw, out), .rebuilt))
         }
-        fallbacks += [(settle(rules), .rules), (light(raw), .light), (rules, .rulesPlain)]
+        fallbacks += [(settle(atomicCorrectedClocks(rules)), .rules), (light(raw), .light), (rules, .rulesPlain)]
         for (text, source) in fallbacks where !text.isEmpty && find(raw, text, destination).isEmpty {
-            return (unfiled(better(raw, text, Polish.polish(text), destination), destination), source, first)
+            return (better(raw, text, Polish.polish(text), destination), source, first)
         }
-        return (plainRules, .rulesUnchecked, first)
+        return (losesReminderRequest(raw, plainRules) ? raw : plainRules, .rulesUnchecked, first)
+    }
+
+    private static func atomicCorrectedClocks(_ text: String) -> String {
+        guard !text.hasAny(quoteMarks) else { return text }
+        return correctedClock.replace(in: text) { match in
+            let maximumHour = match[4].isEmpty && match[7].isEmpty ? 23 : 12
+            guard let hour = Int(match[2]), (1...maximumHour).contains(hour),
+                  match[3] != match[6] || match[4].lowercased() != match[7].lowercased()
+            else { return match[0] }
+            return match[1] + match[2] + ":" + match[3] + match[4] + match[5] + match[2] + ":" + match[6] + match[7]
+        }
     }
 }

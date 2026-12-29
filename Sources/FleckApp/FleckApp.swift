@@ -793,6 +793,7 @@ import FleckFiling
       return controller
     }
     let historyController: DictationHistoryController
+    let dictationHistory: DictationUndoHistory
     let personalDictionaryStore: PersonalDictionaryStore
     let personalDictionarySettingsViewModel: PersonalDictionarySettingsViewModel
 
@@ -851,6 +852,7 @@ import FleckFiling
     private var replayWakePendingAfterInboxChoice = false
     private var cleanupPresentationSubscription: AnyCancellable?
     private var themeSnapshotSubscription: AnyCancellable?
+    private var dictationUndoKeyMonitor: Any?
     #if CLEAN_DICTATION_ENHANCED_CANDIDATE
       private var captureEngine: DictationSpeechEngine?
       private var captureReachedListening = false
@@ -941,7 +943,7 @@ import FleckFiling
       appState.willRewordDictation = { [weak editorRegistry] in editorRegistry?.rewordsNextEdit(ofNote: $0) }
 
       #if CLEAN_DICTATION_ENHANCED_CANDIDATE
-        let makeEnhancedCapture: @MainActor () -> (any SpeechEngine)? = { [weak appState] in
+        let makeEnhancedCapture: @MainActor (UUID?) -> (any SpeechEngine)? = { [weak appState] captureID in
           var makeAudio: (@MainActor (EnhancedAudioConfiguration) throws -> any EnhancedAudioCapturing)?
           #if DEBUG
             if let debugReplay {
@@ -952,7 +954,12 @@ import FleckFiling
           #else
             makeAudio = nil
           #endif
-          let storedSamples = pendingDictations.takeReplaySamples()
+          let storedSamples: [Float]?
+          if let captureID {
+            storedSamples = pendingDictations.takeReplaySamples(for: captureID)
+          } else {
+            storedSamples = nil
+          }
           if let samples = storedSamples {
             makeAudio = { _ in StoredDictationAudio(samples: samples) }
           }
@@ -974,7 +981,7 @@ import FleckFiling
           return capture
         }
       #else
-        let makeEnhancedCapture: @MainActor () -> (any SpeechEngine)? = { nil }
+        let makeEnhancedCapture: @MainActor (UUID?) -> (any SpeechEngine)? = { _ in nil }
       #endif
 
       let engineProvider = DictationSpeechEngineProvider(
@@ -1028,12 +1035,21 @@ import FleckFiling
       let processing = StreamingDictationProcessor(
         makeSource: { configuration in
           let engine = try await engineProvider.engineForCapture(
-            preferred: configuration.engine
+            preferred: configuration.engine,
+            captureID: configuration.captureID
           )
           #if CLEAN_DICTATION_ENHANCED_CANDIDATE
             if let capture = engine as? EnhancedSpeechCapture, !capture.isUsingStoredAudio {
               capture.requiresCheckpoint = { [weak pendingDictations] in
                 pendingDictations?.requiresCheckpoint == true
+              }
+              capture.shouldDeferRecording = { [weak pendingDictations] in
+                guard configuration.mode == .smartCapture,
+                  let pendingDictations
+                else { return false }
+                return await pendingDictations.hasEarlierReplayableAutomaticWork(
+                  excluding: configuration.captureID
+                )
               }
               pendingDictations.checkpointActiveRecording = { [weak capture] in
                 await capture?.checkpointForQuit()
@@ -1253,6 +1269,16 @@ import FleckFiling
       self.engineProvider = engineProvider
       self.coordinator = coordinator
       self.shortcutController = shortcutController
+      let history = DictationUndoHistory(
+        appState: appState,
+        historyController: historyController,
+        editorRegistry: editorRegistry,
+        coordinator: coordinator,
+        historyEnabled: { [weak appState] in
+          appState?.preferences.dictationHistoryEnabled ?? true
+        }
+      )
+      self.dictationHistory = history
       guard let escapeRegistrar = shortcutController.takeEscapeRegistrarForRuntime() else {
         preconditionFailure("DictationRuntime requires idle Escape registrar ownership")
       }
@@ -1407,6 +1433,37 @@ import FleckFiling
       }
       synchronizePreferences()
       startResourceMonitoring()
+      history.onFailure = { [weak self] message in
+        self?.publishReceiptFailure(message)
+      }
+      coordinator.receiptHistory = history
+      appState.dictationWillChange = { [weak history] noteID, body in
+        history?.willChange(noteID: noteID, expectedBody: body)
+      }
+      appState.dictationDidCommit = { [weak history] receipt in
+        history?.record(receipt)
+      }
+      appState.dictationWillInsert = { [weak history] captureID, noteIDs in
+        history?.willInsert(captureID: captureID, noteIDs: noteIDs)
+      }
+      appState.dictationInsertionFailed = { [weak history] captureID in
+        history?.insertionFailed(captureID: captureID)
+      }
+      coordinator.commitFocusedDictation = { [weak history] captureID, editor, text in
+        history?.commitFocused(captureID: captureID, editor: editor, text: text)
+      }
+      coordinator.focusedDictationDidPersist = { [weak history] captureID in
+        history?.focusedDidPersist(captureID: captureID)
+      }
+      coordinator.focusedDictationDidFail = { [weak history] captureID in
+        history?.focusedDidFail(captureID: captureID)
+      }
+      dictationUndoKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
+        [weak self] event in
+        guard let self else { return event }
+        let consumed = MainActor.assumeIsolated { self.consumesDictationUndoKeyEvent(event) }
+        return consumed ? nil : event
+      }
       systemEvents.start { [weak self] _ in
         Task { @MainActor [weak self] in
           await self?.finishUnownedCaptureAfterSystemInterruption()
@@ -1549,10 +1606,45 @@ import FleckFiling
 
     func registerEditor(_ editor: any FocusedDictationEditing) {
       editorRegistry.register(editor)
+      dictationHistory.editorDidMount(editor)
     }
 
     func unregisterEditor(_ editor: any FocusedDictationEditing) {
+      dictationHistory.editorWillUnmount(editor)
+      (editor as? EditorCommands)?.usesDictationReceiptHistory = false
       editorRegistry.unregister(editor)
+    }
+
+    func performUndoCommand(from editor: EditorCommands) {
+      if dictationHistory.handleUndoCommand() { return }
+      editor.undo()
+    }
+
+    func performRedoCommand(from editor: EditorCommands) {
+      if dictationHistory.handleRedoCommand() { return }
+      editor.redo()
+    }
+
+    private func consumesDictationUndoKeyEvent(_ event: NSEvent) -> Bool {
+      guard event.type == .keyDown else { return false }
+      let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+      let isUndo = modifiers == .command
+      let isRedo = modifiers == [.command, .shift]
+      guard isUndo || isRedo else { return false }
+      guard event.charactersIgnoringModifiers?.lowercased() == "z" else { return false }
+      if let window = event.window, window !== NSApp.keyWindow { return false }
+      guard NSApp.keyWindow != nil else { return false }
+      if isUndo {
+        return dictationHistory.handleUndoCommand()
+      }
+      return dictationHistory.handleRedoCommand()
+    }
+
+    private func publishReceiptFailure(_ message: String) {
+      captureFailure = .init(message: message, actions: [])
+      if appState?.preferences.dictationCapsuleEnabled == true {
+        showFailureCapsule(message, action: nil, failureKind: .generic)
+      }
     }
 
     func toggle() async {
@@ -1858,6 +1950,10 @@ import FleckFiling
       shutdownCount += 1
       invalidateCapsuleReturn()
       tearDownEscapeRegistration()
+      if let dictationUndoKeyMonitor {
+        NSEvent.removeMonitor(dictationUndoKeyMonitor)
+        self.dictationUndoKeyMonitor = nil
+      }
       let startupAssessmentTask = startupAssessmentTask
       let initialLoadSynchronizationTask = initialLoadSynchronizationTask
       let terminalSynchronizationTask = terminalSynchronizationTask
@@ -3063,13 +3159,13 @@ import FleckFiling
     private let permissionController: DictationPermissionController
     private let microphoneUID: @MainActor () -> String?
     private let microphoneSelectionChanged: @MainActor (MicrophoneSelection) -> Void
-    private let makeEnhancedCapture: @MainActor () -> (any SpeechEngine)?
+    private let makeEnhancedCapture: @MainActor (UUID?) -> (any SpeechEngine)?
 
     init(
       permissionController: DictationPermissionController,
       microphoneUID: @escaping @MainActor () -> String?,
       microphoneSelectionChanged: @escaping @MainActor (MicrophoneSelection) -> Void,
-      makeEnhancedCapture: @escaping @MainActor () -> (any SpeechEngine)? = { nil }
+      makeEnhancedCapture: @escaping @MainActor (UUID?) -> (any SpeechEngine)? = { _ in nil }
     ) {
       self.permissionController = permissionController
       self.microphoneUID = microphoneUID
@@ -3078,6 +3174,13 @@ import FleckFiling
     }
 
     func engineForCapture(preferred: DictationSpeechEngine) async throws -> any SpeechEngine {
+      try await engineForCapture(preferred: preferred, captureID: nil)
+    }
+
+    func engineForCapture(
+      preferred: DictationSpeechEngine,
+      captureID: UUID?
+    ) async throws -> any SpeechEngine {
       switch preferred {
       case .standard:
         #if DEBUG && CLEAN_DICTATION_ENHANCED_CANDIDATE
@@ -3092,7 +3195,7 @@ import FleckFiling
         )
       case .enhancedLocal:
         #if CLEAN_DICTATION_ENHANCED_CANDIDATE
-        guard let makeEnhancedCapture = makeEnhancedCapture() else {
+        guard let makeEnhancedCapture = makeEnhancedCapture(captureID) else {
           throw DictationFailure.unavailable
         }
         return makeEnhancedCapture
@@ -3156,6 +3259,51 @@ import FleckFiling
         return textView.window?.isKeyWindow == true
           && textView.window?.firstResponder === textView
       }
+    }
+
+    func mountedNoteIDs() -> Set<UUID> {
+      editors.removeAll { $0.value == nil }
+      var noteIDs = Set<UUID>()
+      for editor in editors.compactMap(\.value) {
+        guard let commands = editor as? EditorCommands,
+          let textView = commands.textView,
+          let noteID = noteID(for: textView)
+        else { continue }
+        noteIDs.insert(noteID)
+      }
+      return noteIDs
+    }
+
+    func editor(forNote noteID: UUID) -> EditorCommands? {
+      editors.removeAll { $0.value == nil }
+      return editors.compactMap(\.value).compactMap { $0 as? EditorCommands }.first { commands in
+        guard let textView = commands.textView else { return false }
+        return self.noteID(for: textView) == noteID
+      }
+    }
+
+    func textView(forNote noteID: UUID) -> ListAwareTextView? {
+      editor(forNote: noteID)?.textView as? ListAwareTextView
+    }
+
+    func editor(in window: NSWindow) -> EditorCommands? {
+      editors.removeAll { $0.value == nil }
+      return editors.compactMap(\.value).compactMap { $0 as? EditorCommands }.first { commands in
+        commands.textView?.window === window
+      }
+    }
+
+    func noteID(for textView: NSTextView) -> UUID? {
+      (textView.enclosingScrollView as? NativeEditorScrollView)?.noteID
+    }
+
+    func noteID(for editor: any FocusedDictationEditing) -> UUID? {
+      guard let textView = (editor as? EditorCommands)?.textView else { return nil }
+      return noteID(for: textView)
+    }
+
+    func isNotesWindow(_ window: NSWindow) -> Bool {
+      editor(in: window) != nil || window.identifier?.rawValue == "pinned-notes"
     }
   }
   #endif

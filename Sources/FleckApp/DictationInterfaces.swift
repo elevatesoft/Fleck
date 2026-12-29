@@ -56,6 +56,20 @@ extension SpeechEngine {
 @MainActor
 protocol SpeechEngineProviding: AnyObject {
   func engineForCapture(preferred: DictationSpeechEngine) async throws -> any SpeechEngine
+  func engineForCapture(
+    preferred: DictationSpeechEngine,
+    captureID: UUID?
+  ) async throws -> any SpeechEngine
+}
+
+extension SpeechEngineProviding {
+  @MainActor
+  func engineForCapture(
+    preferred: DictationSpeechEngine,
+    captureID _: UUID?
+  ) async throws -> any SpeechEngine {
+    try await engineForCapture(preferred: preferred)
+  }
 }
 
 protocol TranscriptCleaning: Sendable {

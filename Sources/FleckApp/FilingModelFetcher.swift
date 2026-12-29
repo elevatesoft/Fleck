@@ -43,9 +43,16 @@
     }
 
     func secondTopicCheck(_ text: String, destination: String, byRules: Bool) async -> SecondTopicResult {
+      await secondTopicCheck(text, destination: destination, byRules: byRules, allowingPoorFit: false)
+    }
+
+    func secondTopicCheck(
+      _ text: String, destination: String, byRules: Bool, allowingPoorFit: Bool
+    ) async -> SecondTopicResult {
       // The caller handed its notes over before the check finished, so this capture is held.
       guard let engine = current else { return slot.withLock { $0.checking } ? .notReady : .unusable }
-      return await engine.secondTopicCheck(text, destination: destination, byRules: byRules)
+      return await engine.secondTopicCheck(
+        text, destination: destination, byRules: byRules, allowingPoorFit: allowingPoorFit)
     }
 
     func judge(_ capture: String, held: FilingJudgeReason?) async -> String? {

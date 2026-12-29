@@ -196,7 +196,6 @@ public final class AgentActivityStore: @unchecked Sendable {
     visibleNoteIDs: Set<UUID>
   ) -> [AgentActivityRecord] {
     lock.withLock {
-      try? ensureDirectories()
       let currentDate = now()
       let records = validRecords()
       try? purgeExpired(at: currentDate, records: records)

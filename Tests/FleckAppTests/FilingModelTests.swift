@@ -225,6 +225,7 @@ func theQuietFetchWaitsForVoiceAndDictationBacksOffAndReturnsWithTheNetwork() as
       }
       try? await Task.sleep(for: .seconds(60))
     },
+    watchesNetwork: false,
     makeEngine: { _ in NoEngine() })
   defer { fetcher.stop() }
   let voice = CurrentValueSubject<Bool, Never>(false)
@@ -271,6 +272,7 @@ func aDictationStartingDuringAQuietFetchStopsItUntilIdle() async throws {
       pauses.withLock { $0.append(delay) }
       try? await Task.sleep(for: .seconds(60))
     },
+    watchesNetwork: false,
     makeEngine: { _ in NoEngine() })
   defer { fetcher.stop() }
   fetcher.start(voice: CurrentValueSubject<Bool, Never>(true), isDictationBusy: { clock.busy }, onChange: {})

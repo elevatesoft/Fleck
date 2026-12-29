@@ -819,11 +819,31 @@ func appStateDefaultsAgentStoresToInjectedStoreRoot() async throws {
     )
   )
   await state.waitForAgentActivityRefresh()
-  #expect(
-    FileManager.default.fileExists(
-      atPath: root.appendingPathComponent("AgentActivity/Records", isDirectory: true).path
-    )
+  let activityDirectory = root.appendingPathComponent("AgentActivity", isDirectory: true)
+  #expect(!FileManager.default.fileExists(atPath: activityDirectory.path))
+  let transaction = PreparedAgentTransaction(
+    changeID: UUID(),
+    noteID: UUID(),
+    noteTitle: "Injected root",
+    actor: .localUser,
+    operationID: UUID(),
+    createdAt: Date(),
+    operation: .replaceLines,
+    patch: AgentTextPatch(
+      beforeText: "Before",
+      afterText: "After",
+      range: NSRange(location: 0, length: 6),
+      prefixContext: "",
+      suffixContext: ""
+    ),
+    previousRevision: 0,
+    resultingRevision: 1,
+    resultingBodySHA256: String(repeating: "0", count: 64)
   )
+  try state.agentActivityStore.prepare(transaction)
+  let preparedName = "\(transaction.changeID.uuidString.lowercased()).json"
+  let preparedURL = activityDirectory.appendingPathComponent("Prepared/\(preparedName)")
+  #expect(FileManager.default.fileExists(atPath: preparedURL.path))
   let canonicalProfilesAfter = try? Data(contentsOf: canonicalProfilesURL)
   let canonicalCapabilitiesAfter = try? Data(contentsOf: canonicalCapabilitiesURL)
   #expect(canonicalProfilesAfter == canonicalProfilesBefore)

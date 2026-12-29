@@ -83,6 +83,15 @@
         deadline: deadline
       )
       try Task.checkCancellation()
+      if answer.text == nil, answer.path == CleanupResult.Failure.tooLong.rawValue {
+        let text = LongDictationHesitations.clean(
+          request.rawText, protectedForms: request.protectedForms, destinationTitle: request.destinationTitle
+        )
+        guard text != request.rawText, ContinuousClock.now < deadline, await mayLoad(),
+              PersonalDictionaryResolver.cleanupPreserves(request.protectedForms, in: text)
+        else { return await keepRules(answer.path) }
+        return .accepted(text)
+      }
       guard let text = answer.text else { return await keepRules(answer.path) }
       guard ContinuousClock.now < deadline, await mayLoad() else { return await keepRules("answered-too-late") }
       guard preservesVocabulary(request, in: text) else {

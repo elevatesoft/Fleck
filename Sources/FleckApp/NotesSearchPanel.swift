@@ -1153,27 +1153,68 @@
     }
   }
 
-  private struct NotesPanelFocusHolder: NSViewRepresentable {
+  struct NotesPanelFocusHolder: NSViewRepresentable {
     let focusID: UInt64
+    var onEscape: (() -> Void)? = nil
+    var onFocus: (() -> Void)? = nil
 
     final class Holder: NSView {
       var focusedID: UInt64?
       var focusID: UInt64 = 0
+      var onEscape: (() -> Void)?
+      var onFocus: (() -> Void)?
+      private var escapeMonitor: Any?
 
       override var acceptsFirstResponder: Bool { true }
 
+      override func keyDown(with event: NSEvent) {
+        if !handleEscape(event) { super.keyDown(with: event) }
+      }
+
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateEscapeMonitor()
         focus()
+      }
+
+      func updateEscapeMonitor() {
+        guard onEscape != nil, window != nil else {
+          removeEscapeMonitor()
+          return
+        }
+        guard escapeMonitor == nil else { return }
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+          guard let self, let window = self.window, window.isVisible,
+            (event.window ?? NSApp.keyWindow) === window,
+            self.handleEscape(event)
+          else { return event }
+          return nil
+        }
+      }
+
+      func removeEscapeMonitor() {
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
+      }
+
+      private func handleEscape(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 53, let onEscape,
+          event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        else { return false }
+        if !event.isARepeat { onEscape() }
+        return true
       }
 
       func focus() {
         guard window != nil, focusedID != focusID else { return }
+        let requestedID = focusID
         focusedID = focusID
         Task { @MainActor [weak self] in
           await Task.yield()
-          guard let self else { return }
-          self.window?.makeFirstResponder(self)
+          guard let self, self.focusID == requestedID, let window = self.window,
+            window.makeFirstResponder(self)
+          else { return }
+          self.onFocus?()
         }
       }
     }
@@ -1181,12 +1222,22 @@
     func makeNSView(context: Context) -> Holder {
       let view = Holder()
       view.focusID = focusID
+      view.onEscape = onEscape
+      view.onFocus = onFocus
+      if onEscape != nil { view.setAccessibilityElement(false) }
       return view
     }
 
     func updateNSView(_ view: Holder, context: Context) {
       view.focusID = focusID
+      view.onEscape = onEscape
+      view.onFocus = onFocus
+      view.updateEscapeMonitor()
       view.focus()
+    }
+
+    static func dismantleNSView(_ view: Holder, coordinator: ()) {
+      view.removeEscapeMonitor()
     }
   }
 #endif

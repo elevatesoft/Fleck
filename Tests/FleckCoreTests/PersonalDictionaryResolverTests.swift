@@ -45,9 +45,9 @@ func resolverAlwaysAppliesTypedWholeWords(input: String, expected: String) throw
   }
 }
 
-@Test func resolverDoesNotForceASavedOrdinaryWordWithoutAliases() throws {
+@Test func resolverDoesNotForceASuggestedOrdinaryWordWithoutAliases() throws {
   let compiled = try CompiledPersonalDictionary.compile(
-    .init(revision: 1, entries: [.init(preferredForm: "Apple")]),
+    .init(revision: 1, entries: [.init(preferredForm: "Apple", origin: .suggested)]),
     isOrdinaryWord: { $0.lowercased() == "apple" }
   )
   let heard = "I ate an apple."
@@ -57,6 +57,89 @@ func resolverAlwaysAppliesTypedWholeWords(input: String, expected: String) throw
   )
   #expect(current == prior)
   #expect(current.baseline == heard)
+}
+
+@Test(arguments: [
+  ("Linear", "use linear for the project timeline", "use Linear for the project timeline"),
+  ("TestFlight", "send it to test flight.", "send it to TestFlight."),
+  ("PostHog", "post hog caught it.", "PostHog caught it."),
+  ("QuickBooks", "check Quick books.", "check QuickBooks."),
+  ("HubSpot", "open hub-spot.", "open HubSpot."),
+  ("WhatsApp", "try whats app.", "try WhatsApp."),
+  ("TestFlight", "test  flight and test--flight.", "test  flight and test--flight."),
+  ("TestFlight", "latest flight; test flights.", "latest flight; test flights."),
+  ("TestFlight", #"`test flight`, "test flight", /tmp/test-flight.csv"#,
+   #"`test flight`, "test flight", /tmp/test-flight.csv"#),
+])
+func resolverAppliesTypedPreferredSpelling(_ preferred: String, _ heard: String, _ expected: String) throws {
+  let entry = PersonalDictionaryEntry(preferredForm: preferred)
+  let compiled = try CompiledPersonalDictionary.compile(
+    .init(revision: 1, entries: [entry]), isOrdinaryWord: { _ in true })
+  let learning = VocabularyEditLearningState()
+  for decision: VocabularyAudioDecision? in [nil, .init(terms: [preferred], heard: heard)] {
+    let result = PersonalDictionaryResolver.resolve(
+      heard, compiled: compiled, audioDecision: decision, editLearning: learning)
+    #expect(result.baseline == expected)
+    #expect(result.trustedRoutingText == (heard == expected ? nil : expected))
+    #expect(result.vocabularySwaps.isEmpty)
+  }
+  #expect(PersonalDictionaryResolver.explicitReplacementSpans(
+    in: heard, compiled: compiled, editLearning: learning).isEmpty == (heard == expected))
+}
+
+@Test(arguments: [
+  ("PostHog", "post hog", "POST HOG", "post-hog", "post hock"),
+  ("TestFlight", "test flight", "test flight", "test-flight", "test fright"),
+])
+func learnedAliasDoesNotSuppressItsOwnTypedPreferredSplit(
+  _ preferred: String, _ split: String, _ savedAlias: String, _ hyphenated: String, _ other: String
+) throws {
+  for origin: PersonalDictionaryOrigin in [.manual, .suggested] {
+    let entry = PersonalDictionaryEntry(preferredForm: preferred, aliases: [savedAlias, other], origin: origin)
+    var learning = VocabularyEditLearningState()
+    learning.learned = [.init(entryID: entry.id, alias: savedAlias), .init(entryID: entry.id, alias: other)]
+    let compiled = try CompiledPersonalDictionary.compile(
+      .init(revision: 1, entries: [entry]), isOrdinaryWord: { _ in true })
+    let heard = "\(split) then \(hyphenated) and \(other)."
+    let expected = "\(preferred) then \(preferred) and \(other)."
+    let result = PersonalDictionaryResolver.resolve(heard, compiled: compiled, editLearning: learning)
+    #expect(result.baseline == (origin == .manual ? expected : heard))
+    #expect(result.trustedRoutingText == (origin == .manual ? expected : nil))
+    #expect(result.vocabularySwaps.isEmpty)
+    #expect(PersonalDictionaryResolver.explicitReplacementSpans(
+      in: heard, compiled: compiled, editLearning: learning).count == (origin == .manual ? 2 : 0))
+  }
+}
+
+@Test func learnedSplitDoesNotOverrideAnotherEntrysTypedAlias() throws {
+  let manual = PersonalDictionaryEntry(preferredForm: "PostHog", aliases: ["post hog"])
+  let other = PersonalDictionaryEntry(preferredForm: "Other", aliases: ["post hog"])
+  var learning = VocabularyEditLearningState()
+  learning.learned = [.init(entryID: manual.id, alias: "post hog")]
+  let compiled = try CompiledPersonalDictionary.compile(
+    .init(revision: 1, entries: [manual, other]), isOrdinaryWord: { _ in true })
+  let result = PersonalDictionaryResolver.resolve("post hog and post-hog.", compiled: compiled, editLearning: learning)
+  #expect(result.baseline == "post hog and post-hog.")
+  #expect(result.trustedRoutingText == nil)
+}
+
+@Test func resolverKeepsUnownedAndConflictingPreferredSpellings() throws {
+  let heard = "linear and face time."
+  let compiled = try CompiledPersonalDictionary.compile(.init(revision: 1, entries: [
+    .init(preferredForm: "Linear", isEnabled: false),
+    .init(preferredForm: "FaceTime", origin: .suggested),
+  ]), isOrdinaryWord: { _ in true })
+  let empty = try CompiledPersonalDictionary.compile(.init())
+  for dictionary in [compiled, empty] {
+    #expect(PersonalDictionaryResolver.resolve(
+      heard, compiled: dictionary, editLearning: .init()).baseline == heard)
+  }
+  let conflict = try CompiledPersonalDictionary.compile(.init(revision: 1, entries: [
+    .init(preferredForm: "TestFlight"), .init(preferredForm: "Other", aliases: ["test flight"]),
+  ]), isOrdinaryWord: { _ in true })
+  let result = PersonalDictionaryResolver.resolve("test flight and test-flight.", compiled: conflict, editLearning: .init())
+  #expect(result.baseline == "Other and test-flight.")
+  #expect(result.trustedRoutingText == "Other and test-flight.")
 }
 
 @Test func resolverKeepsLearnedAndConflictingAliasesCautious() throws {
@@ -826,4 +909,105 @@ func compiledDictionaryTreatsAPossessiveCorrectionAsBeforeTheAudioCheck(_ text: 
   #expect(try decidedBaseline(
     heard: "Call Karteen Inq today.", swaps: [.init(start: 1, count: 1, term: "Qarthine")]
   ) == "Call Qarthine Inq today.")
+}
+
+@Test func trustedRoutingTextAppliesOnlyExplicitAliasesAndPreservesPunctuation() throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex", "Flec", "Flag"])
+  let compiled = try CompiledPersonalDictionary.compile(
+    PersonalDictionarySnapshotV2(revision: 1, entries: [
+      entry,
+      PersonalDictionaryEntry(preferredForm: "NimbusKit", origin: .suggested),
+    ]),
+    isOrdinaryWord: { ["flex", "flag"].contains($0.lowercased()) }
+  )
+  let raw = "“Flex”, flec; (FLAG)! Flex’s menu. Use nimbuskit today."
+  let resolution = PersonalDictionaryResolver.resolve(
+    raw, compiled: compiled, editLearning: VocabularyEditLearningState()
+  )
+  #expect(resolution.baseline == "“Fleck”, Fleck; (Fleck)! Fleck’s menu. Use NimbusKit today.")
+  #expect(resolution.trustedRoutingText == "“Fleck”, Fleck; (Fleck)! Fleck’s menu. Use nimbuskit today.")
+}
+
+@Test func trustedRoutingTextMatchesBaselineWhenEveryReplacementIsExplicit() throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex", "Flec", "Flag"])
+  let compiled = try CompiledPersonalDictionary.compile(
+    PersonalDictionarySnapshotV2(revision: 1, entries: [entry])
+  )
+  let resolution = PersonalDictionaryResolver.resolve(
+    "Flag features, the flex pill needs more spacing.",
+    compiled: compiled, editLearning: VocabularyEditLearningState()
+  )
+  #expect(resolution.baseline == "Fleck features, the Fleck pill needs more spacing.")
+  #expect(resolution.trustedRoutingText == resolution.baseline)
+}
+
+@Test func trustedRoutingTextExcludesLearnedAliasesAndSoundAlikeRepairs() throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex", "Flx"])
+  let compiled = try CompiledPersonalDictionary.compile(
+    PersonalDictionarySnapshotV2(revision: 1, entries: [entry]),
+    isOrdinaryWord: { _ in false }
+  )
+  var learning = VocabularyEditLearningState()
+  learning.learned.insert(.init(entryID: entry.id, alias: "Flx"))
+  let learned = PersonalDictionaryResolver.resolve(
+    "Flex and Flx.", compiled: compiled, editLearning: learning
+  )
+  #expect(learned.baseline == "Fleck and Fleck.")
+  #expect(learned.trustedRoutingText == "Fleck and Flx.")
+
+  let soundAlike = PersonalDictionaryResolver.resolve(
+    "Flex features, then open Flick and start dictating.",
+    compiled: compiled, noteTitles: [], editLearning: VocabularyEditLearningState()
+  )
+  #expect(soundAlike.baseline == "Fleck features, then open Fleck and start dictating.")
+  #expect(soundAlike.trustedRoutingText == "Fleck features, then open Flick and start dictating.")
+}
+
+@Test func trustedRoutingTextIsNilWithoutAcceptedExplicitReplacements() throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex"])
+  let compiled = try CompiledPersonalDictionary.compile(
+    PersonalDictionarySnapshotV2(revision: 1, entries: [entry])
+  )
+  let learning = VocabularyEditLearningState()
+  #expect(PersonalDictionaryResolver.resolve(
+    "Nothing to replace.", compiled: compiled, editLearning: learning
+  ).trustedRoutingText == nil)
+  #expect(PersonalDictionaryResolver.resolve(
+    "", compiled: compiled, editLearning: learning
+  ).trustedRoutingText == nil)
+  let simple = try PersonalDictionaryResolver.resolve("Flex features.", entries: [entry])
+  #expect(simple.trustedRoutingText == nil)
+
+  let raw = "Keep `Flex`, Flexbox, /tmp/Flex and \"My Documents/Flex copy.txt\" then Flex."
+  let resolution = PersonalDictionaryResolver.resolve(
+    raw, compiled: compiled, editLearning: learning
+  )
+  #expect(
+    resolution.baseline
+      == "Keep `Flex`, Flexbox, /tmp/Flex and \"My Documents/Flex copy.txt\" then Fleck."
+  )
+  #expect(resolution.trustedRoutingText == resolution.baseline)
+}
+
+@Test func trustedRoutingTextKeepsExplicitAliasesWhenTheAudioCheckSettlesTheTerm() throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: ["Flex"])
+  let compiled = try CompiledPersonalDictionary.compile(
+    PersonalDictionarySnapshotV2(revision: 1, entries: [entry])
+  )
+  let raw = "Flex features, then open Flick and start dictating."
+  let settled = PersonalDictionaryResolver.resolve(
+    raw, compiled: compiled, noteTitles: [],
+    audioDecision: .init(terms: ["Fleck"], heard: raw),
+    editLearning: VocabularyEditLearningState()
+  )
+  #expect(settled.baseline == "Fleck features, then open Flick and start dictating.")
+  #expect(settled.trustedRoutingText == "Fleck features, then open Flick and start dictating.")
+
+  let open = PersonalDictionaryResolver.resolve(
+    raw, compiled: compiled, noteTitles: [],
+    audioDecision: .init(terms: ["Fleck"], heard: raw, openWords: [0..<8]),
+    editLearning: VocabularyEditLearningState()
+  )
+  #expect(open.baseline == "Fleck features, then open Fleck and start dictating.")
+  #expect(open.trustedRoutingText == "Fleck features, then open Flick and start dictating.")
 }

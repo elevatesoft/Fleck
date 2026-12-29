@@ -352,13 +352,30 @@
     private let liveNoteIDs: Set<UUID>?
     private let inboxChooser: DictationCapsuleChooser?
     private let onChooseInboxDestination: ((DictationCapsuleChooser, UUID?) -> Void)?
+    private let isHostedInNotes: Bool
     private let onDone: (() -> Void)?
     let onOpenDestination: (UUID) -> Void
 
-    private enum HeaderAction { case clear, done, cancelClear, confirmClear }
+    private enum HeaderAction: UInt64 { case clear, done, cancelClear, confirmClear, dismissError }
 
-    private var showsPaperClear: Bool {
-      notesChrome != nil && model.pendingConfirmation == .clear
+    private var showsInlineConfirmation: Bool {
+      switch model.pendingConfirmation {
+      case .clear: isHostedInNotes || notesChrome != nil
+      case .delete: isHostedInNotes
+      case nil: false
+      }
+    }
+
+    private var showsInlineError: Bool {
+      isHostedInNotes && !showsInlineConfirmation && history.errorMessage != nil
+    }
+
+    private var showsInlineDialog: Bool { showsInlineConfirmation || showsInlineError }
+
+    private var hostedStartingFocus: HeaderAction {
+      if showsInlineConfirmation { return .cancelClear }
+      if showsInlineError { return .dismissError }
+      return .done
     }
 
     init(
@@ -367,6 +384,7 @@
       liveNoteIDs: Set<UUID>? = nil,
       inboxChooser: DictationCapsuleChooser? = nil,
       onChooseInboxDestination: ((DictationCapsuleChooser, UUID?) -> Void)? = nil,
+      isHostedInNotes: Bool = false,
       onDone: (() -> Void)? = nil,
       onOpenDestination: @escaping (UUID) -> Void
     ) {
@@ -376,11 +394,12 @@
       self.liveNoteIDs = liveNoteIDs
       self.inboxChooser = inboxChooser
       self.onChooseInboxDestination = onChooseInboxDestination
+      self.isHostedInNotes = isHostedInNotes
       self.onDone = onDone
       self.onOpenDestination = onOpenDestination
     }
 
-    var body: some View {
+    private var historyContent: some View {
       VStack(spacing: 0) {
         if let notesChrome {
           HStack(alignment: .top, spacing: 8) {
@@ -389,11 +408,15 @@
                 .font(.system(size: 20, weight: .medium))
                 .tracking(0.35)
                 .foregroundStyle(notesChrome.paint?.primaryInk ?? paperInk("#ECEEF1"))
+                .lineLimit(1)
+                .minimumScaleFactor(isHostedInNotes ? 0.6 : 1)
                 .frame(height: 20)
                 .accessibilityAddTraits(.isHeader)
               Text("Local transcripts · Kept for 30 days")
                 .font(.system(size: 12))
                 .foregroundStyle(notesChrome.paint?.secondaryInk ?? paperInk("#B1B6BF"))
+                .lineLimit(1)
+                .minimumScaleFactor(isHostedInNotes ? 0.6 : 1)
                 .frame(height: 20)
                 .accessibilityIdentifier("fleck-history-retention")
             }
@@ -456,11 +479,24 @@
           .listStyle(.inset)
         }
       }
-      .frame(minWidth: notesChrome == nil ? 640 : 680, minHeight: notesChrome == nil ? 440 : 490)
-      .disabled(showsPaperClear)
-      .accessibilityHidden(showsPaperClear)
+    }
+
+    private var historySurface: some View {
+      historyContent
+      .frame(
+        minWidth: isHostedInNotes ? 0 : notesChrome == nil ? 640 : 680,
+        maxWidth: isHostedInNotes ? .infinity : nil,
+        minHeight: isHostedInNotes ? 0 : notesChrome == nil ? 440 : 490,
+        maxHeight: isHostedInNotes ? .infinity : nil
+      )
+      .disabled(showsInlineDialog)
+      .accessibilityHidden(showsInlineDialog)
       .background {
-        if let notesChrome { notesChrome.historySurface }
+        if let notesChrome {
+          notesChrome.historySurface
+        } else if isHostedInNotes {
+          Color(nsColor: .windowBackgroundColor)
+        }
       }
       .overlay {
         if let notesChrome {
@@ -470,16 +506,53 @@
             .accessibilityHidden(true)
         }
       }
-      .overlay {
-        if showsPaperClear {
-          ZStack {
-            Color.black.opacity(0.6).padding(.top, Self.paperHeaderHeight).accessibilityHidden(true)
-            paperClearConfirmation.offset(y: 10)
+    }
+
+    var body: some View {
+      if isHostedInNotes {
+        historyPresentation
+          .background(
+            NotesPanelFocusHolder(
+              focusID: hostedStartingFocus.rawValue,
+              onEscape: handleEscape,
+              onFocus: { headerFocus = hostedStartingFocus }
+            )
+            .frame(width: 0, height: 0)
+          )
+      } else {
+        standaloneHistoryPresentation
+      }
+    }
+
+    @ViewBuilder
+    private var inlineDialog: some View {
+      if showsInlineDialog {
+        ZStack {
+          Color.black.opacity(0.6)
+            .padding(.top, notesChrome == nil ? 0 : Self.paperHeaderHeight)
+            .accessibilityHidden(true)
+          Group {
+            if showsInlineConfirmation {
+              paperConfirmation
+            } else {
+              paperError
+            }
           }
+          .offset(y: notesChrome == nil ? 0 : 10)
         }
       }
-      .onChange(of: showsPaperClear) { _, isPresented in
-        headerFocus = isPresented ? .cancelClear : .clear
+    }
+
+    private var historyPresentation: some View {
+      historySurface
+      .overlay { inlineDialog }
+      .onChange(of: model.pendingConfirmation) { (previous: DictationHistoryConfirmation?, pending: DictationHistoryConfirmation?) in
+        guard !isHostedInNotes else { return }
+        if pending != nil && showsInlineConfirmation {
+          headerFocus = .cancelClear
+        } else if pending == nil && notesChrome != nil && previous == .clear {
+          headerFocus = .clear
+        }
       }
       .onChange(of: history.visibleRecords.isEmpty) { _, isEmpty in
         if isEmpty && headerFocus == .clear { headerFocus = .done }
@@ -487,11 +560,15 @@
       .task {
         await history.load()
       }
+    }
+
+    private var standaloneHistoryPresentation: some View {
+      historyPresentation
       .confirmationDialog(
         confirmationTitle,
         isPresented: Binding(
-          get: { model.pendingConfirmation != nil && !showsPaperClear },
-          set: { if !$0 && !showsPaperClear { model.cancelConfirmation() } }
+          get: { model.pendingConfirmation != nil && !showsInlineConfirmation },
+          set: { if !$0 && !showsInlineConfirmation { model.cancelConfirmation() } }
         )
       ) {
         Button(confirmationButtonTitle, role: .destructive) {
@@ -518,8 +595,36 @@
       }
     }
 
+    private func handleEscape() {
+      if showsInlineConfirmation {
+        model.cancelConfirmation()
+      } else if showsInlineError {
+        history.errorMessage = nil
+      } else {
+        closeHistory()
+      }
+    }
+
     private func closeHistory() {
       if let onDone { onDone() } else { dismiss() }
+    }
+
+    @ViewBuilder
+    private func initialFocus<Content: View>(_ content: Content, _ action: HeaderAction) -> some View {
+      if isHostedInNotes {
+        content
+          .focusable()
+          .focused($headerFocus, equals: action)
+          .onKeyPress(keys: [.escape], phases: .down) { press in
+            guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
+              return .ignored
+            }
+            handleEscape()
+            return .handled
+          }
+      } else {
+        content.focused($headerFocus, equals: action)
+      }
     }
 
     @ViewBuilder
@@ -537,19 +642,18 @@
           .disabled(isEmpty)
         let primary = SettingsPaperStyle.primaryButtonColors(
           notesChrome.paint?.apply(to: theme) ?? theme, highlighted: false, pressed: false)
-        Button(action: closeHistory) { paperActionLabel("Done") }
+        initialFocus(Button(action: closeHistory) { paperActionLabel("Done") }
           .buttonStyle(NotesSolidActionStyle(
             width: 66, height: 32,
             ink: Color(nsColor: primary.ink),
             surface: Color(nsColor: primary.fill), prominent: true
-          ))
-          .focused($headerFocus, equals: .done)
+          )), .done)
           .fleckNeutralControlOutline(isFocused: headerFocus == .done, cornerRadius: 6)
           .keyboardShortcut(.defaultAction)
       } else {
         Button("Clear History", role: .destructive, action: model.requestClear)
           .disabled(isEmpty)
-        Button("Done", action: closeHistory)
+        initialFocus(Button("Done", action: closeHistory), .done)
           .keyboardShortcut(.defaultAction)
       }
     }
@@ -565,69 +669,43 @@
       return formatter
     }
 
-    private var paperClearConfirmation: some View {
-      let shape = RoundedRectangle(cornerRadius: 12)
-      let theme = notesChrome?.paint?.applyToSettings(self.theme) ?? self.theme
-      func paint(_ dark: String, _ role: FleckThemeColor) -> Color {
-        SettingsPaperStyle.color(paperInk(dark), fallback: role, theme: theme)
-      }
-      let destructiveFill = SettingsPaperStyle.usesMonochromeInk(theme)
-        ? NSColor(hex: "#B93946")! : theme.nsColor(.error)
-      let destructiveInk = FleckColorContrast.accessibleForeground(.white, against: destructiveFill)
-      return VStack(spacing: 0) {
-        VStack(alignment: .leading, spacing: 22) {
-          Text(confirmationTitle)
-            .font(.system(size: 17, weight: .medium))
-            .tracking(0.3)
-            .foregroundStyle(paint("#ECEEF1", .textPrimary))
-            .accessibilityAddTraits(.isHeader)
-          Text("This removes all local transcript records.\nThis cannot be undone.")
-            .font(.system(size: 14))
-            .lineSpacing(3)
-            .foregroundStyle(paint("#C3C8D0", .textSecondary))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 24)
-        .padding(.top, 23)
+    private var dialogTheme: FleckThemeSnapshot {
+      notesChrome?.paint?.applyToSettings(theme) ?? theme
+    }
 
-        Rectangle().fill(paint("#464A52", .border)).frame(height: 1).accessibilityHidden(true)
-
-        HStack(spacing: 12) {
-          Button(role: .cancel, action: model.cancelConfirmation) { paperActionLabel("Cancel") }
-            .buttonStyle(NotesSolidActionStyle(
-              width: 164, height: 32, ink: paint("#ECEEF1", .textPrimary),
-              surface: paint("#35383E", .raised), outline: paint("#464A51", .border)
-            ))
-            .focused($headerFocus, equals: .cancelClear)
-            .fleckNeutralControlOutline(isFocused: headerFocus == .cancelClear, cornerRadius: 6)
-            .keyboardShortcut(.cancelAction)
-          Button(role: .destructive) {
-            Task { await model.confirmRemoval() }
-          } label: {
-            paperActionLabel("Clear History")
-          }
-          .buttonStyle(NotesSolidActionStyle(
-            width: 164, height: 32, ink: Color(nsColor: destructiveInk),
-            surface: Color(nsColor: destructiveFill), outline: paint("#D15560", .error)
-          ))
-          .focused($headerFocus, equals: .confirmClear)
-          .fleckNeutralControlOutline(isFocused: headerFocus == .confirmClear, cornerRadius: 6)
+    private var paperConfirmation: some View {
+      let isDelete = model.pendingConfirmation != .clear
+      return NotesConfirmationCard(
+        theme: dialogTheme,
+        title: confirmationTitle,
+        message: isDelete
+          ? confirmationMessage
+          : "This removes all local transcript records.\nThis cannot be undone."
+      ) {
+        initialFocus(Button(role: .cancel, action: model.cancelConfirmation) { paperActionLabel("Cancel") }
+          .buttonStyle(NotesConfirmationStyle.neutral(dialogTheme)), .cancelClear)
+          .fleckNeutralControlOutline(isFocused: headerFocus == .cancelClear, cornerRadius: 6)
+          .keyboardShortcut(isHostedInNotes ? nil : .cancelAction)
+        Button(role: .destructive) {
+          Task { await model.confirmRemoval() }
+        } label: {
+          paperActionLabel(isDelete ? "Delete" : "Clear History")
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 18)
-        .frame(height: 70, alignment: .top)
-        .background(paint("#25282C", .sidebar))
+        .buttonStyle(NotesConfirmationStyle.destructive(dialogTheme))
+        .focused($headerFocus, equals: .confirmClear)
+        .fleckNeutralControlOutline(isFocused: headerFocus == .confirmClear, cornerRadius: 6)
       }
-      .frame(width: 388, height: 196)
-      .background(paint("#292C31", .card))
-      .clipShape(shape)
-      .overlay {
-        shape.strokeBorder(paint("#53575F", .border), lineWidth: 1)
-          .allowsHitTesting(false)
+    }
+
+    private var paperError: some View {
+      NotesConfirmationCard(
+        theme: dialogTheme, title: "Dictation History", message: history.errorMessage ?? "",
+        scrollsMessage: true
+      ) {
+        initialFocus(Button { history.errorMessage = nil } label: { paperActionLabel("OK") }
+          .buttonStyle(NotesConfirmationStyle.neutral(dialogTheme)), .dismissError)
+          .fleckNeutralControlOutline(isFocused: headerFocus == .dismissError, cornerRadius: 6)
       }
-      .shadow(color: .black.opacity(119.0 / 255), radius: 20, y: 14)
-      .environment(\.fleckThemeSnapshot, theme)
-      .accessibilityElement(children: .contain)
     }
 
     private func paperInk(_ hex: String) -> Color {
@@ -639,6 +717,7 @@
     ) -> some View {
       HistoryRow(
         record: record, paperDateFormatter: paperDateFormatter, paint: notesChrome?.paint,
+        isHostedInNotes: isHostedInNotes,
         liveNoteIDs: liveNoteIDs,
         onOpenDestination: onOpenDestination,
         onExportRecording: history.canExportRecording(record.id)
@@ -721,6 +800,7 @@
     let record: DictationHistoryRecord
     let paperDateFormatter: DateFormatter?
     let paint: NotesSolidPaint?
+    let isHostedInNotes: Bool
     let liveNoteIDs: Set<UUID>?
     let onOpenDestination: (UUID) -> Void
     let onExportRecording: (() -> Void)?
@@ -812,25 +892,27 @@
           transcript("Raw", text: rawTranscript)
         }
 
-        HStack {
-          if presentation.canCopyClean {
-            Button("Copy Clean") {
-              copy(presentation.primaryTranscript)
+        fittingActions {
+          HStack {
+            if presentation.canCopyClean {
+              Button("Copy Clean") {
+                copy(presentation.primaryTranscript)
+              }
             }
+            Button("Copy Raw") {
+              copy(record.rawTranscript)
+            }
+            Button("Open Destination") {
+              guard canOpenDestination, let savedDestination else { return }
+              onOpenDestination(savedDestination.noteID)
+            }
+            .disabled(!canOpenDestination)
+            chooseNoteButton { $0.buttonStyle(.borderless) }
+            Spacer()
+            Button("Delete", role: .destructive, action: onDelete)
           }
-          Button("Copy Raw") {
-            copy(record.rawTranscript)
-          }
-          Button("Open Destination") {
-            guard canOpenDestination, let savedDestination else { return }
-            onOpenDestination(savedDestination.noteID)
-          }
-          .disabled(!canOpenDestination)
-          chooseNoteButton { $0.buttonStyle(.borderless) }
-          Spacer()
-          Button("Delete", role: .destructive, action: onDelete)
+          .buttonStyle(.borderless)
         }
-        .buttonStyle(.borderless)
       }
       .padding(.vertical, 8)
     }
@@ -879,34 +961,49 @@
         .font(.system(size: 13))
         .foregroundStyle(metadata)
         .padding(.top, showsRawComparison ? 14 : 10)
-        HStack(spacing: 8) {
-          if presentation.canCopyClean {
-            Button(action: { copy(presentation.primaryTranscript) }) {
-              paperActionLabel("Copy Clean")
+        fittingActions {
+          HStack(spacing: 8) {
+            if presentation.canCopyClean {
+              Button(action: { copy(presentation.primaryTranscript) }) {
+                paperActionLabel("Copy Clean")
+              }
+              .buttonStyle(paperAction(width: 90))
             }
-            .buttonStyle(paperAction(width: 90))
+            Button(action: { copy(record.rawTranscript) }) {
+              paperActionLabel("Copy Raw")
+            }
+            .buttonStyle(paperAction(width: presentation.canCopyClean ? 82 : 90))
+            Button {
+              guard canOpenDestination, let savedDestination else { return }
+              onOpenDestination(savedDestination.noteID)
+            } label: {
+              paperActionLabel("Open Destination")
+            }
+            .buttonStyle(paperAction(width: 140, disabled: !canOpenDestination))
+            .disabled(!canOpenDestination)
+            chooseNoteButton { $0.font(.system(size: 13)).buttonStyle(paperAction(width: 104)) }
+            Spacer(minLength: 0)
+            Button(role: .destructive, action: onDelete) { paperActionLabel("Delete") }
+              .buttonStyle(paperAction(width: 70, destructive: true))
           }
-          Button(action: { copy(record.rawTranscript) }) {
-            paperActionLabel("Copy Raw")
-          }
-          .buttonStyle(paperAction(width: presentation.canCopyClean ? 82 : 90))
-          Button {
-            guard canOpenDestination, let savedDestination else { return }
-            onOpenDestination(savedDestination.noteID)
-          } label: {
-            paperActionLabel("Open Destination")
-          }
-          .buttonStyle(paperAction(width: 140, disabled: !canOpenDestination))
-          .disabled(!canOpenDestination)
-          chooseNoteButton { $0.font(.system(size: 13)).buttonStyle(paperAction(width: 104)) }
-          Spacer(minLength: 0)
-          Button(role: .destructive, action: onDelete) { paperActionLabel("Delete") }
-            .buttonStyle(paperAction(width: 70, destructive: true))
         }
         .padding(.top, showsRawComparison ? 11 : 15)
       }
       .padding(.top, 22)
       .padding(.bottom, showsRawComparison ? 19 : 12)
+    }
+
+    @ViewBuilder
+    private func fittingActions<Content: View>(@ViewBuilder _ actions: () -> Content) -> some View {
+      if isHostedInNotes {
+        let content = actions()
+        ViewThatFits(in: .horizontal) {
+          content
+          ScrollView(.horizontal) { content }
+        }
+      } else {
+        actions()
+      }
     }
 
     private func paperTranscript(_ title: String, text: String, isSecondary: Bool = false) -> some View {

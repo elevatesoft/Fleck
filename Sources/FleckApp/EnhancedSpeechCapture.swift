@@ -175,6 +175,7 @@
     var isUsingStoredAudio = false
     var checkpointColdRecording: (@MainActor (UntranscribedDictationRecording) async -> Bool)?
     var requiresCheckpoint: (@MainActor () -> Bool)?
+    var shouldDeferRecording: (@MainActor () async -> Bool)?
 
     func checkpointForQuit() async {
       guard let checkpointColdRecording, let samples = resources?.frozenSamples, !samples.isEmpty
@@ -503,14 +504,21 @@
           await release(resources, cancelling: true)
           throw error
         }
-        if !resources.modelReady || requiresCheckpoint?() == true, let checkpointColdRecording,
-          let samples = resources.frozenSamples, !samples.isEmpty
+        let defersRecording: Bool
+        if resources.frozenSamples?.isEmpty == false, let shouldDeferRecording {
+          defersRecording = await shouldDeferRecording()
+        } else {
+          defersRecording = false
+        }
+        if !resources.modelReady || requiresCheckpoint?() == true || defersRecording,
+          let checkpointColdRecording, let samples = resources.frozenSamples, !samples.isEmpty
         {
           let recording = UntranscribedDictationRecording(
             samples: samples, sampleRate: Int(EnhancedAudioConfiguration.inference.sampleRate)
           )
-          if !(await checkpointColdRecording(recording)), !resources.modelReady {
-            retireModel(resources)
+          let stored = await checkpointColdRecording(recording)
+          if stored ? defersRecording : !resources.modelReady {
+            if !resources.modelReady { retireModel(resources) }
             await release(resources, cancelling: false)
             throw recording
           }

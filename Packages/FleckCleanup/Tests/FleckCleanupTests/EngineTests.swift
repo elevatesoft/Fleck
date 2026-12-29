@@ -315,6 +315,52 @@ private func eventually(_ condition: () async -> Bool) async -> Bool {
 }
 
 @Suite struct CheckTests {
+    @Test(
+        arguments: ["no wait", "actually", "sorry, I mean", "scratch that", "no, make that"],
+        ["?", ",", ".", "—", "..."]
+    )
+    func punctuationOnWithdrawnDateDoesNotMoveToTheSurvivingText(cue: String, mark: String) {
+        let cases = [
+            ("Tuesday\(mark) \(cue), Wednesday at three is when the dentist can see me.",
+             "Wednesday at 3 is when the dentist can see me."),
+            ("The dentist is on Tuesday\(mark) \(cue), Wednesday at three, so call ahead.",
+             "The dentist is on Wednesday at 3, so call ahead."),
+            ("The dentist is on Tuesday\(mark) \(cue), Wednesday at three.",
+             "The dentist is on Wednesday at 3."),
+        ]
+        for (raw, proposal) in cases {
+            #expect(Checker.final(raw, proposal, raw, nil).text == proposal, "\(raw)")
+        }
+    }
+
+    @Test func questionsOnKeptWordsAreStillRepairedAroundACorrection() {
+        let raw = "Is the clinic open? The dentist is on Tuesday? No, wait, Wednesday at three. Can you drive?"
+        let proposal = "Is the clinic open. The dentist is on Wednesday at 3. Can you drive."
+        let expected = "Is the clinic open? The dentist is on Wednesday at 3. Can you drive?"
+        #expect(Checker.final(raw, proposal, raw, nil).text == expected)
+    }
+
+    @Test func correctingTheDateInAQuestionKeepsItsSurvivingQuestionMark() {
+        let raw = "Is the dentist on Tuesday? No, wait, Wednesday at three."
+        let expected = "Is the dentist on Wednesday at 3?"
+        for proposal in [expected, "Is the dentist on Wednesday at 3.", "Is the dentist on? Wednesday at 3."] {
+            #expect(Checker.final(raw, proposal, raw, nil).text == expected, "\(proposal)")
+        }
+    }
+
+    @Test func aQuestionMarkAlreadyMovedByTheRewriteIsRemovedFromAStatement() {
+        let raw = "The dentist is on Tuesday? No, wait, Wednesday at three."
+        let proposal = "The dentist is on? Wednesday at 3."
+        #expect(Checker.final(raw, proposal, raw, nil).text == "The dentist is on Wednesday at 3.")
+    }
+
+    @Test func aCorrectedQuestionCanEndBeforeAnotherQuestion() {
+        let raw = "Is the dentist on Tuesday? No, wait, Wednesday at three. Can you drive?"
+        let proposal = "Is the dentist on Wednesday at 3. Can you drive."
+        let expected = "Is the dentist on Wednesday at 3? Can you drive?"
+        #expect(Checker.final(raw, proposal, raw, nil).text == expected)
+    }
+
     @Test func correctionWithNothingBetweenTheValues() {
         for raw in ["Car rental for the wedding weekend is 4 days no wait make it 5", "Book 4 no wait make it 5", "4, make it 5."] {
             #expect(!Checker.final(raw, raw, raw, nil).text.isEmpty)

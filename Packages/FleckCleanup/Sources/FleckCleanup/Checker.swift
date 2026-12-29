@@ -122,6 +122,45 @@ enum Checker {
         return forward.count < back.count && cue(a, raw.gaps, 0, a.count) == nil ? forward : back
     }
 
+    private static let noContext = Words.set("has have had there's there’s having gets get got gives give asks ask wants want needs need shows show finds find leaves leave requires require")
+
+    private static func noSignal(_ a: [String], _ gaps: [String], _ j: Int) -> Bool {
+        guard j > 0, !noContext.contains(a[j - 1]) || !gaps[j].strippedOfSpace.isEmpty else { return false }
+        var k = j + 1
+        while k < a.count, !gaps[k].hasAny(".!?;:"), ["um", "uh", "er"].contains(a[k]) { k += 1 }
+        guard k < a.count, !gaps[k].hasAny(".!?;:") else { return false }
+        let signal = a[k]
+        let next = k + 1 < a.count && !gaps[k + 1].hasAny(".!?;:") ? a[k + 1] : ""
+        let earlier = slice(a, j - 4, j)
+        let replacement = Values.parse(slice(a, k + 1, k + 4).joined(separator: " ")).first
+        func replacesValue() -> Bool {
+            guard let replacement, replacement.start == 0 else { return false }
+            return Values.parse(earlier.suffix(3).joined(separator: " ")).contains {
+                compatible($0, replacement) && !$0.matches(replacement)
+            }
+        }
+        switch signal {
+        case "wait":
+            guard !["", "for", "until", "till", "time", "times", "list", "lists", "and", "or", "but"].contains(next) else { return false }
+            if (gaps[j].hasAny(",—–") || gaps[k].hasAny(",—–")), next != "to" { return true }
+            if gaps[j].hasAny(".!?;:") {
+                return gaps[k + 1].hasAny(",—–") && Values.parse(a[j - 1]).first?.kind == "weekday"
+                    && replacement?.start == 0 && replacement?.kind == "weekday"
+            }
+            let later = slice(a, k + 1, k + 5)
+            if earlier.contains(where: { later.contains($0) && !scopeArticles.contains($0) && !Words.filler.contains($0) }) {
+                return true
+            }
+            return replacesValue()
+        case "sorry":
+            return gaps[k + 1].hasAny(",—–:") || gaps[k].hasAny(",—–") || (!gaps[j].hasAny(".!?;:") && replacesValue())
+        case "actually", "correction":
+            return gaps[k + 1].hasAny(",—–:") || gaps[k].hasAny(",—–")
+        default:
+            return ["i mean", "scratch that", "make that", "make it"].contains(signal + " " + next)
+        }
+    }
+
     static func cue(_ a: [String], _ gaps: [String], _ from: Int, _ to: Int) -> (start: Int, end: Int)? {
         func word(_ at: Int) -> String { at >= 0 && at < a.count ? a[at] : "" }
         func spaced(_ at: Int) -> Bool { !gaps[at].strippedOfSpace.isEmpty }
@@ -132,7 +171,14 @@ enum Checker {
             case "no":
                 return ["said", "says", "say", "is", "a", "the", "was", "to", "with", "got"].contains(before) || gaps[j].hasAny("?")
             case "sorry":
-                if ["i'm", "so", "am", "say", "said", "was", "very", "feel", "be"].contains(before) { return true }
+                let clockAM = before == "am" && j >= 3 && j + 2 < a.count
+                    && word(j - 3) == next && gaps[j - 2] == ":" && gaps[j + 2] == ":"
+                    && Int(next).map { (1...12).contains($0) } == true
+                    && Int(word(j - 2)).map { (0...59).contains($0) } == true
+                    && Int(word(j + 2)).map { (0...59).contains($0) } == true
+                if ["i'm", "so", "say", "said", "was", "very", "feel", "be"].contains(before) || (before == "am" && !clockAM) {
+                    return true
+                }
                 if ["about", "for", "to", "if", "that"].contains(next) { return true }
                 return (next == "i" && word(j + 2) != "mean" || ["i'm", "i've", "we", "my"].contains(next))
                     && (j == 0 || Words.filler.contains(before))
@@ -147,8 +193,7 @@ enum Checker {
             let next = word(j + 1)
             switch a[j] {
             case "no", "nope":
-                let restarts = Words.set("sorry wait make not it actually the an my his her our their to on at in for from with i he she they we it's its")
-                return spaced(j) || spaced(j + 1) || restarts.contains(next) || startsWithValue(a, j + 1) ? 1 : 0
+                return noSignal(a, gaps, j) ? 1 : 0
             case "wait":
                 let trailsOff = j > 0 && !spaced(j) && spaced(j + 1) && ["minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "month", "year", "short", "quick"].contains(word(j - 1))
                 return trailsOff ? 0 : 1
@@ -170,7 +215,8 @@ enum Checker {
             }
             var e = j + length
             while e < a.count {
-                if ["no", "sorry", "wait", "actually", "um", "uh", "er", "well", "oh", "rather"].contains(a[e]) {
+                if ["sorry", "wait", "actually", "um", "uh", "er", "well", "oh", "rather"].contains(a[e])
+                    || (a[e] == "no" && !isCounterSignal(e) && hit(e) > 0) {
                     e += 1
                 } else if ["make that", "make it", "i mean", "scratch that", "hold on"].contains(a[e] + " " + word(e + 1)) {
                     e += 2
@@ -255,6 +301,7 @@ enum Checker {
         let rawValues = Values.parse(raw)
         let outValues = Values.parse(out)
         var res: [Issue] = []
+        let address = addressProtection(a, rs, b, os, ops)
 
         func overlaps(_ span: Range<Int>, _ value: Value) -> Bool { span.lowerBound < value.end && span.upperBound > value.start }
         func edit(_ value: Value, inRaw: Bool) -> Issue.Place {
@@ -376,7 +423,7 @@ enum Checker {
                 }
                 if titleStems.isDisjoint(with: stemsA[i..<skip]) { skip = i }
             }
-            for p in skip..<k where !withdrawn.words.contains(p) {
+            for p in skip..<k where !withdrawn.words.contains(p) && !address.dots.contains(p) {
                 let w = a[p]
                 let stem = stemsA[p]
                 let lost = countB[w, default: 0] < countA[w]!
@@ -429,6 +476,11 @@ enum Checker {
                 if w == "what", asides.contains(p) { continue }
                 if w == "too", lost, Set(["also", "as", "either"]).subtracting(a).isDisjoint(with: b) {
                     flag("dropped", w)
+                    continue
+                }
+                if w == "remind" && reminderRequest(a, rs.gaps, p)
+                    || w == "me" && p == i && p > 0 && reminderRequest(a, rs.gaps, p - 1) {
+                    flag("reminder-request", "remind me")
                     continue
                 }
                 if w == "remind", p + 1 < a.count, !["me", "myself", "to"].contains(a[p + 1]) {
@@ -532,7 +584,8 @@ enum Checker {
             }
             if !d.isEmpty, !new.isEmpty, !anyCue, let x = unique(d, new), let y = unique(new, d) { flag("swap", "\(x)>\(y)") }
         }
-        res += marks(raw, out, a, rs, b, os, ops)
+        res += address.issues
+        res += marks(raw, out, a, rs, b, os, ops, withdrawnWords: withdrawn.words, correctedValues: fixed)
         res += whole(raw, out, a, rs, b, os, rawValues, outValues)
         if negativesB <= negativesA, !anyCue {
             let known = targets(a).map(\.stem)
@@ -542,6 +595,129 @@ enum Checker {
             }
         }
         return res
+    }
+
+    private static let reminderComplements = Words.set("about of that when if on at")
+
+    private static func reminderRequest(_ words: [String], _ gaps: [String], _ start: Int) -> Bool {
+        start + 2 < words.count && words[start] == "remind" && words[start + 1] == "me"
+            && reminderComplements.contains(words[start + 2])
+            && gaps[(start + 1)...(start + 2)].allSatisfy {
+                !$0.isEmpty && $0.strippedOfSpace.isEmpty && !$0.hasAny("\r\n")
+            }
+    }
+
+    static func losesReminderRequest(_ raw: String, _ out: String) -> Bool {
+        guard raw != out, raw.range(of: "remind", options: .caseInsensitive) != nil else { return false }
+        func count(_ text: String) -> Int {
+            let split = SplitText(text)
+            let words = keys(split)
+            return words.indices.count { reminderRequest(words, split.gaps, $0) }
+        }
+        let original = count(raw)
+        return original > 0 && count(out) < original
+    }
+
+    private static let addressSuffixes = Words.set("com org net edu gov io ai app dev info biz co uk de fr ca au nz us eu")
+
+    private static func addressSpace(_ gap: String) -> Bool {
+        !gap.isEmpty && gap.unicodeScalars.allSatisfy(\.isSpace)
+    }
+
+    private static func addressLabel(_ word: String) -> Bool {
+        !word.isEmpty && word.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) }
+    }
+
+    static func losesAddressRecipient(_ raw: String, _ out: String) -> Bool {
+        guard raw != out else { return false }
+        func roles(_ text: String) -> [[String]: Int] {
+            let split = SplitText(text)
+            let words = keys(split)
+            let gaps = split.gaps
+            var result: [[String]: Int] = [:]
+            for recipient in words.indices {
+                var local = recipient + 1
+                guard local < words.count else { break }
+                let spokenRecipient = words[local] == "at"
+                if spokenRecipient { local += 1 }
+                guard local + 1 < words.count, words[recipient] == words[local], addressLabel(words[local]),
+                      !(recipient + 1...local).contains(where: { gaps[$0].hasAny(".!?;@") })
+                else { continue }
+                var host = local + 1
+                let written = gaps[host] == "@"
+                if !written {
+                    guard spokenRecipient, words[host] == "at", host + 1 < words.count,
+                          addressSpace(gaps[host]), addressSpace(gaps[host + 1]) else { continue }
+                    host += 1
+                }
+                guard addressLabel(words[host]) else { continue }
+                var labels = [words[host]]
+                while host + 1 < words.count {
+                    var next = host + 1
+                    if gaps[next] != "." {
+                        guard words[next] == "dot", next + 1 < words.count,
+                              addressSpace(gaps[next]), addressSpace(gaps[next + 1]) else { break }
+                        next += 1
+                    }
+                    guard addressLabel(words[next]) else { break }
+                    labels.append(words[next])
+                    host = next
+                }
+                if written || (labels.count > 1 && addressSuffixes.contains(words[host])) {
+                    result[[words[local]] + labels, default: 0] += 1
+                }
+            }
+            return result
+        }
+        let before = roles(raw)
+        guard !before.isEmpty else { return false }
+        let after = roles(out)
+        return before.contains { after[$0.key, default: 0] < $0.value }
+    }
+
+    private static func addressProtection(
+        _ a: [String], _ rs: SplitText, _ b: [String], _ os: SplitText, _ ops: [EditOp]
+    ) -> (dots: Set<Int>, issues: [Issue]) {
+        var links: [Int: Int] = [:]
+        for end in a.indices where addressSuffixes.contains(a[end]) {
+            var right = end
+            while right > 0 {
+                let left: Int
+                if rs.gaps[right] == "." {
+                    left = right - 1
+                } else if right > 1, a[right - 1] == "dot", addressSpace(rs.gaps[right - 1]), addressSpace(rs.gaps[right]) {
+                    left = right - 2
+                } else {
+                    break
+                }
+                guard addressLabel(a[left]) else { break }
+                links[right] = left
+                right = left
+            }
+        }
+        guard !links.isEmpty else { return ([], []) }
+        var matched: [Int: Int] = [:]
+        for op in ops where op.tag == .equal {
+            for step in 0..<(op.k - op.i) { matched[op.i + step] = op.u + step }
+        }
+        var dots: Set<Int> = []
+        var issues: [Issue] = []
+        for right in links.keys.sorted() {
+            let left = links[right]!
+            guard let u = matched[left], let v = matched[right], v > u else { continue }
+            let spoken = right - left == 2
+            if v == u + 1 {
+                if spoken { dots.insert(left + 1) }
+                guard os.gaps[v] != "." else { continue }
+                let gap = spoken ? rs.gaps[left + 1] + rs.words[left + 1] + rs.gaps[right] : "."
+                issues.append(Issue("address", .gap(v, right), gap))
+            } else if spoken, v == u + 2, b[u + 1] == "dot" {
+                for (written, dictated) in [(u + 1, left + 1), (v, right)] where !addressSpace(os.gaps[written]) {
+                    issues.append(Issue("address", .gap(written, dictated), rs.gaps[dictated]))
+                }
+            }
+        }
+        return (dots, issues)
     }
 
     private static func whole(
@@ -611,6 +787,123 @@ enum Checker {
         words.reduce(into: [:]) { $0[$1, default: 0] += 1 }
     }
 
+    private static let scopeAuxiliaries = Words.set("am is are was were be been being do does did have has had can could may might will would should must shall")
+    private static let scopeArticles = Words.set("a an the")
+
+    private struct NegationScope: Equatable {
+        let prefix: [String]
+        let tail: [String]
+
+        func matches(_ other: Self) -> Bool {
+            let sharedPrefix = min(prefix.count, other.prefix.count)
+            let sharedTail = min(tail.count, other.tail.count)
+            return prefix.suffix(sharedPrefix).elementsEqual(other.prefix.suffix(sharedPrefix))
+                && tail.prefix(sharedTail).elementsEqual(other.tail.prefix(sharedTail))
+        }
+    }
+
+    static func losesNegation(_ raw: String, _ out: String) -> Bool {
+        if raw == out { return false }
+        let before = SplitText(raw)
+        let a = keys(before)
+        guard a.contains(where: Words.isNegative) else { return false }
+        let after = SplitText(out)
+        let b = keys(after)
+        let countA = counts(a.map(Words.stem)), countB = counts(b.map(Words.stem))
+        func evidence(_ text: SplitText, _ words: [String], _ source: String)
+            -> (anchors: [String: [NegationScope]], nearby: Set<String>, scopedValues: Set<String>, values: Set<String>) {
+            var cueWords: Set<Int> = []
+            var position = 0
+            while let (start, end) = cue(words, text.gaps, position, words.count) {
+                cueWords.formUnion(start..<end)
+                if start > 0, words[start - 1] == "no", text.gaps[start - 1].hasAny("?"),
+                   noSignal(words, text.gaps, start - 1) {
+                    cueWords.insert(start - 1)
+                }
+                position = end
+            }
+            let values = Values.parse(source)
+            var valueWords: [Int: String] = [:]
+            var valueIndex = 0
+            for q in words.indices {
+                let span = text.spans[q]
+                while valueIndex < values.count, values[valueIndex].end <= span.lowerBound { valueIndex += 1 }
+                if valueIndex < values.count, values[valueIndex].start < span.upperBound {
+                    let value = values[valueIndex]
+                    valueWords[q] = q > 0 && value.start < text.spans[q - 1].upperBound ? "" : value.forms.sorted().first ?? ""
+                } else if q > 0, valueWords[q - 1] != nil, !text.gaps[q].hasAny(".!?;:,"),
+                          unitSigns[String(words[q].dropLast(words[q].hasSuffix("s") ? 1 : 0))] != nil {
+                    valueWords[q] = ""
+                }
+            }
+            var anchors: [String: [NegationScope]] = [:]
+            var nearby: Set<String> = []
+            var scopedValues: Set<String> = []
+            for p in words.indices where Words.isNegative(words[p]) && !cueWords.contains(p) {
+                let word = words[p]
+                let kind = word == "no" || word == "without" ? "no"
+                    : word == "cannot" || word.hasSuffix("n't") ? "not" : word
+                var tail: [String] = []
+                var target: String?
+                let previous = p > 0 ? words[p - 1] : ""
+                let standalone = (word == "no" && ["say", "says", "said"].contains(previous)) || (word == "not" && previous == "if")
+                for q in (p + 1)..<min(words.count, p + 5) {
+                    if standalone || text.gaps[q].hasAny(".!?;:,") || Words.isNegative(words[q])
+                        || ["and", "or", "but", "so", "because"].contains(words[q]) { break }
+                    let next = words[q]
+                    if let value = valueWords[q] {
+                        if !value.isEmpty {
+                            tail.append(value)
+                            scopedValues.insert(value)
+                            if target == nil { target = value }
+                        }
+                        continue
+                    }
+                    let stem = Words.stem(next)
+                    if !scopeArticles.contains(next) && !Words.filler.contains(next) { tail.append(stem) }
+                    if Words.isContent(next) {
+                        if target == nil { target = stem }
+                        nearby.insert(stem)
+                    }
+                }
+                var prefix: [String] = []
+                for q in stride(from: p - 1, through: 0, by: -1) {
+                    let previous = words[q]
+                    if text.gaps[q + 1].hasAny(".!?;:") || Words.isNegative(words[q])
+                        || ["and", "or", "but", "so", "because", "quote", "unquote"].contains(previous)
+                        || cueWords.contains(q) { break }
+                    if previous == "you", q + 2 <= p, words[q + 1] == "know",
+                       text.gaps[q].hasAny(",—–"), text.gaps[q + 2].hasAny(",—–") { continue }
+                    if let value = valueWords[q] {
+                        if !value.isEmpty { prefix.append(value) }
+                        continue
+                    }
+                    if !scopeAuxiliaries.contains(previous) && !scopeArticles.contains(previous) && !Words.filler.contains(previous)
+                        && !(word == "no" && q == p - 1 && previous == "with") {
+                        prefix.append(Words.stem(previous))
+                        if Words.isContent(previous), p - q <= 4 { nearby.insert(Words.stem(previous)) }
+                    }
+                }
+                let key = target ?? tail.first ?? ""
+                let repeated = countA[key, default: 0] > 1 || countB[key, default: 0] > 1
+                anchors[kind + "|" + key, default: []].append(NegationScope(prefix: Array(prefix.reversed()), tail: repeated ? tail : []))
+            }
+            return (anchors, nearby, scopedValues, Set(valueWords.values))
+        }
+        let prior = evidence(before, a, raw)
+        guard !prior.anchors.isEmpty else { return false }
+        let later = evidence(after, b, out)
+        if !prior.scopedValues.isSubset(of: later.values) { return true }
+        for (key, required) in prior.anchors {
+            var candidates = later.anchors[key, default: []]
+            for scope in required.sorted(by: { $0.prefix.count + $0.tail.count > $1.prefix.count + $1.tail.count }) {
+                guard let match = candidates.firstIndex(of: scope) ?? candidates.firstIndex(where: scope.matches) else { return true }
+                candidates.remove(at: match)
+            }
+        }
+        return prior.nearby.contains { countB[$0, default: 0] < countA[$0, default: 0] }
+    }
+
     private static func targets(_ a: [String]) -> [(stem: String, at: Int)] {
         var found: [(stem: String, at: Int)] = []
         for p in a.indices where Words.isNegative(a[p]) && a[p] != "nor" {
@@ -673,7 +966,8 @@ enum Checker {
     }
 
     private static func marks(
-        _ raw: String, _ out: String, _ a: [String], _ rs: SplitText, _ b: [String], _ os: SplitText, _ ops: [EditOp]
+        _ raw: String, _ out: String, _ a: [String], _ rs: SplitText, _ b: [String], _ os: SplitText, _ ops: [EditOp],
+        withdrawnWords: Set<Int>, correctedValues: [Value]
     ) -> [Issue] {
         var res: [Issue] = []
         var m: [Int: Int] = [:]
@@ -691,9 +985,35 @@ enum Checker {
         }
         let ag = rs.gaps
         let bg = os.gaps
+        func isWithdrawn(_ word: Int) -> Bool {
+            let span = rs.spans[word]
+            return withdrawnWords.contains(word)
+                || correctedValues.contains { span.lowerBound < $0.end && $0.start < span.upperBound }
+        }
+        var carriedQuestions: Set<Int> = []
         for n in b.indices.dropFirst() {
             guard let at = m[n], let before = m[n - 1] else { continue }
-            if ag[(before + 1)...at].contains(where: { $0.hasAny("?") }), !bg[n].hasAny("?") { res.append(Issue("question", .gap(n, at))) }
+            let crossed = ((before + 1)...at).filter { ag[$0].hasAny("?") }
+            if crossed.contains(where: { !isWithdrawn($0 - 1) }) {
+                if !bg[n].hasAny("?") { res.append(Issue("question", .gap(n, at))) }
+            } else if !crossed.isEmpty {
+                if bg[n].hasAny("?") { res.append(Issue("question", .gap(n, at), "withdrawn")) }
+                for gap in crossed {
+                    let low = stride(from: gap - 1, to: 0, by: -1).first { ag[$0].hasAny(".!?;") } ?? 0
+                    guard let first = (low..<gap).first(where: { !Words.filler.contains(a[$0]) }),
+                          auxiliary.contains(a[first]) || questionWords.contains(a[first]),
+                          let start = m.first(where: { $0.value == first })?.key, start < n,
+                          !bg[(start + 1)..<n].contains(where: { $0.hasAny(".!?;") })
+                    else { continue }
+                    let end = (n + 1..<bg.count).first { bg[$0].hasAny(".!?;") } ?? b.count
+                    guard !bg[end].hasAny("?"), carriedQuestions.insert(end).inserted else { continue }
+                    if end == b.count {
+                        res.append(Issue("question", .end("?")))
+                    } else if let rawEnd = m[end] {
+                        res.append(Issue("question", .gap(end, rawEnd)))
+                    }
+                }
+            }
             guard before == at - 1 else { continue }
             if bg[n].hasAny("?"), ag[at].hasAny("."), !ag[at].hasAny("?"), !asks(b, bg, n) { res.append(Issue("question", .gap(n, at), "added")) }
             if ag[at].hasAny(".!?"), !bg[n].hasAny(".!?;:—–") {

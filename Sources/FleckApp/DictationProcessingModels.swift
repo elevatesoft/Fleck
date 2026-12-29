@@ -698,6 +698,7 @@ struct DictationProcessingResult: Equatable, Sendable {
   let appliedDictionaryEntryIDs: [UUID]
   let vocabularySwaps: [VocabularySwap]
   let vocabularyUnavailable: Bool
+  let trustedRoutingText: String?
 
   var dictionaryRevision: UInt64? { captureContext?.dictionaryRevision }
   var dictionaryContentDigest: String? { captureContext?.dictionaryContentDigest }
@@ -715,7 +716,8 @@ struct DictationProcessingResult: Equatable, Sendable {
     protectedDictionaryForms: [String] = [],
     appliedDictionaryEntryIDs: [UUID] = [],
     vocabularySwaps: [VocabularySwap] = [],
-    vocabularyUnavailable: Bool = false
+    vocabularyUnavailable: Bool = false,
+    trustedRoutingText: String? = nil
   ) {
     self.rawTranscript = rawTranscript
     self.dictionaryBaseline = dictionaryBaseline
@@ -730,6 +732,7 @@ struct DictationProcessingResult: Equatable, Sendable {
     self.appliedDictionaryEntryIDs = appliedDictionaryEntryIDs
     self.vocabularySwaps = vocabularySwaps
     self.vocabularyUnavailable = vocabularyUnavailable
+    self.trustedRoutingText = trustedRoutingText
   }
 }
 

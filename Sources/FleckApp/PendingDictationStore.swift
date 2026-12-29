@@ -277,7 +277,7 @@ final class PendingDictationQueue {
   private let canRequestModelLoad: @MainActor () -> Bool
   private let waitForResources: @MainActor () async throws -> Void
   private let publish: @MainActor ([PendingDictation]) -> Void
-  private var replaySamples: [Float]?
+  private var replaySamples: (id: UUID, samples: [Float])?
   var requiresCheckpoint = false
   var checkpointActiveRecording: (@MainActor () async -> Void)?
   private var liveCheckpoints = Set<UUID>()
@@ -291,6 +291,7 @@ final class PendingDictationQueue {
   private var resourceWake: Task<Void, Never>?
   private(set) var hasPending = false
   private var visibleEntries: [PendingDictation] = []
+  private var hasPublishedPending = false
   private var currentRunRecordingIDs = Set<UUID>()
   private(set) var hasWaitingWork = false
   var onWaitingWorkChanged: (@MainActor (Bool) -> Void)?
@@ -409,10 +410,24 @@ final class PendingDictationQueue {
 
   private func publishPending(_ entries: [PendingDictation]) {
     let visible = entries.filter { !liveCheckpoints.contains($0.id) }
+    hasPublishedPending = true
     hasPending = !visible.isEmpty
     visibleEntries = visible
     publish(visible)
     updateWaitingWork()
+  }
+
+  func hasEarlierReplayableAutomaticWork(excluding id: UUID) async -> Bool {
+    if hasPublishedPending {
+      return visibleEntries.contains {
+        $0.id != id && !liveCheckpoints.contains($0.id) && isWaiting($0) && !isFiled($0.id)
+      }
+    }
+    let entries = await Task.detached(priority: .utility) { [store] in store.pending() }.value
+    return entries.contains { entry in
+      entry.id != id && !liveCheckpoints.contains(entry.id) && isWaiting(entry)
+        && !isFiled(entry.id)
+    }
   }
 
   private func isWaiting(_ entry: PendingDictation) -> Bool {
@@ -427,9 +442,15 @@ final class PendingDictationQueue {
     onWaitingWorkChanged?(waiting)
   }
 
+  func takeReplaySamples(for id: UUID) -> [Float]? {
+    guard let staged = replaySamples, staged.id == id else { return nil }
+    replaySamples = nil
+    return staged.samples
+  }
+
   func takeReplaySamples() -> [Float]? {
     defer { replaySamples = nil }
-    return replaySamples
+    return replaySamples?.samples
   }
 
   func recording(for id: UUID) async -> UntranscribedDictationRecording? {
@@ -571,7 +592,7 @@ final class PendingDictationQueue {
         requestReplayReadiness()
         return
       }
-      replaySamples = samples
+      replaySamples = (id: next.id, samples: samples)
       resourceWake?.cancel()
       resourceWake = nil
       let audioDuration = Duration.seconds(Double(samples.count) / Double(next.sampleRate))
@@ -590,7 +611,16 @@ final class PendingDictationQueue {
       case .awaitingModel:
         requestReplayReadiness()
         return
-      case .finished(.failed), .finished(.cancelled):
+      case .finished(.failed):
+        failedReplays[next.id, default: 0] += 1
+        updateWaitingWork()
+        guard isWaiting(next) else { continue }
+        if entries.contains(where: {
+          $0.id != next.id && !unavailable.contains($0.id) && isWaiting($0)
+        }) { continue }
+        if canRequestModelLoad() { armResourceWake() }
+        return
+      case .finished(.cancelled):
         failedReplays[next.id, default: 0] += 1
         updateWaitingWork()
         unavailable.insert(next.id)

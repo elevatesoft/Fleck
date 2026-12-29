@@ -1312,6 +1312,57 @@
         || appState.noteFileReferenceError != nil || presentedAgentBannerOccurrence != nil
     }
 
+    #if !FLECK_APPLE_DICTATION_ONLY
+    private var dictationHistoryOverlay: some View {
+      ZStack {
+        Color.black.opacity(0.28)
+          .contentShape(Rectangle())
+          .accessibilityHidden(true)
+
+        DictationHistoryView(
+          history: dictationRuntime.historyController,
+          notesChrome: solidChrome,
+          liveNoteIDs: Set(appState.workspace.notes.map(\.id)),
+          inboxChooser: dictationRuntime.inboxChooser,
+          onChooseInboxDestination: { [dictationRuntime] presentedChooser, noteID in
+            Task { @MainActor in
+              await dictationRuntime.chooseInboxDestination(presentedChooser, noteID: noteID)
+            }
+          },
+          isHostedInNotes: true,
+          onDone: { isShowingDictationHistory = false },
+          onOpenDestination: openHistoryDestination
+        )
+        .environment(\.fleckThemeSnapshot, notesBaseTheme)
+        .frame(maxWidth: 680, maxHeight: 490)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .shadow(radius: 20, y: 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: isPinned ? 0 : 16, style: .circular))
+      .opacity(menuPanelBodyIsPainted ? 1 : 0)
+      .padding(menuPanelResizePaintInsets)
+    }
+
+    private func showDictationHistory() {
+      editorFocus = nil
+      _ = editorCommands.textView?.window?.makeFirstResponder(nil)
+      isShowingDictationHistory = true
+    }
+
+    private func restoreEditorFocusAfterDictationHistory() {
+      DispatchQueue.main.async {
+        guard !self.isShowingDictationHistory, !self.isBlockingOverlayPresented,
+          self.isEditorVisible,
+          let textView = self.editorCommands.textView,
+          let window = textView.window
+        else { return }
+        _ = window.makeFirstResponder(textView)
+      }
+    }
+    #endif
+
     private var notesQueryOverlay: some View {
       ZStack {
         if searchController.isPresented && !noteLinkPickerController.isPresented {
@@ -1511,20 +1562,13 @@
         }
       }
       #if !FLECK_APPLE_DICTATION_ONLY
-      .sheet(isPresented: $isShowingDictationHistory) {
-        DictationHistoryView(
-          history: dictationRuntime.historyController,
-          notesChrome: solidChrome,
-          liveNoteIDs: Set(appState.workspace.notes.map(\.id)),
-          inboxChooser: dictationRuntime.inboxChooser,
-          onChooseInboxDestination: { [dictationRuntime] presentedChooser, noteID in
-            Task { @MainActor in
-              await dictationRuntime.chooseInboxDestination(presentedChooser, noteID: noteID)
-            }
-          },
-          onOpenDestination: openHistoryDestination
-        )
-        .environment(\.fleckThemeSnapshot, notesBaseTheme)
+      .overlay {
+        if isShowingDictationHistory {
+          dictationHistoryOverlay
+        }
+      }
+      .onChange(of: isShowingDictationHistory) { _, isShowing in
+        if !isShowing { restoreEditorFocusAfterDictationHistory() }
       }
       #endif
       .onAppear { UsageAnalytics.shared.record(.notesViewed) }
@@ -2626,7 +2670,7 @@
         NotesMenuAction(title: "Trash…", symbol: "trash") { presentPanel(.trash) },
       ]
       #if !FLECK_APPLE_DICTATION_ONLY
-      actions.append(NotesMenuAction(title: "Dictation History", symbol: "waveform") { isShowingDictationHistory = true })
+      actions.append(NotesMenuAction(title: "Dictation History", symbol: "waveform") { showDictationHistory() })
       #endif
       actions.append(NotesMenuAction(title: "Agent Activity", symbol: "clock.arrow.circlepath") { presentPanel(.activity) })
       return actions
@@ -2753,6 +2797,7 @@
     private var isNonPickerBlockingOverlayPresented: Bool {
       searchController.isPresented
         || notePendingDeletion != nil || folderPendingDeletion != nil || whatsNewNotes != nil
+        || isShowingDictationHistory
     }
 
     private var isShowingTrash: Bool { presentedPanel == .trash }
@@ -2761,7 +2806,6 @@
       !isBlockingOverlayPresented
         && !isImporting
         && !isExporting
-        && !isShowingDictationHistory
     }
 
     private var preferredMenuPanelSize: CGSize {
@@ -5196,7 +5240,11 @@
       case .undo:
         Button {
           guard isEditorVisible else { return }
+          #if FLECK_APPLE_DICTATION_ONLY
           commands.undo()
+          #else
+          dictationRuntime.performUndoCommand(from: commands)
+          #endif
         } label: {
           ToolbarIconLabel(
             systemImage: "arrow.uturn.backward", paperGlyph: solidChrome.isActive ? .undo : nil
@@ -5208,7 +5256,11 @@
       case .redo:
         Button {
           guard isEditorVisible else { return }
+          #if FLECK_APPLE_DICTATION_ONLY
           commands.redo()
+          #else
+          dictationRuntime.performRedoCommand(from: commands)
+          #endif
         } label: {
           ToolbarIconLabel(
             systemImage: "arrow.uturn.forward", paperGlyph: solidChrome.isActive ? .redo : nil
@@ -5801,12 +5853,24 @@
       case .undo:
         return NotesCascadeItem("Undo", shortcut: KeyboardShortcut("z"),
           isEnabled: commands.canPerformEditorHistoryCommand) {
-          performOverflowAction { commands.undo() }
+          performOverflowAction {
+            #if FLECK_APPLE_DICTATION_ONLY
+            commands.undo()
+            #else
+            dictationRuntime.performUndoCommand(from: commands)
+            #endif
+          }
         }
       case .redo:
         return NotesCascadeItem("Redo", shortcut: KeyboardShortcut("z", modifiers: [.command, .shift]),
           isEnabled: commands.canPerformEditorHistoryCommand) {
-          performOverflowAction { commands.redo() }
+          performOverflowAction {
+            #if FLECK_APPLE_DICTATION_ONLY
+            commands.redo()
+            #else
+            dictationRuntime.performRedoCommand(from: commands)
+            #endif
+          }
         }
       case .bold:
         return NotesCascadeItem("Bold", value: formattingStateValue(isOn: commands.isBold, isMixed: commands.isBoldMixed),

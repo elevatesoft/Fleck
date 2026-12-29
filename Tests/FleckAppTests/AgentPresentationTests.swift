@@ -924,20 +924,10 @@ struct AgentPresentationTests {
       await settleAgentActivityHost(host)
     }
 
-    func clearConfirmation() async throws -> NSView {
+    func showClearConfirmation() async throws {
       try await press("Clear all", in: host)
-      for _ in 0..<80 where window.attachedSheet == nil {
-        try await Task.sleep(for: .milliseconds(25))
-      }
-      return try #require(window.attachedSheet?.contentView)
-    }
-
-    func waitForSheetToClose() async throws {
-      for _ in 0..<80 where window.attachedSheet != nil {
-        try await Task.sleep(for: .milliseconds(25))
-      }
       #expect(window.attachedSheet == nil)
-      await settleAgentActivityHost(host)
+      #expect(agentActivityAccessibilityElement(host, label: "Clear Agent Activity?") != nil)
     }
 
     try await openActivity()
@@ -966,16 +956,21 @@ struct AgentPresentationTests {
     #expect(agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") == nil)
 
     try await openActivity()
-    var sheet = try await clearConfirmation()
+    try await showClearConfirmation()
     #expect(activityStore.record(id: transaction.changeID) != nil)
-    try await press("Cancel", in: sheet)
-    try await waitForSheetToClose()
+    sendEscape(to: window)
+    await settleAgentActivityHost(host)
+    #expect(agentActivityAccessibilityElement(host, label: "Clear Agent Activity?") == nil)
+    #expect(agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") != nil)
+
+    try await showClearConfirmation()
+    try await press("Cancel", in: host)
+    #expect(agentActivityAccessibilityElement(host, label: "Clear Agent Activity?") == nil)
     #expect(agentActivityAccessibilityElement(host, identifier: "notes-activity-inbox") != nil)
     #expect(activityStore.record(id: transaction.changeID) != nil)
 
-    sheet = try await clearConfirmation()
-    try await press("Clear Activity", in: sheet)
-    try await waitForSheetToClose()
+    try await showClearConfirmation()
+    try await press("Clear Activity", in: host)
     await state.waitForAgentActivityRefresh()
     #expect(state.agentActivity.isEmpty)
     #expect(activityStore.inboxReadIDs().isEmpty)
