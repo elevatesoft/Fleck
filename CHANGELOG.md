@@ -21,6 +21,10 @@ add a changelog entry.
 - Star words directly in Vocabulary. Vocabulary, Models, and Dictation Settings have clearer controls and empty states.
 - Dictation History groups dictations by day and lets you open saved notes or reveal your exact words.
 
+### Fixed
+
+- The dictation pill closes sooner after saving, and messages such as 'No speech heard' close on time.
+
 ## [2.0.1-beta.1] - 2026-12-30
 
 ### Fixed

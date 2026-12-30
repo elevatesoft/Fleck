@@ -61,6 +61,16 @@
               "text": "Dictation History groups dictations by day and lets you open saved notes or reveal your exact words."
             }
           ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The dictation pill closes sooner after saving, and messages such as 'No speech heard' close on time."
+            }
+          ]
         }
       ],
       "technicalDetails": [],
