@@ -670,7 +670,7 @@
         hint: "Opens this dictionary entry for editing",
         open: edit
       ) {
-        entryStar(entry, isVisible: entry.isPriority || hoveredOrFocused, action: star)
+        entryStar(entry, isVisible: entry.isPriority || hoveredOrFocused, highlighted: showsActions, action: star)
         HStack(spacing: 2) {
           rowButton(
             copiedID == entry.id ? "Copied" : "Copy", id: entry.id, control: .copy,
@@ -702,14 +702,16 @@
     }
 
     private func entryStar(
-      _ entry: PersonalDictionaryEntry, isVisible: Bool, action: @escaping () -> Void
+      _ entry: PersonalDictionaryEntry, isVisible: Bool, highlighted: Bool, action: @escaping () -> Void
     ) -> some View {
       let target = Focus.row(entry.id, .star)
       let title = entry.isPriority ? "Unstar" : "Star"
       return ZStack {
         if isVisible {
           Button(action: action) {
-            VocabularyStar(isFilled: entry.isPriority, size: 12, ink: ink.secondary)
+            VocabularyStar(isFilled: entry.isPriority, size: 12, ink: starInk(
+              filled: entry.isPriority, on: highlighted ? palette.selection : SettingsPaperStyle.window(theme),
+              fallback: highlighted && theme.customColorRoles.contains(.selectionText) ? ink.selectedSecondary : ink.secondary))
               .background(SettingsSearchProbe(identifier: "settings-vocabulary-entry-star-\(entry.id.uuidString)"))
               .frame(width: 28, height: 28)
               .contentShape(Rectangle())
@@ -723,6 +725,13 @@
         }
       }
       .frame(width: 28, height: 28)
+    }
+
+    private func starInk(filled: Bool, on surface: Color, fallback: Color) -> Color {
+      guard filled, theme.customColorRoles.contains(.accent) else { return fallback }
+      return Color(nsColor: FleckColorContrast.accessibleForeground(
+        theme.nsColor(.accent), against: NSColor(surface), minimumContrast: theme.increasedContrast ? 7 : 4.5
+      ))
     }
 
     private func suggestionRow(
@@ -785,7 +794,8 @@
             viewModel.entryEditIsPriority.toggle()
           } label: {
             HStack(spacing: 7) {
-              VocabularyStar(isFilled: edit.isPriority, size: 14, ink: ink.secondary)
+              VocabularyStar(isFilled: edit.isPriority, size: 14, ink: starInk(
+                filled: edit.isPriority, on: palette.editorSurface, fallback: ink.secondary))
               text(edit.isPriority ? "Unstar" : "Star", size: 12.5, lineHeight: 18)
                 .foregroundStyle(ink.secondary)
             }
