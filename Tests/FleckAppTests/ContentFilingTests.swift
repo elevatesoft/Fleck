@@ -235,7 +235,9 @@ func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
 }
 
 @Test func twoNumberedCommandsCannotFallThroughToTheFirstNote() async {
-  let candidates = [filingCandidate("Packing Cycle 5", ""), filingCandidate("Harbor Shift 6", "")]
+  let candidates = ["Packing Cycle 5", "Harbor Shift 6", "Well House 7"].map {
+    filingCandidate($0, "")
+  }
   let service = ContentFilingService(
     engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
   for continuation in [
@@ -245,6 +247,7 @@ func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
     "and for Harbor Shift six the coach leaves at eight.",
     "and about Harbor Shift six, check the gauge.",
     "then regarding Harbor Shift six point five, check the ramp.",
+    "and for Well House seven we need a pump.",
   ] {
     let text = "For Packing Cycle five, reorder the tape, " + continuation
     #expect(await route(text, service, candidates) == .inbox)

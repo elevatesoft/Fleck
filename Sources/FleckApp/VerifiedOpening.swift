@@ -667,13 +667,17 @@ extension OpeningProof {
         }) else { return false }
       }
       var name = index + 1
-      while name < words.count, fillers.contains(words[name].lowered) { name += 1 }
-      guard name < words.count else { return false }
-      var matched: ExplicitTitleMatch?
-      var numbered = false
-      _ = explicitFrame("For " + source.substring(from: words[name].start), titles: titles,
-        onNumberedMatch: { numbered = true }, onTitleMatch: { matched = $0 }, onlyTitle: true)
-      return matched.map { $0.notes.contains { $0.id != frame.noteID } } ?? numbered
+      while name < words.count {
+        var matched: ExplicitTitleMatch?
+        var numbered = false
+        _ = explicitFrame(source.substring(from: words[name].start), titles: titles,
+          onNumberedMatch: { numbered = true }, onTitleMatch: { matched = $0 }, onlyTitle: true, addressedTitle: true)
+        if let matched { return matched.notes.contains { $0.id != frame.noteID } }
+        if numbered { return true }
+        guard fillers.contains(words[name].lowered) else { return false }
+        name += 1
+      }
+      return false
     }
   }
 
@@ -870,14 +874,15 @@ extension OpeningProof {
 
   private static func explicitFrame(
     _ text: String, titles: ExplicitTitles, onNumberedMatch: () -> Void = {},
-    onTitleMatch: (ExplicitTitleMatch) -> Void = { _ in }, onlyTitle: Bool = false
+    onTitleMatch: (ExplicitTitleMatch) -> Void = { _ in }, onlyTitle: Bool = false, addressedTitle: Bool = false
   ) -> ExplicitFrame? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let first = trimmed.first, first.isLetter || first.isNumber else { return nil }
     let source = trimmed as NSString
     let tokens = TopicSegmenter.words(in: trimmed)
-    let fillerEnd = requestFillers.firstMatch(in: trimmed, range: NSRange(location: 0, length: source.length))
-      .map { NSMaxRange($0.range) } ?? 0
+    let fillerEnd = addressedTitle ? 0
+      : requestFillers.firstMatch(in: trimmed, range: NSRange(location: 0, length: source.length))
+        .map { NSMaxRange($0.range) } ?? 0
     guard let start = tokens.firstIndex(where: { $0.start >= fillerEnd }) else { return nil }
     func gapBefore(_ index: Int) -> String {
       source.substring(with: NSRange(location: tokens[index - 1].end, length: tokens[index].start - tokens[index - 1].end))
@@ -933,7 +938,7 @@ extension OpeningProof {
       source.substring(from: tokens[token].end).trimmingCharacters(in: CharacterSet(charactersIn: ",:;.—– ")
         .union(.whitespacesAndNewlines))
     }
-    if !onlyTitle, requestVerbs.contains(tokens[start].lowered) {
+    if !onlyTitle, !addressedTitle, requestVerbs.contains(tokens[start].lowered) {
       let matches = ((start + 1)..<tokens.count).compactMap { i in
         destinations.contains(tokens[i].lowered) ? afterArticle(i + 1).map { (i, $0) } : nil
       }
@@ -949,9 +954,11 @@ extension OpeningProof {
         return name.last == tokens.count - 1 ? frame(name, payload: object, objectFirst: true) : nil
       }
     }
-    let bare = title(at: start)
-    let misheardFor = titles.matchingNumbers && bare == nil && ["four", "4"].contains(tokens[start].lowered)
-    let named = bare ?? (misheardFor || ["for", "in"].contains(tokens[start].lowered) ? afterArticle(start + 1) : nil)
+    let bare = addressedTitle ? nil : title(at: start)
+    let misheardFor = !addressedTitle && titles.matchingNumbers && bare == nil
+      && ["four", "4"].contains(tokens[start].lowered)
+    let named = addressedTitle ? afterArticle(start)
+      : bare ?? (misheardFor || ["for", "in"].contains(tokens[start].lowered) ? afterArticle(start + 1) : nil)
     if let named {
       if named.numbered || misheardFor { onNumberedMatch() }
       onTitleMatch(named)
