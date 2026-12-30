@@ -543,6 +543,7 @@
       .focused($isFocused)
       .fleckNeutralControlOutline(isFocused: isFocused && !isOpen, cornerRadius: 8)
       .onDisappear { anchor.dismiss() }
+      .help(compressesWhenNarrow ? current : "")
       .accessibilityLabel(title)
       .accessibilityValue(current)
       .accessibilityHint("Opens a menu of choices")
@@ -602,6 +603,7 @@
           title: option.title,
           isSelected: option.value == selection,
           isEnabled: !disabledValues.contains(option.value),
+          help: compressesWhenNarrow ? option.title : nil,
           action: { binding.wrappedValue = option.value }
         )
       }
