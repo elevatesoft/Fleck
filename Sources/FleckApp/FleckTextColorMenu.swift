@@ -124,6 +124,7 @@
   }
 
   struct FleckFontColorIcon: View {
+    @Environment(\.notesIconSurface) private var iconSurface
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
     let barColor: Color?
@@ -160,11 +161,12 @@
 
     private func ink(_ chrome: NotesSolidChrome) -> Color {
       guard chrome.isActive else { return .primary }
-      return NotesPaperIcon.ink(theme: theme, appearance: .solid)
+      return NotesPaperIcon.ink(theme: theme, appearance: .solid, surface: iconSurface)
     }
   }
 
   struct FleckColorSplitButton<Icon: View>: View {
+    @Environment(\.notesIconSurface) private var iconSurface
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
     let kind: FleckTextColorKind
@@ -196,7 +198,7 @@
         .accessibilityHint(kind == .text ? "Applies the last used text color" : "Applies the last used highlight")
         Button(action: onOpenMenu) {
           FleckSplitChevron.path
-            .stroke(FleckSplitChevron.ink(chrome, theme: theme), style: StrokeStyle(lineWidth: 2.6 * 9 / 24, lineCap: .round, lineJoin: .round))
+            .stroke(FleckSplitChevron.ink(chrome, theme: theme, surface: iconSurface), style: StrokeStyle(lineWidth: 2.6 * 9 / 24, lineCap: .round, lineJoin: .round))
             .frame(width: 9, height: 9)
             .frame(width: 12, height: chrome.isActive ? 28 : 26)
             .background(
@@ -222,9 +224,9 @@
       return path.applying(CGAffineTransform(scaleX: 9.0 / 24, y: 9.0 / 24))
     }()
 
-    static func ink(_ chrome: NotesSolidChrome, theme: FleckThemeSnapshot) -> Color {
+    static func ink(_ chrome: NotesSolidChrome, theme: FleckThemeSnapshot, surface: NotesIconSurface) -> Color {
       guard chrome.isActive else { return .primary }
-      return NotesPaperIcon.ink(theme: theme, appearance: .solid)
+      return NotesPaperIcon.ink(theme: theme, appearance: .solid, surface: surface)
     }
   }
 

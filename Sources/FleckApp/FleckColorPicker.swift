@@ -24,8 +24,7 @@
     }
 
     static func normalizedUserInput(_ value: String) -> String? {
-      guard value.hasPrefix("#") else { return nil }
-      return normalized(value)
+      FleckCustomColors.normalizedHex(value)
     }
 
     static func nsColor(from value: String) -> NSColor? {
@@ -149,7 +148,7 @@
       )
     }
 
-    private static func luminance(_ color: NSColor) -> Double {
+    static func luminance(_ color: NSColor) -> Double {
       let color = color.usingColorSpace(.sRGB) ?? .white
       func linear(_ value: CGFloat) -> Double {
         let value = Double(value)

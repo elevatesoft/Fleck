@@ -17,6 +17,7 @@
     case appearanceTheme
     case appearanceReduceMotion
     case appearanceColorTheme
+    case appearanceCustomColors
     case appearanceChromeAppearance
     case appearanceGlassOpacity
     case appearanceGlassBackground
@@ -83,6 +84,7 @@
       case .appearanceTheme: "appearance-theme"
       case .appearanceReduceMotion: "appearance-reduce-motion"
       case .appearanceColorTheme: "appearance-color-theme"
+      case .appearanceCustomColors: "appearance-custom-colors"
       case .appearanceChromeAppearance: "appearance-chrome-appearance"
       case .appearanceGlassOpacity: "appearance-glass-opacity"
       case .appearanceGlassBackground: "appearance-glass-background"
@@ -353,6 +355,10 @@
         "Color theme",
         to: .appearance,
         aliases: ["palette", "color palette", "colour theme"]
+      )
+      add(
+        .appearanceCustomColors, "Colors", to: .appearance,
+        aliases: ["custom colors", "colours", "accent color", "editor text color", "editor background", "hex", "advanced colors"]
       )
       add(
         .appearanceChromeAppearance,

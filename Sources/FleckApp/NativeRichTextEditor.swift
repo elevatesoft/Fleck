@@ -1852,6 +1852,7 @@
       let palette: FleckThemePalette
       let liveNoteIDs: Set<UUID>
       var noteLinkTitles: [UUID: String] = [:]
+      var noteLinkInkHex: String? = nil
       let isEnabled: Bool
       let reduceTransparency: Bool
       let showScrollEdgeBlur: Bool
@@ -1897,7 +1898,7 @@
           $0.liveNoteIDs != current.liveNoteIDs
         } ?? true
         noteLinkTitlesChanged = previous.map {
-          $0.noteLinkTitles != current.noteLinkTitles
+          $0.noteLinkTitles != current.noteLinkTitles || $0.noteLinkInkHex != current.noteLinkInkHex
         } ?? true
         isEnabledChanged = previous.map { $0.isEnabled != current.isEnabled } ?? true
         reduceTransparencyChanged = previous.map {
@@ -2005,6 +2006,7 @@
         palette: theme.palette,
         liveNoteIDs: liveNoteIDs,
         noteLinkTitles: noteLinkTitles,
+        noteLinkInkHex: theme.noteLinkInkHex,
         isEnabled: isEnabled,
         reduceTransparency: reduceTransparency,
         showScrollEdgeBlur: showScrollEdgeBlur,
@@ -2317,7 +2319,7 @@
       }
       if refresh {
         textView.refreshNoteLinks(
-          accentColorHex: theme.palette[.accent],
+          accentColorHex: theme.noteLinkInkHex,
           liveNoteIDs: liveNoteIDs,
           noteLinkTitles: noteLinkTitles
         )
@@ -2846,7 +2848,7 @@
 
       fileprivate func refreshEditedNoteLinks(in textView: ListAwareTextView) {
         textView.refreshNoteLinks(
-          accentColorHex: parent.theme.palette[.accent],
+          accentColorHex: parent.theme.noteLinkInkHex,
           liveNoteIDs: parent.liveNoteIDs,
           noteLinkTitles: parent.noteLinkTitles,
           ensuringLayout: false

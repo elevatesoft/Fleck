@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import CoreGraphics
   import FleckCore
   import Foundation
@@ -66,7 +67,8 @@
       if let style = preview.style {
         NotesBackgroundPhoto(
           image: base.image, opacity: style.opacity, cornerRadius: base.cornerRadius,
-          appearance: base.appearance, blur: style.blur, dim: style.dim, fade: style.fade, grain: style.grain
+          appearance: base.appearance, blur: style.blur, dim: style.dim, fade: style.fade, grain: style.grain,
+          customContrast: base.customContrast
         )
       } else {
         base
@@ -90,17 +92,64 @@
     var dim = AppPreferences.defaultNotesBackgroundDim
     var fade = AppPreferences.defaultNotesBackgroundFade
     var grain = false
+    var customContrast: CustomContrast? = nil
+
+    struct CustomContrast: Equatable {
+      let backdrop: Double
+      let textInk: Double
+      let linkInk: Double
+
+      init?(_ theme: FleckThemeSnapshot) {
+        guard !theme.customColorRoles.isDisjoint(with: [.editorOpaque, .textPrimary, .link]) else { return nil }
+        let canvas = theme.nsColor(.editorOpaque)
+        backdrop = FleckColorContrast.luminance(canvas)
+        textInk = FleckColorContrast.luminance(theme.nsColor(.textPrimary))
+        linkInk = FleckColorContrast.luminance(FleckColorContrast.accessibleForeground(
+          NSColor(hex: theme.noteLinkInkHex) ?? theme.nsColor(.accent), against: canvas
+        ))
+      }
+
+      func veil(low: Double, high: Double, opacity: Double) -> (dark: Bool, amount: Double) {
+        let background = backdrop * (1 - opacity)
+        let brightest = background + high * opacity
+        let darkest = background + low * opacity
+        let darkScale = high * opacity
+        let lightScale = (1 - low) * opacity
+        func darkNeed(_ ink: Double, contrast: Double) -> Double {
+          max(0, (brightest - ((ink + 0.05) / contrast - 0.05)) / max(0.0001, darkScale))
+        }
+        func lightNeed(_ ink: Double, contrast: Double) -> Double {
+          max(0, ((ink + 0.05) * contrast - 0.05 - darkest) / max(0.0001, lightScale))
+        }
+        let maxVeil = NotesBackgroundPhoto.maximumVeil
+        let textDark = darkNeed(textInk, contrast: 4.5)
+        let textLight = lightNeed(textInk, contrast: 4.5)
+        let dark = max(textDark, min(textDark + 0.12, darkNeed(linkInk, contrast: 3)))
+        let light = max(textLight, min(textLight + 0.12, lightNeed(linkInk, contrast: 3)))
+        if min(dark, light) <= maxVeil { return (dark <= light, min(dark, light)) }
+        let darkContrast = (textInk + 0.05) / (brightest - darkScale * maxVeil + 0.05)
+        let lightContrast = (darkest + lightScale * maxVeil + 0.05) / (textInk + 0.05)
+        return (darkContrast >= lightContrast, maxVeil)
+      }
+    }
 
     var blurRadius: CGFloat { Self.maximumBlurRadius * CGFloat(Self.unit(blur)) }
     var chosenVeil: Double { Self.legibilityFloor + (Self.maximumVeil - Self.legibilityFloor) * Self.unit(dim) }
     var legibilityVeil: Double {
-      Self.legibilityVeil(
+      if let customVeil { return customVeil.amount }
+      return Self.legibilityVeil(
         photoLuminance: NotesBackgroundLuminance.highlight(of: image),
         opacity: Self.unit(opacity), appearance: appearance
       )
     }
     var veilOpacity: Double { min(Self.maximumVeil, 1 - (1 - chosenVeil) * (1 - legibilityVeil)) }
-    var veilColor: Color { appearance == .dark ? .black : .white }
+    var veilColor: Color { (customVeil?.dark ?? (appearance == .dark)) ? .black : .white }
+
+    private var customVeil: (dark: Bool, amount: Double)? {
+      guard let customContrast, opacity > 0 else { return nil }
+      let bounds = NotesBackgroundLuminance.bounds(of: image)
+      return customContrast.veil(low: bounds.lowerBound, high: bounds.upperBound, opacity: Self.unit(opacity))
+    }
 
     static func legibilityVeil(
       photoLuminance: Double, opacity: Double, appearance: FleckThemeAppearance
@@ -204,18 +253,22 @@
 
   enum NotesBackgroundLuminance {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var cached: (image: CGImage, luminance: Double)?
+    nonisolated(unsafe) private static var cached: (image: CGImage, range: ClosedRange<Double>)?
 
     static func highlight(of image: CGImage) -> Double {
+      bounds(of: image).upperBound
+    }
+
+    static func bounds(of image: CGImage) -> ClosedRange<Double> {
       lock.lock()
       defer { lock.unlock() }
-      if let cached, cached.image === image { return cached.luminance }
+      if let cached, cached.image === image { return cached.range }
       let luminance = measure(image)
       cached = (image, luminance)
       return luminance
     }
 
-    private static func measure(_ image: CGImage) -> Double {
+    private static func measure(_ image: CGImage) -> ClosedRange<Double> {
       let side = 24
       var pixels = [UInt8](repeating: 0, count: side * side * 4)
       let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
@@ -230,7 +283,7 @@
         context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
         return true
       }
-      guard drawn else { return 1 }
+      guard drawn else { return 0...1 }
       func linear(_ value: UInt8) -> Double {
         let c = Double(value) / 255
         return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
@@ -242,7 +295,8 @@
           + 0.0722 * linear(pixels[index + 2]))
       }
       values.sort()
-      return values[Int(Double(values.count - 1) * 0.8)]
+      let last = Double(values.count - 1)
+      return values[Int(last * 0.2)]...values[Int(last * 0.8)]
     }
   }
 

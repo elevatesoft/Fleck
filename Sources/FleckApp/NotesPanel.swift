@@ -1073,12 +1073,15 @@
       return NotesBackgroundPhoto(
         image: image, opacity: opacity, cornerRadius: isPinned ? 0 : 16, appearance: theme.appearance,
         blur: preferences.notesBackgroundBlur, dim: preferences.notesBackgroundDim,
-        fade: preferences.notesBackgroundFade, grain: preferences.notesBackgroundGrain
+        fade: preferences.notesBackgroundFade, grain: preferences.notesBackgroundGrain,
+        customContrast: NotesBackgroundPhoto.CustomContrast(theme)
       )
     }
 
     private var solidChrome: NotesSolidChrome {
-      NotesSolidChrome(theme: notesBaseTheme, appearance: appState.preferences.chromeAppearance)
+      let base = notesBaseTheme
+      let custom = appState.preferences.customColors?.values(in: base.appearance).isEmpty == false
+      return NotesSolidChrome(theme: custom ? theme : base, appearance: appState.preferences.chromeAppearance)
     }
 
     private var notesBaseTheme: FleckThemeSnapshot {
@@ -1089,19 +1092,23 @@
 
     private var chromeTheme: FleckThemeSnapshot {
       let base = notesBaseTheme
-      return solidChrome.paint?.apply(to: base) ?? base
+      let paint = NotesSolidPaint.resolve(family: base.notesSolidTheme?.rawValue ?? base.colorTheme.rawValue, appearance: base.appearance)
+      return paint?.apply(to: base) ?? base
     }
 
     private var theme: FleckThemeSnapshot {
       let base = chromeTheme
-      return resolveGlassSurface(for: base)?
+      let material = resolveGlassSurface(for: base)?
         .notesTheme(base, style: appState.preferences.monochromeGlassStyle) ?? base
+      return FleckCustomPalette.applying(appState.preferences.customColors, to: material)
     }
 
     private var usesPinnedHeaderPaint: Bool {
       isPinned && notesBaseTheme.appearance == .dark
         && notesBaseTheme.notesSolidTheme == nil && notesBaseTheme.colorTheme == .monochrome
-        && appState.preferences.chromeAppearance == .solid && backgroundPhoto == nil
+        && appState.preferences.chromeAppearance == .solid
+        && !solidChrome.hasCustomColors([.sidebar, .textPrimary, .accent])
+        && backgroundPhoto == nil
     }
 
     private var navigationDivider: some View {
@@ -1421,7 +1428,8 @@
               glassSurface.panel(
                 style: appState.preferences.monochromeGlassStyle,
                 opacity: appState.preferences.panelOpacity,
-                cornerRadius: isPinned ? 0 : 16
+                cornerRadius: isPinned ? 0 : 16,
+                customTint: theme.customColorRoles.contains(.editorOpaque) ? theme.nsColor(.editorOpaque) : nil
               )
             } else {
               switch chromeMaterialPolicy {
@@ -2503,7 +2511,7 @@
 
     private func selectedTabLabelInk(for note: Note) -> Color {
       if (solidChrome.isActive || solidChrome.paint != nil), note.tabColorHex == nil {
-        return theme.color(.textPrimary)
+        return theme.color(theme.customColorRoles.contains(.selectionText) ? .selectionText : .textPrimary)
       }
       return Color(
         nsColor: NoteTabInk.selectedLabelColor(
@@ -5580,6 +5588,8 @@
           Spacer(minLength: 4)
           NotesPaperIcon(glyph: .fontDisclosure)
         }
+        .foregroundStyle(solidChrome.toolbarFieldInk)
+        .environment(\.notesIconSurface, .toolbarField)
         .font(solidChrome.isActive ? .system(size: 12) : inheritedFont)
         .padding(.horizontal, solidChrome.isActive ? 8 : 0)
         .frame(width: solidChrome.isActive ? 110 : 112, height: solidChrome.isActive ? 28 : nil)
@@ -6661,6 +6671,7 @@
       )
       return sizeField
         .textFieldStyle(.plain)
+        .foregroundStyle(solidChrome.toolbarFieldInk)
         .fleckEditableTextPointer()
         .focusEffectDisabled()
         .multilineTextAlignment(.center)
@@ -7011,12 +7022,12 @@
         let solidChrome = NotesSolidChrome(theme: theme, appearance: appearance)
         if solidChrome.isActive {
           let compactShape = RoundedRectangle(cornerRadius: 8, style: .circular)
-          content.background {
+          content.environment(\.notesIconSurface, .toolbar).background {
             compactShape.fill(solidChrome.toolbarSurface)
               .overlay { compactShape.strokeBorder(solidChrome.toolbarOutline, lineWidth: 1) }
           }
         } else if solidChrome.paint != nil {
-          content.background {
+          content.environment(\.notesIconSurface, .toolbar).background {
             shape.fill(solidChrome.toolbarSurface)
               .overlay {
                 shape.strokeBorder(solidChrome.toolbarOutline, lineWidth: 1)
@@ -8722,18 +8733,22 @@
   private struct ToolbarIconLabel: View {
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.notesIconSurface) private var surface
     let systemImage: String
     var isActive = false
     var paperGlyph: NotesPaperIcon.Glyph? = nil
 
     var body: some View {
+      let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
+      let activeInk = isActive ? chrome.customSelectedIconInk : nil
       Group {
         if let paperGlyph {
-          NotesPaperIcon(glyph: paperGlyph)
+          NotesPaperIcon(glyph: paperGlyph, strokeInk: activeInk)
             .accessibilityRepresentation { Image(systemName: systemImage) }
         } else {
           Image(systemName: systemImage)
-            .foregroundStyle(isActive ? theme.color(.textPrimary) : NotesPaperIcon.ink(theme: theme, appearance: appearance))
+            .foregroundStyle(isActive ? activeInk ?? theme.color(.textPrimary)
+              : NotesPaperIcon.ink(theme: theme, appearance: appearance, surface: surface))
         }
       }
       .frame(width: 28, height: NotesSolidChrome(theme: theme, appearance: appearance).isActive ? 28 : 26)
@@ -8748,6 +8763,7 @@
   private struct FormattingMenuIconLabel: View {
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.notesIconSurface) private var surface
     let systemImage: String
 
     var body: some View {
@@ -8762,7 +8778,7 @@
           .font(.system(size: 8, weight: .semibold))
           .accessibilityHidden(true)
       }
-      .foregroundStyle(NotesPaperIcon.ink(theme: theme, appearance: appearance))
+      .foregroundStyle(NotesPaperIcon.ink(theme: theme, appearance: appearance, surface: surface))
       .padding(.horizontal, solid ? 5 : 0)
       .contentShape(Rectangle())
       .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), isAllowed: solid, opacity: 0.10)

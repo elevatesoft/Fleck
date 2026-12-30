@@ -9,12 +9,12 @@
     static func snapshot(_ base: FleckThemeSnapshot, preferences: AppPreferences) -> FleckThemeSnapshot {
       var theme = base
       theme.notesSolidTheme = preferences.notesSolidTheme
-      guard let paint = NotesSolidPaint.resolve(
+      let paint = NotesSolidPaint.resolve(
         family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue,
         appearance: theme.appearance
       )
-      else { return theme }
-      return paint.applyToSettings(theme)
+      let base = paint?.applyToSettings(theme) ?? theme
+      return FleckCustomPalette.applying(preferences.customColors, to: base, settings: true)
     }
 
     static func isMonochrome(_ theme: FleckThemeSnapshot) -> Bool {
@@ -46,13 +46,14 @@
     }
 
     static func color(_ dark: Color, fallback: FleckThemeColor, theme: FleckThemeSnapshot) -> Color {
-      usesMonochromeInk(theme) ? dark : theme.color(fallback)
+      usesMonochromeInk(theme) && !theme.customColorRoles.contains(fallback) ? dark : theme.color(fallback)
     }
 
     static func primaryButtonColors(
       _ theme: FleckThemeSnapshot, highlighted: Bool, pressed: Bool
     ) -> (ink: NSColor, fill: NSColor) {
-      let accent = usesMonochromeInk(theme) ? NSColor(hex: "#575757")! : theme.nsColor(.accent)
+      let accent = usesMonochromeInk(theme) && !theme.customColorRoles.contains(.accent)
+        ? NSColor(hex: "#575757")! : theme.nsColor(.accent)
       let roundingMargin = 0.05
       let minimum = (theme.increasedContrast ? 7.0 : 5.5) + roundingMargin
       let useDarkInk = theme.appearance == .light
@@ -150,7 +151,8 @@
       color(Color(nsColor: NSColor(hex: "#4B4B4B")!), fallback: .border, theme: theme)
     }
     static func railFocus(_ theme: FleckThemeSnapshot) -> Color {
-      color(Color(nsColor: NSColor(hex: "#B6D5F5")!), fallback: .focusRing, theme: theme)
+      if theme.customColorRoles.contains(.focusRing) { return theme.color(.focusRing) }
+      return color(Color(nsColor: NSColor(hex: "#B6D5F5")!), fallback: .focusRing, theme: theme)
     }
     static func searchPanel(_ theme: FleckThemeSnapshot) -> Color {
       color(Color(nsColor: NSColor(hex: "#252525")!), fallback: .card, theme: theme)
@@ -939,6 +941,7 @@
 
     var body: some View {
       let paper = raisesSelection && SettingsPaperStyle.isMonochrome(theme) && theme.appearance == .light
+        && !theme.customColorRoles.contains(.selectionFill)
       let hex = { (value: String) in Color(nsColor: NSColor(hex: value)!) }
       let track = RoundedRectangle(cornerRadius: 6)
       let highContrast = theme.increasedContrast || contrast == .increased

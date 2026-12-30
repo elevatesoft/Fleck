@@ -91,12 +91,19 @@
       )
     }
 
-    func panel(style: FleckMonochromeGlassStyle, opacity: Double, cornerRadius: CGFloat) -> some View {
+    func panel(style: FleckMonochromeGlassStyle, opacity: Double, cornerRadius: CGFloat, customTint: NSColor? = nil) -> some View {
       let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
       return backdrop(style: style, in: shape)
+        .background {
+          if let customTint { shape.fill(Color(nsColor: customTint).opacity(0.24)) }
+        }
         .overlay {
           let alpha = density(for: style, opacity: opacity)
-          if style == .frosted, isMonochrome {
+          if let customTint {
+            let original = panelTint(for: style)
+            let tint = original.blended(withFraction: 0.58, of: customTint) ?? customTint
+            shape.fill(Color(nsColor: tint).opacity(alpha))
+          } else if style == .frosted, isMonochrome {
             shape.fill(Color(white: isDark ? 0.12 : 0.97).opacity(alpha))
               .blendMode(.luminosity)
           } else {

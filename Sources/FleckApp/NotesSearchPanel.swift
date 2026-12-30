@@ -70,7 +70,7 @@
         family: snapshot.notesSolidTheme?.rawValue ?? snapshot.colorTheme.rawValue,
         appearance: snapshot.appearance
       )
-      let theme = paint?.apply(to: snapshot) ?? snapshot
+      let theme = snapshot.customColorRoles.isEmpty ? (paint?.apply(to: snapshot) ?? snapshot) : snapshot
       let dark = theme.appearance == .dark
       let high = theme.increasedContrast
       typealias Tone = NotesPanelTone
@@ -79,20 +79,22 @@
       let card = theme.nsColor(.card)
       let text = theme.nsColor(.textPrimary)
       let border = theme.nsColor(.border)
-      let surface = dark && Tone.contrast(card, window) < 1.1
+      let surface = !theme.customColorRoles.contains(.card) && dark && Tone.contrast(card, window) < 1.1
         ? Tone.mix(window, text, until: 1.1, against: window) : card
       let editor = Tone.quiet(text, over: window, contrast: 1.15)
-      let selection = Tone.quiet(
+      let selection = theme.customColorRoles.contains(.selectionFill) ? theme.nsColor(.selectionFill) : Tone.quiet(
         theme.nsColor(.selectionFill), over: surface, fallback: text, contrast: high ? 1.5 : 1.2
       )
-      let pageSelection = Tone.quiet(
+      let pageSelection = theme.customColorRoles.contains(.selectionFill) ? theme.nsColor(.selectionFill) : Tone.quiet(
         theme.nsColor(.selectionFill), over: window, fallback: text, contrast: high ? 1.6 : 1.3
       )
       let keyFill = text.withAlphaComponent(0.08)
       let buttonFill = text.withAlphaComponent(0.1)
       let backgrounds = [surface, window, editor, FleckColorContrast.composite(keyFill, over: surface)]
+      let customSelection = theme.customColorRoles.contains(.selectionFill)
+      let unselectedBackgrounds = customSelection ? backgrounds : backgrounds + [selection, pageSelection]
 
-      let primary = Tone.readable(text, on: backgrounds + [selection, pageSelection], minimum: high ? 13 : 11)
+      let primary = Tone.readable(text, on: unselectedBackgrounds, minimum: high ? 13 : 11)
       let primaryContrast = Tone.contrast(primary, surface)
       let secondaryToken = theme.nsColor(.textSecondary)
       let secondaryContrast = min(
@@ -101,7 +103,7 @@
       )
       let secondary = Tone.readable(
         Tone.ink(secondaryToken, toward: primary, on: surface, contrast: secondaryContrast),
-        on: backgrounds + [selection, pageSelection], minimum: high ? 7 : 4.6
+        on: unselectedBackgrounds, minimum: high ? 7 : 4.6
       )
       let captionContrast = high
         ? max(7, secondaryContrast * 0.78) : max(4.8, secondaryContrast * 0.7)
@@ -110,6 +112,7 @@
         on: backgrounds, minimum: high ? 7 : 4.6
       )
       let minimum = high ? 7.0 : 4.6
+      let selectedPrimary = theme.customColorRoles.contains(.selectionText) ? theme.nsColor(.selectionText) : primary
       func line(_ token: NSColor?, contrast: Double) -> NSColor {
         high ? Tone.readable(border, on: [surface, editor], minimum: 3)
           : Tone.quiet(token ?? border, over: surface, fallback: text, contrast: contrast)
@@ -120,7 +123,7 @@
       let removedFill = error.withAlphaComponent(0.12)
       let addedFill = success.withAlphaComponent(0.12)
       func tinted(_ fill: NSColor) -> [NSColor] {
-        [surface, selection].map { FleckColorContrast.composite(fill, over: $0) }
+        (customSelection ? [surface] : [surface, selection]).map { FleckColorContrast.composite(fill, over: $0) }
       }
       let fieldOutline = high
         ? Tone.readable(border, on: [window, editor], minimum: 3)
@@ -129,12 +132,13 @@
 
       return Self(
         surface: color(surface),
-        outline: color(line(paint.map { NSColor($0.outline) }, contrast: 1.4)),
-        separator: color(line(paint.map { NSColor($0.separator) }, contrast: dark ? 1.22 : 1.18)),
+        outline: color(theme.customColorRoles.contains(.border) ? border : line(paint.map { NSColor($0.outline) }, contrast: 1.4)),
+        separator: color(theme.customColorRoles.contains(.border) ? border : line(paint.map { NSColor($0.separator) }, contrast: dark ? 1.22 : 1.18)),
         selection: color(selection),
         pageSelection: color(pageSelection),
         primary: color(primary),
-        selectedPrimary: color(primary),
+        selectedPrimary: color(customSelection || theme.customColorRoles.contains(.selectionText)
+          ? Tone.readable(selectedPrimary, on: [selection, pageSelection], minimum: minimum) : selectedPrimary),
         rowTitle: color(Tone.mix(surface, primary, until: max(4.8, primaryContrast * 0.82), against: surface)),
         secondary: color(secondary),
         caption: color(caption),
@@ -159,7 +163,8 @@
         editorSurface: color(editor),
         fieldSurface: color(window),
         fieldOutline: color(fieldOutline),
-        fieldFocus: color(Tone.readable(theme.nsColor(.focusRing), on: [window, editor, surface], minimum: 3))
+        fieldFocus: color(theme.customColorRoles.contains(.focusRing)
+          ? theme.nsColor(.focusRing) : Tone.readable(theme.nsColor(.focusRing), on: [window, editor, surface], minimum: 3))
       )
     }
   }
