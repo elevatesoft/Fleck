@@ -6,6 +6,9 @@ struct WebLinkDestinationTests {
         "HTTPS://example.test/a%20b?q=%28x%29#fragment",
         "http://example.test:8080/",
         "https://[::1]/",
+        "https://my_site.example.com/",
+        "https://example.com./path",
+        "https://_internal.example.com./",
     ])
     func preservesValidWebDestinations(_ input: String) {
         #expect(WebLinkDestination(input)?.url.absoluteString == input)
@@ -31,8 +34,8 @@ struct WebLinkDestinationTests {
         "https://example.test/\n", "https://example.test/%oops",
         "https://example.test:65536/", "https://example.test:0/",
         "https://example.test:99999999999999999999/",
-        "https://%20/", "https://a%2Fb.test/", "https://.../", "https://./",
-        "https://-invalid.example/", "https://invalid-.example/", "https://invalid_host.example/",
+        "https://%20/", "https://a%2Fb.test/", "https://.../", "https://./", "https://example.com../",
+        "https://-invalid.example/", "https://invalid-.example/", "https://invalid..example/",
         "https://[::::]/",
         "javascript:alert(1)", "file:///tmp/link", "fleck://note/sample",
     ])

@@ -68,13 +68,18 @@ public struct WebLinkDestination: Equatable, Sendable {
         }
 
         let lettersAndNumbers = CharacterSet.alphanumerics
-        return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+        let labels = host.hasSuffix(".") ? host.dropLast() : host[...]
+        guard !labels.isEmpty else { return false }
+        func isLabelCharacter(_ scalar: Unicode.Scalar) -> Bool {
+            lettersAndNumbers.contains(scalar) || scalar == "_"
+        }
+        return labels.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
             guard label.utf8.count <= 63,
                   let first = label.unicodeScalars.first,
                   let last = label.unicodeScalars.last,
-                  lettersAndNumbers.contains(first), lettersAndNumbers.contains(last)
+                  isLabelCharacter(first), isLabelCharacter(last)
             else { return false }
-            return label.unicodeScalars.allSatisfy { lettersAndNumbers.contains($0) || $0 == "-" }
+            return label.unicodeScalars.allSatisfy { isLabelCharacter($0) || $0 == "-" }
         }
     }
 }
