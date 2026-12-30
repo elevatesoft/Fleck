@@ -64,7 +64,6 @@
       let scopeSummary: String
       let toolsSummary: String
       let accessibilityLabel: String
-      let futureFolderSummaries: [String]
     }
 
     static func requiresBroadGrantConfirmation(
@@ -116,15 +115,6 @@
       } else {
         toolsSummary = "\(snapshot.availableCapabilities.count) tools"
       }
-      let futureFolderSummaries = profile.grants.compactMap { grant -> String? in
-        guard
-          case let .folderIncludingFutureNotes(folderID) = grant.scope,
-          grant.authority.allows(.read),
-          let folder = workspace.folders.first(where: { $0.id == folderID })
-        else { return nil }
-        return futureFolderSummary(folderName: folder.name)
-      }
-      .sorted()
       let summary = !hasReadScope && snapshot.availableCapabilities.isEmpty
         ? noToolsOrNotesGranted
         : scopeSummary
@@ -135,13 +125,8 @@
         summary: summary,
         scopeSummary: scopeSummary,
         toolsSummary: toolsSummary,
-        accessibilityLabel: "Agent capabilities: \(summary)\(unassignedSuffix)",
-        futureFolderSummaries: futureFolderSummaries
+        accessibilityLabel: "Agent capabilities: \(summary)\(unassignedSuffix)"
       )
-    }
-
-    static func futureFolderSummary(folderName: String) -> String {
-      "Includes future notes in “\(folderName)”"
     }
 
     static func noteAccessContext(
@@ -507,8 +492,7 @@
       summary: noToolsOrNotesGranted,
       scopeSummary: noToolsOrNotesGranted,
       toolsSummary: "No tools",
-      accessibilityLabel: "Agent capabilities: \(noToolsOrNotesGranted)",
-      futureFolderSummaries: []
+      accessibilityLabel: "Agent capabilities: \(noToolsOrNotesGranted)"
     )
   }
 
@@ -647,15 +631,6 @@
                   Text(level.title).tag(level)
                 }
               }
-              if folderAccess[folder.id] == .includingFutureNotes {
-                Text(
-                  AgentCapabilityPresentation.futureFolderSummary(
-                    folderName: folder.name
-                  )
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-              }
             }
           }
         }
@@ -783,12 +758,6 @@
                   paperText(folder.name, size: 13)
                     .frame(maxWidth: .infinity, alignment: .leading)
                   paperFolderPicker(name: folder.name, selection: folderBinding(for: folder.id))
-                }
-                if folderAccess[folder.id] == .includingFutureNotes {
-                  paperText(AgentCapabilityPresentation.futureFolderSummary(folderName: folder.name), size: 11)
-                    .foregroundStyle(SettingsPaperStyle.secondary(theme))
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 7)
                 }
               }
             }
