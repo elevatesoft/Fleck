@@ -2032,7 +2032,6 @@
       .padding(.bottom, isPinned ? 0 : solidChrome.isActive ? 5 : 11)
       .frame(height: toolbarHeight)
       .background {
-        if usesPinnedHeaderPaint { PinnedNotesHeaderPaint.surface }
         if isPinned { PinnedNotesNativeControls().accessibilityHidden(true) }
       }
     }
