@@ -37,12 +37,18 @@ enum AgentProfileName {
 }
 
 struct AgentIntegrationProfile: Codable, Identifiable, Equatable, Sendable {
+  enum LocalKeyState: String, Codable, Equatable, Sendable {
+    case provisioned
+    case migrated
+  }
+
   let id: UUID
   let displayName: String
   var customName: String? = nil
   let createdAt: Date
   let lastConnectedAt: Date?
   let revokedAt: Date?
+  var localKeyState: LocalKeyState? = nil
 
   var isRevoked: Bool {
     revokedAt != nil
@@ -55,7 +61,8 @@ struct AgentIntegrationProfile: Codable, Identifiable, Equatable, Sendable {
       customName: customName,
       createdAt: createdAt,
       lastConnectedAt: date,
-      revokedAt: revokedAt
+      revokedAt: revokedAt,
+      localKeyState: localKeyState
     )
   }
 }
@@ -66,19 +73,30 @@ struct AgentProfileProvisioning: Equatable, Sendable {
 }
 
 actor AgentProfileStore {
+  typealias ProvisionCredential = @Sendable (UUID, Data) async throws -> Void
+
   private let profilesURL: URL
   private let secretStore: any AgentSecretStoring
+  nonisolated let files: PrivateCredentialStore
   private let randomBytes: any AgentRandomBytesProviding
   private let now: @Sendable () -> Date
+  private var migrating: [UUID: Task<Void, Never>] = [:]
 
   init(
     profilesURL: URL? = nil,
-    secretStore: any AgentSecretStoring = AgentKeychainSecretStore(),
+    secretStore: (any AgentSecretStoring)? = nil,
     randomBytes: any AgentRandomBytesProviding = AgentSystemRandomBytesProvider(),
     now: @escaping @Sendable () -> Date = Date.init
   ) {
-    self.profilesURL = profilesURL ?? Self.defaultProfilesURL()
-    self.secretStore = secretStore
+    let profilesURL = profilesURL ?? Self.defaultProfilesURL()
+    self.profilesURL = profilesURL
+    let directory = profilesURL.deletingLastPathComponent()
+    let files = PrivateCredentialStore(
+      applicationSupportURL: directory.lastPathComponent == "AgentIntegrations"
+        ? directory.deletingLastPathComponent() : directory
+    )
+    self.files = files
+    self.secretStore = secretStore ?? AgentFileSecretStore(files: files)
     self.randomBytes = randomBytes
     self.now = now
   }
@@ -112,12 +130,14 @@ actor AgentProfileStore {
       displayName: displayName,
       createdAt: now(),
       lastConnectedAt: nil,
-      revokedAt: nil
+      revokedAt: nil,
+      localKeyState: .provisioned
     )
     let account = profile.id.uuidString
     do {
-      try verifierStore.write(
+      try secretStore.write(
         AgentCredentialSecurity.sha256(credential),
+        service: AgentCredentialSecurity.profileVerifierService,
         account: account
       )
       profiles.append(profile)
@@ -133,6 +153,74 @@ actor AgentProfileStore {
       throw AgentCredentialSecurity.internalFailure
     }
     return AgentProfileProvisioning(profile: profile, credential: credential)
+  }
+
+  func migrateLegacyProfiles(provision: @escaping ProvisionCredential) async {
+    guard let profiles = try? loadProfiles() else { return }
+    for profile in profiles where !profile.isRevoked && profile.localKeyState == nil {
+      if Task.isCancelled { break }
+      await migrateLegacyProfile(profile.id, provision: provision)
+    }
+  }
+
+  func migrateLegacyProfile(_ id: UUID, provision: @escaping ProvisionCredential) async {
+    if let existing = migrating[id] {
+      await existing.value
+      return
+    }
+    let migration = Task {
+      _ = try? await migrate(id, provision: provision)
+    }
+    migrating[id] = migration
+    await migration.value
+    migrating[id] = nil
+  }
+
+  private func migrate(_ id: UUID, provision: ProvisionCredential) async throws {
+    guard try loadProfiles().contains(where: {
+      $0.id == id && !$0.isRevoked && $0.localKeyState == nil
+    }) else { return }
+    let names = ProfileCredentialFiles(id)
+    if try files.read(names.verifier) != nil {
+      try markMigrated(id)
+      return
+    }
+    let bearer = try randomBytes.randomBytes(count: AgentCredentialSecurity.secretByteCount)
+    guard bearer.count == AgentCredentialSecurity.secretByteCount else {
+      throw AgentCredentialSecurity.internalFailure
+    }
+    let digest = AgentCredentialSecurity.sha256(bearer)
+    let staged = try files.withLock { transaction in
+      if try transaction.read(names.bearer) == Data() { return false }
+      try transaction.write(digest, name: names.pendingVerifier)
+      return true
+    }
+    guard staged else {
+      try markMigrated(id)
+      return
+    }
+    try await provision(id, bearer)
+    guard try loadProfiles().contains(where: { $0.id == id && !$0.isRevoked }) else { return }
+    let committed = try files.withLock { transaction in
+      guard
+        try transaction.read(names.pendingVerifier) == digest,
+        let installed = try transaction.read(names.bearer),
+        installed.count == bearer.count,
+        AgentCredentialSecurity.constantTimeEqual(installed, bearer)
+      else { return false }
+      try transaction.write(digest, name: names.verifier)
+      return true
+    }
+    guard committed else { return }
+    try markMigrated(id)
+    try files.delete(names.pendingVerifier)
+  }
+
+  private func markMigrated(_ id: UUID) throws {
+    var profiles = try loadProfiles()
+    guard let index = profiles.firstIndex(where: { $0.id == id && !$0.isRevoked }) else { return }
+    profiles[index].localKeyState = .migrated
+    try saveProfiles(profiles)
   }
 
   func authorize(
@@ -154,9 +242,10 @@ actor AgentProfileStore {
     let storedVerifier: Data
     do {
       guard
-        let value = try verifierStore.readOrMigrate(
+        let value = try secretStore.read(
+          service: AgentCredentialSecurity.profileVerifierService,
           account: profileID.uuidString
-        )
+        ), value.count == AgentCredentialSecurity.secretByteCount
       else {
         throw AgentCredentialSecurity.permissionRevokedError
       }
@@ -172,7 +261,13 @@ actor AgentProfileStore {
         AgentCredentialSecurity.sha256(credential)
       )
     else {
-      throw AgentCredentialSecurity.permissionRevokedError
+      guard profiles[index].localKeyState == .migrated else {
+        throw AgentCredentialSecurity.permissionRevokedError
+      }
+      throw AgentWorkspaceError(
+        code: .permissionRevoked,
+        recoveryAction: "Restart your agent app to reload its Fleck connection."
+      )
     }
 
     let profile = profiles[index]
@@ -199,7 +294,8 @@ actor AgentProfileStore {
         customName: profile.customName,
         createdAt: profile.createdAt,
         lastConnectedAt: profile.lastConnectedAt,
-        revokedAt: now()
+        revokedAt: now(),
+        localKeyState: profile.localKeyState
       )
       try saveProfiles(profiles)
     }
@@ -207,6 +303,11 @@ actor AgentProfileStore {
       service: AgentCredentialSecurity.profileVerifierService,
       account: profileID.uuidString
     )
+    let names = ProfileCredentialFiles(profileID)
+    try files.withLock { transaction in
+      try transaction.write(Data(), name: names.bearer)
+      try transaction.delete(names.pendingVerifier)
+    }
   }
 
   func rename(profileID: UUID, name: String?) async throws -> AgentIntegrationProfile {
@@ -225,7 +326,8 @@ actor AgentProfileStore {
       customName: customName,
       createdAt: profile.createdAt,
       lastConnectedAt: profile.lastConnectedAt,
-      revokedAt: profile.revokedAt
+      revokedAt: profile.revokedAt,
+      localKeyState: profile.localKeyState
     )
     profiles[index] = renamed
     do {
@@ -245,16 +347,6 @@ actor AgentProfileStore {
         }
         return $0.id.uuidString < $1.id.uuidString
       }
-  }
-
-  private var verifierStore: MigratingKeychainDataStore {
-    MigratingKeychainDataStore(
-      store: secretStore,
-      canonicalService: AgentCredentialSecurity.profileVerifierService,
-      legacyServices: [
-        AgentCredentialSecurity.legacyProfileVerifierService
-      ]
-    )
   }
 
   private func loadProfiles() throws -> [AgentIntegrationProfile] {

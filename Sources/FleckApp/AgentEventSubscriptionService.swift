@@ -223,12 +223,14 @@ struct AgentEventSubscriptionService: Sendable {
     let canPreserveKey = previous.map {
       $0.expiresAt > operationTime && $0.grantRevision == grantRevision
     } ?? false
-    let preserveCurrentKey: Bool
+    let keyDisposition: AgentEventSigningKeyDisposition
     if canPreserveKey, let previous {
-      let currentSecret = try signingKeyStore.validatedSecretData(
+      let currentSecret = try signingKeyStore.existingSecretData(
         reference: previous.signingKeyReference
       )
-      preserveCurrentKey = AgentCredentialSecurity.constantTimeEqual(secretData, currentSecret)
+      let preserveCurrentKey = currentSecret.map {
+        AgentCredentialSecurity.constantTimeEqual(secretData, $0)
+      } ?? false
       if let overlap = previous.previousSigningKey, overlap.expiresAt > operationTime,
         !preserveCurrentKey
       {
@@ -239,9 +241,13 @@ struct AgentEventSubscriptionService: Sendable {
         )
         throw AgentWorkspaceError.signingKeyRotationInProgress(retryAfterMs: retryAfterMs)
       }
+      keyDisposition = currentSecret == nil ? .restoreMissing : (
+        preserveCurrentKey ? .preserveCurrent : .rotateToStagedKey
+      )
     } else {
-      preserveCurrentKey = false
+      keyDisposition = .rotateToStagedKey
     }
+    let preserveCurrentKey = keyDisposition == .preserveCurrent
     let keyReference: String
     if preserveCurrentKey {
       guard let previous else {
@@ -336,7 +342,7 @@ struct AgentEventSubscriptionService: Sendable {
       mutation = try await store.createOrRefresh(
         candidate,
         expectedPrevious: latestPrevious,
-        keyDisposition: preserveCurrentKey ? .preserveCurrent : .rotateToStagedKey,
+        keyDisposition: keyDisposition,
         now: commitTime,
         acceptedTTL: ttl,
         acceptanceClock: acceptanceClock
@@ -379,6 +385,18 @@ struct AgentEventSubscriptionService: Sendable {
       revision: current.revision,
       grantRevision: current.grantRevision
     )
+  }
+
+  func isMissingRequiredKey(
+    for subscription: AgentEventPendingSubscription, now: Date
+  ) throws -> Bool {
+    if try signingKeyStore.existingSecretData(reference: subscription.signingKeyReference) == nil {
+      return true
+    }
+    if let overlap = subscription.previousSigningKey, overlap.expiresAt > now {
+      return try signingKeyStore.existingSecretData(reference: overlap.reference) == nil
+    }
+    return false
   }
 
   func remove(profileID: UUID, subscriptionID: String) async throws {

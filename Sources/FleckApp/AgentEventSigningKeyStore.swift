@@ -1,10 +1,10 @@
 import Foundation
 
 struct AgentEventSigningKeyStore: Sendable {
-  private static let service = "com.harryjin.fleck.agent-event-signing-keys"
+  static let service = "com.harryjin.fleck.agent-event-signing-keys"
   private let secretStore: any AgentSecretStoring
 
-  init(secretStore: any AgentSecretStoring = AgentKeychainSecretStore()) {
+  init(secretStore: any AgentSecretStoring = AgentFileSecretStore()) {
     self.secretStore = secretStore
   }
 
@@ -50,13 +50,21 @@ struct AgentEventSigningKeyStore: Sendable {
   }
 
   func validatedSecretData(reference: String) throws -> Data {
+    guard let data = try existingSecretData(reference: reference) else {
+      throw AgentEventSubscriptionError.storageFailure
+    }
+    return data
+  }
+
+  func existingSecretData(reference: String) throws -> Data? {
     guard Self.isValidReference(reference) else {
       throw AgentEventSubscriptionError.storageFailure
     }
     do {
-      guard let secretData = try secretStore.read(service: Self.service, account: reference),
-        (24...64).contains(secretData.count)
-      else {
+      guard let secretData = try secretStore.read(service: Self.service, account: reference) else {
+        return nil
+      }
+      guard (24...64).contains(secretData.count) else {
         throw AgentEventSubscriptionError.storageFailure
       }
       return secretData

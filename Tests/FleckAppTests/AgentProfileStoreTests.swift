@@ -1,6 +1,5 @@
 import FleckCore
 import Foundation
-import Security
 import Testing
 
 @testable import FleckApp
@@ -36,22 +35,18 @@ struct AgentProfileStoreTests {
     #expect(NSDictionary(dictionary: savedHeld).isEqual(to: heldRow))
   }
 
-  @Test func unsignedDevelopmentKeychainQueryUsesLoginKeychain() {
-    let query = AgentKeychainSecretStore.baseQuery(
-      service: "service",
-      account: "account"
+  @Test func profileVerifierIsPrivateAndSeparateFromMetadata() async throws {
+    let fixture = try ProfileFixture()
+    defer { fixture.remove() }
+    try FileManager.default.createDirectory(at: fixture.rootURL, withIntermediateDirectories: false)
+    let store = AgentProfileStore(profilesURL: fixture.profilesURL)
+    let provisioning = try await store.create(name: "Test")
+    let file = fixture.rootURL.appendingPathComponent(
+      "PrivateCredentials/v1/\(ProfileCredentialFiles(provisioning.profile.id).verifier)"
     )
-
-    #expect(
-      query[kSecClass] as? String == kSecClassGenericPassword as String
-    )
-    #expect(query[kSecAttrService] as? String == "service")
-    #expect(query[kSecAttrAccount] as? String == "account")
-    #expect(query[kSecUseDataProtectionKeychain] == nil)
-    #expect(
-      query[kSecAttrAccessible] == nil,
-      "Accessibility belongs on additions, not lookup/update queries."
-    )
+    let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+    #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    #expect(try Data(contentsOf: file) == AgentCredentialSecurity.sha256(provisioning.credential))
   }
 
   @Test func createTrimsNameReturnsCredentialOnceAndPersistsMetadataOnly() async throws {
@@ -199,7 +194,7 @@ struct AgentProfileStoreTests {
     }
   }
 
-  @Test func revocationRemainsEffectiveWhenKeychainCleanupNeedsRetry() async throws {
+  @Test func revocationRemainsEffectiveWhenCredentialCleanupNeedsRetry() async throws {
     let fixture = try ProfileFixture(
       randomBytes: Data(repeating: 0x29, count: 32)
     )
@@ -249,47 +244,46 @@ struct AgentProfileStoreTests {
     )
   }
 
-  @Test func legacyProfileVerifierMigratesBeforeAuthorization() async throws {
-    let fixture = try ProfileFixture(
-      randomBytes: Data(repeating: 0x73, count: 32)
-    )
+  @Test func migrationDoesNotAuthorizePartialWritesAndRetriesTheSameProfile() async throws {
+    let fixture = try ProfileFixture()
     defer { fixture.remove() }
-    let provisioning = try await fixture.store.create(name: "Legacy Codex")
-    let account = provisioning.profile.id.uuidString
-    let verifier = try #require(
-      fixture.secrets.value(
-        service: AgentCredentialSecurity.profileVerifierService,
-        account: account
-      )
+    try FileManager.default.createDirectory(at: fixture.rootURL, withIntermediateDirectories: false)
+    let active = AgentIntegrationProfile(
+      id: UUID(), displayName: "Legacy", customName: "My agent",
+      createdAt: Date(timeIntervalSince1970: 1), lastConnectedAt: nil, revokedAt: nil
     )
-    try fixture.secrets.delete(
-      service: AgentCredentialSecurity.profileVerifierService,
-      account: account
+    let revoked = AgentIntegrationProfile(
+      id: UUID(), displayName: "Revoked", createdAt: Date(timeIntervalSince1970: 1),
+      lastConnectedAt: nil, revokedAt: Date(timeIntervalSince1970: 2)
     )
-    try fixture.secrets.write(
-      verifier,
-      service: AgentCredentialSecurity.legacyProfileVerifierService,
-      account: account
-    )
+    try JSONEncoder().encode([active, revoked]).write(to: fixture.profilesURL)
+    let files = PrivateCredentialStore(applicationSupportURL: fixture.rootURL)
+    let names = ProfileCredentialFiles(active.id)
+    let fresh = Data(repeating: 0x73, count: 32)
+    let store = AgentProfileStore(profilesURL: fixture.profilesURL, randomBytes: FixedRandomBytes(value: fresh))
 
-    #expect(
-      try await fixture.store.authorize(
-        profileID: provisioning.profile.id,
-        credential: provisioning.credential
-      ).id == provisioning.profile.id
-    )
-    #expect(
-      fixture.secrets.value(
-        service: AgentCredentialSecurity.profileVerifierService,
-        account: account
-      ) == verifier
-    )
-    #expect(
-      fixture.secrets.value(
-        service: AgentCredentialSecurity.legacyProfileVerifierService,
-        account: account
-      ) == verifier
-    )
+    await store.migrateLegacyProfiles { id, bearer in
+      #expect(id == active.id)
+      try files.write(bearer, name: names.bearer)
+      throw AgentWorkspaceError(code: .internalSaveFailure)
+    }
+    #expect(try files.read(names.verifier) == nil)
+    let restarted = AgentProfileStore(profilesURL: fixture.profilesURL, randomBytes: FixedRandomBytes(value: fresh))
+    _ = await permissionRevokedError {
+      _ = try await restarted.authorize(profileID: active.id, credential: fresh)
+    }
+    await restarted.migrateLegacyProfile(active.id) { id, bearer in
+      #expect(id == active.id)
+      try files.write(bearer, name: names.bearer)
+    }
+    let authorization = try await restarted.authorize(profileID: active.id, credential: fresh)
+    #expect(authorization.id == active.id)
+    #expect(authorization.customName == active.customName)
+    #expect(try files.read(ProfileCredentialFiles(revoked.id).verifier) == nil)
+    await restarted.migrateLegacyProfiles { _, _ in Issue.record("Committed profiles must not rotate again") }
+    _ = await permissionRevokedError {
+      _ = try await restarted.authorize(profileID: active.id, credential: Data(repeating: 1, count: 32))
+    }
   }
 
   @Test func constantTimeComparisonHandlesEqualWrongAndDifferentLengthData() {
