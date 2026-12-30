@@ -236,11 +236,20 @@ func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
 
 @Test func twoNumberedCommandsCannotFallThroughToTheFirstNote() async {
   let candidates = [filingCandidate("Packing Cycle 5", ""), filingCandidate("Harbor Shift 6", "")]
-  let text = "For Packing Cycle five, reorder the tape, and for Harbor Shift six we need a longer ramp."
   let service = ContentFilingService(
     engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
-  #expect(await route(text, service, candidates) == .inbox)
-  #expect(await TopicAwareDictationRouter().route(transcript: text, candidates: candidates, inboxID: nil) == .inbox)
+  for continuation in [
+    "and for Harbor Shift six we need a longer ramp.",
+    "for Harbor Shift six we need a longer ramp.",
+    "and um for Harbor Shift six we need a longer ramp.",
+    "and for Harbor Shift six the coach leaves at eight.",
+    "and about Harbor Shift six, check the gauge.",
+    "then regarding Harbor Shift six point five, check the ramp.",
+  ] {
+    let text = "For Packing Cycle five, reorder the tape, " + continuation
+    #expect(await route(text, service, candidates) == .inbox)
+    #expect(await TopicAwareDictationRouter().route(transcript: text, candidates: candidates, inboxID: nil) == .inbox)
+  }
 }
 
 @Test func contentFilingFilesAnUnnamedCaptureThatTheRulesHeld() async {

@@ -652,16 +652,28 @@ extension OpeningProof {
   private static func hasCompetingOpening(_ frame: ExplicitFrame, titles: ExplicitTitles) -> Bool {
     let words = TopicSegmenter.words(in: frame.payload)
     let source = frame.payload as NSString
+    let joiners = ["and", "then", "also", "separately", "but", "plus"]
+    let fillers = ["um", "uh", "er", "ah", "oh", "hmm", "okay", "ok", "well", "so", "please"]
     return words.indices.dropFirst().contains { index in
       let word = words[index]
-      let previous = words[index - 1]
-      guard word.lowered == "for" || word.lowered == "in" else { return false }
-      let gap = source.substring(with: NSRange(location: previous.end, length: word.start - previous.end))
-      guard ["and", "then", "also", "separately", "but"].contains(previous.lowered)
-        || gap.contains(where: { ".;!?…—\n\r".contains($0) }),
-        let other = explicitFrame(source.substring(from: word.start), titles: titles)
-      else { return false }
-      return other.noteID != frame.noteID
+      guard ["for", "in", "about", "regarding"].contains(word.lowered) else { return false }
+      var boundary = index
+      while boundary > 0, fillers.contains(words[boundary - 1].lowered) { boundary -= 1 }
+      if boundary > 0 {
+        let previous = words[boundary - 1]
+        let gap = source.substring(with: NSRange(location: previous.end, length: words[boundary].start - previous.end))
+        guard joiners.contains(previous.lowered) || gap.contains(where: {
+          (word.lowered == "in" ? ".;!?…—–\n\r" : ",:.;!?…—–\n\r").contains($0)
+        }) else { return false }
+      }
+      var name = index + 1
+      while name < words.count, fillers.contains(words[name].lowered) { name += 1 }
+      guard name < words.count else { return false }
+      var matched: ExplicitTitleMatch?
+      var numbered = false
+      _ = explicitFrame("For " + source.substring(from: words[name].start), titles: titles,
+        onNumberedMatch: { numbered = true }, onTitleMatch: { matched = $0 }, onlyTitle: true)
+      return matched.map { $0.notes.contains { $0.id != frame.noteID } } ?? numbered
     }
   }
 
@@ -857,7 +869,8 @@ extension OpeningProof {
   }()
 
   private static func explicitFrame(
-    _ text: String, titles: ExplicitTitles, onNumberedMatch: () -> Void = {}
+    _ text: String, titles: ExplicitTitles, onNumberedMatch: () -> Void = {},
+    onTitleMatch: (ExplicitTitleMatch) -> Void = { _ in }, onlyTitle: Bool = false
   ) -> ExplicitFrame? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let first = trimmed.first, first.isLetter || first.isNumber else { return nil }
@@ -920,7 +933,7 @@ extension OpeningProof {
       source.substring(from: tokens[token].end).trimmingCharacters(in: CharacterSet(charactersIn: ",:;.—– ")
         .union(.whitespacesAndNewlines))
     }
-    if requestVerbs.contains(tokens[start].lowered) {
+    if !onlyTitle, requestVerbs.contains(tokens[start].lowered) {
       let matches = ((start + 1)..<tokens.count).compactMap { i in
         destinations.contains(tokens[i].lowered) ? afterArticle(i + 1).map { (i, $0) } : nil
       }
@@ -939,7 +952,11 @@ extension OpeningProof {
     let bare = title(at: start)
     let misheardFor = titles.matchingNumbers && bare == nil && ["four", "4"].contains(tokens[start].lowered)
     let named = bare ?? (misheardFor || ["for", "in"].contains(tokens[start].lowered) ? afterArticle(start + 1) : nil)
-    if let named, named.numbered || misheardFor { onNumberedMatch() }
+    if let named {
+      if named.numbered || misheardFor { onNumberedMatch() }
+      onTitleMatch(named)
+    }
+    if onlyTitle { return nil }
     guard let name = named, name.notes.count == 1,
       let destination = name.notes.first,
       name.last + 1 < tokens.count
