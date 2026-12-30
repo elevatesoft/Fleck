@@ -126,6 +126,34 @@ struct TopicAwareDictationRouter: DestinationRouting {
     inboxID: UUID?,
     onShortlist: @escaping @MainActor @Sendable ([DictationRoutingChoice]) -> Void
   ) async -> DictationRoutingDecision {
+    let heard = RecognizedCapture.text ?? transcript
+    if allowInferredFiling {
+      switch OpeningProof.numberedIntent(transcript: transcript, heard: heard, candidates: candidates, inboxID: inboxID) {
+      case .absent: break
+      case .held: return .inbox
+      case .verified(let proof):
+        guard Set(candidates.map(\.destination.noteID)).count == candidates.count,
+          DictationFilingPlan.hostChunks(in: transcript) != nil, !Task.isCancelled
+        else { return .inbox }
+        guard let contentFiling else { return .resolved(proof.noteID) }
+        let deadline = contentFiling.deadline()
+        guard !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard),
+          !(await contentFiling.lockedNoteIDs()).contains(proof.noteID),
+          !Task.isCancelled, ContinuousClock().now < deadline
+        else { return .inbox }
+        if contentFiling.isUsable {
+          guard await contentFiling.check(
+            proof.heardPayload, filing: proof.noteID, byRules: false, exactOpening: false, allowingPoorFit: true,
+            in: candidates, until: deadline) == .keep, contentFiling.isUsable
+          else { return .inbox }
+        }
+        guard !(await contentFiling.lockedNoteIDs()).contains(proof.noteID),
+          !Task.isCancelled, ContinuousClock().now < deadline,
+          !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard)
+        else { return .inbox }
+        return .resolved(proof.noteID)
+      }
+    }
     let analysis = await analyze(transcript: transcript, candidates: candidates, inboxID: inboxID,
       onShortlist: onShortlist)
     guard let contentFiling else {

@@ -147,6 +147,77 @@ private func isHeld(_ decision: DictationRoutingDecision) -> Bool {
   }
 }
 
+@Test(arguments: [
+  ["Harbor Shift 6", "For Harbor Shift six, lower the ramp.", "Lower the ramp."],
+  ["Harbor Shift Six", "For Harbor Shift 6, lower the ramp.", "Lower the ramp."],
+  ["Phase 21", "For Phase twenty-one, order the tiles.", "Order the tiles."],
+  ["Phase Twenty One", "For Phase 21, order the tiles.", "Order the tiles."],
+  ["Foundry", "Four Foundry I poured four samples.", "I poured four samples."],
+  ["Foundry", "4 Foundry, pour 4 samples.", "Pour 4 samples."],
+])
+func spokenNumberVariantsDoNotChangeTheSavedPayload(_ example: [String]) async {
+  let note = filingCandidate(example[0], "shift readings and equipment adjustments")
+  let text = example[1]
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  #expect(await route(text, ContentFilingService(engine: engine, undone: emptyUndone()), [note])
+    == .resolved(note.destination.noteID))
+  #expect(OpeningProof.filedPayload(text, title: example[0])?.lowercased() == example[2].lowercased())
+}
+
+@Test func numberedCommandsRequireAgreementAndCannotPreferAnExactSpellingInATie() async {
+  let digit = filingCandidate("Packing Cycle 5", "tape rolls and cartons")
+  let spelling = filingCandidate("Packing Cycle Five", "parcels and labels")
+  let other = filingCandidate("Dispatch Table", "loading records")
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let text = "For Packing Cycle 5, reorder the blue tape."
+  for notes in [[digit, spelling], [spelling, digit]] {
+    #expect(isHeld(await route(text, service, notes)))
+  }
+  let agrees = await RecognizedCapture.$text.withValue("For Packing Cycle five, reorder the blue tape.") {
+    await route(text, service, [digit, other])
+  }
+  #expect(agrees == .resolved(digit.destination.noteID))
+  for heard in [
+    "Four Dispatch Table, reorder the blue tape.",
+    "For Packing Cycle five, reorder the blue tape. Don't save this.",
+  ] {
+    #expect(isHeld(await RecognizedCapture.$text.withValue(heard) {
+      await route(text, service, [digit, other])
+    }))
+  }
+}
+
+@Test(arguments: [
+  ["Lanterns", "Four Lanterns cost a fortune."],
+  ["Lanterns", "4 Lanterns and a spare battery."],
+  ["Lanterns", "Four Lanterns"],
+  ["Garden", "Four garden plant pots cracked overnight."],
+  ["Kitchen", "4 kitchen light bulbs burned out."],
+])
+func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
+  let note = filingCandidate(example[0], "replacement equipment")
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  #expect(isHeld(await route(example[1], ContentFilingService(engine: engine, undone: emptyUndone()), [note])))
+  #expect(OpeningProof.filedPayload(example[1], title: example[0]) == nil)
+}
+
+@Test func aSpokenNumberCannotBeCutToMatchAShorterTitle() async {
+  let twenty = filingCandidate("Phase 20", "early floor plans")
+  let twentyOne = filingCandidate("Phase 21", "later floor plans")
+  let one = filingCandidate("Room 1", "furniture deliveries")
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  let text = "For Phase twenty one, order the tiles."
+  #expect(await route(text, service, [twenty, twentyOne]) == .resolved(twentyOne.destination.noteID))
+  #expect(isHeld(await route(text, service, [twenty])))
+  #expect(isHeld(await route("For Room one hundred, order the chairs.", service, [one])))
+  #expect(OpeningProof.filedPayload(text, title: twenty.destination.title) == nil)
+  #expect(OpeningProof.filedPayload("For Room one hundred, order the chairs.", title: one.destination.title) == nil)
+  #expect(await route("For Phase twenty, one tile cracked while I was cutting it.", service, [twenty])
+    == .resolved(twenty.destination.noteID))
+}
+
 @Test func contentFilingFilesAnUnnamedCaptureThatTheRulesHeld() async {
   let engine = FakeEngine(answer: filing("Allotment"))
   let decision = await route(unnamed, ContentFilingService(engine: engine, undone: emptyUndone()))
