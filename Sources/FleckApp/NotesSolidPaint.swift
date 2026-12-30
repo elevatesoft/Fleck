@@ -25,6 +25,7 @@
     private let bannerMuteHex: String
     private let inboxOutlineHex: String
 
+    var historyCanvas: Color { Self.color(canvas) }
     var outline: Color { Self.color(outlineHex) }
     var separator: Color { Self.color(separatorHex) }
     var toolbarSurface: Color { Self.color(toolbarHex) }

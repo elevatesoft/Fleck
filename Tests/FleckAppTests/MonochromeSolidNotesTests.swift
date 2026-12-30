@@ -4043,7 +4043,7 @@
       try #require(await history.save(fallback))
       _ = try await trackNativeNotesOptions(in: host, owner: window, choosing: "Dictation History")
       let content = try #require(window.contentView)
-      defer { try? press("Done", in: content) }
+      defer { try? press("Close", in: content) }
       func escape() async throws {
         let event = try #require(NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -4055,29 +4055,30 @@
       }
       try await settle(content)
       try #require(window.attachedSheet == nil)
-      try #require(!accessibilityElements(in: content, label: "Done").isEmpty)
+      try #require(!accessibilityElements(in: content, label: "Close").isEmpty)
       try await captureCompositedWindow(window, name: "history-saved-and-raw")
-      #expect(!accessibilityElements(in: content, label: "Raw fallback").isEmpty)
-      #expect(!accessibilityElements(in: content, label: "Cleaned").isEmpty)
-      try press("Clear History", in: content)
+      #expect(!accessibilityElements(in: content, label: "Not saved to a note").isEmpty)
+      #expect(!accessibilityElements(in: content, label: note.title).isEmpty)
+      #expect(accessibilityElements(in: content, label: "You said").isEmpty)
+      try press("Clear History…", in: content)
       try await captureCompositedWindow(window, name: "history-clear-confirmation")
       #expect(window.attachedSheet == nil)
       #expect(!accessibilityElements(in: content, label: "Clear all dictation history?").isEmpty)
       try press("Cancel", in: content)
       #expect(history.records.count == 2)
       try await settle(content)
-      try press("Clear History", in: content)
+      try press("Clear History…", in: content)
       try await settle(content)
       try await escape()
       #expect(window.isVisible)
       #expect(accessibilityElements(in: content, label: "Clear all dictation history?").isEmpty)
-      try #require(!accessibilityElements(in: content, label: "Done").isEmpty)
+      try #require(!accessibilityElements(in: content, label: "Close").isEmpty)
       try await escape()
       #expect(window.isVisible)
-      #expect(accessibilityElements(in: content, label: "Done").isEmpty)
+      #expect(accessibilityElements(in: content, label: "Close").isEmpty)
       _ = try await trackNativeNotesOptions(in: host, owner: window, choosing: "Dictation History")
       try await settle(content)
-      try press("Clear History", in: content)
+      try press("Clear History…", in: content)
       try await Task.sleep(for: .milliseconds(120))
       try press("Clear History", in: content)
       let deadline = ContinuousClock.now + .seconds(2)
@@ -4086,11 +4087,12 @@
       }
       #expect(history.records.isEmpty)
       try await captureCompositedWindow(window, name: "history-empty")
-      #expect(!accessibilityElements(in: content, label: "No dictation history").isEmpty)
-      try press("Done", in: content)
+      #expect(!accessibilityElements(in: content, label: "No dictations yet").isEmpty)
+      #expect(accessibilityElements(in: content, label: "Clear History…").isEmpty)
+      try press("Close", in: content)
       try await settle(content)
       #expect(window.isVisible)
-      #expect(accessibilityElements(in: content, label: "No dictation history").isEmpty)
+      #expect(accessibilityElements(in: content, label: "No dictations yet").isEmpty)
     }
 
     @Test(.serialized)
