@@ -1351,7 +1351,8 @@
           onDone: { isShowingDictationHistory = false },
           onOpenDestination: openHistoryDestination
         )
-        .environment(\.fleckThemeSnapshot, notesBaseTheme)
+        .environment(\.fleckThemeSnapshot, DictationHistoryPalette.resolvedTheme(
+          notesBaseTheme, customColors: appState.preferences.customColors))
         .frame(maxWidth: 680, maxHeight: 490)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .shadow(radius: 20, y: 8)

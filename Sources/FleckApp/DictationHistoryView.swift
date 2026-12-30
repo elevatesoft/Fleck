@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import FleckCore
   import SwiftUI
 
@@ -6,16 +7,54 @@
     let theme: FleckThemeSnapshot
     let paint: NotesSolidPaint?
 
-    var canvas: Color { paint?.historyCanvas ?? NotesSolidPaint.color("#18191A") }
-    var field: Color { paint?.toolbarField ?? NotesSolidPaint.color("#2B2D30") }
+    static func resolvedTheme(_ base: FleckThemeSnapshot, customColors: FleckCustomColors?) -> FleckThemeSnapshot {
+      guard let customColors, !customColors.values(in: base.appearance).isEmpty else { return base }
+      let paint = NotesSolidPaint.resolve(
+        family: base.notesSolidTheme?.rawValue ?? base.colorTheme.rawValue, appearance: base.appearance
+      )
+      return FleckCustomPalette.applying(customColors, to: paint?.apply(to: base) ?? base)
+    }
+
+    var canvas: Color { custom(.editorOpaque) ?? paint?.historyCanvas ?? NotesSolidPaint.color("#18191A") }
+    var field: Color { custom(.raised) ?? paint?.toolbarField ?? NotesSolidPaint.color("#2B2D30") }
     var outline: Color {
+      if let border = custom(.border) { return border }
       if theme.increasedContrast { return theme.color(.border) }
       return paint?.outline ?? NotesSolidPaint.color("#3B3E42")
     }
-    var ink: Color { paint?.primaryInk ?? NotesSolidPaint.color("#F2F2F0") }
-    var secondary: Color { paint?.secondaryInk ?? NotesSolidPaint.color("#BCC0C3") }
-    var quiet: Color { secondary.opacity(theme.appearance == .dark ? 0.74 : 0.88) }
+    var ink: Color {
+      readable(.textPrimary, fallback: paint?.primaryInk ?? NotesSolidPaint.color("#F2F2F0"), on: canvas,
+        surfaceRole: .editorOpaque)
+    }
+    var secondary: Color {
+      readable(.textSecondary, fallback: paint?.secondaryInk ?? NotesSolidPaint.color("#BCC0C3"), on: canvas,
+        surfaceRole: .editorOpaque)
+    }
+    var quiet: Color {
+      if custom(.caption) != nil { return readable(.caption, fallback: secondary, on: canvas, surfaceRole: .editorOpaque) }
+      if custom(.textSecondary) != nil { return secondary }
+      return secondary.opacity(theme.appearance == .dark ? 0.74 : 0.88)
+    }
+    var fieldInk: Color { readable(.textPrimary, fallback: ink, on: field, surfaceRole: .raised) }
+    var fieldSecondary: Color { readable(.textSecondary, fallback: secondary, on: field, surfaceRole: .raised) }
     var scrim: Color { .black.opacity(theme.appearance == .dark ? 0.60 : 0.25) }
+    var dialogTheme: FleckThemeSnapshot {
+      theme.customColorRoles.isEmpty ? (paint?.applyToSettings(theme) ?? theme) : theme
+    }
+
+    private func custom(_ role: FleckThemeColor) -> Color? {
+      theme.customColorRoles.contains(role) ? theme.color(role) : nil
+    }
+
+    private func readable(
+      _ role: FleckThemeColor, fallback: Color, on surface: Color, surfaceRole: FleckThemeColor
+    ) -> Color {
+      guard !theme.customColorRoles.isDisjoint(with: [role, surfaceRole]) else { return fallback }
+      return Color(nsColor: FleckColorContrast.accessibleForeground(
+        NSColor(custom(role) ?? fallback), against: NSColor(surface),
+        minimumContrast: theme.increasedContrast ? 7 : 4.5
+      ))
+    }
   }
 
   struct DictationHistoryView: View {
@@ -326,19 +365,19 @@
       "This removes the local History item and any recording it contains. This cannot be undone."
 
     private func clearDialog(_ palette: DictationHistoryPalette) -> some View {
-      let dialogTheme = palette.paint?.applyToSettings(theme) ?? theme
+      let dialogTheme = palette.dialogTheme
       let shape = RoundedRectangle(cornerRadius: 12)
       let cancel = compactDialogButton(NotesConfirmationStyle.neutral(dialogTheme), width: 70)
       let clear = compactDialogButton(NotesConfirmationStyle.destructive(dialogTheme), width: 108)
       return VStack(alignment: .leading, spacing: 8) {
         Text("Clear all dictation history?")
           .font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(palette.ink)
+          .foregroundStyle(palette.fieldInk)
           .accessibilityAddTraits(.isHeader)
         Text("This deletes every dictation here and any recordings that haven't been transcribed. Your notes don't change. You can't undo this.")
           .font(.system(size: 13))
           .lineSpacing(3)
-          .foregroundStyle(palette.secondary)
+          .foregroundStyle(palette.fieldSecondary)
           .fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 8) {
           Spacer(minLength: 0)
@@ -371,7 +410,7 @@
     }
 
     private func notesDialog(_ palette: DictationHistoryPalette) -> some View {
-      let dialogTheme = palette.paint?.applyToSettings(theme) ?? theme
+      let dialogTheme = palette.dialogTheme
       return NotesConfirmationCard(
         theme: dialogTheme,
         title: showsInlineDelete ? "Delete this history item?" : "Dictation History",

@@ -729,8 +729,9 @@ import FleckFiling
       let chrome: FleckChromeAppearance
 
       init(theme: FleckThemeSnapshot, preferences: AppPreferences) {
-        self.theme = theme
-        self.theme.notesSolidTheme = preferences.notesSolidTheme
+        var base = theme
+        base.notesSolidTheme = preferences.notesSolidTheme
+        self.theme = DictationHistoryPalette.resolvedTheme(base, customColors: preferences.customColors)
         chrome = preferences.chromeAppearance
       }
     }
