@@ -1050,13 +1050,13 @@
     }
 
     private var glassSurface: FleckGlassSurface? {
-      resolveGlassSurface()
+      resolveGlassSurface(for: chromeTheme)
     }
 
-    private func resolveGlassSurface(for resolvedTheme: FleckThemeSnapshot? = nil) -> FleckGlassSurface? {
+    private func resolveGlassSurface(for resolvedTheme: FleckThemeSnapshot) -> FleckGlassSurface? {
       guard !isEmbedded else { return nil }
       return FleckGlassSurface.resolve(
-        theme: resolvedTheme ?? theme,
+        theme: resolvedTheme,
         appearance: appState.preferences.chromeAppearance,
         material: chromeMaterialPolicy
       )
@@ -1087,9 +1087,15 @@
       return notesTheme
     }
 
-    private var theme: FleckThemeSnapshot {
+    private var chromeTheme: FleckThemeSnapshot {
       let base = notesBaseTheme
       return solidChrome.paint?.apply(to: base) ?? base
+    }
+
+    private var theme: FleckThemeSnapshot {
+      let base = chromeTheme
+      return resolveGlassSurface(for: base)?
+        .notesTheme(base, style: appState.preferences.monochromeGlassStyle) ?? base
     }
 
     private var usesPinnedHeaderPaint: Bool {
@@ -1443,7 +1449,8 @@
       .modifier(NotesWindowOutline(
         outline: solidChrome.isActive && !isPinned && menuPanelBodyIsPainted
           ? solidChrome.outline : nil,
-        glass: !isPinned && menuPanelBodyIsPainted ? glassSurface : nil
+        glass: !isPinned && menuPanelBodyIsPainted ? glassSurface : nil,
+        glassStyle: appState.preferences.monochromeGlassStyle
       ))
       #if !FLECK_APPLE_DICTATION_ONLY
       .background {
@@ -4772,6 +4779,7 @@
   private struct NotesWindowOutline: ViewModifier {
     let outline: Color?
     let glass: FleckGlassSurface?
+    let glassStyle: FleckMonochromeGlassStyle
 
     func body(content: Content) -> some View {
       let shape = RoundedRectangle(cornerRadius: outline == nil && glass == nil ? 0 : 16, style: .circular)
@@ -4779,7 +4787,7 @@
         .clipShape(shape)
         .overlay {
           if let glass {
-            shape.strokeBorder(glass.rim, lineWidth: 1)
+            shape.strokeBorder(glass.rim(for: glassStyle), lineWidth: 1)
               .allowsHitTesting(false)
               .accessibilityHidden(true)
           } else if let outline {
