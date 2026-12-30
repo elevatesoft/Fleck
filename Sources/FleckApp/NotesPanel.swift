@@ -4194,7 +4194,7 @@
           )
         }
         .buttonStyle(.plain)
-        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6))
+        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), fill: solidChrome.custom(.hoverFill))
         .background(nativeNoteDropAnchor(.folder(folder.id)))
         .onDrop(of: usesDirectNoteDrop ? [] : [FolderDragPayload.noteType],
           delegate: noteDropDelegate(.folder(folder.id)))
@@ -4327,7 +4327,8 @@
         }
         Text(count, format: .number)
           .font(uiFont.font(.caption).monospacedDigit())
-          .foregroundStyle(theme.color(.caption))
+          .foregroundStyle(isSelected && !isDropTarget && !theme.customColorRoles.isDisjoint(with: [.selectionFill, .selectionText])
+            ? theme.color(.selectionText) : theme.color(.caption))
       }
       .padding(.leading, isSolidTrash ? 7 : 8)
       .padding(.trailing, 8)
