@@ -1186,6 +1186,8 @@
           UsageReportsDefaultOnNotice(
             usageAnalytics: .shared,
             isSolid: solidChrome.isActive,
+            canReportPresentation: menuPanelBodyIsPainted && !isBlockingOverlayPresented
+              && updateController?.hasPendingWhatsNew != true,
             edgePadding: solidChrome.windowEdgePadding(
               horizontal: 11, after: menuPanelResizePaintInsets
             ),

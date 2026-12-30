@@ -3023,7 +3023,6 @@
                 isOn: Binding(
                   get: { usageAnalytics.isEnabled },
                   set: {
-                    usageAnalytics.acknowledgeDefaultOnNotice()
                     usageAnalytics.setEnabled($0)
                   }
                 ),

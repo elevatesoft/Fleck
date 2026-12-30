@@ -156,10 +156,122 @@
       }
     }
 
+    @Test func theDefaultHoldsCountsAndTimingsUntilTheNoticeIsPresented() async throws {
+      try await withDefaults { defaults, ingest in
+        let reports = analytics(defaults, ingest)
+        reports.noteFreshInstall()
+        reports.record(.noteCreated)
+        reports.recordMainThreadHang(.milliseconds(300))
+        #expect(reports.flush() == nil)
+        #expect(await ingest.batches.isEmpty)
+
+        reports.noteDefaultOnNoticePresented()
+        #expect(reports.showsDefaultOnNotice)
+        await reports.flush()?.value
+        let events = try #require(await ingest.batches.last?.events)
+        #expect(events.count == 2)
+        #expect(events.contains(.feature(.noteCreated, count: 1)))
+        #expect(events.contains(.performance(.mainThreadHang, buckets: [.atMost(0.5)])))
+        reports.setEnabled(false)
+      }
+    }
+
+    @Test func relaunchDoesNotReleaseReportsUntilTheNoticeWasPresented() async throws {
+      try await withDefaults { defaults, ingest in
+        let day = Date(timeIntervalSince1970: 3_600)
+        let first = analytics(defaults, ingest)
+        first.record(.noteCreated)
+        first.recordMainThreadHang(.milliseconds(300))
+        first.noteInstallActivity(on: day)
+        first.checkpointHeldReports()
+
+        let resumed = analytics(defaults, ingest)
+        resumed.record(.notesViewed)
+        #expect(resumed.flush() == nil)
+        #expect(await ingest.batches.isEmpty)
+        resumed.noteDefaultOnNoticePresented()
+        resumed.checkpointHeldReports()
+
+        let reopened = analytics(defaults, ingest)
+        #expect(reopened.showsDefaultOnNotice)
+        await reopened.flush(on: day)?.value
+        let events = try #require(await ingest.batches.last?.events)
+        #expect(events.count == 4)
+        #expect(events.contains(.feature(.noteCreated, count: 1)))
+        #expect(events.contains(.feature(.notesViewed, count: 1)))
+        #expect(events.contains(.performance(.mainThreadHang, buckets: [.atMost(0.5)])))
+        #expect(events.contains(.activeInstall(date: "1970-01-01", installAge: .firstDay)))
+
+        let subsequentLaunch = analytics(defaults, ingest)
+        #expect(subsequentLaunch.flush() == nil)
+        reopened.setEnabled(false)
+      }
+    }
+
+    @Test func aLaterLaunchDoesNotCheckpointRegularReports() async throws {
+      for explicitOptIn in [false, true] {
+        try await withDefaults { defaults, ingest in
+          if explicitOptIn {
+            defaults.set(true, forKey: UsageAnalytics.sharedChoiceKey)
+          } else {
+            analytics(defaults, ingest).noteDefaultOnNoticePresented()
+          }
+          let regular = analytics(defaults, ingest)
+          regular.record(.notesViewed)
+          regular.checkpointHeldReports()
+          #expect(analytics(defaults, ingest).flush() == nil)
+        }
+      }
+    }
+
+    @Test func optingOutBeforePresentationDropsTheHeldReports() async throws {
+      try await withDefaults { defaults, ingest in
+        let first = analytics(defaults, ingest)
+        first.record(.noteCreated)
+        first.checkpointHeldReports()
+
+        let reports = analytics(defaults, ingest)
+        #expect(reports.flush() == nil)
+        reports.setEnabled(false)
+        reports.noteDefaultOnNoticePresented()
+        #expect(!reports.showsDefaultOnNotice)
+        #expect(reports.flush() == nil)
+
+        let optedBackIn = analytics(defaults, ingest)
+        optedBackIn.setEnabled(true)
+        optedBackIn.record(.notesViewed)
+        await optedBackIn.flush()?.value
+        #expect(await ingest.batches.flatMap(\.events) == [.feature(.notesViewed, count: 1)])
+        optedBackIn.setEnabled(false)
+      }
+    }
+
+    @Test func existingChoicesAndAcknowledgedNoticesDoNotDelayReports() async throws {
+      try await withDefaults { defaults, ingest in
+        defaults.set(true, forKey: UsageAnalytics.sharedChoiceKey)
+        let optedIn = analytics(defaults, ingest)
+        optedIn.record(.notesViewed)
+        await optedIn.flush()?.value
+        #expect(await ingest.batches.last?.events == [.feature(.notesViewed, count: 1)])
+        optedIn.setEnabled(false)
+      }
+      try await withDefaults { defaults, ingest in
+        let previous = analytics(defaults, ingest)
+        previous.acknowledgeDefaultOnNotice()
+        let updated = analytics(defaults, ingest)
+        #expect(!updated.showsDefaultOnNotice)
+        updated.record(.notesViewed)
+        await updated.flush()?.value
+        #expect(await ingest.batches.last?.events == [.feature(.notesViewed, count: 1)])
+        updated.setEnabled(false)
+      }
+    }
+
     @Test func defaultOnReportsCountOnlyFreshInstallsAsNew() async throws {
       try await withDefaults { defaults, ingest in
         let day = Date(timeIntervalSince1970: 0)
         let upgraded = analytics(defaults, ingest)
+        upgraded.noteDefaultOnNoticePresented()
         upgraded.noteAppLaunch(installedAt: day.addingTimeInterval(-30 * 86_400), launchDuration: nil, now: day)
         upgraded.noteInstallActivity(on: day)
         await upgraded.flush(on: day)?.value
@@ -169,6 +281,7 @@
       try await withDefaults { defaults, ingest in
         let day = Date(timeIntervalSince1970: 3_600)
         let fresh = analytics(defaults, ingest)
+        fresh.noteDefaultOnNoticePresented()
         fresh.noteAppLaunch(installedAt: day.addingTimeInterval(-60), launchDuration: nil, now: day)
         fresh.noteInstallActivity(on: day)
         await fresh.flush(on: day)?.value
@@ -184,6 +297,7 @@
         let day = Date(timeIntervalSince1970: 86_400)
         defaults.set(1, forKey: "FleckAnalyticsV2LastActiveDay")
         let updated = analytics(defaults, ingest)
+        updated.noteDefaultOnNoticePresented()
         updated.noteInstallActivity(on: day)
         await updated.flush(on: day)?.value
         #expect(await ingest.batches.isEmpty)
@@ -194,6 +308,7 @@
     @Test func launchAndMainThreadHangsAreReportedAsTimingRanges() async throws {
       try await withDefaults { defaults, ingest in
         let reports = analytics(defaults, ingest)
+        reports.noteDefaultOnNoticePresented()
         reports.noteAppLaunch(installedAt: nil, launchDuration: .milliseconds(700))
         reports.noteAppLaunch(installedAt: nil, launchDuration: .seconds(500))
         reports.recordMainThreadHang(.milliseconds(300))
@@ -215,6 +330,7 @@
       try await withDefaults { defaults, ingest in
         let day: (Int) -> Date = { Date(timeIntervalSince1970: Double($0) * 86_400 + 3_600) }
         let reports = analytics(defaults, ingest)
+        reports.noteDefaultOnNoticePresented()
         reports.noteAppLaunch(installedAt: day(100), launchDuration: nil)
         reports.noteInstallActivity(on: day(110))
         await reports.flush(on: day(110))?.value
