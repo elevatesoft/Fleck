@@ -43,7 +43,7 @@ Dictation is optional and works in English (US).
 - **Filing.** With your cursor in a Fleck note, the words go there. Otherwise Fleck looks for a matching note and uses Inbox when it isn't sure. With the filing models installed, start with a note's name to help Fleck file the rest there. You don't have to pause after the name, even in a long dictation.
 - **Improve wording.** An optional local model can fix grammar and remove filler words after you dictate. If its rewrite isn't used, Fleck keeps the text it already saved.
 - **Vocabulary.** Fleck uses the spellings you add to Vocabulary when it hears a match, even if it sounds like an ordinary word. Fleck is more cautious with spellings it suggests.
-- **Dictation History.** Fleck keeps your text for 30 days. If a recording couldn't be transcribed, you can export it while Fleck is open.
+- **Dictation History.** Fleck keeps your text for 30 days. A recording that doesn't get transcribed is saved on your Mac, even if you quit Fleck or have history turned off. It stays until Fleck transcribes it or you delete it in Dictation History.
 
 All of this runs on your Mac. During setup you can download NVIDIA's Parakeet voice model, which brings the filing models and a wording model of about 1 GB with it. Without them, Fleck uses Apple's on-device speech recognition.
 
@@ -127,7 +127,7 @@ shasum -a 256 -c SHA256SUMS.txt
 
 Fleck has no account and no cloud sync. Your notes are ordinary files on your Mac, and your voice is never sent to the cloud.
 
-**Anonymous usage reports are on by default in 2.0.0. If you turned them off in an earlier version, they stay off when you update.** Reports help improve Fleck and contain feature counts and rough timings, such as how fast notes save. They never include your notes, searches, file names, recordings or transcripts, or an ID for you or your Mac. To turn them off, open **Settings → General → Privacy**.
+**Usage reports are on by default. If you turned them off in Fleck 1.15, they stay off. A choice from an older version may not carry over, so check Settings → General → Privacy.** The reports are anonymous. They help improve Fleck and contain feature counts and rough timings, such as how fast notes save. They never include your notes, searches, file names, recordings or transcripts, or an ID for you or your Mac. To turn them off, open **Settings → General → Privacy**.
 
 | What else uses the network | When |
 | --- | --- |

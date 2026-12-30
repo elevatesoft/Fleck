@@ -175,9 +175,7 @@ flowchart TB
   instruction, it can leave the name out of the saved text. Two small Core ML
   models compare what you said with your notes on your Mac. If the match isn't
   clear, the words stay in Inbox.
-- **Audio.** Recordings aren't kept once they're text. One that couldn't be
-  transcribed stays in Dictation History while Fleck is open, to export or
-  delete. History keeps text and outcomes for 30 days.
+- **Audio.** Recordings aren't kept once they're text. A recording that doesn't get transcribed is saved on your Mac, even if you quit Fleck or have history turned off. It stays until Fleck transcribes it or you delete it in Dictation History. History keeps text and outcomes for 30 days.
 
 The [dictation boundary](../ARCHITECTURE.md#dictation-boundary) describes the
 capture modes. Use synthetic content for
