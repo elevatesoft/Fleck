@@ -19,6 +19,11 @@
               "type": "text",
               "lead": "",
               "text": "The `fleck` command opens the copy that installed it, unless Fleck is already running or that copy is no longer available."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The dictation pill closes sooner after saving, and messages such as 'No speech heard' close on time."
             }
           ]
         }
