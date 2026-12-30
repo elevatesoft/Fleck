@@ -46,6 +46,34 @@
       return try Self.lock(directory, body)
     }
 
+    public func discardInterruptedWrites() throws {
+      guard let directory = try openDirectory(create: false) else { return }
+      defer { close(directory) }
+      try Self.lock(directory) { transaction in
+        let descriptor = dup(directory)
+        guard descriptor >= 0 else { throw Failure.system(errno) }
+        guard let entries = fdopendir(descriptor) else {
+          let error = errno
+          close(descriptor)
+          throw Failure.system(error)
+        }
+        defer { closedir(entries) }
+        while let entry = readdir(entries) {
+          let name = withUnsafePointer(to: &entry.pointee.d_name) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+          }
+          guard name.hasPrefix(".stage-"),
+            UUID(uuidString: String(name.dropFirst(7))) != nil
+          else { continue }
+          let staged = openat(transaction.directory, name, Self.readFlags)
+          guard staged >= 0 else { continue }
+          defer { close(staged) }
+          guard (try? Self.validate(staged, directory: false)) != nil else { continue }
+          _ = unlinkat(transaction.directory, name, 0)
+        }
+      }
+    }
+
     public struct Transaction: ~Copyable {
       fileprivate let directory: Int32
 
@@ -88,6 +116,7 @@
           close(fd)
           _ = unlinkat(directory, temporary, 0)
         }
+        try PrivateCredentialStore.clearInheritedACL(fd)
         _ = try PrivateCredentialStore.validate(fd, directory: false)
         try data.withUnsafeBytes { bytes in
           var offset = 0
@@ -139,9 +168,12 @@
       for (index, component) in path.enumerated() {
         var next = openat(fd, component, Self.directoryFlags)
         let isPrivate = index >= path.count - 2
+        var created = false
         if next == -1, errno == ENOENT {
           guard isPrivate && create else { return nil }
-          if mkdirat(fd, component, 0o700) == -1, errno != EEXIST {
+          if mkdirat(fd, component, 0o700) == 0 {
+            created = true
+          } else if errno != EEXIST {
             throw Failure.system(errno)
           }
           try Self.sync(fd, isDirectory: true)
@@ -151,6 +183,7 @@
         close(fd)
         fd = next
         if isPrivate {
+          if created { try Self.clearInheritedACL(fd) }
           _ = try Self.validate(fd, directory: true)
         } else if index == path.count - 3 {
           var info = stat()
@@ -175,9 +208,13 @@
     private static func lock<T>(
       _ directory: Int32, _ body: (borrowing Transaction) throws -> T
     ) throws -> T {
-      let fd = openat(directory, ".lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+      let flags = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+      var fd = openat(directory, ".lock", flags | O_CREAT | O_EXCL, 0o600)
+      let created = fd >= 0
+      if !created, errno == EEXIST { fd = openat(directory, ".lock", flags) }
       guard fd >= 0 else { throw Failure.system(errno) }
       defer { close(fd) }
+      if created { try clearInheritedACL(fd) }
       _ = try validate(fd, directory: false)
       while flock(fd, LOCK_EX) == -1 {
         guard errno == EINTR else { throw Failure.system(errno) }
@@ -204,14 +241,28 @@
       guard mode == validMode, info.st_uid == geteuid(), directory || info.st_nlink == 1 else {
         throw Failure.unsafeStorage
       }
-      if let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) {
-        defer { acl_free(acl) }
-        var entry: acl_entry_t?
-        guard acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) != 0 else { throw Failure.unsafeStorage }
-      } else if errno != ENOENT {
+      guard try !hasACL(fd) else { throw Failure.unsafeStorage }
+      return info
+    }
+
+    private static func hasACL(_ fd: Int32) throws -> Bool {
+      guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
+        if errno == ENOENT { return false }
         throw Failure.system(errno)
       }
-      return info
+      defer { acl_free(UnsafeMutableRawPointer(acl)) }
+      var entry: acl_entry_t?
+      let status = acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry)
+      if status == 0 { return true }
+      if errno == EINVAL { return false }
+      throw Failure.system(errno)
+    }
+
+    private static func clearInheritedACL(_ fd: Int32) throws {
+      guard try hasACL(fd) else { return }
+      guard let empty = acl_init(0) else { throw Failure.system(errno) }
+      defer { acl_free(UnsafeMutableRawPointer(empty)) }
+      guard acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED) == 0 else { throw Failure.system(errno) }
     }
 
     private static func sync(_ fd: Int32, isDirectory: Bool = false) throws {

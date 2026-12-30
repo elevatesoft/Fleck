@@ -45,14 +45,24 @@
       do {
         credential = try loadCredential(profileID)
       } catch BridgeCredentialStoreError.credentialNotFound where recoverMissingCredential {
-        _ = try? send(AgentWireRequest(
-          requestID: UUID(),
-          profileID: profileID,
-          credentialBase64: "",
-          command: .getCapabilities
-        ))
+        var recoveryFailure: (any Error)?
+        do {
+          _ = try send(AgentWireRequest(
+            requestID: UUID(),
+            profileID: profileID,
+            credentialBase64: "",
+            command: .getCapabilities
+          ))
+        } catch let error as AgentWorkspaceError where error.code == .permissionRevoked {
+        } catch {
+          recoveryFailure = error
+        }
         try Task.checkCancellation()
-        credential = try loadCredential(profileID)
+        do {
+          credential = try loadCredential(profileID)
+        } catch BridgeCredentialStoreError.credentialNotFound {
+          throw recoveryFailure ?? BridgeCredentialStoreError.credentialNotFound
+        }
       }
       return AgentWireRequest(
         requestID: UUID(),

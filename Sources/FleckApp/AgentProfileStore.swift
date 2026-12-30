@@ -77,10 +77,16 @@ actor AgentProfileStore {
 
   private let profilesURL: URL
   private let secretStore: any AgentSecretStoring
-  nonisolated let files: PrivateCredentialStore
+  private let files: PrivateCredentialStore
   private let randomBytes: any AgentRandomBytesProviding
   private let now: @Sendable () -> Date
   private var migrating: [UUID: Task<Void, Never>] = [:]
+
+  nonisolated var taskHandleCodec: AgentTaskHandleCodec {
+    AgentTaskHandleCodec(
+      signingKeyProvider: AgentFileSigningKeyProvider(secretStore: AgentFileSecretStore(files: files))
+    )
+  }
 
   init(
     profilesURL: URL? = nil,
@@ -156,6 +162,7 @@ actor AgentProfileStore {
   }
 
   func migrateLegacyProfiles(provision: @escaping ProvisionCredential) async {
+    try? files.discardInterruptedWrites()
     guard let profiles = try? loadProfiles() else { return }
     for profile in profiles where !profile.isRevoked && profile.localKeyState == nil {
       if Task.isCancelled { break }

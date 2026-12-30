@@ -156,7 +156,7 @@
       capabilityAuthority: any AgentCapabilityAuthorizing = AgentCapabilityAuthority(),
       eventService: AgentEventSubscriptionService? = nil,
       eventRuntime: AgentEventMonitoringRuntime? = nil,
-      taskHandleCodec: AgentTaskHandleCodec? = nil,
+      taskHandleCodec: AgentTaskHandleCodec = AgentTaskHandleCodec(),
       now: @escaping @Sendable () -> Date = Date.init
     ) {
       self.state = state
@@ -165,11 +165,7 @@
       self.activityStore = activityStore
       self.eventService = eventService
       self.eventRuntime = eventRuntime
-      self.taskHandleCodec = taskHandleCodec ?? AgentTaskHandleCodec(
-        signingKeyProvider: AgentFileSigningKeyProvider(
-          secretStore: AgentFileSecretStore(files: profileStore.files)
-        )
-      )
+      self.taskHandleCodec = taskHandleCodec
       self.now = now
     }
 

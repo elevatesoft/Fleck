@@ -361,7 +361,7 @@
         )
       } catch let error as AgentWorkspaceError {
         return fallbackResult(for: error)
-      } catch BridgeCredentialStoreError.credentialNotFound {
+      } catch BridgeCredentialStoreError.credentialNotFound, BridgeCredentialStoreError.disconnected {
         return fallbackResult(
           for: AgentWorkspaceError(
             code: .permissionRevoked,

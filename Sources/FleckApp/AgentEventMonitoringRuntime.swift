@@ -1134,6 +1134,7 @@
       }
       let activeProfileIDs = Set(profiles.filter { !$0.isRevoked }.map(\.id))
       var unavailableSigningKeys: Set<String> = []
+      var retryKeyReads = false
       roundRobinOffset %= activeSubscriptions.count
       for offset in activeSubscriptions.indices {
         let index = (roundRobinOffset + offset) % activeSubscriptions.count
@@ -1160,9 +1161,13 @@
           captureRetryAt.removeValue(forKey: subscriptionID)
           continue
         }
-        guard (try? subscriptionService.isMissingRequiredKey(
-          for: subscription, now: currentTime
-        )) == false else {
+        do {
+          if try subscriptionService.isMissingRequiredKey(for: subscription, now: currentTime) {
+            unavailableSigningKeys.insert(subscriptionID)
+            continue
+          }
+        } catch {
+          retryKeyReads = true
           unavailableSigningKeys.insert(subscriptionID)
           continue
         }
@@ -1248,9 +1253,11 @@
         }
       }
       roundRobinOffset = (roundRobinOffset + 1) % activeSubscriptions.count
-      if let nextWake = nextWakeDate(
+      let nextWake = nextWakeDate(
         subscriptions, now: now(), unavailableSigningKeys: unavailableSigningKeys
-      ) {
+      )
+      let retryWake = retryKeyReads ? currentTime.addingTimeInterval(30) : nil
+      if let nextWake = [nextWake, retryWake].compactMap({ $0 }).min() {
         scheduleWake(at: nextWake)
       }
     }
@@ -1369,6 +1376,15 @@
       guard let deliveryControl = subscription.deliveryControl,
         deliveryControl.binding == binding
       else { return .unavailable }
+      if deliveryControl.enabled {
+        do {
+          if try subscriptionService.isMissingRequiredKey(for: subscription, now: currentTime) {
+            return .paused
+          }
+        } catch {
+          return .unavailable
+        }
+      }
       guard let readinessMode = ownerApprovalReadinessMode(
         subscriptionID: subscription.subscriptionID,
         binding: binding
@@ -1406,13 +1422,6 @@
           workspace: workspace
         )
         guard grantRevision == subscription.grantRevision else { return .unavailable }
-      } catch {
-        return .unavailable
-      }
-      do {
-        if try subscriptionService.isMissingRequiredKey(for: subscription, now: currentTime) {
-          return .paused
-        }
       } catch {
         return .unavailable
       }
