@@ -638,11 +638,31 @@ extension OpeningProof {
     let inserted = heard == transcript ? spoken
       : explicitFrame(transcript, titles: titles, onNumberedMatch: { insertedNumber = true })
     guard heardNumber || insertedNumber else { return .absent }
-    guard let proof = checkedIntent(spoken, text: heard, candidates: candidates, inboxID: inboxID),
+    func checkedNumberedIntent(_ frame: ExplicitFrame?, text: String) -> ExplicitIntent? {
+      guard let frame, !hasCompetingOpening(frame, titles: titles) else { return nil }
+      return checkedIntent(frame, text: text, candidates: candidates, inboxID: inboxID)
+    }
+    guard let proof = checkedNumberedIntent(spoken, text: heard),
       heard == transcript
-        || checkedIntent(inserted, text: transcript, candidates: candidates, inboxID: inboxID)?.noteID == proof.noteID
+        || checkedNumberedIntent(inserted, text: transcript)?.noteID == proof.noteID
     else { return .held }
     return .verified(proof)
+  }
+
+  private static func hasCompetingOpening(_ frame: ExplicitFrame, titles: ExplicitTitles) -> Bool {
+    let words = TopicSegmenter.words(in: frame.payload)
+    let source = frame.payload as NSString
+    return words.indices.dropFirst().contains { index in
+      let word = words[index]
+      let previous = words[index - 1]
+      guard word.lowered == "for" || word.lowered == "in" else { return false }
+      let gap = source.substring(with: NSRange(location: previous.end, length: word.start - previous.end))
+      guard ["and", "then", "also", "separately", "but"].contains(previous.lowered)
+        || gap.contains(where: { ".;!?…—\n\r".contains($0) }),
+        let other = explicitFrame(source.substring(from: word.start), titles: titles)
+      else { return false }
+      return other.noteID != frame.noteID
+    }
   }
 
   static func explicitIntent(
@@ -812,6 +832,7 @@ extension OpeningProof {
     "hundred", "thousand", "million", "billion", "trillion",
     "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
   ]
+  private static let numberConnectors: Set<String> = ["oh", "o", "point", "dot"]
 
   private static let requestVerbs: Set<String> = ["add", "put", "file", "save", "log", "record", "append", "write"]
   private static let destinations: Set<String> = ["in", "into", "under", "to"]
@@ -851,6 +872,16 @@ extension OpeningProof {
     func softGap(_ gap: String) -> Bool {
       gap.allSatisfy { $0.isWhitespace || "-‐‑–—".contains($0) }
     }
+    func continuesNumber(after index: Int) -> Bool {
+      let next = index + 1
+      guard next < tokens.count, softGap(gapBefore(next)),
+        !gapBefore(next).contains(where: { "–—".contains($0) }) else { return false }
+      let word = tokens[next].lowered
+      if titleNumber(word) != nil || numberContinuations.contains(word) { return true }
+      return numberConnectors.contains(word) && next + 1 < tokens.count
+        && softGap(gapBefore(next + 1)) && !gapBefore(next + 1).contains(where: { "–—".contains($0) })
+        && titleNumber(tokens[next + 1].lowered) != nil
+    }
     func title(at index: Int) -> ExplicitTitleMatch? {
       var key = ""
       var words: [String] = []
@@ -865,10 +896,7 @@ extension OpeningProof {
         let numbered = numberTitle(words).flatMap { titles.numbered[$0] } ?? []
         let matches = literal + numbered.filter { number in !literal.contains { $0.title == number.title } }
         guard !matches.isEmpty else { continue }
-        if i + 1 < tokens.count, titleNumber(token) != nil,
-          softGap(gapBefore(i + 1)), !gapBefore(i + 1).contains(where: { "–—".contains($0) }),
-          titleNumber(tokens[i + 1].lowered) != nil || numberContinuations.contains(tokens[i + 1].lowered)
-        {
+        if titleNumber(token) != nil, continuesNumber(after: i) {
           best = nil
           if titles.matchingNumbers { onNumberedMatch() }
           continue
@@ -926,9 +954,14 @@ extension OpeningProof {
     if misheardFor {
       let words = clauseWords(withoutFillers(spoken))
       let delimited = gap.contains { ",:;.—–".contains($0) }
-      guard delimited || words.first?.word == "let's"
-        || (words.first?.tag == .pronoun || words.first.map { auxiliaries.contains($0.word) } == true)
-          && isStatement(words)
+      guard delimited || !isPlural(destination.title) else { return nil }
+      let explicitSubject = words.first.map { $0.tag == .pronoun || auxiliaries.contains($0.word) } == true
+      let content = words.filter { $0.tag != .adverb }
+      let statement = (delimited || explicitSubject) && isStatement(words, checkEntireClause: true)
+        && !zip(content, content.dropFirst()).contains { first, second in
+          first.tag == .verb && second.tag == .verb && !auxiliaries.contains(first.word)
+        }
+      guard statement || words.first?.word == "let's" || delimited && isOrder(words, pluralTitle: true)
       else { return nil }
     }
     guard isStandalonePayload(spoken, title: destination.title, infinitiveTitle: template,
@@ -1077,7 +1110,7 @@ extension OpeningProof {
   }
 
   /// One subject and one predicate. A second main-clause predicate means the title heads the subject.
-  private static func isStatement(_ words: [ClauseWord]) -> Bool {
+  private static func isStatement(_ words: [ClauseWord], checkEntireClause: Bool = false) -> Bool {
     guard words.count >= 2, let first = words.first else { return false }
     if relativeWords.contains(first.word), first.word != "that" || words[1].nominal || words[1].tag == .determiner {
       return false
@@ -1104,8 +1137,9 @@ extension OpeningProof {
       }
     }
     for index in (predicate + 1)..<words.count {
-      if clauseBreaks.contains(words[index].word) { break }
-      if words[index].tag == .preposition { break }
+      if !checkEntireClause,
+        clauseBreaks.contains(words[index].word) || words[index].tag == .preposition
+      { break }
       if words[index].tag == .verb, index == words.count - 1,
         words[index].lemma == words[index].word, !auxiliaries.contains(words[index].word) { break }
       if isFinite(words, at: index, inStatement: true) { return false }

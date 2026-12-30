@@ -154,6 +154,7 @@ private func isHeld(_ decision: DictationRoutingDecision) -> Bool {
   ["Phase Twenty One", "For Phase 21, order the tiles.", "Order the tiles."],
   ["Foundry", "Four Foundry I poured four samples.", "I poured four samples."],
   ["Foundry", "4 Foundry, pour 4 samples.", "Pour 4 samples."],
+  ["Paint Orders", "Four Paint Orders, order the purple tint.", "Order the purple tint."],
 ])
 func spokenNumberVariantsDoNotChangeTheSavedPayload(_ example: [String]) async {
   let note = filingCandidate(example[0], "shift readings and equipment adjustments")
@@ -192,7 +193,13 @@ func spokenNumberVariantsDoNotChangeTheSavedPayload(_ example: [String]) async {
   ["Lanterns", "Four Lanterns cost a fortune."],
   ["Lanterns", "4 Lanterns and a spare battery."],
   ["Lanterns", "Four Lanterns"],
+  ["Lanterns", "Four Lanterns, two ropes and a tent."],
+  ["Lanterns", "Four Lanterns we ordered arrived broken."],
+  ["Lanterns", "Four Lanterns we ordered yesterday arrived broken."],
+  ["Lanterns", "Four Lanterns we ordered from the supplier arrived today."],
+  ["Lanterns", "Four Lanterns we ordered for the porch cost too much."],
   ["Garden", "Four garden plant pots cracked overnight."],
+  ["Garden", "Four garden, plant pots cracked overnight."],
   ["Kitchen", "4 kitchen light bulbs burned out."],
 ])
 func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
@@ -206,6 +213,7 @@ func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
   let twenty = filingCandidate("Phase 20", "early floor plans")
   let twentyOne = filingCandidate("Phase 21", "later floor plans")
   let one = filingCandidate("Room 1", "furniture deliveries")
+  let two = filingCandidate("Version 2", "software notes")
   let service = ContentFilingService(
     engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
   let text = "For Phase twenty one, order the tiles."
@@ -214,8 +222,25 @@ func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
   #expect(isHeld(await route("For Room one hundred, order the chairs.", service, [one])))
   #expect(OpeningProof.filedPayload(text, title: twenty.destination.title) == nil)
   #expect(OpeningProof.filedPayload("For Room one hundred, order the chairs.", title: one.destination.title) == nil)
+  let alternatives = ["For Room one oh five, order the chairs.",
+                      "For Version two point five, fix the crash."]
+  for (utterance, note) in zip(alternatives, [one, two]) {
+    #expect(isHeld(await route(utterance, service, [note])))
+    #expect(OpeningProof.filedPayload(utterance, title: note.destination.title) == nil)
+  }
   #expect(await route("For Phase twenty, one tile cracked while I was cutting it.", service, [twenty])
     == .resolved(twenty.destination.noteID))
+  #expect(await route("For Version two, oh, fix the crash.", service, [two]) == .resolved(two.destination.noteID))
+  #expect(await route("For Phase twenty point the bricks.", service, [twenty]) == .resolved(twenty.destination.noteID))
+}
+
+@Test func twoNumberedCommandsCannotFallThroughToTheFirstNote() async {
+  let candidates = [filingCandidate("Packing Cycle 5", ""), filingCandidate("Harbor Shift 6", "")]
+  let text = "For Packing Cycle five, reorder the tape, and for Harbor Shift six we need a longer ramp."
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  #expect(await route(text, service, candidates) == .inbox)
+  #expect(await TopicAwareDictationRouter().route(transcript: text, candidates: candidates, inboxID: nil) == .inbox)
 }
 
 @Test func contentFilingFilesAnUnnamedCaptureThatTheRulesHeld() async {
