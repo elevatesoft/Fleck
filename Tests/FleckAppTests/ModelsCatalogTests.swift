@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Combine
   import FleckCore
   import Foundation
   import ObjectiveC.runtime
@@ -13,7 +14,7 @@
     private(set) var snapshot: AdmittedModelInstallationSnapshot
     let updates: AsyncStream<AdmittedModelInstallationSnapshot>
     private let continuation: AsyncStream<AdmittedModelInstallationSnapshot>.Continuation
-    private(set) var actions: [AdmittedModelSettingsAction] = []
+    @Published private(set) var actions: [AdmittedModelSettingsAction] = []
 
     init(
       descriptor: AdmittedModelDescriptor?,
@@ -155,22 +156,39 @@ private func modelLibraryDescriptor(
   @Test @MainActor
   func pausedDownloadStaysResumableAfterARefresh() async throws {
     let voice = try fixtureVoiceModel()
-    func deliver(_ phase: AdmittedModelInstallPhase) async {
-      voice.installer.send(phase)
-      for _ in 0..<100 where voice.viewModel.presentation.phase != phase { await Task.yield() }
+    func waitForUpdate<P: Publisher>(
+      _ updates: P, matching: @escaping (P.Output) -> Bool, trigger: () -> Void
+    ) async -> Bool where P.Failure == Never {
+      let (signals, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+      let observation = updates.first(where: matching)
+        .timeout(.seconds(5), scheduler: DispatchQueue.main)
+        .sink(receiveCompletion: { _ in continuation.finish() }, receiveValue: { _ in continuation.yield(()) })
+      defer { observation.cancel() }
+      trigger()
+      var iterator = signals.makeAsyncIterator()
+      return await iterator.next() != nil
+    }
+
+    func deliver(_ phase: AdmittedModelInstallPhase) async throws {
+      let observed = await waitForUpdate(voice.viewModel.$presentation, matching: { $0.phase == phase }) {
+        voice.installer.send(phase)
+      }
+      try #require(observed, "The view model did not publish \(phase)")
       #expect(voice.viewModel.presentation.phase == phase)
     }
 
-    await deliver(.downloading(receivedBytes: 200_000_000, totalBytes: 464_413_247))
-    await deliver(.cancelled)
-    await deliver(.notInstalled)
+    try await deliver(.downloading(receivedBytes: 200_000_000, totalBytes: 464_413_247))
+    try await deliver(.cancelled)
+    try await deliver(.notInstalled)
     #expect(voice.viewModel.pausedBytes == 200_000_000)
 
-    voice.viewModel.perform(.install)
-    for _ in 0..<100 where voice.installer.actions.isEmpty { await Task.yield() }
+    let installObserved = await waitForUpdate(voice.installer.$actions, matching: { !$0.isEmpty }) {
+      voice.viewModel.perform(.install)
+    }
+    try #require(installObserved, "The installer did not receive an action")
     #expect(voice.installer.actions == [.install])
 
-    await deliver(.removing)
+    try await deliver(.removing)
     #expect(voice.viewModel.pausedBytes == nil)
   }
 
