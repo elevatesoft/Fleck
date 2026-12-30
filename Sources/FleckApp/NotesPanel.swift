@@ -2671,6 +2671,7 @@
         NotesMenuAction(title: "Export Markdown…") { startExport(.markdown) },
         NotesMenuAction(title: "Export Plain Text…") { startExport(.plainText) },
         NotesMenuAction(title: "Export Rich Text…") { startExport(.richText) },
+        NotesMenuAction(title: "Export PDF…") { startPDFExport() },
         nil,
         NotesMenuAction(title: "Trash…", symbol: "trash") { presentPanel(.trash) },
       ]
@@ -2707,6 +2708,18 @@
       exportFilename = export.filename
       exportType = export.type
       isExporting = true
+    }
+
+    private func startPDFExport() {
+      guard let note = visibleSelectedNote else { return }
+      exportRequest = UUID()
+      do {
+        let layout = NotePDFExport.paperLayout(for: NSPrintInfo.shared.paperSize)
+        let data = try NotePDFExport.data(for: note, layout: layout, images: appState.inlineNoteImageStore)
+        presentExport(PreparedNoteFileExport(note: note, pdf: data))
+      } catch {
+        appState.saveError = "PDF export failed: \(error.localizedDescription)"
+      }
     }
 
     private func importFiles(_ result: Result<[URL], Error>) {
