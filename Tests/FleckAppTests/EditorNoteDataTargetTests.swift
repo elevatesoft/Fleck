@@ -156,6 +156,22 @@
       }
     }
 
+    @Test func insertionDoesNotAbsorbLegacyUnframedRowsAfterTheCaret() throws {
+      let unframed = "A | B\n--- | ---\n1 | 2"
+      let source = "Intro\n" + unframed
+      let inserted = try #require(table.markdown(lineEnding: "\n"))
+      try withEditor(source) { view, commands in
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        let note = Note(title: "Fixture", body: source)
+        let target = try #require(EditorNoteDataTarget(action: .insert, note: note, commands: commands))
+        try #require(target.applyTable(table, note: note, commands: commands))
+        #expect(view.string == "Intro\n" + inserted + "\n\n" + unframed)
+        #expect(NoteMarkdownTable.blocks(in: view.string).map(\.table.headers) == [table.headers, ["A", "B"]])
+        view.undoManager?.undo()
+        #expect(view.string == source)
+      }
+    }
+
     @Test func chartEditStoresConfigurationOutsideTableAndRetainsExportedSource() throws {
       let source = "Before\n\n" + (try #require(table.markdown(lineEnding: "\n"))) + "\n\nAfter"
       try withEditor(source) { view, commands in
@@ -237,6 +253,36 @@
         try #require(restored.removeChart(note: note, commands: commands))
         #expect(view.string.utf8.elementsEqual((before + after).utf8))
         view.undoManager?.undo()
+        #expect(view.string.utf8.elementsEqual(source.utf8))
+      }
+    }
+
+    @Test(arguments: ["\n", "\r\n"], [false, true])
+    func removingAChartOrItsTableKeepsRemainingGridsSeparate(ending: String, removesTable: Bool) throws {
+      let chart = NoteTableChartSpec(
+        kind: .bar, title: "Replies", categoryHeader: "Week", valueHeader: "Replies")
+      let marker = try #require(chart.markdownMarker())
+      let markdown = try #require(table.markdown(lineEnding: ending))
+      let neighbor = NoteMarkdownTable(headers: ["Area"], rows: [["Inbox"]], alignments: [.none])
+      let neighboringMarkdown = try #require(neighbor.markdown(lineEnding: ending))
+      let gap = ending + ending
+      let preceding = removesTable ? neighboringMarkdown + gap : ""
+      let source = preceding + markdown + ending + marker + ending + neighboringMarkdown
+      let expected = (removesTable ? neighboringMarkdown : markdown) + gap + neighboringMarkdown
+      try withEditor(source) { view, commands in
+        let note = Note(title: "Fixture", body: source)
+        let block = try #require(NoteMarkdownTable.blocks(in: source).first(where: { $0.chart == chart }))
+        let target = try #require(EditorNoteDataTarget(
+          action: removesTable ? .edit : .chart, note: note, commands: commands, sourceBlock: block))
+        try #require(removesTable
+          ? target.removeTable(note: note, commands: commands)
+          : target.removeChart(note: note, commands: commands))
+        #expect(view.string.utf8.elementsEqual(expected.utf8))
+        #expect(NoteMarkdownTable.blocks(in: view.string).map(\.table)
+          == [removesTable ? neighbor : table, neighbor])
+        let undo = try #require(view.undoManager)
+        #expect(undo.undoActionName == (removesTable ? "Delete Table" : "Remove Chart"))
+        undo.undo()
         #expect(view.string.utf8.elementsEqual(source.utf8))
       }
     }
