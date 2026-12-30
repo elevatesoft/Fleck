@@ -367,7 +367,7 @@ private struct PanelFixtures {
 }
 
 private enum VocabularyBoard {
-  case list, editing, suggestions, empty
+  case list, editing, suggestions, empty, emptySuggestions, noMatches
 }
 
 @MainActor
@@ -377,7 +377,8 @@ private func renderVocabularyBoard(
   increasedContrast: Bool = false, showsSuggestionSwitch: Bool = true,
   dynamicTypeSize: DynamicTypeSize = .large, suggestsFromEdits: Bool = true,
   takesKeyFocus: Bool = false, editedWord: String = "Priya", learnedSpellings: [String] = [],
-  dismissedPairs: [(heard: String, meant: String)] = [], height: CGFloat = 554
+  dismissedPairs: [(heard: String, meant: String)] = [], height: CGFloat = 554,
+  disabledWord: String? = nil
 ) async throws {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("SmallScreensVocabulary-\(UUID().uuidString)", isDirectory: true)
@@ -392,20 +393,22 @@ private func renderVocabularyBoard(
   if board != .empty {
     for (word, aliases) in words {
       let entry = PersonalDictionaryEntry(
-        preferredForm: word, aliases: aliases, isPriority: word == "Fleck"
+        preferredForm: word, aliases: aliases, isPriority: word == "Fleck", isEnabled: word != disabledWord
       )
       try await store.upsert(entry)
       entries.append(entry)
     }
-    for (word, heard) in [
-      ("Anthropic", "and tropic"), ("Grafana", "graph Anna"), ("Postgres", "post grass"),
-    ] {
-      try await store.recordSuggestion(
-        PersonalDictionarySuggestion(
-          id: UUID(), preferredForm: word, observedForms: [heard], observationCount: 3,
-          lastObservedAt: Date()
+    if board != .emptySuggestions {
+      for (word, heard) in [
+        ("Anthropic", "and tropic"), ("Grafana", "graph Anna"), ("Postgres", "post grass"),
+      ] {
+        try await store.recordSuggestion(
+          PersonalDictionarySuggestion(
+            id: UUID(), preferredForm: word, observedForms: [heard], observationCount: 3,
+            lastObservedAt: Date()
+          )
         )
-      )
+      }
     }
   }
   let viewModel = PersonalDictionarySettingsViewModel(store: store)
@@ -415,7 +418,8 @@ private func renderVocabularyBoard(
       try #require(viewModel.entries.first { $0.preferredForm == editedWord })
     )
   }
-  if board == .suggestions { viewModel.filter = .suggestions }
+  if board == .suggestions || board == .emptySuggestions { viewModel.filter = .suggestions }
+  if board == .noMatches { viewModel.query = "quartzgarden" }
   var preferences = AppPreferences()
   preferences.theme = dark ? .dark : .light
   preferences.colorTheme = colorTheme
@@ -434,7 +438,7 @@ private func renderVocabularyBoard(
     switch board {
     case .list: entries.first { $0.preferredForm == "MCP" }?.id
     case .suggestions: viewModel.suggestions.first { $0.preferredForm == "Anthropic" }?.id
-    case .editing, .empty: nil
+    case .editing, .empty, .emptySuggestions, .noMatches: nil
     }
   let state = AppState(store: LocalStore(rootURL: root.appendingPathComponent("app")))
   await state.waitUntilInitialLoad()
@@ -541,6 +545,66 @@ func smallScreensRenderTheVocabularyBoards() async throws {
     .editing, name: "mono-contrast-vocabulary-editing", colorTheme: .monochrome,
     increasedContrast: true
   )
+}
+
+@Test(.enabled(if: smallScreensCaptureDirectory != nil)) @MainActor
+func smallScreensRenderSettingsPolish() async throws {
+  let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent("SettingsPolish-\(UUID().uuidString)", isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let history = DictationHistoryController(store: DictationHistoryStore(rootURL: root))
+  let stats = [
+    ModelDetailStat(id: "speed", value: "145.8×", caption: "Faster than realtime"),
+    ModelDetailStat(id: "errors", value: "2.1%", caption: "Word error rate"),
+    ModelDetailStat(id: "size", value: "464 MB", caption: "Download"),
+    ModelDetailStat(id: "language", value: "English", caption: "Language"),
+  ]
+  for dark in [true, false] {
+    let appearance = dark ? "dark" : "light"
+    let theme = FleckThemeSnapshot.resolve(
+      colorTheme: .capy, mode: dark ? .dark : .light, systemAppearance: dark ? .dark : .light,
+      reduceTransparency: false, increasedContrast: false
+    )
+    for (board, name) in [
+      (VocabularyBoard.list, "vocabulary-rows"), (.empty, "vocabulary-empty"),
+      (.emptySuggestions, "vocabulary-empty-suggestions"), (.noMatches, "vocabulary-no-matches"),
+    ] {
+      try await renderVocabularyBoard(
+        board, name: "\(appearance)-\(name)", dark: dark, disabledWord: "Webhook"
+      )
+    }
+    let detail = ModelDetailContent(
+      id: "parakeet", title: "Parakeet TDT 0.6B v2", subtitle: "Dictation · NVIDIA",
+      provider: .nvidia, purpose: "Turns your speech into text on this Mac.", stats: stats,
+      footnote: "External benchmark", rows: []
+    )
+    try await writeSmallScreen(
+      ModelDetailPage(
+        content: detail, status: .init(text: "Ready · In use", dot: .ready),
+        contentWidth: 626, onBack: {}, action: { Button("Remove") {} }
+      )
+      .padding(.top, 24)
+      .background(theme.color(.window))
+      .environment(\.fleckThemeSnapshot, theme)
+      .environment(\.colorScheme, theme.colorScheme),
+      size: NSSize(width: 626, height: 460), dark: dark, name: "\(appearance)-models-detail"
+    )
+    try await writeSmallScreen(
+      ModelCreditsPage(items: [], contentWidth: 626, onBack: {})
+        .padding(.top, 24)
+        .background(theme.color(.window))
+        .environment(\.fleckThemeSnapshot, theme)
+        .environment(\.colorScheme, theme.colorScheme),
+      size: NSSize(width: 626, height: 320), dark: dark, name: "\(appearance)-models-credits"
+    )
+    try await writeSmallScreen(
+      DictationHistoryView(history: history, onOpenDestination: { _ in })
+        .background(theme.color(.window))
+        .environment(\.fleckThemeSnapshot, theme)
+        .environment(\.colorScheme, theme.colorScheme),
+      size: NSSize(width: 626, height: 460), dark: dark, name: "\(appearance)-dictation-history-empty"
+    )
+  }
 }
 
 @Test(.enabled(if: smallScreensCaptureDirectory != nil)) @MainActor

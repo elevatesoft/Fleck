@@ -3455,9 +3455,9 @@ private actor AccessibilitySleepGate {
     #expect(pageSource.contains("accessibilityLabel(\"\(label)\")"))
   }
   #expect(pageSource.contains("label: \"Edit and approve \\(suggestion.preferredForm)\""))
-  #expect(pageSource.contains("title: \"Export Vocabulary Backup…\""))
-  #expect(pageSource.contains("title: \"Export Visible Entries as CSV…\""))
-  #expect(pageSource.contains("title: \"Import Vocabulary…\""))
+  #expect(pageSource.contains("\"Export Vocabulary Backup…\", help:"))
+  #expect(pageSource.contains("\"Export Visible Entries as CSV…\", help:"))
+  #expect(pageSource.contains("\"Import Vocabulary…\", help:"))
   #expect(pageSource.contains(".accessibilityAddTraits(selected ? .isSelected : [])"))
   #expect(pageSource.contains("value.append(entry.isEnabled ? \"Enabled\" : \"Disabled\")"))
   #expect(pageSource.contains("Button(entry.isEnabled ? \"Disable\" : \"Enable\")"))

@@ -94,7 +94,7 @@ struct SettingsDisclosureGroupStyleTests {
     }
     let vocabulary = try source(named: "VocabularySettingsPage.swift")
     for title in ["Import Vocabulary…", "Export Vocabulary Backup…", "Export Visible Entries as CSV…"] {
-      #expect(vocabulary.contains("title: \"\(title)\""))
+      #expect(vocabulary.contains("\"\(title)\", help:"))
     }
     #expect(!vocabulary.contains(modifier))
     #expect(!vocabulary.contains("DisclosureGroup("))

@@ -447,14 +447,12 @@
         }
 
         if history.visibleRecords.isEmpty {
-          SettingsInlineEmptyState(
-            symbol: "mic",
+          SettingsEmptyState(
+            art: .symbol("waveform"),
             title: "No dictation history",
             detail: "Your dictations will appear here."
           )
-          .padding(.horizontal, notesChrome == nil ? 16 : 23)
-          .padding(.top, 12)
-          .frame(maxHeight: .infinity, alignment: .top)
+          .frame(maxHeight: .infinity)
         } else if let notesChrome {
           let dateFormatter = paperDateFormatter
           ScrollView {
