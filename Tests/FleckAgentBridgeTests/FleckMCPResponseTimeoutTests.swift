@@ -11,6 +11,22 @@ struct FleckMCPResponseTimeoutTests {
   private let hint =
     "Fleck didn’t respond. Switch to Fleck and check that it’s working, then try again."
 
+  @Test func timedOutCredentialRecoveryPreservesToolListHint() async {
+    let client = AgentWorkspaceClient(
+      profileID: UUID(),
+      loadCredential: { _ in throw BridgeCredentialStoreError.credentialNotFound },
+      send: { request in
+        #expect(request.credentialBase64.isEmpty)
+        #expect(request.command == .getCapabilities)
+        throw AgentIPCClientError.responseTimedOut
+      },
+      recoverMissingCredential: true
+    )
+    await #expect(throws: FleckMCPToolRegistry.toolListTimeoutError) {
+      try await FleckMCPServer.toolListHandler(client: client)()
+    }
+  }
+
   @Test func timedOutNoteReadReturnsHintOnceWithoutExposingTheCredential() throws {
     let sender = TimeoutOnceSender(response: .sharedNotes(notes: []))
     let client = fakeClient(sender)
