@@ -287,12 +287,13 @@
     let shape: S
     let isAllowed: Bool
     let opacity: Double?
+    let fill: Color?
 
     func body(content: Content) -> some View {
       content
         .background {
           if isEnabled, isHovered, isAllowed {
-            shape.fill(Color.primary.opacity(theme.increasedContrast ? 0.18 : opacity ?? 0.08))
+            shape.fill(fill ?? Color.primary.opacity(theme.increasedContrast ? 0.18 : opacity ?? 0.08))
           }
         }
         .onHover { isHovered = $0 }
@@ -301,9 +302,9 @@
 
   extension View {
     func fleckHoverFill<S: Shape>(
-      in shape: S, isAllowed: Bool = true, opacity: Double? = nil
+      in shape: S, isAllowed: Bool = true, opacity: Double? = nil, fill: Color? = nil
     ) -> some View {
-      modifier(FleckHoverFill(shape: shape, isAllowed: isAllowed, opacity: opacity))
+      modifier(FleckHoverFill(shape: shape, isAllowed: isAllowed, opacity: opacity, fill: fill))
     }
 
     func fleckThemedSurface(cornerRadius: CGFloat) -> some View {
