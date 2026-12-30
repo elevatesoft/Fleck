@@ -482,6 +482,7 @@
     }
 
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.notesIconSurface) private var surface
     @Environment(\.fleckChromeAppearance) private var appearance
     @Environment(\.usesPinnedNotesHeaderPaint) private var usesPinnedHeaderPaint
     @Environment(\.pinnedNotesHeaderHighlighted) private var pinnedHeaderHighlighted
@@ -490,12 +491,16 @@
     var drawSize: CGFloat? = nil
     var strokeInk: Color? = nil
 
-    static func ink(theme: FleckThemeSnapshot, appearance: FleckChromeAppearance) -> Color {
-      ink(theme: theme, hasPaint: NotesSolidChrome(theme: theme, appearance: appearance).paint != nil)
+    static func ink(
+      theme: FleckThemeSnapshot, appearance: FleckChromeAppearance, surface: NotesIconSurface
+    ) -> Color {
+      let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
+      return ink(theme: theme, chrome: chrome, custom: chrome.customIconInk(on: surface))
     }
 
-    private static func ink(theme: FleckThemeSnapshot, hasPaint: Bool) -> Color {
-      guard hasPaint else {
+    private static func ink(theme: FleckThemeSnapshot, chrome: NotesSolidChrome, custom: NSColor?) -> Color {
+      if let custom { return Color(nsColor: custom) }
+      guard chrome.paint != nil else {
         return Color(nsColor: NSColor(hex: theme.increasedContrast ? "#F2F2F0" : Glyph.bold.ink)!)
       }
       return theme.increasedContrast ? theme.color(.textPrimary) : glyphInk(theme)
@@ -515,11 +520,12 @@
       let scale = size / glyph.viewBox
       let transform = CGAffineTransform(scaleX: scale, y: scale)
       let outline = glyph.outline.applying(transform)
-      let paint = NotesSolidChrome(theme: theme, appearance: appearance).paint
+      let chrome = NotesSolidChrome(theme: theme, appearance: appearance)
+      let customInk = chrome.customIconInk(on: surface)
       let referenceInk = Color(nsColor: NSColor(hex: "#F2F2F0")!)
       let ink = usesPinnedHeaderPaint && !theme.increasedContrast
         ? pinnedHeaderHighlighted ? PinnedNotesHeaderPaint.brightInk : PinnedNotesHeaderPaint.ink
-        : Self.ink(theme: theme, hasPaint: paint != nil)
+        : Self.ink(theme: theme, chrome: chrome, custom: customInk)
       let lineWidth = glyph.strokeWidth * scale
       let stroke = StrokeStyle(
         lineWidth: usesPinnedHeaderPaint ? lineWidth : Self.crispLineWidth(lineWidth),
@@ -542,7 +548,7 @@
         outline
           .stroke(strokeInk ?? ink, style: stroke)
           .overlay {
-            if glyph == .options && !theme.increasedContrast && paint == nil && !usesPinnedHeaderPaint {
+            if glyph == .options && !theme.increasedContrast && chrome.paint == nil && !usesPinnedHeaderPaint && customInk == nil {
               outline.stroke(referenceInk, style: stroke)
                 .mask { Rectangle().frame(width: 14 * scale, height: 4 * scale) }
             }
@@ -550,6 +556,21 @@
       }
       .frame(width: size, height: size)
       .accessibilityHidden(true)
+    }
+  }
+
+  enum NotesIconSurface: Sendable {
+    case canvas, toolbar, toolbarField, popover
+  }
+
+  private struct NotesIconSurfaceKey: EnvironmentKey {
+    static let defaultValue = NotesIconSurface.canvas
+  }
+
+  extension EnvironmentValues {
+    var notesIconSurface: NotesIconSurface {
+      get { self[NotesIconSurfaceKey.self] }
+      set { self[NotesIconSurfaceKey.self] = newValue }
     }
   }
 #endif
