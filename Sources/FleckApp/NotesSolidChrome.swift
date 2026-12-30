@@ -52,11 +52,6 @@
     var webLinkFieldOutline: Color { custom(.border) ?? (increasedContrast ? outline : paint?.outline ?? color("#3A3B3C")) }
     var webLinkFocusOutline: Color { custom(.focusRing) ?? paint?.focusInk ?? color(increasedContrast ? "#D4D7DA" : "#8D919A") }
     var webLinkButton: Color { custom(.selectionFill) ?? paint?.selectionFill ?? color("#37393D") }
-    var historySurface: Color { paint?.popoverSurface ?? color("#191B1E") }
-    var historyHeader: Color { paint?.toolbarSurface ?? color("#202226") }
-    var historyOutline: Color { increasedContrast ? outline : paint?.outline ?? color("#42454A") }
-    var historySeparator: Color { increasedContrast ? outline : paint?.separator ?? color("#3B3E43") }
-    var historyDone: Color { paint?.selectionFill ?? color("#E1E3E7") }
 
     func hasCustomColors(_ roles: Set<FleckThemeColor>) -> Bool {
       !theme.customColorRoles.isDisjoint(with: roles)

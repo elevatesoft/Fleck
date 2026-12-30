@@ -10433,9 +10433,38 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
     })
     defer { history.close() }
     let historyContent = try #require(history.contentView)
+    #expect(history.titleVisibility == .hidden)
+    #expect(history.contentMinSize == NSSize(width: 680, height: 490))
+    #expect(historyContent.bounds.size == NSSize(width: 680, height: 640))
     #expect(await waitForSettingsAppKitState {
-      !settingsAccessibilityElements(in: historyContent, identifier: "fleck-history-retention").isEmpty
+      settingsAccessibilityElements(in: historyContent, identifier: "fleck-history-title").count == 1
     })
+    if let directory = ProcessInfo.processInfo.environment["FLECK_DICTATION_HISTORY_CAPTURE_DIR"] {
+      let reference = Calendar.current.startOfDay(for: Date())
+      let samples: [(String, String, Int)] = [
+        ("Ask Priya whether refunds share the same queue.", "Webhook retries", 16),
+        ("The onboarding call went well. They liked the import step, but two people got stuck choosing a folder. Send the new flow to Marcus before Thursday and ask him to try it on an empty account.", "Onboarding", 14),
+        ("Buy oat milk and coffee filters.", "Errands", 11),
+        ("Call the dentist about moving Tuesday’s appointment.", "Errands", -6),
+        ("Chapter four is really about attention, not memory. The example with the train station says it better than the summary does.", "Reading notes", -9),
+      ]
+      for (words, note, hour) in samples {
+        let time = reference.addingTimeInterval(Double(hour) * 3600)
+        try #require(await fixture.history.save(DictationHistoryRecord(
+          id: UUID(), mode: .smartCapture, engine: .standard,
+          startedAt: time, completedAt: time, rawTranscript: words,
+          cleanupOutcome: .usedRaw, destination: .init(noteID: UUID(), title: note),
+          insertionOutcome: .saved
+        )))
+      }
+      await settleSettingsHost(historyContent)
+      let historyBitmap = try #require(historyContent.bitmapImageRepForCachingDisplay(in: historyContent.bounds))
+      historyContent.cacheDisplay(in: historyContent.bounds, to: historyBitmap)
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      try #require(historyBitmap.representation(using: .png, properties: [:])).write(
+        to: URL(fileURLWithPath: directory).appendingPathComponent("history-\(name).png")
+      )
+    }
   }
 }
 
@@ -10465,7 +10494,8 @@ func DictationHistoryDisablesOpenWhenTheOnlyNoteIsReplacedBeforeTrashPersists() 
   try #require(await fixture.history.save(record))
 
   func openDestination() -> NSObject? {
-    settingsAccessibilityElements(in: content, identifier: "Open Destination", attribute: "accessibilityLabel").first
+    settingsAccessibilityElements(in: content, identifier: note.title, attribute: "accessibilityLabel")
+      .first { settingsAccessibilityAttribute($0, "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue }
   }
   try #require(await waitForSettingsAppKitState { settingsAccessibilityEnabled(openDestination()) == true })
 
@@ -10473,5 +10503,59 @@ func DictationHistoryDisablesOpenWhenTheOnlyNoteIsReplacedBeforeTrashPersists() 
   #expect(fixture.appState.workspace.notes.count == 1)
   #expect(fixture.appState.workspace.notes.first?.id != note.id)
   #expect(fixture.appState.trashedNotes.isEmpty)
-  #expect(await waitForSettingsAppKitState { settingsAccessibilityEnabled(openDestination()) == false })
+  #expect(await waitForSettingsAppKitState {
+    guard openDestination() == nil else { return false }
+    return ["accessibilityLabel", "accessibilityValue"].contains { attribute in
+      settingsAccessibilityElements(in: content, identifier: note.title, attribute: attribute)
+        .contains { settingsAccessibilityAttribute($0, "accessibilityRole") as? String == NSAccessibility.Role.staticText.rawValue }
+    }
+  })
+}
+
+@Test @MainActor
+func DictationHistoryOpensEachLiveDestinationThroughNotes() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let first = Note(title: "Synthetic first destination")
+  let second = Note(title: "Synthetic second destination")
+  let fixture = try await RuntimeFixture(finalText: nil, routingNotes: [first, second])
+  defer { fixture.releaseRuntime() }
+
+  var shownNoteIDs: [UUID] = []
+  fixture.runtime.installOpenNotesBridge { [state = fixture.appState] in
+    if let id = state.workspace.selectedNoteID {
+      shownNoteIDs.append(id)
+    }
+  }
+  let initialRevealCount = fixture.appState.historyNoteRevealCount
+  let existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+  fixture.runtime.openDictationHistory()
+  let window = try #require(NSApp.windows.first {
+    $0.isVisible && $0.title == "Dictation History" && !existingWindows.contains(ObjectIdentifier($0))
+  })
+  defer { window.close() }
+  let content = try #require(window.contentView)
+  try #require(await waitForSettingsAppKitState { fixture.history.generation > 0 })
+  let now = Date()
+  var record = DictationHistoryRecord(
+    id: UUID(), mode: .smartCapture, engine: .standard,
+    startedAt: now, completedAt: now, rawTranscript: "Synthetic words",
+    cleanupOutcome: .usedRaw, destination: .init(noteID: first.id, title: first.title),
+    insertionOutcome: .saved
+  )
+  record.filedDestinations = [first, second].map { .init(noteID: $0.id, title: $0.title) }
+  try #require(await fixture.history.save(record))
+
+  for note in [second, first] {
+    func destination() -> NSObject? {
+      settingsAccessibilityElements(in: content, identifier: note.title, attribute: "accessibilityLabel")
+        .first { settingsAccessibilityAttribute($0, "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue }
+    }
+    try #require(await waitForSettingsAppKitState { settingsAccessibilityEnabled(destination()) == true })
+    let link = try #require(destination())
+    #expect(performSettingsAccessibilityPress(link))
+    #expect(await waitForSettingsAppKitState { shownNoteIDs.last == note.id })
+  }
+  #expect(shownNoteIDs == [second.id, first.id])
+  #expect(fixture.appState.historyNoteRevealCount == initialRevealCount + 2)
 }

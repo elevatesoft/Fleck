@@ -740,7 +740,6 @@ import FleckFiling
     let noteIDUpdates: AnyPublisher<Set<UUID>?, Never>
     let inboxChooserUpdates: Published<DictationCapsuleChooser?>.Publisher
     let onChooseInboxDestination: (DictationCapsuleChooser, UUID?) -> Void
-    let onDone: () -> Void
     let onOpenDestination: (UUID) -> Void
     @State var appearance: Appearance
     @State var liveNoteIDs: Set<UUID>?
@@ -753,9 +752,10 @@ import FleckFiling
         liveNoteIDs: liveNoteIDs,
         inboxChooser: inboxChooser,
         onChooseInboxDestination: onChooseInboxDestination,
-        onDone: onDone,
         onOpenDestination: onOpenDestination
       )
+      .frame(minWidth: 680, minHeight: 490)
+      .ignoresSafeArea(.container, edges: .top)
       .environment(\.fleckThemeSnapshot, appearance.theme)
       .environment(\.colorScheme, appearance.theme.colorScheme)
       .onReceive(appearanceUpdates) { appearance = $0 }
@@ -863,6 +863,7 @@ import FleckFiling
     private var escapeBoundSessionID: UUID?
     private var escapeCancellationRequestedSessionID: UUID?
     private var openSettingsBridge: (@MainActor () -> Void)?
+    private var openNotesBridge: (@MainActor () -> Void)?
     private var startupAssessmentTask: Task<Void, Never>?
     private var initialLoadSynchronizationTask: Task<Void, Never>?
     private var terminalSynchronizationTask: Task<Void, Never>?
@@ -1895,6 +1896,10 @@ import FleckFiling
       if pendingSettingsSection != nil {
         action()
       }
+    }
+
+    func installOpenNotesBridge(_ action: @escaping @MainActor () -> Void) {
+      openNotesBridge = action
     }
 
     func requestSettings(_ section: SettingsSection) {
@@ -3036,6 +3041,12 @@ import FleckFiling
       showIdleCapsule(ifOwnedBy: .dictation)
     }
 
+    func openHistoryDestination(_ noteID: UUID) {
+      guard appState?.revealHistoryNote(noteID) == true else { return }
+      openNotesBridge?()
+      showIdleCapsule(ifOwnedBy: .dictation)
+    }
+
     func openDictationHistory() {
       if let historyWindowController, historyWindowController.window?.isVisible == true {
         NSApp.activate(ignoringOtherApps: true)
@@ -3085,9 +3096,8 @@ import FleckFiling
             await self?.chooseInboxDestination(presentedChooser, noteID: noteID)
           }
         },
-        onDone: { [weak self] in self?.historyWindowController?.window?.performClose(nil) },
         onOpenDestination: { [weak self] noteID in
-          self?.openDestination(noteID)
+          self?.openHistoryDestination(noteID)
         },
         appearance: appearance,
         liveNoteIDs: liveNoteIDs
@@ -3095,7 +3105,15 @@ import FleckFiling
       .focusEffectDisabled()
       let window = NSWindow(contentViewController: NSHostingController(rootView: view))
       window.title = "Dictation History"
-      window.setContentSize(NSSize(width: 680, height: appearance.chrome == .solid ? 490 : 480))
+      window.styleMask.insert(.fullSizeContentView)
+      window.titleVisibility = .hidden
+      window.titlebarAppearsTransparent = true
+      window.toolbar = NSToolbar(identifier: "DictationHistory")
+      window.toolbarStyle = .unified
+      window.titlebarSeparatorStyle = .none
+      window.isMovableByWindowBackground = true
+      window.contentMinSize = NSSize(width: 680, height: 490)
+      window.setContentSize(NSSize(width: 680, height: 640))
       let controller = NSWindowController(window: window)
       historyWindowController = controller
       NSApp.activate(ignoringOtherApps: true)
@@ -3430,6 +3448,10 @@ import FleckFiling
           let openPinnedWindow = openWindow
           let runtime = self.runtime
           let explicitOpenSettingsAction = openSettingsAction
+          let showNotes: @MainActor () -> Void = {
+            NSApp.activate()
+            openPinnedWindow(id: OnboardingWindowPresenter.windowIdentifier)
+          }
           runtime.installOpenSettingsBridge {
             if let explicitOpenSettingsAction {
               explicitOpenSettingsAction()
@@ -3437,11 +3459,11 @@ import FleckFiling
               requestOpenSettings()
             }
           }
+          #if !FLECK_APPLE_DICTATION_ONLY
+          runtime.installOpenNotesBridge(showNotes)
+          #endif
           statusItemContextMenuController?.installActions(
-            showNotes: { [openPinnedWindow] in
-              NSApp.activate()
-              openPinnedWindow(id: OnboardingWindowPresenter.windowIdentifier)
-            },
+            showNotes: showNotes,
             openSettings: { [runtime] in
               NSApp.activate()
               runtime.requestSettings(.editing)

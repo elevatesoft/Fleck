@@ -1653,6 +1653,15 @@
       .onChange(of: appState.selectedNoteRevealCount) { _, _ in
         activeFolderID = appState.folderScopeForSelectedNote()
       }
+      #if !FLECK_APPLE_DICTATION_ONLY
+      .onChange(of: appState.historyNoteRevealCount) { _, _ in
+        activeFolderID = appState.folderScopeForSelectedNote()
+        if isShowingDictationHistory { isShowingDictationHistory = false }
+        if isShowingTrash { isShowingTrash = false }
+        if noteLinkPickerController.isPresented { noteLinkPickerController.dismiss() }
+        dismissWorkspaceSearch()
+      }
+      #endif
       .onChange(of: appState.workspace.selectedNoteID) { oldID, newID in
         guard isShowingTrash, oldID != newID else { return }
         if let newID {
