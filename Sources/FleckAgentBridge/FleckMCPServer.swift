@@ -1,6 +1,7 @@
 #if os(macOS)
   import Darwin
   import Dispatch
+  import FleckCore
   import Foundation
   import Logging
   import MCP
@@ -34,6 +35,11 @@
         do {
           return FleckMCPToolRegistry.tools(for: try client.capabilities())
         } catch AgentIPCClientError.responseTimedOut {
+          throw FleckMCPToolRegistry.toolListTimeoutError
+        } catch let error as AgentWorkspaceError
+          where error.code == .fleckUnavailable
+            && error.recoveryAction == FleckMCPToolRegistry.responseTimeoutHint
+        {
           throw FleckMCPToolRegistry.toolListTimeoutError
         }
       }
