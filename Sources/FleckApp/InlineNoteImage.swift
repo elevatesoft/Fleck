@@ -202,6 +202,7 @@
     static let clipboardAttachmentLink = URL(string: "fleck-image:attachment")!
 
     let rootURL: URL
+    private let displayPreviews = InlineImagePreviewCache()
 
     init(rootURL: URL) {
       self.rootURL = rootURL.standardizedFileURL
@@ -505,11 +506,17 @@
     private func thumbnail(
       at url: URL,
       originalSize: NSSize,
-      maximumEdge: Int? = 2_048
+      maximumEdge: Int? = Int(InlineNoteImageAttachment.maximumRenderedEdge)
     ) -> NSImage? {
-      let edge = maximumEdge ?? Int(max(originalSize.width, originalSize.height))
-      guard let cgImage = thumbnailCGImage(at: url, maximumEdge: edge) else { return nil }
-      return NSImage(cgImage: cgImage, size: originalSize)
+      let image: CGImage?
+      if let maximumEdge {
+        image = displayPreviews.image(at: url, maximumEdge: maximumEdge) {
+          thumbnailCGImage(at: url, maximumEdge: maximumEdge)
+        }
+      } else {
+        image = thumbnailCGImage(at: url, maximumEdge: Int(max(originalSize.width, originalSize.height)))
+      }
+      return image.map { NSImage(cgImage: $0, size: originalSize) }
     }
 
     nonisolated private func thumbnailCGImage(at url: URL, maximumEdge: Int) -> CGImage? {

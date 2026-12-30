@@ -3164,6 +3164,172 @@ import UniformTypeIdentifiers
   #expect(InlineNoteImageProjection.expanded(display).string == source)
 }
 
+@Test @MainActor func imagePreviewCacheChargesDecodedRowsAndEvictsLeastRecentlyUsed() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let url = try fixture.makeImage(name: "preview.png", width: 19, height: 5)
+  let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+  let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+  let cost = image.bytesPerRow * image.height
+  let cache = InlineImagePreviewCache(byteLimit: cost * 2)
+  var decodes = 0
+  func preview(edge: Int) -> CGImage? {
+    cache.image(at: url, maximumEdge: edge) {
+      decodes += 1
+      return image
+    }
+  }
+  for edge in [32, 64, 32, 128, 32] {
+    #expect(preview(edge: edge) != nil)
+    #expect(cache.bytes <= cost * 2)
+  }
+  #expect(decodes == 3)
+  #expect(cache.bytes == cost * 2)
+  #expect(preview(edge: 64) != nil)
+  #expect(decodes == 4)
+  let tooSmall = InlineImagePreviewCache(byteLimit: cost - 1)
+  let oversized = tooSmall.image(at: url, maximumEdge: 32) { image }
+  #expect(oversized != nil)
+  #expect(tooSmall.bytes == 0)
+  try Data(contentsOf: url).write(to: url, options: .atomic)
+  #expect(preview(edge: 64) != nil)
+  #expect(decodes == 5)
+
+  let many = InlineImagePreviewCache()
+  for edge in 32...96 {
+    #expect(many.image(at: url, maximumEdge: edge) { image } != nil)
+  }
+  #expect(many.bytes == cost * 64)
+  #expect(many.image(at: url, maximumEdge: 32) { nil } == nil)
+  #expect(many.image(at: url, maximumEdge: 33) { nil } != nil)
+}
+
+@Test @MainActor func imagePreviewCachePurgesUntilPressureReturnsToNormal() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let url = try fixture.makeImage(name: "pressure.png", width: 19, height: 5)
+  let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+  let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+  var cache: InlineImagePreviewCache? = InlineImagePreviewCache()
+  weak var released = cache
+  var decodes = 0
+  func preview() -> CGImage? {
+    cache?.image(at: url, maximumEdge: 32) {
+      decodes += 1
+      return image
+    }
+  }
+
+  for event in [DispatchSource.MemoryPressureEvent.warning, .critical] {
+    let before = decodes
+    #expect(preview() != nil)
+    #expect(preview() != nil)
+    #expect(decodes == before + 1)
+    #expect(cache?.bytes == image.bytesPerRow * image.height)
+    cache?.handlePressure(event)
+    #expect(cache?.bytes == 0)
+    #expect(preview() != nil)
+    #expect(preview() != nil)
+    #expect(decodes == before + 3)
+    #expect(cache?.bytes == 0)
+    cache?.handlePressure(.normal)
+  }
+  #expect(preview() != nil)
+  #expect(decodes == 7)
+  cache = nil
+  #expect(released == nil)
+}
+
+@Test @MainActor func editingPreviewInPlaceLoadsFreshPixelsOnReprojection() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let imported = try fixture.store.importImage(
+    at: fixture.makeImage(name: "before.png", width: 40, height: 20))
+  func attachment() -> InlineNoteImageAttachment? {
+    fixture.store.projectedContent(from: NSAttributedString(string: imported.reference))
+      .attribute(.attachment, at: 0, effectiveRange: nil) as? InlineNoteImageAttachment
+  }
+  func fileNumber() throws -> UInt64 {
+    let attributes = try FileManager.default.attributesOfItem(atPath: imported.url.path)
+    return try #require(attributes[.systemFileNumber] as? NSNumber).uint64Value
+  }
+  let before = try #require(attachment())
+  let originalNumber = try fileNumber()
+  let edited = try Data(contentsOf: fixture.makeImage(name: "after.png", width: 13, height: 9))
+  let handle = try FileHandle(forWritingTo: imported.url)
+  try handle.truncate(atOffset: 0)
+  try handle.write(contentsOf: edited)
+  try handle.close()
+
+  #expect(try fileNumber() == originalNumber)
+  let after = try #require(attachment())
+  #expect(after.originalImage.representations.first?.pixelsWide == 13)
+  #expect(after.originalPixelSize == NSSize(width: 13, height: 9))
+  #expect(before.originalImage.representations.first?.pixelsWide == 40)
+}
+
+@Test @MainActor func resizingWarmPreviewRendersFromTheOriginalAndCanReset() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let imported = try fixture.store.importImage(
+    at: fixture.makeImage(name: "resize.png", width: 200, height: 100))
+  let reference = NSAttributedString(string: imported.reference)
+  let initial = fixture.store.projectedContent(from: reference)
+  let warmed = fixture.store.projectedContent(from: reference)
+  let attachment = try #require(
+    warmed.attribute(.attachment, at: 0, effectiveRange: nil) as? InlineNoteImageAttachment)
+  try FileManager.default.removeItem(at: imported.url)
+
+  let small = try #require(attachment.replacingTransform(
+    InlineImageTransform(size: CGSize(width: 50, height: 25))))
+  let large = try #require(small.replacingTransform(
+    InlineImageTransform(size: CGSize(width: 150, height: 75))))
+  #expect(small !== attachment && large !== small)
+  #expect(small.originalImage === attachment.originalImage)
+  #expect(large.originalImage === attachment.originalImage)
+  #expect(small.image?.size == NSSize(width: 50, height: 25))
+  #expect(large.image?.size == NSSize(width: 150, height: 75))
+  for (preview, width, height) in [(small, 100, 50), (large, 300, 150)] {
+    let pixels = try #require(preview.image?.tiffRepresentation)
+    let bitmap = try #require(NSBitmapImageRep(data: pixels))
+    #expect(bitmap.pixelsWide == width)
+    #expect(bitmap.pixelsHigh == height)
+  }
+  let reset = try #require(large.replacingTransform(nil))
+  #expect(reset.image === attachment.originalImage)
+  #expect(reset.sourceReference == imported.reference)
+  #expect(InlineNoteImageProjection.expanded(initial).string == imported.reference)
+}
+
+@Test @MainActor func projectedPreviewsIsolateAttachmentsAndReloadChangedFiles() throws {
+  let fixture = try InlineImageFixture()
+  defer { fixture.remove() }
+  let large = try fixture.makeImage(name: "large.png", width: 2_560, height: 12)
+  let imported = try fixture.store.importImage(at: large)
+  let reference = NSAttributedString(string: imported.reference)
+  func attachment() -> InlineNoteImageAttachment? {
+    let display = fixture.store.projectedContent(from: reference)
+    return display.attribute(.attachment, at: 0, effectiveRange: nil) as? InlineNoteImageAttachment
+  }
+  let first = try #require(attachment())
+  let next = try #require(attachment())
+  #expect(first !== next)
+  #expect(first.originalImage !== next.originalImage)
+  #expect(next.originalPixelSize == NSSize(width: 2_560, height: 12))
+  let original = try #require(fixture.store.originalClipboardBitmap(for: next))
+  #expect(original.pixelsWide == 2_560 && original.pixelsHigh == 12)
+  let replacement = try fixture.makeImage(name: "replacement.png", width: 13, height: 9)
+  try Data(contentsOf: replacement).write(to: imported.url, options: .atomic)
+  let reloaded = try #require(attachment())
+  #expect(reloaded.originalPixelSize == NSSize(width: 13, height: 9))
+  #expect(reloaded.originalImage.representations.first?.pixelsWide == 13)
+  try FileManager.default.removeItem(at: imported.url)
+  #expect(attachment() == nil)
+  try FileManager.default.createSymbolicLink(at: imported.url, withDestinationURL: large)
+  #expect(attachment() == nil)
+  #expect(fixture.store.projectedContent(from: reference).string == imported.reference)
+}
+
 @Test @MainActor func oversizedDeclaredImageIsRejectedBeforeDecodeOrCopy() throws {
   let fixture = try InlineImageFixture()
   defer { fixture.remove() }
