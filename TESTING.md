@@ -201,8 +201,8 @@ visible.
   grant, capability filtering, note and folder grants, stale-revision rejection,
   retry with an unchanged operation ID, visible activity, Undo, and revocation.
 - Verify quit/relaunch and timeout behavior without exposing the credential.
-- Remove the temporary profile, Keychain item, client configuration, and test
-  notes when finished.
+- Remove the isolated test data folder and temporary client configuration when
+  finished. Leave live profiles and Keychain items untouched.
 
 ### Accessibility and resources
 

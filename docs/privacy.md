@@ -2,7 +2,7 @@
 
 Fleck keeps your notes on your Mac and needs no account. This page lists what
 is stored, what uses the network, and exactly what the anonymous usage reports
-contain. It describes Fleck 2.0.0.
+contain. It describes Fleck 2.1.0.
 
 ## What stays on your Mac
 

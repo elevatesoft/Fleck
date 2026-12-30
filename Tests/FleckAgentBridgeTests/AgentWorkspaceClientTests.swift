@@ -114,7 +114,10 @@ struct AgentWorkspaceClientTests {
       send: { _ in throw AgentIPCClientError.responseTimedOut },
       recoverMissingCredential: true
     )
-    #expect(throws: AgentIPCClientError.responseTimedOut) {
+    #expect(throws: AgentWorkspaceError(
+      code: .fleckUnavailable,
+      recoveryAction: FleckMCPToolRegistry.responseTimeoutHint
+    )) {
       try unavailable.execute(.listSharedNotes)
     }
   }
