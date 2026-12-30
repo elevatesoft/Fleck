@@ -83,7 +83,7 @@
 
     @objc func storageWillProcess(_ notification: Notification) {
       guard let storage = notification.object as? NSTextStorage else { return }
-      result = InlineNoteDataIndex.isPlainWordCharacterShift(in: storage, from: prior)
+      result = InlineNoteDataIndex.isPlainLineShift(in: storage, from: prior)
     }
   }
 
@@ -116,8 +116,81 @@
     #expect(qualifies("# Weekly\n", offset: 5, length: 0, replacement: "|") == false)
     #expect(qualifies("| Weekly | Total |", offset: 6, length: 0, replacement: "x") == false)
     #expect(qualifies("# Weekly\n", offset: 1, length: 0, replacement: "x") == false)
-    #expect(qualifies("Café notes\n", offset: 9, length: 0, replacement: "x") == false)
+    #expect(qualifies("Café notes\n", offset: 9, length: 0, replacement: "x") == true)
     #expect(qualifies("Footer", offset: 6, length: 0, replacement: "x") == false)
+    let line = String(repeating: "x", count: 1022) + "é"
+    #expect(qualifies(line + "\r\n", offset: 1023, length: 0, replacement: "·") == true)
+    #expect(qualifies(line + "x\r\n", offset: 1024, length: 0, replacement: "·") == false)
+    #expect(qualifies(line + "xx\r\n", offset: 1024, length: 1, replacement: "") == false)
+    #expect(qualifies(line + "\r\n", offset: 1024, length: 0, replacement: "x") == false)
+  }
+
+  @MainActor @Test func geometryShiftCoversOrdinaryTypingAndKeepsParsedBlocks() throws {
+    func qualifies(_ body: String, _ range: NSRange, _ replacement: String) -> Bool {
+      let storage = NSTextStorage(string: body)
+      let observer = GeometryShiftObserver(prior: body)
+      NotificationCenter.default.addObserver(
+        observer, selector: #selector(GeometryShiftObserver.storageWillProcess(_:)),
+        name: NSTextStorage.willProcessEditingNotification, object: storage
+      )
+      defer { NotificationCenter.default.removeObserver(observer) }
+      storage.replaceCharacters(in: range, with: replacement)
+      return observer.result == true
+    }
+    let chart = NoteTableChartSpec(
+      kind: .bar, title: "Total", categoryHeader: "Week", valueHeader: "Total")
+    let marker = try #require(chart.markdownMarker())
+    let table = "| Week | Total |\n| --- | ---: |\n| North | 40 |"
+    let body = "# Weekly review\nThe teams met.\n- Follow up\n1. Next step\n\n" + table
+      + "\n\n" + marker + "\n\nSee \u{60}code\u{60} <tag>\n\n" + table + "\n# After\nTail line\n"
+      + "\nScore \u{2265} 4 \u{00B7} 2\u{2013}3 days \u{2192} \u{201C}done\u{201D} Caf\u{00E9} \u{1F9EA}\n"
+    let text = body as NSString
+    func end(of fragment: String) -> Int { NSMaxRange(text.range(of: fragment)) }
+
+    let met = end(of: "The teams met.")
+    #expect(qualifies(body, NSRange(location: met, length: 0), " "))
+    #expect(qualifies(body, NSRange(location: met, length: 0), "x"))
+    #expect(qualifies(body, NSRange(location: met - 1, length: 1), ""))
+    #expect(qualifies(body, NSRange(location: end(of: "The "), length: 0), "n"))
+    #expect(qualifies(body, NSRange(location: end(of: "- Follow up"), length: 0), ","))
+    #expect(!qualifies(body, NSRange(location: met, length: 0), "\n"))
+    #expect(!qualifies(body, NSRange(location: met, length: 1), ""))
+    #expect(!qualifies(body, NSRange(location: end(of: "1. Next step\n"), length: 0), "x"))
+    #expect(!qualifies(body, NSRange(location: text.range(of: "The teams").location, length: 0), " "))
+
+    let days = end(of: "3 days")
+    #expect(qualifies(body, NSRange(location: days, length: 0), " "))
+    #expect(qualifies(body, NSRange(location: days, length: 0), "\u{2264}"))
+    #expect(qualifies(body, NSRange(location: end(of: "\u{00B7}") - 1, length: 1), ""))
+    #expect(qualifies(body, NSRange(location: end(of: "Caf\u{00E9}"), length: 0), "\u{0301}"))
+    for separator in ["\u{0085}", "\u{2028}", "\u{2029}", "\u{1FEF}"] {
+      #expect(!qualifies(body, NSRange(location: days, length: 0), separator))
+    }
+
+    let blocks = NoteMarkdownTable.blocks(in: body)
+    try #require(blocks.count == 2)
+    var accepted = 0
+    for location in 0..<text.length {
+      let insertions = [
+        "a", "7", " ", ".", "-", "#", "|", ">", "<", "\u{60}", "~", "\n", "\u{00A0}", "\u{00B7}",
+        "\u{0301}", "\u{0338}", "\u{1FEF}", "\u{2028}", "\u{3000}",
+      ]
+      var edits: [(NSRange, String)] = insertions.map { (NSRange(location: location, length: 0), $0) }
+      edits.append((NSRange(location: location, length: 1), ""))
+      for (range, replacement) in edits where qualifies(body, range, replacement) {
+        accepted += 1
+        let next = text.replacingCharacters(in: range, with: replacement)
+        let delta = replacement.utf16.count - range.length
+        let parsed = NoteMarkdownTable.blocks(in: next)
+        #expect(parsed.map(\.table) == blocks.map(\.table), "\(location) \(replacement)")
+        #expect(parsed.map(\.chart) == blocks.map(\.chart), "\(location) \(replacement)")
+        #expect(
+          parsed.map(\.sourceRange.location)
+            == blocks.map(\.sourceRange.location).map { $0 >= location ? $0 + delta : $0 },
+          "\(location) \(replacement)")
+      }
+    }
+    #expect(accepted > 0)
   }
 
   @MainActor @Test func inlineDataIndexKeepsExactSourceCoordinatesAcrossEquivalentUnicode() throws {
@@ -171,7 +244,7 @@
     try #require(blocks.count == 2)
     for (original, replacement) in [
       ("Weekly", "Weekxly"), ("timeline", "timing"), ("Weekxly", "Monthly"),
-      ("timing", "progress"),
+      ("timing", "progress"), ("Résumé 🧪", "Cafe\u{0301} · ≥ 3 🧪"),
     ] {
       let next = current.replacingOccurrences(of: original, with: replacement)
       let edit = index.change(from: current, to: next)
@@ -224,7 +297,7 @@
         current = next
       }
     }
-    for (prefix, tail) in [(table + "\n", "x"), (table + "\n\n", marker),
+    for (prefix, tail) in [(table + "\n", "x"), (table + "\n\n", marker), (table + "\n\n", "Café"),
                            (table + "\n\n", "| New | Cells |"), (withChart + "\n\n", "x\n# y")] {
       let index = InlineNoteDataIndex()
       let initial = index.blocks(in: prefix)

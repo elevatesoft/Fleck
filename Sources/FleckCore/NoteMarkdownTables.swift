@@ -321,13 +321,10 @@ public struct NoteMarkdownTable: Equatable, Sendable {
             start < min(oldText.length, newText.length)) {
             return blocks
         }
-        guard let oldLine = inertLine(in: oldText, containing: oldEdit),
-              let newLine = inertLine(in: newText, containing: newEdit),
-              oldLine.start == newLine.start,
-              isTopLevel(oldLine.text) == isTopLevel(newLine.text),
-              isInterrupt(oldLine.text) == isInterrupt(newLine.text),
-              oldText.length - NSMaxRange(oldEdit) == newText.length - NSMaxRange(newEdit)
-        else { return nil }
+        guard isPlainLineEdit(
+            from: oldText, to: newText, oldEdit: oldEdit, newEdit: newEdit,
+            maximumLineUTF16: Limits.lineUTF16
+        ) else { return nil }
         let delta = newEdit.length - oldEdit.length
         func moved(_ range: NSRange) -> NSRange? {
             if NSMaxRange(range) <= oldEdit.location { return range }
@@ -348,6 +345,21 @@ public struct NoteMarkdownTable: Equatable, Sendable {
                 chart: block.chart, chartRange: chartRange))
         }
         return shifted
+    }
+
+    package static func isPlainLineEdit(
+        from oldText: NSString, to newText: NSString,
+        oldEdit: NSRange, newEdit: NSRange, maximumLineUTF16: Int
+    ) -> Bool {
+        guard oldEdit.location == newEdit.location,
+              oldText.length <= Limits.documentUTF16, newText.length <= Limits.documentUTF16,
+              let oldLine = inertLine(in: oldText, containing: oldEdit, limit: maximumLineUTF16),
+              let newLine = inertLine(in: newText, containing: newEdit, limit: maximumLineUTF16)
+        else { return false }
+        return oldLine.start == newLine.start
+            && isTopLevel(oldLine.text) == isTopLevel(newLine.text)
+            && isInterrupt(oldLine.text) == isInterrupt(newLine.text)
+            && oldText.length - NSMaxRange(oldEdit) == newText.length - NSMaxRange(newEdit)
     }
 
     private static func separatedPlainTail(in source: NSString, containing location: Int) -> Int? {
@@ -373,8 +385,13 @@ public struct NoteMarkdownTable: Equatable, Sendable {
         }
     }
 
+    private static func isInert(_ value: UInt16) -> Bool {
+        if value < 0xA0 { return isInertASCII(value) }
+        return value != 0x1FEF && value != 0x2028 && value != 0x2029
+    }
+
     private static func inertLine(
-        in source: NSString, containing range: NSRange
+        in source: NSString, containing range: NSRange, limit: Int
     ) -> (start: Int, text: String)? {
         guard range.location >= 0, range.location < source.length,
               range.length >= 0, range.length <= source.length - range.location
@@ -383,9 +400,9 @@ public struct NoteMarkdownTable: Equatable, Sendable {
         var end = 0
         source.getLineStart(&start, end: nil, contentsEnd: &end,
                             for: NSRange(location: range.location, length: 0))
-        guard NSMaxRange(range) <= end, end - start <= Limits.lineUTF16 else { return nil }
+        guard NSMaxRange(range) <= end, end - start <= limit else { return nil }
         let text = source.substring(with: NSRange(location: start, length: end - start))
-        guard !isBlank(text), text.utf8.allSatisfy({ isInertASCII(UInt16($0)) }) else { return nil }
+        guard !isBlank(text), text.utf16.allSatisfy(isInert) else { return nil }
         return (start, text)
     }
 
