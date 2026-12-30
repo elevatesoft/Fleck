@@ -521,6 +521,43 @@ struct AgentEventSubscriptionTests {
     #expect(afterRestart == refreshedRows)
   }
 
+  @Test func resubscribeRestoresMissingKeyWithoutExtendingExpiryOrStartingOverlap() async throws {
+    let fixture = try EventSubscriptionFixture()
+    defer { fixture.remove() }
+    let profileID = UUID()
+    let noteID = UUID()
+    let workspace = Workspace(notes: [Note(id: noteID)])
+    _ = try await fixture.createProfile(
+      profileID: profileID, workspace: workspace, allowed: [.readNotes],
+      grants: [AgentResourceGrant(scope: .note(noteID: noteID), authority: .read)],
+      observation: true
+    )
+    let now = Date(timeIntervalSince1970: 1_790_755_200)
+    let url = "https://example.com/migration"
+    let first = try await fixture.service.createPending(
+      profileID: profileID, event: .noteCreated, scope: .note(noteID: noteID),
+      callbackURL: url, signingSecret: eventSecret(byte: 0x21, count: 24),
+      workspace: workspace, now: now
+    )
+    let previous = try #require(try await fixture.pendingStore.currentSubscription(id: first.subscriptionID))
+    let keys = AgentEventSigningKeyStore(secretStore: fixture.secrets)
+    try keys.delete(reference: previous.signingKeyReference)
+    #expect(try fixture.service.isMissingRequiredKey(for: previous, now: now))
+    let restored = try await fixture.service.createPending(
+      profileID: profileID, event: .noteCreated, scope: .note(noteID: noteID),
+      callbackURL: url, signingSecret: eventSecret(byte: 0x42, count: 24),
+      requestedTTLSeconds: 120_000, workspace: workspace, now: now.addingTimeInterval(30)
+    )
+    #expect(restored.subscriptionID == first.subscriptionID)
+    #expect(restored.expiresAt == first.expiresAt)
+    #expect(restored.revision == first.revision + 1)
+    let recovered = try #require(try await fixture.pendingStore.currentSubscription(id: first.subscriptionID))
+    #expect(recovered.previousSigningKey == nil)
+    #expect(recovered.deliveryControl?.enabled == false)
+    #expect(recovered.signingKeyReference != previous.signingKeyReference)
+    #expect(try fixture.service.isMissingRequiredKey(for: recovered, now: now) == false)
+  }
+
   @Test func sameSecretRefreshReusesCurrentKeyAndCreatesFreshOffControl() async throws {
     let fixture = try EventSubscriptionFixture()
     defer { fixture.remove() }

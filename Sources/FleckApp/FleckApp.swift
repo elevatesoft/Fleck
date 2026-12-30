@@ -177,10 +177,17 @@ import FleckFiling
         capabilityAuthority: agentCapabilityAuthority,
         eventRuntime: agentEventMonitoringRuntime
       )
+      let provisionCredential: AgentProfileStore.ProvisionCredential = { id, bearer in
+        try await AgentBridgeInstaller.live().provisionAsync(profileID: id, token: bearer)
+      }
       let agentServer = AgentIPCServer(
         endpointURL: appSupport
           .appendingPathComponent("AgentBridge", isDirectory: true)
           .appendingPathComponent("fleck.sock"),
+        retryCredentialMigration: { [isReplay = replaySupport != nil] id in
+          guard !isReplay else { return }
+          await agentProfileStore.migrateLegacyProfile(id, provision: provisionCredential)
+        },
         executeWithDisposition: { profileID, credential, command in
           try await agentService.executeForIPC(
             profileID: profileID,
@@ -191,7 +198,11 @@ import FleckFiling
       )
       agentRuntime = AgentIPCRuntime(
         appState: appState,
-        server: agentServer
+        server: agentServer,
+        afterStart: { [isReplay = replaySupport != nil] in
+          guard !isReplay else { return }
+          await agentProfileStore.migrateLegacyProfiles(provision: provisionCredential)
+        }
       )
       _appState = StateObject(wrappedValue: appState)
       #if !FLECK_APPLE_DICTATION_ONLY

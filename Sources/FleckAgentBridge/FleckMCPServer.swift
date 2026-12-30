@@ -40,7 +40,7 @@
     }
 
     static func run(profileID: UUID) async throws {
-      let client = AgentWorkspaceClient(profileID: profileID)
+      let client = AgentWorkspaceClient(profileID: profileID, recoverMissingCredential: true)
       let listTools = toolListHandler(client: client)
       let callTool: ToolHandler = { parameters in
         FleckMCPToolRegistry.call(parameters, client: client)

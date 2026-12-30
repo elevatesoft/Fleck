@@ -154,6 +154,7 @@
     private let descriptorCloser: DescriptorCloser
     private let stopWillCancelSources: @Sendable () -> Void
     private let sourceCancellationDidComplete: @Sendable (Int32) -> Void
+    private let retryCredentialMigration: (@Sendable (UUID) async -> Void)?
     private let execute: ExecuteWithDisposition
     private let queue = DispatchQueue(label: "Fleck.AgentIPCServer")
     private let queueKey = DispatchSpecificKey<Void>()
@@ -210,6 +211,7 @@
       descriptorCloser: @escaping DescriptorCloser = AgentIPCServer.closeDescriptor,
       stopWillCancelSources: @escaping @Sendable () -> Void = {},
       sourceCancellationDidComplete: @escaping @Sendable (Int32) -> Void = { _ in },
+      retryCredentialMigration: (@Sendable (UUID) async -> Void)? = nil,
       executeWithDisposition: @escaping ExecuteWithDisposition
     ) {
       self.endpointURL = endpointURL
@@ -224,6 +226,7 @@
       self.descriptorCloser = descriptorCloser
       self.stopWillCancelSources = stopWillCancelSources
       self.sourceCancellationDidComplete = sourceCancellationDidComplete
+      self.retryCredentialMigration = retryCredentialMigration
       self.execute = executeWithDisposition
       queue.setSpecific(key: queueKey, value: ())
     }
@@ -385,6 +388,19 @@
               code: .protocolVersionUnsupported,
               recoveryAction: "Please update Fleck and the helper, then try again."
             )
+          ),
+          disposition: nil
+        )
+      }
+      if request.credentialBase64.isEmpty, case .getCapabilities = request.command,
+        let retryCredentialMigration
+      {
+        await retryCredentialMigration(request.profileID)
+        return PreparedResponse(
+          response: .failure(
+            protocolVersion: request.protocolVersion,
+            requestID: request.requestID,
+            error: AgentCredentialSecurity.permissionRevokedError
           ),
           disposition: nil
         )
@@ -874,7 +890,11 @@
     private var terminationObserver: ObserverToken?
     private var terminated = false
 
-    convenience init(appState: AppState, server: AgentIPCServer) {
+    convenience init(
+      appState: AppState,
+      server: AgentIPCServer,
+      afterStart: @escaping @MainActor @Sendable () async -> Void = {}
+    ) {
       self.init(
         server: server,
         waitUntilReady: { [weak appState] in
@@ -882,7 +902,8 @@
         },
         canStart: { [weak appState] in
           appState?.isAgentWorkspaceAvailable == true
-        }
+        },
+        afterStart: afterStart
       )
     }
 
@@ -890,6 +911,7 @@
       server: AgentIPCServer,
       waitUntilReady: @escaping @MainActor @Sendable () async -> Void,
       canStart: @escaping @MainActor @Sendable () -> Bool = { true },
+      afterStart: @escaping @MainActor @Sendable () async -> Void = {},
       notificationCenter: NotificationCenter = .default
     ) {
       self.server = server
@@ -903,6 +925,7 @@
           canStart()
         else { return }
         try? server?.start()
+        await afterStart()
       }
       terminationObserver = ObserverToken(
         notificationCenter.addObserver(

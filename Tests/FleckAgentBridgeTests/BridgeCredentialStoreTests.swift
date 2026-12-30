@@ -1,81 +1,43 @@
+import CryptoKit
 import FleckCore
 import Foundation
-import Security
 import Testing
 
 @testable import FleckAgentBridge
 
-@Test func bridgeUnsignedDevelopmentKeychainQueryUsesLoginKeychain() {
-  let query = BridgeCredentialStore.keychainQuery(
-    service: "service",
-    account: "account"
-  )
-
-  #expect(
-    query[kSecClass] as? String == kSecClassGenericPassword as String
-  )
-  #expect(query[kSecAttrService] as? String == "service")
-  #expect(query[kSecAttrAccount] as? String == "account")
-  #expect(query[kSecUseDataProtectionKeychain] == nil)
-  #expect(
-    query[kSecAttrAccessible] == nil,
-    "Accessibility belongs on additions, not lookup/update queries."
-  )
-}
-
-@Test func bridgeCredentialLoadsLegacyProfileAndThenUsesFleckService() throws {
-  let store = BridgeMemoryKeychainStore()
+@Test func bridgeCredentialUsesOwnedPrivateFileAndACommittedVerifier() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let files = PrivateCredentialStore(applicationSupportURL: root)
   let profileID = UUID()
+  let names = ProfileCredentialFiles(profileID)
   let credential = Data(repeating: 0x35, count: 32)
-  try store.write(
-    credential,
-    service: BridgeCredentialStore.legacyService,
-    account: profileID.uuidString
-  )
-  let credentials = BridgeCredentialStore(keychainStore: store)
-
-  #expect(
-    try credentials.load(profileID: profileID)
-      == credential.base64EncodedString()
-  )
-  #expect(
-    try store.read(
-      service: BridgeCredentialStore.service,
-      account: profileID.uuidString
-    ) == credential
-  )
-  #expect(
-    try store.read(
-      service: BridgeCredentialStore.legacyService,
-      account: profileID.uuidString
-    ) == credential
-  )
-}
-
-private final class BridgeMemoryKeychainStore:
-  BridgeKeychainDataStoring,
-  @unchecked Sendable
-{
-  private let lock = NSLock()
-  private var values: [String: Data] = [:]
-
-  func read(service: String, account: String) throws -> Data? {
-    lock.withLock { values[key(service, account)] }
+  let digest = Data(SHA256.hash(data: credential))
+  let encoded = credential.base64EncodedString()
+  let store = BridgeCredentialStore(files: files)
+  #expect(throws: BridgeCredentialStoreError.credentialNotFound) {
+    try store.load(profileID: profileID)
   }
-
-  func write(_ data: Data, service: String, account: String) throws {
-    lock.withLock {
-      values[key(service, account)] = data
-    }
+  #expect(throws: BridgeCredentialStoreError.invalidCredential) {
+    try store.store(profileID: profileID, canonicalBase64: encoded)
   }
-
-  func delete(service: String, account: String) throws {
-    _ = lock.withLock {
-      values.removeValue(forKey: key(service, account))
-    }
+  try files.write(digest, name: names.pendingVerifier)
+  try store.store(profileID: profileID, canonicalBase64: encoded)
+  #expect(throws: BridgeCredentialStoreError.credentialNotFound) {
+    try store.load(profileID: profileID)
   }
-
-  private func key(_ service: String, _ account: String) -> String {
-    "\(service)\u{0}\(account)"
+  try files.write(digest, name: names.verifier)
+  let file = root.appendingPathComponent("PrivateCredentials/v1/\(names.bearer)")
+  let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+  #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+  #expect(try store.load(profileID: profileID) == encoded)
+  #expect(try files.read(names.bearer) == credential)
+  try store.delete(profileID: profileID)
+  #expect(throws: BridgeCredentialStoreError.credentialNotFound) {
+    try store.load(profileID: profileID)
+  }
+  #expect(throws: BridgeCredentialStoreError.invalidCredential) {
+    try store.store(profileID: profileID, canonicalBase64: encoded)
   }
 }

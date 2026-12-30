@@ -10,6 +10,7 @@
     let profileID: UUID
     let loadCredential: CredentialLoader
     let send: Sender
+    let recoverMissingCredential: Bool
 
     init(
       profileID: UUID,
@@ -18,11 +19,13 @@
       },
       send: @escaping Sender = { request in
         try AgentIPCClient().send(request)
-      }
+      },
+      recoverMissingCredential: Bool = false
     ) {
       self.profileID = profileID
       self.loadCredential = loadCredential
       self.send = send
+      self.recoverMissingCredential = recoverMissingCredential
     }
 
     func capabilities() throws -> AgentCapabilitySummary {
@@ -38,10 +41,23 @@
     }
 
     private func request(for command: AgentWorkspaceCommand) throws -> AgentWireRequest {
-      AgentWireRequest(
+      let credential: String
+      do {
+        credential = try loadCredential(profileID)
+      } catch BridgeCredentialStoreError.credentialNotFound where recoverMissingCredential {
+        _ = try? send(AgentWireRequest(
+          requestID: UUID(),
+          profileID: profileID,
+          credentialBase64: "",
+          command: .getCapabilities
+        ))
+        try Task.checkCancellation()
+        credential = try loadCredential(profileID)
+      }
+      return AgentWireRequest(
         requestID: UUID(),
         profileID: profileID,
-        credentialBase64: try loadCredential(profileID),
+        credentialBase64: credential,
         command: command
       )
     }

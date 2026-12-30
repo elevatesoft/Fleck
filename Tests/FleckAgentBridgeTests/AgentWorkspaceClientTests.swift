@@ -65,4 +65,33 @@ struct AgentWorkspaceClientTests {
       _ = try client.capabilities()
     }
   }
+
+  @Test func missingCredentialPromptsOneLocalRetryBeforeSendingTheOperation() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let files = PrivateCredentialStore(applicationSupportURL: root)
+    let client = AgentWorkspaceClient(
+      profileID: profileID,
+      loadCredential: { _ in
+        guard let stored = try files.read("synthetic.key") else {
+          throw BridgeCredentialStoreError.credentialNotFound
+        }
+        return String(decoding: stored, as: UTF8.self)
+      },
+      send: { request in
+        if request.credentialBase64.isEmpty {
+          #expect(request.command == .getCapabilities)
+          #expect(try files.read("synthetic.key") == nil)
+          try files.write(Data(self.credential.utf8), name: "synthetic.key")
+          throw AgentWorkspaceError(code: .permissionRevoked)
+        }
+        #expect(request.command == .listSharedNotes)
+        #expect(request.credentialBase64 == self.credential)
+        return .sharedNotes(notes: [])
+      },
+      recoverMissingCredential: true
+    )
+    #expect(try client.execute(.listSharedNotes) == .sharedNotes(notes: []))
+  }
 }

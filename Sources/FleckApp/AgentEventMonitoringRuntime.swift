@@ -278,7 +278,11 @@
         fileURL: directory.appendingPathComponent("delivery-ledger.json"),
         now: now
       )
-      let signingKeyStore = AgentEventSigningKeyStore()
+      let signingKeyStore = AgentEventSigningKeyStore(
+        secretStore: AgentFileSecretStore(
+          files: PrivateCredentialStore(applicationSupportURL: applicationSupportURL)
+        )
+      )
       let subscriptionService = AgentEventSubscriptionService(
         authority: authority,
         store: subscriptionStore,
@@ -1129,6 +1133,7 @@
         return
       }
       let activeProfileIDs = Set(profiles.filter { !$0.isRevoked }.map(\.id))
+      var unavailableSigningKeys: Set<String> = []
       roundRobinOffset %= activeSubscriptions.count
       for offset in activeSubscriptions.indices {
         let index = (roundRobinOffset + offset) % activeSubscriptions.count
@@ -1153,6 +1158,12 @@
         guard ownerDeliveryControl.enabled else {
           pendingCaptureSubscriptions.remove(subscriptionID)
           captureRetryAt.removeValue(forKey: subscriptionID)
+          continue
+        }
+        guard (try? subscriptionService.isMissingRequiredKey(
+          for: subscription, now: currentTime
+        )) == false else {
+          unavailableSigningKeys.insert(subscriptionID)
           continue
         }
         guard outboxService.admitsDelivery(
@@ -1237,14 +1248,17 @@
         }
       }
       roundRobinOffset = (roundRobinOffset + 1) % activeSubscriptions.count
-      if let nextWake = nextWakeDate(subscriptions, now: now()) {
+      if let nextWake = nextWakeDate(
+        subscriptions, now: now(), unavailableSigningKeys: unavailableSigningKeys
+      ) {
         scheduleWake(at: nextWake)
       }
     }
 
     private func nextWakeDate(
       _ subscriptions: [AgentEventPendingSubscription],
-      now currentTime: Date
+      now currentTime: Date,
+      unavailableSigningKeys: Set<String> = []
     ) -> Date? {
       var deadlines: [Date] = []
       for subscription in subscriptions {
@@ -1269,6 +1283,7 @@
           continue
         }
         deadlines.append(subscription.expiresAt)
+        if unavailableSigningKeys.contains(subscription.subscriptionID) { continue }
         if let retryAt = captureRetryAt[subscription.subscriptionID] {
           deadlines.append(
             currentTime.addingTimeInterval(
@@ -1391,6 +1406,13 @@
           workspace: workspace
         )
         guard grantRevision == subscription.grantRevision else { return .unavailable }
+      } catch {
+        return .unavailable
+      }
+      do {
+        if try subscriptionService.isMissingRequiredKey(for: subscription, now: currentTime) {
+          return .paused
+        }
       } catch {
         return .unavailable
       }
