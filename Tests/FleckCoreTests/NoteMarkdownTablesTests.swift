@@ -191,7 +191,7 @@ private func expectFailure(
     #expect((markdown as NSString).substring(with: block.chartRange!) == marker)
 }
 
-@Test func chartMarkerNeedsExactlyOneBlankLine() throws {
+@Test func chartMarkerAttachesWithAtMostOneBlankLine() throws {
     let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
     let marker = try #require(
         NoteTableChartSpec(
@@ -200,7 +200,9 @@ private func expectFailure(
     )
 
     #expect(try firstBlock(table + "\n\n" + marker).chart != nil)
-    #expect(try firstBlock(table + "\n" + marker).chart == nil)
+    let direct = try firstBlock(table + "\n" + marker)
+    #expect(direct.chart == (try firstBlock(table + "\n\n" + marker)).chart)
+    #expect(direct.chartRange == NSRange(location: table.utf16.count + 1, length: marker.utf16.count))
     #expect(try firstBlock(table + "\n\n\n" + marker).chart == nil)
 }
 
@@ -215,6 +217,7 @@ private func expectFailure(
         let block = try firstBlock(table + "\n\n" + marker)
         #expect(block.chart == nil)
         #expect(block.chartRange != nil)
+        #expect(try firstBlock(table + "\n" + marker).chartRange == nil)
     }
 
     for comment in [
@@ -228,10 +231,25 @@ private func expectFailure(
     }
 }
 
-@Test func ambiguousTableAndCommentContentStaysInSource() {
+@Test(arguments: ["\n", "\r\n"], [false, true])
+func framedTableKeepsItsBytesNextToProseAndLists(ending: String, keepsBlanks: Bool) throws {
+    let table = ["| A | B |", "| --- | --- |", #"| One \| two | 2 |"#].joined(separator: ending)
+    let gap = keepsBlanks ? ending + ending : ending
+    let body = "Intro 🧪" + gap + table + gap + "- See the next item"
+    let block = try firstBlock(body)
+    #expect(block.lineEnding == ending)
+    #expect(block.table.rows == [[#"One \| two"#, "2"]])
+    #expect((body as NSString).substring(with: block.sourceRange) == table)
+    #expect(block.sourceRange.location == ("Intro 🧪" + gap).utf16.count)
+}
+
+@Test func ambiguousTableAndCommentContentStaysInSource() throws {
     let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
-    #expect(NoteMarkdownTable.blocks(in: "Prose without a break\n" + table).isEmpty)
-    #expect(NoteMarkdownTable.blocks(in: table + "\nMissing cell separators").isEmpty)
+    let unframed = "A | B\n--- | ---\n1 | 2"
+    #expect(NoteMarkdownTable.blocks(in: "Prose without a break\n" + unframed).isEmpty)
+    #expect(try firstBlock("Prose with a break\n\n" + unframed).table == firstBlock(table).table)
+    #expect(try firstBlock(table + "\nTrailing | prose").table.rows.last == ["Trailing", "prose"])
+    #expect(NoteMarkdownTable.blocks(in: table + "\n  | malformed |").isEmpty)
     #expect(NoteMarkdownTable.blocks(in: "<!--\n\n" + table + "\n-->").isEmpty)
 }
 

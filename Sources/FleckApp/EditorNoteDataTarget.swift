@@ -132,43 +132,61 @@
         let lineEnding = block?.lineEnding ?? Self.lineEnding(in: text, near: contentEnd, lineEnd: end)
         guard let markdown = table.markdown(lineEnding: lineEnding) else { return false }
         let insertion = NSRange(location: offset, length: 0)
-        let left = text.substring(to: offset)
-        let right = text.substring(from: offset)
-        let separator = lineEnding + lineEnding
-        let prefix = left.isEmpty || left.hasSuffix(separator) ? ""
-          : left.hasSuffix(lineEnding) ? lineEnding : separator
-        let suffix = right.isEmpty || right.hasPrefix(separator) ? ""
-          : right.hasPrefix(lineEnding) ? lineEnding : separator
-        let replacement = prefix + markdown + suffix
-        let result = text.replacingCharacters(in: insertion, with: replacement)
-        let parsed = InlineNoteDataIndex.ParsedSource(result)
-        let insertedTable = NSRange(location: offset + prefix.utf16.count, length: markdown.utf16.count)
-        let parsedResult = Dictionary(uniqueKeysWithValues: parsed.blocks.map {
-          ($0.sourceRange.location, $0)
-        })
-        guard parsedResult[insertedTable.location]?.sourceRange == insertedTable else { return false }
-        let delta = replacement.utf16.count
-        func shifted(_ range: NSRange) -> NSRange {
-          NSRange(location: range.location + (range.location < offset ? 0 : delta),
-            length: range.length)
-        }
-        guard originalBlocks.allSatisfy({ original in
-          guard let marker = original.chartRange else { return true }
-          let oldTable = shifted(original.sourceRange)
-          guard let retained = parsedResult[oldTable.location] else { return false }
-          return retained.sourceRange == oldTable && retained.chartRange == shifted(marker)
-            && retained.chart == original.chart
-        }) else { return false }
+        guard let (replacement, parsed, insertedTable) = tableInsertion(
+          markdown, lineEnding: lineEnding, at: insertion, in: text)
+        else { return false }
         let attrs = EditorTypography.defaultAttributes(family: commands.bodyFontFamily, size: commands.bodyFontSize)
         guard replace(insertion, with: replacement, attributes: attrs, validated: parsed, actionName: "Insert Table")
         else { return false }
-        if let display = Self.displayRange(for: insertedTable, source: result, in: storage) {
+        if let display = Self.displayRange(for: insertedTable, source: parsed.source, in: storage) {
           let caret = NSRange(location: min(display.location + 2, NSMaxRange(display)), length: 0)
           editor.setSelectedRange(caret)
           editor.scrollRangeToVisible(caret)
         }
         return true
       }
+    }
+
+    private func tableInsertion(
+      _ markdown: String, lineEnding: String, at insertion: NSRange, in text: NSString
+    ) -> (String, InlineNoteDataIndex.ParsedSource, NSRange)? {
+      let offset = insertion.location
+      let hasPrevious = offset > 0
+      let hasFollowing = offset < text.length
+      func isLineBreak(at position: Int) -> Bool {
+        switch text.character(at: position) {
+        case 0x0A, 0x0D, 0x85, 0x2028, 0x2029: true
+        default: false
+        }
+      }
+      let before = hasPrevious && !isLineBreak(at: offset - 1) ? 1 : 0
+      let after = hasFollowing && !isLineBreak(at: offset) ? 1 : 0
+      for (extraBefore, extraAfter) in [(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (1, 2)] {
+        if (!hasPrevious && extraBefore > 0) || (!hasFollowing && extraAfter > 0) { continue }
+        let prefix = String(repeating: lineEnding, count: before + extraBefore)
+        let suffix = String(repeating: lineEnding, count: after + extraAfter)
+        let replacement = prefix + markdown + suffix
+        let parsed = InlineNoteDataIndex.ParsedSource(text.replacingCharacters(in: insertion, with: replacement))
+        let inserted = NSRange(location: offset + prefix.utf16.count, length: markdown.utf16.count)
+        guard parsed.blocks.count == originalBlocks.count + 1 else { continue }
+        let blocks = Dictionary(uniqueKeysWithValues: parsed.blocks.map { ($0.sourceRange.location, $0) })
+        guard let newBlock = blocks[inserted.location], newBlock.sourceRange == inserted,
+          newBlock.chartRange == nil
+        else { continue }
+        let delta = replacement.utf16.count
+        func shifted(_ range: NSRange) -> NSRange {
+          NSRange(location: range.location + (range.location < offset ? 0 : delta), length: range.length)
+        }
+        if originalBlocks.allSatisfy({ original in
+          let oldTable = shifted(original.sourceRange)
+          guard let retained = blocks[oldTable.location] else { return false }
+          return retained.sourceRange == oldTable && retained.chartRange == original.chartRange.map(shifted)
+            && retained.chart == original.chart
+        }) {
+          return (replacement, parsed, inserted)
+        }
+      }
+      return nil
     }
 
     func applyChart(_ chart: NoteTableChartSpec, note: Note?, commands: EditorCommands) -> Bool {
@@ -228,6 +246,11 @@
       {
         removal.location -= gap
         removal.length += gap
+      } else if body.substring(from: contentEnd).hasPrefix(lineEnding) {
+        removal.length += lineEnding.utf16.count
+      } else if body.substring(to: removal.location).hasSuffix(lineEnding) {
+        removal.location -= lineEnding.utf16.count
+        removal.length += lineEnding.utf16.count
       }
       guard NSMaxRange(removal) <= body.length else { return false }
       let result = body.replacingCharacters(in: removal, with: "")

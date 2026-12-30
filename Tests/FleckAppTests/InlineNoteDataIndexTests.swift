@@ -205,6 +205,37 @@
     }
   }
 
+  @MainActor @Test(arguments: ["\n", "\r\n"])
+  func inlineDataIndexKeepsTablesAndChartsThroughBlankDeletion(_ ending: String) throws {
+    let index = InlineNoteDataIndex()
+    let chart = NoteTableChartSpec(
+      kind: .bar, title: "Total", categoryHeader: "Week", valueHeader: "Total")
+    let marker = try #require(chart.markdownMarker())
+    let table = ["| Week | Total |", "| --- | ---: |", "| North | 40 |"].joined(separator: ending)
+    let blank = ending + ending
+    let spaced = "Review the tally" + blank + table + blank + marker + ending + "Check again on Friday"
+    _ = index.blocks(in: spaced)
+    for next in [
+      "Review the tally" + ending + table + blank + marker + ending + "Check again on Friday",
+      "Review the tally" + ending + table + ending + marker + ending + "Check again on Friday",
+      "Review the new tally" + ending + table + ending + marker + ending + "Check again on Friday",
+      "Review the new tally" + ending + table + ending + marker + ending + "Check once again on Friday",
+    ] {
+      let parsed = index.blocks(in: next)
+      #expect(parsed == NoteMarkdownTable.blocks(in: next))
+      let block = try #require(parsed.first)
+      #expect(block.chart == chart)
+      #expect((next as NSString).substring(with: block.sourceRange) == table)
+      let chartRange = try #require(block.chartRange)
+      #expect((next as NSString).substring(with: chartRange) == marker)
+    }
+    let separatedProse = "Review the new tally" + ending + table + blank + "Check once again on Friday"
+    _ = index.blocks(in: separatedProse)
+    let adjacent = separatedProse.replacingOccurrences(of: table + blank, with: table + ending)
+    #expect(index.blocks(in: adjacent) == NoteMarkdownTable.blocks(in: adjacent))
+    #expect(index.blocks(in: adjacent).first?.table.rows == [["North", "40"]])
+  }
+
   @MainActor @Test func inlineDataIndexReusesBlocksOnlyAcrossAnInertSeparatedTail() throws {
     let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
     let chart = NoteTableChartSpec(

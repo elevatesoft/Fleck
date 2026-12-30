@@ -67,6 +67,7 @@
     @State private var handle = InlineTableCellFieldHandle()
     @FleckReduceMotion private var reduceMotion
 
+    private typealias Footer = InlineNoteTableLayoutMetrics.Footer
     private let availableWidth: CGFloat
     private var flusher: InlineNoteFlushScheduler { session.flusher }
 
@@ -111,11 +112,6 @@
 
     private var displayed: NoteMarkdownTable { draft ?? table }
 
-    private var tableHeight: CGFloat {
-      InlineNoteTableLayoutMetrics.headerHeight
-        + CGFloat(displayed.rows.count) * InlineNoteTableLayoutMetrics.rowHeight
-    }
-
     var body: some View {
       let style = self.style
       VStack(alignment: .leading, spacing: 0) {
@@ -125,7 +121,6 @@
           let metrics = session.metrics.resolve(
             base: table, draft: draft, availableWidth: availableWidth
           )
-          chromeBand(style, metrics)
           tableSection(style, metrics)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
         }
@@ -187,21 +182,6 @@
 
     private static let cardSpace = "InlineNoteTableCard"
 
-    private func chromeBand(
-      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
-    ) -> some View {
-      hoverBar(style)
-        .frame(
-          width: InlineNoteTableLayoutMetrics.leadingGutter + metrics.tableWidth, alignment: .trailing
-        )
-        .frame(width: width, alignment: .leading)
-        .frame(height: InlineNoteTableLayoutMetrics.barStrip, alignment: .bottom)
-        .opacity(isChromeVisible ? 1 : 0)
-        .allowsHitTesting(isChromeVisible)
-        .accessibilityHidden(!isChromeVisible)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isChromeVisible)
-    }
-
     private func tableSection(
       _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
     ) -> some View {
@@ -219,7 +199,7 @@
     ) -> some View {
       VStack(alignment: .leading, spacing: 0) {
         tableGrid(style, metrics)
-        bottomStrip(style, metrics)
+        footer(style, metrics)
       }
       .padding(.leading, InlineNoteTableLayoutMetrics.leadingGutter)
       .background {
@@ -232,20 +212,47 @@
       }
     }
 
-    private func bottomStrip(
+    private func footer(
       _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
     ) -> some View {
-      ZStack(alignment: .topLeading) {
-        if activeCell == nil {
-          addRowButton(style)
+      let layout = Footer(tableWidth: metrics.tableWidth, availableWidth: availableWidth)
+      let bar = hoverBar(style)
+      return Group {
+        if layout.stacks {
+          VStack(alignment: .leading, spacing: Footer.itemGap) {
+            footerLeading(style)
+            if layout.width < Footer.barWidth {
+              ScrollView(.horizontal) { bar }
+                .scrollIndicators(.hidden)
+                .frame(height: Footer.barHeight)
+            } else {
+              bar.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+          }
         } else {
-          hintRow(style, metrics)
+          HStack(spacing: Footer.gap) {
+            footerLeading(style)
+            bar
+          }
         }
       }
-      .frame(
-        width: metrics.tableWidth, height: InlineNoteTableLayoutMetrics.bottomReserve,
-        alignment: .topLeading
-      )
+      .frame(width: layout.width, height: layout.height, alignment: .topLeading)
+      .opacity(isChromeVisible ? 1 : 0)
+      .allowsHitTesting(isChromeVisible)
+      .accessibilityHidden(!isChromeVisible)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isChromeVisible)
+    }
+
+    private func footerLeading(_ style: InlineNoteTableStyle) -> some View {
+      Group {
+        if activeCell == nil {
+          addRowButton(style).fixedSize()
+        } else {
+          hintRow(style)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .frame(height: Footer.leadingHeight)
     }
 
     private func tableGrid(
@@ -273,7 +280,7 @@
           .scrollIndicators(.hidden)
           .frame(
             width: available + InlineNoteTableLayoutMetrics.trailingReserve,
-            height: tableHeight, alignment: .leading
+            height: InlineNoteTableLayoutMetrics.gridHeight(rows: displayed.rows.count), alignment: .leading
           )
         )
       }
@@ -503,23 +510,21 @@
     }
 
     private func hoverBar(_ style: InlineNoteTableStyle) -> some View {
-      HStack(spacing: 2) {
+      HStack(spacing: Footer.itemGap) {
         tableMenu(style)
-        Rectangle().fill(style.barSeparator).frame(width: 1, height: 16)
         chartButton(style)
         iconButton("Edit Markdown", symbol: "chevron.left.forwardslash.chevron.right", style: style) {
           showMarkdown()
         }
         moreMenu(style)
       }
-      .padding(3)
+      .padding(Footer.barPadding)
       .background(style.barSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
       .overlay {
         RoundedRectangle(cornerRadius: 8, style: .continuous)
           .strokeBorder(style.barBorder, lineWidth: 1)
           .allowsHitTesting(false)
       }
-      .shadow(color: .black.opacity(0.18), radius: 9, y: 4)
       .fixedSize()
     }
 
@@ -602,7 +607,7 @@
         Image(systemName: "ellipsis")
           .font(.system(size: 11, weight: .semibold))
           .foregroundStyle(style.secondary)
-          .frame(width: 26, height: 26)
+          .frame(width: Footer.iconWidth, height: Footer.iconWidth)
           .contentShape(RoundedRectangle(cornerRadius: 6))
           .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.06)
       }
@@ -622,8 +627,7 @@
           .font(.system(size: 12, weight: .medium))
       }
       .foregroundStyle(style.secondary)
-      .padding(.horizontal, 8)
-      .frame(height: 26)
+      .frame(width: Footer.labelWidth, height: Footer.iconWidth)
       .contentShape(RoundedRectangle(cornerRadius: 6))
       .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.06)
     }
@@ -635,7 +639,7 @@
         Image(systemName: symbol)
           .font(.system(size: 11, weight: .medium))
           .foregroundStyle(style.secondary)
-          .frame(width: 26, height: 26)
+          .frame(width: Footer.iconWidth, height: Footer.iconWidth)
           .contentShape(RoundedRectangle(cornerRadius: 6))
           .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.06)
       }
@@ -760,31 +764,28 @@
         }
         .foregroundStyle(style.secondary)
         .padding(.horizontal, 7)
-        .frame(height: 20)
+        .frame(height: Footer.leadingHeight)
         .contentShape(RoundedRectangle(cornerRadius: 6))
         .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.05)
       }
       .buttonStyle(.plain)
       .disabled(!isEnabled)
-      .opacity(isChromeVisible ? 1 : 0)
-      .allowsHitTesting(isChromeVisible)
-      .accessibilityHidden(!isChromeVisible)
       .accessibilityLabel("Add Row")
       .help("Add a row at the end of the table")
     }
 
-    private func hintRow(
-      _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
-    ) -> some View {
-      HStack(spacing: 12) {
-        hint("Tab", "next cell", style)
-        hint("↩", "next row", style)
+    private func hintRow(_ style: InlineNoteTableStyle) -> some View {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) {
+          hint("Tab", "next cell", style)
+          hint("↩", "next row", style)
+        }
+        Text("Tab · ↩")
+          .font(.system(size: 11))
+          .foregroundStyle(style.secondary)
+          .lineLimit(1)
+          .accessibilityLabel("Tab: next cell. Return: next row.")
       }
-      .frame(height: 20)
-      .frame(
-        width: metrics.tableWidth, height: InlineNoteTableLayoutMetrics.bottomReserve,
-        alignment: .topLeading
-      )
     }
 
     private func hint(_ key: String, _ title: String, _ style: InlineNoteTableStyle) -> some View {
@@ -834,7 +835,7 @@
         }
         .padding(.trailing, InlineNoteTableLayoutMetrics.trailingReserve)
       }
-      .frame(height: 34)
+      .frame(height: InlineNoteTableLayoutMetrics.markdownChromeHeight)
     }
 
     private func displayText(_ cell: InlineNoteTableCell) -> String {
@@ -1176,7 +1177,6 @@
     let keycapBorder: Color
     let barSurface: Color
     let barBorder: Color
-    let barSeparator: Color
     let error: Color
 
     init(theme: FleckThemeSnapshot, chrome: NotesSolidChrome) {
@@ -1191,7 +1191,6 @@
       keycapBorder = ink.opacity(contrast ? 0.34 : 0.16)
       barSurface = chrome.popoverSurface
       barBorder = ink.opacity(contrast ? 0.30 : 0.06)
-      barSeparator = ink.opacity(contrast ? 0.28 : 0.13)
       error = theme.color(.error)
     }
   }

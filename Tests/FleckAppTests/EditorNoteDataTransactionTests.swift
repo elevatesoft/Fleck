@@ -26,20 +26,19 @@
       let editedMarkdown = try #require(edited.markdown(lineEnding: ending))
       let after = markdown + gap + damagedMarker + gap + "After"
       let withoutMiddle = before + gap + "Between" + gap + after
-      let withMiddle = before + gap + "Between" + gap + editedMarkdown + gap + after
-      let source = removesTable ? withMiddle : withoutMiddle
-      let expected = removesTable ? withoutMiddle : withMiddle
+      let preceding = before + gap + "Between"
+      let source = removesTable ? preceding + gap + editedMarkdown + gap + after : withoutMiddle
+      let expected = removesTable ? withoutMiddle : preceding + ending + editedMarkdown + gap + after
       let original = NSAttributedString(string: source, attributes: attributes)
       let selection = NSRange(
         location: (source as NSString).range(of: removesTable ? "August" : "Between").location,
         length: 0)
-      let middle = editedMarkdown + gap
       let expectedRange = NSRange(
-        location: (before + gap + "Between" + gap).utf16.count,
-        length: removesTable ? middle.utf16.count : 0)
+        location: (preceding + (removesTable ? gap : "")).utf16.count,
+        length: removesTable ? (editedMarkdown + gap).utf16.count : 0)
       let expectedRTF = try directEditRTF(
         original, selection: selection, range: expectedRange,
-        replacement: NSAttributedString(string: removesTable ? "" : middle, attributes: attributes),
+        replacement: NSAttributedString(string: removesTable ? "" : ending + editedMarkdown, attributes: attributes),
         expected: expected
       )
 
