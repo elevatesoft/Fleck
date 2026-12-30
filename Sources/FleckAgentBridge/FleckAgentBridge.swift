@@ -96,7 +96,7 @@
             to: .standardError
           )
           return 1
-        } catch BridgeCredentialStoreError.credentialNotFound {
+        } catch BridgeCredentialStoreError.credentialNotFound, BridgeCredentialStoreError.disconnected {
           writeWorkspaceError(
             AgentWorkspaceError(
               code: .permissionRevoked,

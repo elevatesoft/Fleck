@@ -556,6 +556,16 @@ struct AgentEventSubscriptionTests {
     #expect(recovered.deliveryControl?.enabled == false)
     #expect(recovered.signingKeyReference != previous.signingKeyReference)
     #expect(try fixture.service.isMissingRequiredKey(for: recovered, now: now) == false)
+
+    try keys.delete(reference: recovered.signingKeyReference)
+    await #expect(throws: AgentWorkspaceError.signingKeyRotationInProgress(retryAfterMs: 30_000)) {
+      _ = try await fixture.service.createPending(
+        profileID: profileID, event: .noteCreated, scope: .note(noteID: noteID),
+        callbackURL: url, signingSecret: eventSecret(byte: 0x42, count: 24),
+        workspace: workspace, now: recovered.expiresAt.addingTimeInterval(-30)
+      )
+    }
+    #expect(try await fixture.pendingStore.currentSubscription(id: first.subscriptionID) == recovered)
   }
 
   @Test func sameSecretRefreshReusesCurrentKeyAndCreatesFreshOffControl() async throws {

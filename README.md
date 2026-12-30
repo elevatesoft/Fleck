@@ -152,7 +152,7 @@ Fleck is a Swift 6 app: SwiftUI for the interface, and AppKit's `NSTextView` for
 
 - **One path for every change.** Typing, dictation and agent edits all go through the same state owner. Files are replaced atomically, with a previous-generation snapshot for recovery.
 - **Models that run locally.** Speech uses [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) or Apple Speech, filing uses two small Core ML models (E5-small-v2 and MiniLM), and wording uses Qwen3-1.7B with Fleck's own adapter. Your words are saved first and improved after.
-- **A local Agent Connector.** The `fleck-agent` helper offers 13 MCP tools for listing, reading, editing and undoing. It reaches the app over a same-user Unix socket, with no inbound HTTP listener, and keeps credentials in Keychain.
+- **A local Agent Connector.** The `fleck-agent` helper offers 13 MCP tools for listing, reading, editing and undoing. It reaches the app over a same-user Unix socket, with no inbound HTTP listener, and keeps credentials in private local files.
 - **Writes that can't clobber.** Each agent write names the revision it expects and carries an operation ID, so stale edits are rejected and retries don't duplicate.
 - **Pinned dependencies.** The app builds on the [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk), [Sparkle](https://sparkle-project.org) for updates, and [FluidAudio](https://github.com/FluidInference/FluidAudio) for Parakeet. Every version is locked.
 

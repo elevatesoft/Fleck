@@ -304,6 +304,29 @@ struct AgentProfileStoreTests {
     )
   }
 
+  @Test func revokeWhileProvisioningPreventsAnyCredentialCommit() async throws {
+    let fixture = try ProfileFixture()
+    defer { fixture.remove() }
+    try FileManager.default.createDirectory(at: fixture.rootURL, withIntermediateDirectories: false)
+    let profile = AgentIntegrationProfile(
+      id: UUID(), displayName: "Legacy", createdAt: Date(timeIntervalSince1970: 1),
+      lastConnectedAt: nil, revokedAt: nil
+    )
+    try JSONEncoder().encode([profile]).write(to: fixture.profilesURL)
+    let files = PrivateCredentialStore(applicationSupportURL: fixture.rootURL)
+    let names = ProfileCredentialFiles(profile.id)
+    let fresh = Data(repeating: 0x73, count: 32)
+    let store = AgentProfileStore(profilesURL: fixture.profilesURL, randomBytes: FixedRandomBytes(value: fresh))
+    await store.migrateLegacyProfile(profile.id) { id, bearer in
+      try files.write(bearer, name: names.bearer)
+      try await store.revoke(profileID: id)
+    }
+    #expect(try files.read(names.bearer) == Data())
+    #expect(try files.read(names.verifier) == nil)
+    #expect(try files.read(names.pendingVerifier) == nil)
+    #expect(try await store.activeProfiles().isEmpty)
+  }
+
   @Test @MainActor
   func successfulProvisioningRegistersAnEmptyCapabilityProfile() async throws {
     let fixture = try ProfileFixture()

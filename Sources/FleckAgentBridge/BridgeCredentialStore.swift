@@ -6,6 +6,7 @@
   enum BridgeCredentialStoreError: Error, Equatable {
     case invalidCredential
     case credentialNotFound
+    case disconnected
   }
 
   struct BridgeCredentialStore: Sendable {
@@ -36,9 +37,9 @@
 
     func load(profileID: UUID) throws -> String {
       let names = ProfileCredentialFiles(profileID)
-      guard let bearer = try files.read(names.bearer), !bearer.isEmpty,
-        let expected = try files.read(names.verifier)
-      else {
+      let bearer = try files.read(names.bearer)
+      guard bearer != Data() else { throw BridgeCredentialStoreError.disconnected }
+      guard let bearer, let expected = try files.read(names.verifier) else {
         throw BridgeCredentialStoreError.credentialNotFound
       }
       guard bearer.count == 32, Self.matches(Data(SHA256.hash(data: bearer)), expected) else {

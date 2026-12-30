@@ -71,7 +71,7 @@ flowchart TB
 | `FleckCore` | Note and workspace models, mutations, Markdown operations, search and backlinks, preferences, persistence and recovery, import/export, personal dictionary, dictation history, and agent policy, mutation, undo, and activity engines. |
 | `FleckAgentProtocol` | Versioned request and response types, endpoint conventions, and framed local IPC. |
 | `FleckApp` | macOS lifecycle, menu-bar and pinned-window scenes, AppKit editor, onboarding, settings, dictation, and the in-app agent service. |
-| `FleckAgentBridge` | The separately packaged `fleck-agent` MCP/CLI process: Keychain credential lookup, argument validation, and the Unix-socket client. |
+| `FleckAgentBridge` | The separately packaged `fleck-agent` MCP/CLI process: private credential lookup, argument validation, and the Unix-socket client. |
 | `CFleckEventHTTP` | Outbound transport for approved agent event callbacks. |
 | `FleckModelEvaluation` / `FleckModelEvaluator` | Deterministic evaluation records and a command-line evaluator (`fleck-model-eval`) for local-model candidates. |
 | `FleckCaptureLab` | Developer tooling (`fleck-capture-lab`) for controlled visual capture. Not part of the core note path. |
@@ -116,7 +116,7 @@ flowchart LR
   Store --> Snap[("Previous-generation snapshot")]
 ```
 
-Fleck stores readable Markdown note bodies, optional RTF sidecars, and JSON workspace and preference data under your Application Support directory. `AppState` debounces ordinary saves. `LocalStore` serializes access, writes with atomic replacement, and keeps a previous-generation snapshot for recovery. This makes the data inspectable and crash-tolerant. **It is not encryption**: software already running as your macOS user can operate within your user's authority. Agent Connector secrets belong in Keychain, never in note files or preferences.
+Fleck stores readable Markdown note bodies, optional RTF sidecars, and JSON workspace and preference data under your Application Support directory. `AppState` debounces ordinary saves. `LocalStore` serializes access, writes with atomic replacement, and keeps a previous-generation snapshot for recovery. This makes the data inspectable and crash-tolerant. **It is not encryption**: software already running as your macOS user can operate within your user's authority. Agent Connector secrets are in separate, owner-only files, never in note files or preferences.
 
 See the [storage boundary](../ARCHITECTURE.md#storage-boundary) for more detail.
 
@@ -199,7 +199,7 @@ sequenceDiagram
   participant Store as AppState and LocalStore
 
   Client->>Bridge: Tool call, for example replace_lines
-  Bridge->>Bridge: Load Keychain credential, validate arguments
+  Bridge->>Bridge: Load private credential, validate arguments
   Bridge->>App: Framed request over private AF_UNIX socket
   App->>App: Same-user peer check, profile capability and note grant check
   alt Unknown, private, or not granted
@@ -227,7 +227,7 @@ Safety properties built into the protocol:
 - **Bounded input.** Text arguments are capped at 65,536 UTF-8 bytes, and tool schemas reject unknown properties.
 - **No enumeration.** Unknown, private, and unauthorized targets return the same safe absence response, so error messages cannot be used to discover which notes exist.
 - **Visible and reversible.** Activity returns through the same state owner as every other change, and eligible changes can be undone.
-- **Local request path.** A private `AF_UNIX` socket with same-user peer checks; credentials live in Keychain. The note request path has no inbound HTTP listener.
+- **Local request path.** A private `AF_UNIX` socket with same-user peer checks; credentials live in owner-only files. The note request path has no inbound HTTP listener.
 
 > **Trust boundary.** This is a cooperative local-client boundary. It limits accidental or over-broad access by clients you configured; it cannot defend against malicious software already running as your macOS user or control a connected client's use of an online service.
 

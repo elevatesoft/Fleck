@@ -4068,7 +4068,8 @@
         state: self,
         profileStore: agentProfileStore,
         activityStore: agentActivityStore,
-        capabilityAuthority: agentCapabilityAuthority
+        capabilityAuthority: agentCapabilityAuthority,
+        taskHandleCodec: agentProfileStore.taskHandleCodec
       )
       do {
         _ = try await service.executeLocalUndo(

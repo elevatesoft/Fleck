@@ -94,4 +94,28 @@ struct AgentWorkspaceClientTests {
     )
     #expect(try client.execute(.listSharedNotes) == .sharedNotes(notes: []))
   }
+
+  @Test func recoveryKeepsTransportFailuresAndNeverLaunchesForDisconnectedProfiles() {
+    let disconnected = AgentWorkspaceClient(
+      profileID: profileID,
+      loadCredential: { _ in throw BridgeCredentialStoreError.disconnected },
+      send: { _ in
+        Issue.record("Disconnected profiles must not start recovery")
+        throw AgentIPCClientError.connectionClosed
+      },
+      recoverMissingCredential: true
+    )
+    #expect(throws: BridgeCredentialStoreError.disconnected) {
+      try disconnected.execute(.listSharedNotes)
+    }
+    let unavailable = AgentWorkspaceClient(
+      profileID: profileID,
+      loadCredential: { _ in throw BridgeCredentialStoreError.credentialNotFound },
+      send: { _ in throw AgentIPCClientError.responseTimedOut },
+      recoverMissingCredential: true
+    )
+    #expect(throws: AgentIPCClientError.responseTimedOut) {
+      try unavailable.execute(.listSharedNotes)
+    }
+  }
 }

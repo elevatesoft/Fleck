@@ -34,7 +34,7 @@ import Testing
   #expect(try store.load(profileID: profileID) == encoded)
   #expect(try files.read(names.bearer) == credential)
   try store.delete(profileID: profileID)
-  #expect(throws: BridgeCredentialStoreError.credentialNotFound) {
+  #expect(throws: BridgeCredentialStoreError.disconnected) {
     try store.load(profileID: profileID)
   }
   #expect(throws: BridgeCredentialStoreError.invalidCredential) {

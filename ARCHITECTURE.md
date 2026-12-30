@@ -25,7 +25,7 @@ optional integration at an explicit boundary.
 | `FleckCore` | Note and workspace models, mutations, Markdown operations, preferences, persistence, recovery, import/export, dictation history, and agent activity. |
 | `FleckAgentProtocol` | Versioned request/response types, endpoint conventions, and framed local IPC. |
 | `FleckApp` | macOS lifecycle, menu-bar and pinned-window scenes, AppKit editor, onboarding, settings, dictation, and the in-app agent service. |
-| `FleckAgentBridge` | Separately packaged `fleck-agent` MCP/CLI process, Keychain credential lookup, and Unix-socket client. |
+| `FleckAgentBridge` | Separately packaged `fleck-agent` MCP/CLI process, private credential lookup, and Unix-socket client. |
 | `FleckModelEvaluation` / `FleckModelEvaluator` | Deterministic evaluation records and a command-line evaluator for local-model candidates. |
 | `FleckCaptureLab` | Developer tooling for controlled visual capture; it is not part of the core note path. |
 
@@ -67,8 +67,8 @@ and retains a previous-generation snapshot for recovery.
 
 This design improves inspectability and crash recovery; it is not encryption.
 Software already running as the same macOS user can operate within that user's
-authority. Secrets used by the Agent Connector belong in Keychain, not note
-files or preferences.
+authority. Agent Connector secrets are stored separately in owner-only local
+files, not note files or preferences.
 
 ## Dictation boundary
 
@@ -116,7 +116,7 @@ records return through the same state owner.
 
 Communication uses a private `AF_UNIX` socket with same-user peer checks; there
 is no HTTP listener, cloud relay, or internet-facing port. Credentials are held
-in Keychain. Unknown, private, and unauthorized targets intentionally share a
+in owner-only local files. Unknown, private, and unauthorized targets intentionally share a
 safe absence response so callers cannot use errors to enumerate notes.
 
 This is a cooperative local-client boundary. It limits accidental or

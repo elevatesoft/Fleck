@@ -241,6 +241,10 @@ struct AgentEventSubscriptionService: Sendable {
         )
         throw AgentWorkspaceError.signingKeyRotationInProgress(retryAfterMs: retryAfterMs)
       }
+      if currentSecret == nil, previous.expiresAt.timeIntervalSince(operationTime) < 60 {
+        let retryAfterMs = max(1, Int(ceil(previous.expiresAt.timeIntervalSince(operationTime) * 1_000)))
+        throw AgentWorkspaceError.signingKeyRotationInProgress(retryAfterMs: retryAfterMs)
+      }
       keyDisposition = currentSecret == nil ? .restoreMissing : (
         preserveCurrentKey ? .preserveCurrent : .rotateToStagedKey
       )

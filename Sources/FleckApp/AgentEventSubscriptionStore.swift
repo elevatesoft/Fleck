@@ -717,6 +717,12 @@ actor AgentEventSubscriptionStore {
           else {
             throw AgentEventSubscriptionError.invalidConfiguration
           }
+          let remaining = storedPrevious.expiresAt.timeIntervalSince(acceptedAt)
+          if remaining < 60 {
+            throw AgentWorkspaceError.signingKeyRotationInProgress(
+              retryAfterMs: max(1, Int(ceil(remaining * 1_000)))
+            )
+          }
           acceptedExpiresAt = storedPrevious.expiresAt
         } else {
           acceptedExpiresAt = acceptedAt.addingTimeInterval(acceptanceTTL)

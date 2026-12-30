@@ -175,7 +175,8 @@ import FleckFiling
         profileStore: agentProfileStore,
         activityStore: agentActivityStore,
         capabilityAuthority: agentCapabilityAuthority,
-        eventRuntime: agentEventMonitoringRuntime
+        eventRuntime: agentEventMonitoringRuntime,
+        taskHandleCodec: agentProfileStore.taskHandleCodec
       )
       let provisionCredential: AgentProfileStore.ProvisionCredential = { id, bearer in
         try await AgentBridgeInstaller.live().provisionAsync(profileID: id, token: bearer)
