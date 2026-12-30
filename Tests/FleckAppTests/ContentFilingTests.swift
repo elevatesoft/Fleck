@@ -255,6 +255,145 @@ func aRealQuantityIsNotAFilingCue(_ example: [String]) async {
   }
 }
 
+@Test(arguments: [false, true])
+func aSharedOpeningNeedsTheDistinctiveTitleInBothViews(_ reversed: Bool) async {
+  let road = filingCandidate("Beacon Road Survey", "east crossing and retaining wall")
+  let permit = filingCandidate("Beacon Permit", "permits for closing the road")
+  let candidates = reversed ? [permit, road] : [road, permit]
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  let text = "For Beacon Road Survey I want to mark the east crossing."
+  #expect(await route(text, service, candidates) == .resolved(road.destination.noteID))
+  #expect(await route("For Beacon Permit we will submit the application.", service, candidates)
+    == .resolved(permit.destination.noteID))
+  for heard in [
+    "For Beacon I want to mark the east crossing.",
+    "For Beacon Permit I want to mark the east crossing.",
+    "For Beacon Road Survey I want to mark the east crossing. Actually file this in Beacon Permit.",
+  ] {
+    let result = await RecognizedCapture.$text.withValue(heard) { await route(text, service, candidates) }
+    #expect(isHeld(result))
+  }
+  #expect(isHeld(await route(text, service, [permit])))
+  let shortText = "For Beacon I want to submit the application."
+  #expect(isHeld(await route(shortText, service, candidates)))
+  let shortTitle = filingCandidate("Beacon", "general project paperwork")
+  #expect(isHeld(await route(shortText, service, candidates + [shortTitle])))
+  #expect(await route("For Beacon, I want to submit the application.", service, candidates + [shortTitle])
+    == .resolved(shortTitle.destination.noteID))
+  let filled = await RecognizedCapture.$text.withValue("Hmm, for Beacon Permit we will submit the application.") {
+    await route("For Beacon Permit we will submit the application.", service, candidates)
+  }
+  #expect(filled == .resolved(permit.destination.noteID))
+}
+
+@Test func twoUnrelatedForPhrasesStillReachTheContentJudge() async {
+  let note = filingCandidate("Food Log", "meals, recipes and groceries")
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  engine.state_.withLock { $0.judgement = note.destination.noteID.uuidString }
+  let service = ContentFilingService(engine: engine, undone: emptyUndone())
+  let text = "For breakfast we had eggs, and for lunch we had soup."
+  #expect(await route(text, service, [note]) == .resolved(note.destination.noteID))
+  #expect(engine.state_.withLock { $0.judged.map(\.text) } == [text])
+}
+
+@Test(arguments: [
+  ["Dispatch Map", "Dispatch map, which shows the new gate, needs replacing."],
+  ["Workshop Ledger", "Workshop ledger, it turns out, was wrong all week."],
+  ["Valve Estimates", "Valve estimates, will not be final before Friday."],
+])
+func punctuationAloneDoesNotTurnATitleSubjectIntoACommand(_ example: [String]) async {
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  let note = filingCandidate(example[0], "replacement gear, shifts and notes")
+  #expect(isHeld(await route(example[1], service, [note])))
+  #expect(await route("For \(example[0]) I need to order the new seal.", service, [note])
+    == .resolved(note.destination.noteID))
+}
+
+@Test func anOpeningUsedAsProseDoesNotBlockIndependentEvidence() async {
+  struct Evidence: TopicRoutingEvidenceProviding {
+    let note: DictationRoutingCandidate
+
+    func evidence(
+      for span: String, candidates: [DictationRoutingCandidate], limit: Int
+    ) async -> [TopicRoutingEvidence] {
+      [.init(noteID: note.destination.noteID, contentRevision: note.contentRevision,
+        score: 400, exactTermMatches: 3, excerpt: "pump, filter, sprinkler")]
+    }
+  }
+
+  let subject = filingCandidate("Garden", "plants and seedlings")
+  let maintenance = filingCandidate("Equipment Maintenance", "pump, filter, sprinkler")
+  let engine = FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }
+  let router = TopicAwareDictationRouter(evidence: Evidence(note: maintenance),
+    contentFiling: ContentFilingService(engine: engine, undone: emptyUndone()))
+  let candidates = [subject, maintenance]
+  let text = "Garden is flooded because the sprinkler pump filter cracked."
+  #expect(await router.route(transcript: text, candidates: candidates, inboxID: nil)
+    == .resolved(maintenance.destination.noteID))
+}
+
+@Test func correctingOnlyAKnownMisheardFirstWordKeepsTheSpokenTitleSuffix() async {
+  let feature = filingCandidate("Fleck Features", "upload controls and status indicators")
+  let roadmap = filingCandidate("Fleck Roadmap", "milestones and review dates")
+  let candidates = [roadmap, feature]
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  let swap = VocabularySwap(term: "Fleck", spoken: "Fluck", occurrence: 0, termOccurrences: 1)
+  for lead in ["", "For "] {
+    let tail = " Features I want a status dot beside the upload button."
+    let corrected = lead + "Fleck" + tail
+    let heard = lead + "Fluck" + String(tail.dropLast())
+    let decision = await RecognizedCapture.$text.withValue(heard) {
+      await SpokenViewRouting.route(
+        router: TopicAwareDictationRouter(contentFiling: service), transcript: corrected, vocabularySwaps: [swap],
+        candidates: candidates, inboxID: nil, onShortlist: { _ in }
+      )
+    }
+    #expect(decision == .resolved(feature.destination.noteID))
+  }
+}
+
+@Test func correctingTheFirstWordCannotInventTheSuffixOrBreakASuffixTie() async {
+  let feature = filingCandidate("Fleck Features", "upload controls and status indicators")
+  let roadmap = filingCandidate("Fleck Roadmap", "milestones and review dates")
+  let features = filingCandidate("Features", "release notes for another product")
+  let rival = filingCandidate("Flint Roadmap", "road construction")
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  for (targets, heard, corrected) in [
+    ([roadmap, feature], "For Fluck fixtures I want a taller panel.", "For Fleck Features I want a taller panel."),
+    ([roadmap, feature], "For Flock Features I want a taller panel.", "For Fleck Features I want a taller panel."),
+    ([feature, roadmap, features], "For Fluck Features I want a taller panel.", "For Fleck Features I want a taller panel."),
+    ([roadmap, feature, rival], "For Flug Roadmap I will move the deadline.", "For Fleck Roadmap I will move the deadline."),
+    ([feature, roadmap], "Fluck Features, which were discussed, cost more.", "Fleck Features, which were discussed, cost more."),
+  ] {
+    let decision = await RecognizedCapture.$text.withValue(heard) { await route(corrected, service, targets) }
+    #expect(isHeld(decision))
+  }
+}
+
+@Test func anUncorrectedMisheardFirstWordNeedsAUniqueExactSuffixAndAStandaloneThought() async {
+  let roadmap = filingCandidate("Fleck Roadmap", "milestones and review dates")
+  let features = filingCandidate("Fleck Features", "controls and status indicators")
+  let rival = filingCandidate("Flint Roadmap", "road construction")
+  let literal = filingCandidate("Flug Roadmap", "flight plan")
+  let service = ContentFilingService(
+    engine: FakeEngine { _ in .hold(.leadTooSmall, lead: nil) }, undone: emptyUndone())
+  let text = "For Flug Roadmap we need to move the meeting to noon."
+  #expect(await route(text, service, [features, roadmap]) == .resolved(roadmap.destination.noteID))
+  #expect(await route(text, service, [literal, roadmap]) == .resolved(literal.destination.noteID))
+  for (utterance, targets) in [
+    (text, [roadmap, rival]),
+    ("Flug Roadmap, which we revised yesterday, needs approval.", [roadmap, features]),
+    ("For Flug round maps we need a larger printer.", [roadmap, features]),
+    ("For Fluke Roadmap, move the meeting to noon.", [roadmap, features]),
+  ] {
+    #expect(isHeld(await route(utterance, service, targets)))
+  }
+}
+
 @Test func contentFilingFilesAnUnnamedCaptureThatTheRulesHeld() async {
   let engine = FakeEngine(answer: filing("Allotment"))
   let decision = await route(unnamed, ContentFilingService(engine: engine, undone: emptyUndone()))

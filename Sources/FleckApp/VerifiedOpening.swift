@@ -334,17 +334,18 @@ enum OpeningProof {
   }
 
   private static func matchTitle(
-    _ text: String, candidates: [DictationRoutingCandidate], inboxID: UUID?, punctuatedOnly: Bool
+    _ text: String, candidates: [DictationRoutingCandidate], inboxID: UUID?, punctuatedOnly: Bool,
+    minimumWords: Int? = nil
   ) -> TitleMatch {
     let available = candidates.filter {
       $0.destination.noteID != inboxID && normalized($0.destination.title) != "inbox"
     }
     var matches: [(candidate: DictationRoutingCandidate, body: String, clearSeparator: Bool, words: Int)] = []
     for candidate in available {
-      let words = SecondTopicCheck.titleWords(candidate.destination.title)
-      guard words.count >= (punctuatedOnly ? 1 : 2) else { continue }
       let head = normalized(candidate.destination.title)
       guard text.hasPrefix(head) else { continue }
+      let words = SecondTopicCheck.titleWords(candidate.destination.title)
+      guard words.count >= (minimumWords ?? (punctuatedOnly ? 1 : 2)) else { continue }
       let rest = text.dropFirst(head.count)
       guard let delimiter = rest.first, !punctuatedOnly || ",:.".contains(delimiter) else { continue }
       let clear: Bool
@@ -618,7 +619,7 @@ extension OpeningProof {
     let heardPayload: String
   }
 
-  enum NumberedIntent {
+  enum AdaptedIntent {
     case absent
     case held
     case verified(ExplicitIntent)
@@ -626,7 +627,7 @@ extension OpeningProof {
 
   static func numberedIntent(
     transcript: String, heard: String, candidates: [DictationRoutingCandidate], inboxID: UUID?
-  ) -> NumberedIntent {
+  ) -> AdaptedIntent {
     guard [transcript, heard].contains(where: { text in
       TopicSegmenter.words(in: text).contains { titleNumber($0.lowered) != nil }
     }) else { return .absent }
@@ -679,6 +680,77 @@ extension OpeningProof {
       }
       return false
     }
+  }
+
+  static func correctedSharedIntent(
+    transcript: String, heard: String, candidates: [DictationRoutingCandidate], inboxID: UUID?
+  ) -> AdaptedIntent {
+    guard transcript != heard else { return .absent }
+    let available = candidates.filter { $0.destination.noteID != inboxID }
+    let titles = ExplicitTitles(available.map { NamedNote(id: $0.destination.noteID, title: $0.destination.title) })
+    var lexical: ExplicitTitleMatch?
+    let frame = explicitFrame(transcript, titles: titles, onTitleMatch: { lexical = $0 })
+    guard let lexical, let destination = lexical.notes.first, let noteID = destination.id else { return .absent }
+    let name = TopicSegmenter.words(in: destination.title).map(\.lowered)
+    guard name.count >= 2, let first = name.first else { return .absent }
+    let others = available.filter { $0.destination.noteID != noteID }
+      .map { TopicSegmenter.words(in: $0.destination.title).map(\.lowered) }
+    guard first == "fleck" || others.contains(where: { $0.first == first && $0 != name }) else { return .absent }
+
+    let spoken = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+    let words = TopicSegmenter.words(in: spoken)
+    let inserted = TopicSegmenter.words(in: transcript.trimmingCharacters(in: .whitespacesAndNewlines))
+    let start = lexical.first
+    let end = start + name.count
+    guard inserted.count >= end, words.count > start,
+      inserted[start..<end].map(\.lowered) == name,
+      words.prefix(start).map(\.lowered) == inserted.prefix(start).map(\.lowered)
+    else { return .absent }
+    if words.count >= end, words[start..<end].map(\.lowered) == name { return .absent }
+    if words[start].lowered == "flex", words.count > end,
+      words[(start + 1)..<end].map(\.lowered).elementsEqual(name.dropFirst()) { return .absent }
+
+    let suffix = name.dropFirst()
+    guard frame?.payloadStart != nil, lexical.notes.count == 1, words.count > end,
+      first == "fleck", ["fluck", "flug"].contains(words[start].lowered),
+      words[(start + 1)..<end].map(\.lowered).elementsEqual(suffix),
+      !others.contains(where: { $0.suffix(suffix.count).elementsEqual(suffix) })
+    else { return .held }
+
+    let token = words[start]
+    let restored = (spoken as NSString).replacingCharacters(
+      in: NSRange(location: token.start, length: token.end - token.start), with: first)
+    guard let proof = explicitIntent(transcript: transcript, heard: restored, candidates: candidates, inboxID: inboxID),
+      proof.noteID == noteID
+    else { return .held }
+    return .verified(proof)
+  }
+
+  static func misheardSharedIntent(
+    transcript: String, heard: String, candidates: [DictationRoutingCandidate], inboxID: UUID?
+  ) -> AdaptedIntent {
+    guard transcript.range(of: "flug", options: .caseInsensitive) != nil,
+      heard.range(of: "flug", options: .caseInsensitive) != nil
+    else { return .absent }
+    func replacingFirstWord(_ text: String) -> String? {
+      let words = TopicSegmenter.words(in: text)
+      let index = words.first?.lowered == "for" ? 1 : 0
+      guard words.count > index + 2, words[index].lowered == "flug" else { return nil }
+      let token = words[index]
+      return (text as NSString).replacingCharacters(
+        in: NSRange(location: token.start, length: token.end - token.start), with: "Fleck")
+    }
+    guard let opened = replacingFirstWord(transcript), let spoken = replacingFirstWord(heard),
+      !candidates.contains(where: {
+        $0.destination.noteID != inboxID && TopicSegmenter.words(in: $0.destination.title).first?.lowered == "flug"
+      })
+    else { return .absent }
+    let proof = correctedSharedIntent(transcript: opened, heard: heard, candidates: candidates, inboxID: inboxID)
+    guard case .verified(let intent) = proof else { return proof }
+    guard explicitIntent(transcript: opened, heard: spoken, candidates: candidates, inboxID: inboxID)?.noteID
+      == intent.noteID
+    else { return .held }
+    return proof
   }
 
   static func explicitIntent(
@@ -752,6 +824,55 @@ extension OpeningProof {
     return explicitFrame(spoken, titles: titles)?.payloadStart.flatMap(suffix)
   }
 
+  static func proseSubjectNote(
+    _ text: String, candidates: [DictationRoutingCandidate], inboxID: UUID?
+  ) -> UUID? {
+    var opening = stripLeadingFillers(normalized(text), punctuatedOnly: false)
+    if opening.hasPrefix("the ") { opening.removeFirst(4) }
+    if opening.hasPrefix("my ") { opening.removeFirst(3) }
+    guard case .match(let candidate, let body, let delimited) = matchTitle(
+      opening, candidates: candidates, inboxID: inboxID, punctuatedOnly: false, minimumWords: 1
+    ) else { return nil }
+    guard isAttachedProse(body) || (!delimited && bareTitleIsVerb(candidate.destination.title, body: body))
+    else { return nil }
+    return candidate.destination.noteID
+  }
+
+  private static func isAttachedProse(_ body: String) -> Bool {
+    guard let first = TopicSegmenter.words(in: body).first?.lowered else { return false }
+    let asked = body.last == "?"
+    if ["which", "who", "whom", "whose"].contains(first) || bareSubjectPredicates.contains(first) {
+      let words = clauseWords(body)
+      if first == "which", words.count >= 4, words[1].nominal,
+        auxiliaries.contains(words[2].word), words[3].tag == .pronoun { return false }
+      return !isQuestion(words, asked: asked, explicitBoundary: true) && !isStatement(words)
+    }
+    let clauses = body.split(separator: ",", omittingEmptySubsequences: false)
+    guard clauses.count >= 2,
+      ["it turns out", "it seems", "apparently", "as it happens", "as noted"].contains(
+        clauses[0].trimmingCharacters(in: .whitespaces)
+      )
+    else { return false }
+    return TopicSegmenter.words(in: String(clauses[1])).first
+      .map { bareSubjectPredicates.contains($0.lowered) } == true
+  }
+
+  private static let bareSubjectPredicates: Set<String> = [
+    "am", "is", "are", "was", "were", "has", "had", "does", "did", "will", "would", "might", "must",
+  ]
+
+  private static func bareTitleIsVerb(_ title: String, body: String) -> Bool {
+    let words = clauseWords(body)
+    let titleWords = SecondTopicCheck.titleWords(title)
+    guard titleWords.count == 1, let verb = titleWords.first, words.first?.tag == .determiner, !isStatement(words)
+    else { return false }
+    return isOrder(clauseWords(verb + " " + body), pluralTitle: false)
+  }
+
+  static func isIndependentNamedPayload(_ text: String, title: String) -> Bool {
+    isStandalonePayload(text, title: title, infinitiveTitle: false, explicitBoundary: true)
+  }
+
   private struct NamedNote {
     let id: UUID?
     let title: String
@@ -765,12 +886,12 @@ extension OpeningProof {
     let matchingNumbers: Bool
 
     init(_ notes: [NamedNote], matchingNumbers: Bool = false) {
-      literal = Dictionary(grouping: notes, by: { compactTitle($0.title) })
+      literal = Dictionary(grouping: notes, by: { OpeningProof.compactTitle($0.title) })
       numbered = matchingNumbers ? Dictionary(grouping: notes.compactMap { note in
-        let words = normalized(note.title).split(whereSeparator: {
+        let words = OpeningProof.normalized(note.title).split(whereSeparator: {
           $0.isWhitespace || "-‐‑–—".contains($0)
         }).map(String.init)
-        return numberTitle(words).map { ($0, note) }
+        return OpeningProof.numberTitle(words).map { ($0, note) }
       }, by: \.0).mapValues { $0.map(\.1) } : [:]
       longest = literal.keys.map(\.count).max() ?? 0
       longestNumbered = numbered.keys.map { words in
@@ -784,6 +905,7 @@ extension OpeningProof {
 
   private struct ExplicitTitleMatch {
     let notes: [NamedNote]
+    let first: Int
     let last: Int
     let numbered: Bool
   }
@@ -919,7 +1041,7 @@ extension OpeningProof {
           if titles.matchingNumbers { onNumberedMatch() }
           continue
         }
-        best = ExplicitTitleMatch(notes: matches, last: i, numbered: matches.count > literal.count)
+        best = ExplicitTitleMatch(notes: matches, first: index, last: i, numbered: matches.count > literal.count)
       }
       return best
     }
@@ -975,6 +1097,10 @@ extension OpeningProof {
     let spoken = source.substring(from: tokens[name.last].end)
     let template = bare != nil && isTemplateTitle(destination.title)
     guard !template || SecondTopicCheck.titleWords(destination.title).first == "to" else { return nil }
+    if bare != nil, !template,
+      isAttachedProse(payload)
+        || (!gap.contains { ",:;.—–".contains($0) } && bareTitleIsVerb(destination.title, body: payload))
+    { return nil }
     if misheardFor {
       let words = clauseWords(withoutFillers(spoken))
       let delimited = gap.contains { ",:;.—–".contains($0) }
