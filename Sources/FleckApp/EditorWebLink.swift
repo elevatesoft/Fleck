@@ -1,42 +1,18 @@
 #if os(macOS)
   import AppKit
-  import Darwin
   import FleckCore
+  import FleckNext
   import SwiftUI
 
   enum EditorWebLink {
     static func validatedURL(_ text: String) -> URL? {
-      guard !text.isEmpty,
-        text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
-        !text.contains(where: \.isWhitespace),
-        let components = URLComponents(string: text),
-        let scheme = components.scheme?.lowercased(),
-        scheme == "https" || scheme == "http",
-        let host = components.host, isValidHost(host),
-        let url = components.url
-      else { return nil }
-      return url
+      WebLinkDestination(text)?.url
     }
 
-    private static func isValidHost(_ host: String) -> Bool {
-      if host.hasPrefix("["), host.hasSuffix("]") {
-        var parsed = in6_addr()
-        return String(host.dropFirst().dropLast()).withCString {
-          inet_pton(AF_INET6, $0, &parsed) == 1
-        }
-      }
-      let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-      guard labels.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 63 }) else { return false }
-      return labels.allSatisfy { label in
-        guard let first = label.unicodeScalars.first,
-          let last = label.unicodeScalars.last,
-          CharacterSet.alphanumerics.contains(first),
-          CharacterSet.alphanumerics.contains(last)
-        else { return false }
-        return label.unicodeScalars.allSatisfy {
-          CharacterSet.alphanumerics.contains($0) || $0 == "-"
-        }
-      }
+    static func url(from value: Any?) -> URL? {
+      if let url = value as? URL { return validatedURL(url.absoluteString) }
+      if let string = value as? String { return validatedURL(string) }
+      return nil
     }
   }
 
@@ -170,7 +146,7 @@
     private let sessionGeneration: UInt64
     private var invalidated = false
 
-    init?(note: Note, commands: EditorCommands) {
+    init?(note: Note, commands: EditorCommands, linkAt location: Int? = nil) {
       guard commands.canPerformBodyCommand, let textView = commands.textView,
         let storage = textView.textStorage
       else { return nil }
@@ -178,43 +154,34 @@
       guard selection.location != NSNotFound, selection.location >= 0,
         NSMaxRange(selection) <= storage.length
       else { return nil }
-      guard !NoteLinkParser.links(in: textView.string).contains(where: { link in
-        selection.length == 0
-          ? selection.location >= link.range.location && selection.location < NSMaxRange(link.range)
-          : NSIntersectionRange(link.range, selection).length > 0
+      let requested = location.map { NSRange(location: $0, length: 0) } ?? selection
+      guard requested.location >= 0, NSMaxRange(requested) <= storage.length,
+        !NoteLinkParser.links(in: textView.string).contains(where: { link in
+        requested.length == 0
+          ? requested.location >= link.range.location && requested.location < NSMaxRange(link.range)
+          : NSIntersectionRange(link.range, requested).length > 0
       }) else { return nil }
 
-      var targetRange = selection
+      var targetRange = requested
       var targetURL: URL?
-      if selection.length == 0, selection.location < storage.length {
+      if requested.location < storage.length {
         var effectiveRange = NSRange(location: 0, length: 0)
         let value = storage.attribute(
           .link,
-          at: selection.location,
+          at: requested.location,
           longestEffectiveRange: &effectiveRange,
           in: NSRange(location: 0, length: storage.length)
         )
-        if let url = Self.webURL(from: value) {
-          targetRange = effectiveRange
-          targetURL = url
-        }
-      } else if selection.length > 0, selection.location < storage.length {
-        var effectiveRange = NSRange(location: 0, length: 0)
-        let value = storage.attribute(
-          .link,
-          at: selection.location,
-          longestEffectiveRange: &effectiveRange,
-          in: NSRange(location: 0, length: storage.length)
-        )
-        if NSIntersectionRange(effectiveRange, selection) == selection,
-          let url = Self.webURL(from: value)
+        if requested.length == 0 || NSIntersectionRange(effectiveRange, requested) == requested,
+          let url = EditorWebLink.url(from: value)
         {
           targetRange = effectiveRange
           targetURL = url
         }
       }
 
-      guard !EditorCommands.containsAttachment(in: targetRange, storage: storage) else {
+      guard location == nil || targetURL != nil,
+        !EditorCommands.containsAttachment(in: targetRange, storage: storage) else {
         return nil
       }
       noteID = note.id
@@ -270,6 +237,9 @@
         isValid(note: note, isEditorVisible: isEditorVisible, commands: commands),
         let textView, let storage
       else { return false }
+      if url == existingURL, displayText == nil || displayText == existingDisplayText {
+        return true
+      }
       let applied = commands.applyWebLink(
         url: url,
         range: range,
@@ -302,15 +272,6 @@
 
     @objc private func invalidate() { invalidated = true }
 
-    private static func webURL(from value: Any?) -> URL? {
-      if let url = value as? URL {
-        return EditorWebLink.validatedURL(url.absoluteString)
-      }
-      if let string = value as? String {
-        return EditorWebLink.validatedURL(string)
-      }
-      return nil
-    }
   }
 
   struct EditorWebLinkPopover: View {
@@ -349,9 +310,7 @@
           .font(notesChrome.isActive ? .system(size: 13, weight: .semibold) : .headline)
           .frame(minHeight: notesChrome.isActive ? 20 : nil, alignment: .topLeading)
         field("URL", value: $urlText, accessibilityLabel: "Web link URL", focus: .url)
-        if !target.isEditingExistingLink {
-          field("Display text (optional)", value: $displayText, accessibilityLabel: "Web link display text", focus: .display)
-        }
+        field("Title (optional)", value: $displayText, accessibilityLabel: "Web link title", focus: .display)
         if let validationMessage {
           Text(validationMessage)
             .font(notesChrome.isActive ? .system(size: 11) : .caption)
@@ -368,11 +327,12 @@
           Spacer()
           action("Cancel", for: .cancel, perform: onCancel)
           action("Apply", for: .apply) {
-            guard EditorWebLink.validatedURL(urlText) != nil else {
+            guard let url = EditorWebLink.validatedURL(urlText) else {
               validationMessage = "Enter an absolute http or https URL with a host."
               return
             }
-            if onApply(urlText, displayText.isEmpty ? nil : displayText) {
+            let title = displayText.isEmpty && target.isEditingExistingLink ? url.absoluteString : displayText
+            if onApply(urlText, title.isEmpty ? nil : title) {
               onCancel()
             } else {
               validationMessage = "The editing target changed. Open Web Link again."

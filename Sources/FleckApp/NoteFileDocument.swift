@@ -8,9 +8,9 @@
     let filename: String
     let type: UTType
 
-    init(note: Note, format: NoteExportFormat) {
+    init(note: Note, format: NoteExportFormat, projectedMarkdown: String? = nil) {
       let export = NoteExport(note: note, format: format)
-      document = NoteFileDocument(data: export.data)
+      document = NoteFileDocument(data: projectedMarkdown.map { Data($0.utf8) } ?? export.data)
       filename = export.suggestedFilename
       switch format {
       case .plainText: type = .plainText

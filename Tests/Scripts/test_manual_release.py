@@ -102,6 +102,12 @@ class ManualReleaseTests(unittest.TestCase):
 
             write_map(entries)
             MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+            write_map(entries + [build / "FleckNext.build/WebLinkDestination.swift.o"])
+            MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+            write_map(entries + [build / "FleckNext.build/Unreviewed.swift.o"])
+            with self.assertRaisesRegex(ValueError, "unaudited module or object"):
+                MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP",))
+            write_map(entries)
             with self.assertRaisesRegex(ValueError, "missing expected"):
                 MANUAL["check_link_maps"]([link_map], build, sdk, toolchain, ("MCP", "EventSource"))
             write_map(entries + [build / "UnexpectedLibrary.build/Code.o"])

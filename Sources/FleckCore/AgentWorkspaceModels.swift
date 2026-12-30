@@ -17,11 +17,13 @@ public enum AgentWorkspaceCommand: Codable, Equatable, Sendable {
     public let noteID: UUID
     public let startLine: Int?
     public let maxLines: Int?
+    public let includeWebLinks: Bool?
 
-    public init(noteID: UUID, startLine: Int? = nil, maxLines: Int? = nil) {
+    public init(noteID: UUID, startLine: Int? = nil, maxLines: Int? = nil, includeWebLinks: Bool? = nil) {
       self.noteID = noteID
       self.startLine = startLine
       self.maxLines = maxLines
+      self.includeWebLinks = includeWebLinks
     }
   }
 
@@ -299,6 +301,20 @@ public struct AgentNoteSummary: Codable, Equatable, Sendable {
   }
 }
 
+public struct AgentNoteWebLink: Codable, Equatable, Sendable {
+  public let title: String
+  public let destination: String
+  public let utf16Start: Int
+  public let utf16Length: Int
+
+  public init(title: String, destination: String, utf16Start: Int, utf16Length: Int) {
+    self.title = title
+    self.destination = destination
+    self.utf16Start = utf16Start
+    self.utf16Length = utf16Length
+  }
+}
+
 public struct AgentNotePage: Codable, Equatable, Sendable {
   public let noteID: UUID
   public let title: String
@@ -309,6 +325,7 @@ public struct AgentNotePage: Codable, Equatable, Sendable {
   public let totalLineCount: Int
   public let nextLine: Int?
   public let modifiedAt: Date
+  public private(set) var webLinks: [AgentNoteWebLink]?
 
   public init(
     noteID: UUID,
@@ -319,7 +336,8 @@ public struct AgentNotePage: Codable, Equatable, Sendable {
     endLine: Int,
     totalLineCount: Int,
     nextLine: Int?,
-    modifiedAt: Date
+    modifiedAt: Date,
+    webLinks: [AgentNoteWebLink]? = nil
   ) {
     self.noteID = noteID
     self.title = title
@@ -330,6 +348,13 @@ public struct AgentNotePage: Codable, Equatable, Sendable {
     self.totalLineCount = totalLineCount
     self.nextLine = nextLine
     self.modifiedAt = modifiedAt
+    self.webLinks = webLinks
+  }
+
+  package func withoutWebLinks() -> Self {
+    var page = self
+    page.webLinks = nil
+    return page
   }
 }
 
@@ -750,7 +775,7 @@ private func validateReadNoteRequest(from decoder: any Decoder) throws {
   _ = try strictObject(
     from: decoder,
     required: ["noteID"],
-    optional: ["startLine", "maxLines"]
+    optional: ["startLine", "maxLines", "includeWebLinks"]
   )
 }
 
@@ -916,14 +941,36 @@ private func validateNoteSummary(from decoder: any Decoder) throws {
 }
 
 private func validateNotePage(from decoder: any Decoder) throws {
-  _ = try strictObject(
+  let container = try strictObject(
     from: decoder,
     required: [
       "noteID", "title", "revision", "body", "startLine", "endLine",
       "totalLineCount", "modifiedAt",
     ],
-    optional: ["nextLine"]
+    optional: ["nextLine", "webLinks"]
   )
+  let key = AgentWorkspaceCodingKey("webLinks")
+  if container.contains(key), try !container.decodeNil(forKey: key) {
+    let body = try container.decode(String.self, forKey: AgentWorkspaceCodingKey("body")) as NSString
+    var end = 0
+    try validateArray(in: container, forKey: "webLinks") { decoder in
+      let link = try strictObject(
+        from: decoder,
+        required: ["title", "destination", "utf16Start", "utf16Length"]
+      )
+      let start = try link.decode(Int.self, forKey: AgentWorkspaceCodingKey("utf16Start"))
+      let length = try link.decode(Int.self, forKey: AgentWorkspaceCodingKey("utf16Length"))
+      let title = try link.decode(String.self, forKey: AgentWorkspaceCodingKey("title"))
+      let destination = try link.decode(String.self, forKey: AgentWorkspaceCodingKey("destination"))
+      guard start >= end, start <= body.length, length > 0, length <= body.length - start,
+        body.substring(with: NSRange(location: start, length: length)).utf16.elementsEqual(title.utf16),
+        !destination.isEmpty
+      else {
+        throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid web link metadata"))
+      }
+      end = start + length
+    }
+  }
 }
 
 private func validateTaskSummary(from decoder: any Decoder) throws {

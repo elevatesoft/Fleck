@@ -997,6 +997,7 @@
     @State private var folderPendingDeletion: Folder?
     @State private var dontAskAgainForDeletion = false
     @State private var exportDocument: NoteFileDocument?
+    @State private var exportRequest = UUID()
     @State private var exportType = NoteFileDocument.markdownContentType
     @State private var exportFilename = "Untitled.md"
     @State private var noteDropSource: NoteDropSource?
@@ -2682,7 +2683,26 @@
 
     private func startExport(_ format: NoteExportFormat) {
       guard let note = visibleSelectedNote else { return }
-      let export = PreparedNoteFileExport(note: note, format: format)
+      let request = UUID()
+      exportRequest = request
+      if format == .markdown, note.richTextRTF != nil {
+        Task {
+          let markdown = await Task.detached(priority: .userInitiated) {
+            NoteWebLinkProjection.markdown(note)
+          }.value
+          guard exportRequest == request, visibleSelectedNote?.id == note.id else { return }
+          guard visibleSelectedNote?.revision == note.revision else {
+            appState.saveError = "The note changed while preparing Markdown. Export it again."
+            return
+          }
+          presentExport(PreparedNoteFileExport(note: note, format: format, projectedMarkdown: markdown))
+        }
+      } else {
+        presentExport(PreparedNoteFileExport(note: note, format: format))
+      }
+    }
+
+    private func presentExport(_ export: PreparedNoteFileExport) {
       exportDocument = export.document
       exportFilename = export.filename
       exportType = export.type

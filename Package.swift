@@ -22,8 +22,10 @@ var packageDependencies: [Package.Dependency] = [
     ),
 ]
 packageDependencies.append(.package(path: "Packages/FleckFiling"))
+packageDependencies.append(.package(path: "Packages/FleckNext"))
 var appDependencies: [Target.Dependency] = [
     .product(name: "FleckFiling", package: "FleckFiling"),
+    .product(name: "FleckNext", package: "FleckNext"),
     "FleckCore",
     "FleckAgentProtocol",
     "CFleckEventHTTP",
