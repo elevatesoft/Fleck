@@ -10380,7 +10380,9 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
       #expect(abs(frame.width - captureFrames[0].width) < 0.5)
       #expect(abs(frame.maxX - captureFrames[0].maxX) < 0.5)
     }
-    if let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+    let captureDirectory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"]
+    if let directory = captureDirectory {
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
       try settingsCapture(host, named: "dictation-controls-\(name).png", in: directory)
     }
 
@@ -10417,8 +10419,7 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
         .usingColorSpace(.sRGB)
     )
     #expect((background.redComponent > 0.5) == (appearance == .aqua))
-    if let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+    if let directory = captureDirectory {
       try #require(bitmap.representation(using: .png, properties: [:])).write(
         to: URL(fileURLWithPath: directory).appendingPathComponent("dictation-open-history-\(name).png")
       )

@@ -3796,7 +3796,8 @@
     }
 
     private var experienceAndHistory: some View {
-      dictationRows(.experience) {
+      let historyButtonStyle = DictationPaperButtonStyle(minWidth: SettingsPaperStyle.scaled(112, for: typeSize))
+      return dictationRows(.experience) {
         if usesPaperPane {
           paperDictationHistoryToggles
         } else {
@@ -3812,7 +3813,7 @@
           .accessibilityLabel("Open Dictation History")
           .accessibilityIdentifier("fleck-settings-open-dictation-history")
           if usesPaperPane {
-            open.buttonStyle(DictationPaperButtonStyle(minWidth: 112))
+            open.buttonStyle(historyButtonStyle)
           } else {
             open
           }
@@ -3828,7 +3829,7 @@
             showsHistoryClearConfirmation = true
           }
           if usesPaperPane {
-            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 112))
+            clear.buttonStyle(historyButtonStyle)
           } else {
             clear
           }
