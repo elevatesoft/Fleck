@@ -48,3 +48,31 @@ import Testing
     AgentNoteWebLink(title: "Second", destination: address, utf16Start: 0, utf16Length: 6)
   ])
 }
+
+@Test func markdownProjectsLinksWithinCompactCellsWithoutWrappingTableSyntax() throws {
+  let body = """
+    Inventory
+    | Location | Site |
+    | --- | --- |
+    | West | Documentation |
+    | East | More information |
+    Follow up.
+    """
+  let attributed = NSMutableAttributedString(string: body)
+  let source = body as NSString
+  for (text, path) in [
+    ("---", "separator"),
+    ("Documentation", "docs"),
+    ("East | More information", "shared"),
+  ] {
+    attributed.addAttribute(.link, value: "https://example.com/\(path)", range: source.range(of: text))
+  }
+  let note = Note(body: body, richTextRTF: try NoteRichTextCodec.encode(attributed))
+  let projected = NoteWebLinkProjection.markdown(note)
+
+  #expect(projected == body.replacingOccurrences(
+    of: "Documentation", with: "[Documentation](<https://example.com/docs>)"
+  ))
+  #expect(NoteMarkdownTable.blocks(in: projected).first?.table.rows.count == 2)
+  #expect(NoteWebLinkProjection.links(in: note).map(\.title) == ["---", "Documentation", "East | More information"])
+}
