@@ -4059,7 +4059,7 @@
       }
       .fixedSize(horizontal: true, vertical: false)
       .buttonStyle(.plain)
-      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6))
+      .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), fill: solidChrome.custom(.hoverFill))
       .focused($focusedRow, equals: .trash)
       .focusable()
       .accessibilityLabel("Trash")
@@ -4094,7 +4094,7 @@
           )
         }
         .buttonStyle(.plain)
-        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6))
+        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), fill: solidChrome.custom(.hoverFill))
         .focusable()
         .focused($focusedRow, equals: .unfiled)
         .focusEffectDisabled()
@@ -4120,7 +4120,7 @@
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5))
+        .fleckHoverFill(in: RoundedRectangle(cornerRadius: 5), fill: solidChrome.custom(.hoverFill))
         .accessibilityLabel(
           isUnfiledCompact ? "Expand Unfiled" : "Collapse Unfiled"
         )
@@ -4304,6 +4304,16 @@
       revealsName: Bool = false
     ) -> some View {
       let isSolidTrash = solidChrome.isActive && paperGlyph == .folderTrash
+      let dropFill = theme.color(.hoverFill)
+      let dropInk: Color? = isDropTarget && solidChrome.hasCustomColors([.hoverFill, .textPrimary, .selectionText])
+        ? Color(nsColor: solidChrome.readableInk(.textPrimary, on: dropFill)) : nil
+      let countInk: Color = if isDropTarget && solidChrome.hasCustomColors([.hoverFill, .caption]) {
+        Color(nsColor: solidChrome.readableInk(.caption, on: dropFill))
+      } else if isSelected && !isDropTarget && solidChrome.hasCustomColors([.selectionFill, .selectionText]) {
+        theme.color(.selectionText)
+      } else {
+        theme.color(.caption)
+      }
       HStack(spacing: 7) {
         NotesPaperIcon(glyph: paperGlyph)
         if revealsName {
@@ -4327,8 +4337,7 @@
         }
         Text(count, format: .number)
           .font(uiFont.font(.caption).monospacedDigit())
-          .foregroundStyle(isSelected && !isDropTarget && !theme.customColorRoles.isDisjoint(with: [.selectionFill, .selectionText])
-            ? theme.color(.selectionText) : theme.color(.caption))
+          .foregroundStyle(countInk)
       }
       .padding(.leading, isSolidTrash ? 7 : 8)
       .padding(.trailing, 8)
@@ -4336,11 +4345,11 @@
       .frame(minHeight: solidChrome.isActive ? 27 : 24)
       .background(
         isDropTarget
-          ? theme.color(.hoverFill)
+          ? dropFill
           : (isSelected ? theme.color(.selectionFill) : .clear),
         in: RoundedRectangle(cornerRadius: 6)
       )
-      .foregroundStyle(isSelected ? theme.color(.selectionText) : theme.color(.textPrimary))
+      .foregroundStyle(dropInk ?? (isSelected ? theme.color(.selectionText) : theme.color(.textPrimary)))
       .contentShape(RoundedRectangle(cornerRadius: 6))
       .fleckNeutralControlOutline(
         isFocused: isFocused && (solidChrome.isActive || !isSelected),
