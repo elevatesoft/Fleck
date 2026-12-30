@@ -2395,6 +2395,7 @@
         fleckPillModel: fleckPillModel,
         errorPresentationModel: errorPresentationModel,
         monotonicNow: monotonicNow,
+        reduceMotionProvider: reduceMotionProvider,
         markImage: markLoader(),
         inputRouter: inputRouter,
         automaticallyAdvancesLivePill: automaticallyAdvancesLivePill,
@@ -3374,16 +3375,17 @@
     let monotonicNow: @MainActor () -> TimeInterval
     let automaticallyAdvancesLivePill: Bool
     let onLivePillAnimationFrame: @MainActor () -> Void
+    let reduceMotionProvider: @MainActor () -> Bool
     let markImage: NSImage?
 
     private var reduceMotion: Bool {
 #if DEBUG
       DictationCapsuleReduceMotionOverride.resolve(
         override: reduceMotionOverrideForTesting,
-        fallback: accessibilityReduceMotion
+        fallback: accessibilityReduceMotion || reduceMotionProvider()
       )
 #else
-      accessibilityReduceMotion
+      accessibilityReduceMotion || reduceMotionProvider()
 #endif
     }
 
@@ -4251,6 +4253,7 @@
       fleckPillModel: FleckPillLivePresentationModel,
       errorPresentationModel: FleckErrorPresentationModel,
       monotonicNow: @escaping @MainActor () -> TimeInterval,
+      reduceMotionProvider: @escaping @MainActor () -> Bool,
       markImage: NSImage?,
       inputRouter: DictationCapsuleInputRouter,
       automaticallyAdvancesLivePill: Bool,
@@ -4271,6 +4274,7 @@
         monotonicNow: monotonicNow,
         automaticallyAdvancesLivePill: automaticallyAdvancesLivePill,
         onLivePillAnimationFrame: onLivePillAnimationFrame,
+        reduceMotionProvider: reduceMotionProvider,
         markImage: markImage
       )
 #if DEBUG

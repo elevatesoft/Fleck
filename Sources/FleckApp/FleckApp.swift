@@ -850,6 +850,12 @@ import FleckFiling
     var capsuleController: DictationCapsuleController {
       if let presentedCapsule { return presentedCapsule }
       let controller = DictationCapsuleController(
+        reduceMotionProvider: { [weak self] in
+          AppMotion.isReduced(
+            system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            app: self?.appState?.preferences.reduceMotionInFleck ?? false
+          )
+        },
         theme: appState?.themeSnapshot ?? .initial,
         requiresPaperArtwork: true
       )

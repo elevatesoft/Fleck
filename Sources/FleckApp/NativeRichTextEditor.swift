@@ -2287,7 +2287,7 @@
       }
       let chartsChanged = document.inlineCharts.update(
         source: source, theme: theme, appearance: chromeAppearance,
-        isVisible: isVisible, isEnabled: isEnabled, remap: remap,
+        isVisible: isVisible, isEnabled: isEnabled, reduceMotion: reduceMotion, remap: remap,
         commands: commands, currentNote: noteDataContext
       )
       let tablesChanged = document.inlineTables.update(

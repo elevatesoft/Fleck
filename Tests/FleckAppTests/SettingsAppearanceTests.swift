@@ -113,10 +113,12 @@ func settingsPrimaryButtonLabelsStayLegible(
     appSource.components(separatedBy: "var capsuleController: DictationCapsuleController {").dropFirst().first?
       .components(separatedBy: "let historyController:").first
   )
-  #expect(
-    capsuleFactory.filter { !$0.isWhitespace }
-      .contains("DictationCapsuleController(theme:appState?.themeSnapshot??.initial")
-  )
+  let capsuleInitializer = try #require(
+    capsuleFactory.components(separatedBy: "let controller = DictationCapsuleController(")
+      .dropFirst().first
+  ).filter { !$0.isWhitespace }
+  #expect(capsuleInitializer.contains("theme:appState?.themeSnapshot??.initial"))
+  #expect(capsuleInitializer.contains("app:self?.appState?.preferences.reduceMotionInFleck??false"))
   let capsuleThemeSubscription = try #require(
     appSource.components(separatedBy: "themeSnapshotSubscription = appState.$themeSnapshot.sink").dropFirst().first?
       .components(separatedBy: "coordinator.setEventObserver").first
