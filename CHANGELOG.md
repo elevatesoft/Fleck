@@ -23,7 +23,7 @@ add a changelog entry.
 - Command-Z undoes edits in the note on screen, not elsewhere in the window.
 
 ### Anonymous usage reports are on by default
-- Fleck now shares purely anonymous, basic usage counts and speed unless you turned reporting off before. Turn it off in Settings → General → Privacy.
+- Fleck now shares purely anonymous, basic usage counts and speed. Usage reports are on by default. If you turned them off in Fleck 1.15, they stay off. A choice from an older version may not carry over, so check Settings → General → Privacy.
 
 ## [1.15.1] - 2026-12-19
 

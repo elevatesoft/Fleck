@@ -364,7 +364,7 @@ final class MockUpdateChecker: AppUpdateChecking {
     ("FleckBuildFlavor", "development"),
     ("FleckVersion", "1.5.9-beta.1"),
     ("CFBundleShortVersionString", "1.5.8"),
-    ("FleckAppleDictationOnly", false),
+    ("FleckAppleDictationOnly", "false"),
     ("FleckAppleDictationOnly", nil),
     ("FleckDevelopmentAccess", true),
     ("FleckDevelopmentAccess", nil),
@@ -372,14 +372,34 @@ final class MockUpdateChecker: AppUpdateChecking {
     ("FleckCandidateStatus", "Candidate"),
     ("FleckBaselineRecordID", "private-registry"),
   ]
-  for (key, value) in changes {
-    var info = buildIdentityInfo()
-    info[key] = value
-    #expect(AppUpdateCurrentIdentity(
-      infoDictionary: info, bundleIdentifier: "com.harryjin.fleck"
-    ) == nil)
+  for appleDictationOnly in [true, false] {
+    for (key, value) in changes {
+      var info = buildIdentityInfo()
+      info["FleckAppleDictationOnly"] = appleDictationOnly
+      info[key] = value
+      #expect(AppUpdateCurrentIdentity(
+        infoDictionary: info, bundleIdentifier: "com.harryjin.fleck"
+      ) == nil, "\(key)")
+    }
   }
 }
+
+@Test func AppUpdateIdentityAcceptsBothShippedEditions() {
+  for appleDictationOnly in [true, false] {
+    var info = buildIdentityInfo()
+    info["FleckAppleDictationOnly"] = appleDictationOnly
+    #expect(AppUpdateCurrentIdentity(
+      infoDictionary: info, bundleIdentifier: "com.harryjin.fleck"
+    ) != nil, "Apple Speech only: \(appleDictationOnly)")
+  }
+}
+
+#if canImport(Sparkle)
+@Test @MainActor func AppUpdateControllerHasASparkleCheckerInEveryEdition() throws {
+  let factory = try #require(Mirror(reflecting: AppUpdateController()).descendant("checkerFactory"))
+  #expect(String(describing: factory) != "nil")
+}
+#endif
 
 @Test @MainActor func AppUpdateControllerIsInertUntilAnExplicitCheckAndSingleFlight() {
   let checker = MockUpdateChecker()

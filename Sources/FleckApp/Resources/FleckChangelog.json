@@ -48,7 +48,7 @@
             {
               "type": "text",
               "lead": "Dictation history and recovery.",
-              "text": "A recording that could not be turned into text stays in Dictation History while Fleck is open, so you can export or delete it."
+              "text": "A recording that doesn't get transcribed is saved on your Mac, even if you quit Fleck or have history turned off. It stays until Fleck transcribes it or you delete it in Dictation History."
             },
             {
               "type": "text",
@@ -83,7 +83,7 @@
             {
               "type": "text",
               "lead": "Anonymous usage reports.",
-              "text": "In 2.0.0, reports are on by default. A notice in the Notes window says so the first time. If you turned reporting off before, it stays off."
+              "text": "Usage reports are on by default. If you turned them off in Fleck 1.15, they stay off. A choice from an older version may not carry over, so check Settings → General → Privacy. A notice in the Notes window tells you about the reports the first time."
             }
           ]
         },
@@ -118,7 +118,12 @@
             {
               "type": "text",
               "lead": "",
-              "text": "Purely anonymous, basic usage reports are on by default unless you turned them off before. They are used only to improve Fleck. Fleck sends:"
+              "text": "Usage reports are on by default. If you turned them off in Fleck 1.15, they stay off. A choice from an older version may not carry over, so check Settings → General → Privacy."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The reports are purely anonymous and basic, and are used only to improve Fleck. Fleck sends:"
             },
             {
               "type": "text",
