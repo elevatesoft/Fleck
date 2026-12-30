@@ -1366,6 +1366,32 @@ private func markerPrefixRange(in text: NSString) -> NSRange {
   #expect(textView.typingAttributes[.link] == nil)
 }
 
+@Test @MainActor func plainURLPasteInCompactTableKeepsTheCellPlain() throws {
+  let body = "Inventory\n| Site | State |\n| --- | --- |\n| Replace | Ready |\nNext step"
+  let (window, textView, commands) = expansionEditor(body)
+  defer { window.close() }
+  let note = Note(title: "Note", body: body)
+  textView.webLinkCommands = commands
+  textView.webLinkNote = { note }
+  let cell = (body as NSString).range(of: "Replace")
+  let address = "https://example.com/"
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  pasteboard.clearContents()
+  pasteboard.setString(address, forType: .string)
+
+  textView.setSelectedRange(cell)
+  #expect(!textView.pasteWebLink(address))
+  textView.paste(from: pasteboard)
+
+  let storage = try #require(textView.textStorage)
+  #expect(storage.attribute(.link, at: cell.location, effectiveRange: nil) == nil)
+  #expect(NoteMarkdownTable.blocks(in: textView.string).first?.table.rows == [[address, "Ready"]])
+
+  textView.setSelectedRange((textView.string as NSString).range(of: "Next step"))
+  #expect(textView.pasteWebLink(address))
+}
+
 @Test(arguments: [false, true])
 @MainActor func renamingWebLinkPlacesCaretAfterTitleWithoutLinkTyping(isUntitled: Bool) throws {
   let address = "https://example.com/"
