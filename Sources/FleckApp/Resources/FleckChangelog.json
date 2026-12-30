@@ -2,6 +2,32 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "2.0.1-beta.1",
+      "date": "2026-12-30",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The anonymous usage notice appears after setup. Fleck waits until the notice is shown before sending usage reports."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "The `fleck` command opens the copy that installed it, unless Fleck is already running or that copy is no longer available."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "2.0.0",
       "date": "2026-12-29",
       "title": "Hold a key and talk",

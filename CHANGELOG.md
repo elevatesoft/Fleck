@@ -4,6 +4,13 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [2.0.1-beta.1] - 2026-12-30
+
+### Fixed
+
+- The anonymous usage notice appears after setup. Fleck waits until the notice is shown before sending usage reports.
+- The `fleck` command opens the copy that installed it, unless Fleck is already running or that copy is no longer available.
+
 ## [2.0.0] - 2026-12-29
 
 ### Made for every Apple silicon Mac
