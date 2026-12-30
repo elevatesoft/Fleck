@@ -72,3 +72,61 @@ import Testing
       .write(to: URL(fileURLWithPath: path).appendingPathComponent("pinned-header-\(Int(width)).png"))
   }
 }
+
+@Test(arguments: [false, true])
+@MainActor func pinnedMonochromeHeaderMatchesNavigationBackground(customBackground: Bool) async throws {
+  let image = try await pinnedNotesHeaderImage(customBackground: customBackground)
+  let strip = try #require(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 6))
+  let navigation = try #require(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh * 5 / 6))
+  let stripHex = try #require(FleckColorHex.hex(from: strip))
+  #expect(stripHex == FleckColorHex.hex(from: navigation))
+  #expect(stripHex == (customBackground ? "#323044" : "#191A1B"))
+}
+
+@MainActor private func pinnedNotesHeaderImage(
+  customBackground: Bool
+) async throws -> NSBitmapImageRep {
+  _ = NSApplication.shared
+  let size = NSSize(width: 720, height: 430)
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let state = AppState(store: LocalStore(rootURL: root), saveOperation: { _, _, _, _ in .committed })
+  await state.waitUntilInitialLoad()
+  let note = Note(title: "Pinned header", body: "Synthetic note for header colors.", folderID: nil)
+  state.workspace = Workspace(notes: [note], selectedNoteID: note.id, folders: [])
+  state.updatePreferences {
+    $0.theme = .dark
+    $0.colorTheme = .monochrome
+    $0.chromeAppearance = .solid
+    if customBackground {
+      var colors = FleckCustomColors()
+      colors.set("#323044", for: .editorOpaque, in: .dark)
+      $0.customColors = colors
+    }
+  }
+  let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+  let window = NSWindow(
+    contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false
+  )
+  window.appearance = NSAppearance(named: .darkAqua)
+  let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+    NotesPanel(dictationRuntime: runtime, isPinned: true, sizing: .container)
+  })
+  window.contentView = host
+  window.setContentSize(size)
+  defer { window.contentView = nil }
+  for _ in 0..<5 {
+    host.layoutSubtreeIfNeeded()
+    await Task.yield()
+  }
+  do {
+    let rect = NSRect(x: 0, y: host.isFlipped ? 0 : host.bounds.height - 60, width: host.bounds.width, height: 60)
+    let image = try #require(host.bitmapImageRepForCachingDisplay(in: rect))
+    host.cacheDisplay(in: rect, to: image)
+    await runtime.shutdown()
+    return image
+  } catch {
+    await runtime.shutdown()
+    throw error
+  }
+}
