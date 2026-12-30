@@ -36,6 +36,14 @@ private func isTopLevel(_ text: String) -> Bool {
     return first != " " && first != "\t"
 }
 
+private func isPipeFramed(_ line: String) -> Bool {
+    guard line.hasPrefix("|") else { return false }
+    let text = line.trimmingCharacters(in: .whitespaces)
+    let prefix = text.dropLast()
+    guard !prefix.isEmpty, text.last == "|" else { return false }
+    return prefix.reversed().prefix(while: { $0 == "\\" }).count.isMultiple(of: 2)
+}
+
 private func cells(in line: String) -> [String]? {
     let text = line.trimmingCharacters(in: .whitespaces)
     var pipes: [String.Index] = []
@@ -414,13 +422,14 @@ public struct NoteMarkdownTable: Equatable, Sendable {
                 fence = opening; index += 1; continue
             }
             guard index + 1 < allLines.count, isTopLevel(line.text),
-                  index == 0 || isBlank(allLines[index - 1].text),
                   !isInterrupt(line.text), line.text.utf16.count <= Limits.lineUTF16
             else { index += 1; continue }
 
             let delimiterLine = allLines[index + 1]
             guard isTopLevel(delimiterLine.text),
                   delimiterLine.text.utf16.count <= Limits.lineUTF16,
+                  index == 0 || isBlank(allLines[index - 1].text)
+                    || (isPipeFramed(line.text) && isPipeFramed(delimiterLine.text)),
                   let headers = cells(in: line.text),
                   let delimiterCells = cells(in: delimiterLine.text),
                   headers.count == delimiterCells.count,
@@ -440,10 +449,12 @@ public struct NoteMarkdownTable: Equatable, Sendable {
                 { break }
                 guard isTopLevel(candidate.text),
                       candidate.text.utf16.count <= Limits.lineUTF16,
-                      let row = cells(in: candidate.text)
-                else { invalid = true; break }
-                guard row.count == headers.count,
-                      row.allSatisfy({ $0.utf16.count <= Limits.cellUTF16 })
+                      let row = cells(in: candidate.text), row.count == headers.count
+                else {
+                    invalid = candidate.text.trimmingCharacters(in: .whitespaces).hasPrefix("|")
+                    break
+                }
+                guard row.allSatisfy({ $0.utf16.count <= Limits.cellUTF16 })
                 else { invalid = true; break }
                 rows.append(row)
                 if rows.count > Limits.rows { invalid = true; break }
@@ -458,11 +469,19 @@ public struct NoteMarkdownTable: Equatable, Sendable {
 
             var chart: NoteTableChartSpec?
             var chartRange: NSRange?
-            if rowIndex + 1 < allLines.count, isBlank(allLines[rowIndex].text),
-               isTopLevel(allLines[rowIndex + 1].text) {
-                let parsed = parseChartMarker(allLines[rowIndex + 1].text)
-                chart = parsed.spec
-                if parsed.recognized { chartRange = allLines[rowIndex + 1].contentRange }
+            if rowIndex < allLines.count {
+                let separated = isBlank(allLines[rowIndex].text)
+                let markerIndex = rowIndex + (separated ? 1 : 0)
+                if markerIndex < allLines.count {
+                    let marker = allLines[markerIndex]
+                    if isTopLevel(marker.text) {
+                        let parsed = parseChartMarker(marker.text)
+                        chart = parsed.spec
+                        if parsed.recognized && (separated || chart != nil) {
+                            chartRange = marker.contentRange
+                        }
+                    }
+                }
             }
             let table = NoteMarkdownTable(headers: headers, rows: rows, alignments: alignments)
             let ending = line.lineEnding
