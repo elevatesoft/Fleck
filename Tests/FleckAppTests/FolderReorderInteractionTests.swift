@@ -435,6 +435,114 @@ func notesFolderDropsCommitBeforeNativeSourceEnd(toUnfiled: Bool, surface: Nativ
   await runtime.shutdown()
 }
 
+@Test(arguments: NativeNoteDropSurface.allCases) @MainActor
+func reorderInteractionNativeLifetimeDoesNotEndBetweenPointerEvents(surface: NativeNoteDropSurface) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folders = try ["Start", "A wider folder", "End"].map { try Folder(name: $0) }
+  let ids = folders.map(\.id)
+  let note = Note(title: "Keep this note selected")
+  let store = LocalStore(rootURL: root)
+  let state = AppState(store: store)
+  await state.waitUntilInitialLoad()
+  state.workspace = Workspace(notes: [note], selectedNoteID: note.id, folders: folders)
+  let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+  let host = NSHostingView(rootView: NotesPanel(
+    dictationRuntime: runtime, isPinned: surface != .menu, isEmbedded: surface == .embedded,
+    sizing: surface == .menu ? .storedPreferences : .container
+  ).environmentObject(state).environment(\._accessibilityReduceMotion, true)
+    .environment(\.layoutDirection, .leftToRight))
+  let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 680, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  window.makeKeyAndOrderFront(nil)
+  defer { window.contentView = nil; window.orderOut(nil); window.close() }
+  for _ in 0..<40 {
+    host.layoutSubtreeIfNeeded()
+    await Task.yield()
+  }
+
+  func findRegion(_ view: NSView) -> FolderTabDropRegionView? {
+    if let region = view as? FolderTabDropRegionView { return region }
+    return view.subviews.lazy.compactMap(findRegion).first
+  }
+  let region = try #require(findRegion(host))
+  let controller = try #require(region.controller)
+  let sources = region.reorderSourceViews()
+  #expect(Set(sources.keys) == Set(ids))
+  let source = try #require(sources[ids[0]])
+  let final = try #require(sources[ids[2]])
+  let sourceFrame = region.convert(source.bounds, from: source)
+  let finalFrame = region.convert(final.bounds, from: final)
+  let from = region.convert(NSPoint(x: sourceFrame.midX, y: sourceFrame.midY), to: nil)
+  let visibleRegion = try #require(MenuWindowDropGeometry.targetRect(for: region, in: window))
+  let finalRight = region.convert(NSPoint(x: finalFrame.maxX, y: finalFrame.midY), to: nil)
+  try #require(visibleRegion.maxX > finalRight.x + 2)
+  let to = NSPoint(x: (finalRight.x + visibleRegion.maxX) / 2, y: finalRight.y)
+  let begin = try #require(source.onNativeBegin)
+  let didBegin = try #require(source.onBegan)
+  let folderType = NSPasteboard.PasteboardType(FolderDragPayload.folderType.identifier)
+  #expect(region.registeredDraggedTypes == [folderType])
+  #expect(region.hitTest(NSPoint(x: region.bounds.midX, y: region.bounds.midY)) == nil)
+
+  let (_, cancelledWriter, cancelledEnd) = begin()
+  #expect((cancelledWriter as? NSPasteboardItem)?.data(forType: folderType) != nil)
+  didBegin(window.convertPoint(toScreen: from))
+  #expect(controller.inside)
+  #expect(source.layer?.opacity == 0)
+  #expect(NSEvent.pressedMouseButtons == 0)
+  try await Task.sleep(for: .milliseconds(120))
+  #expect(controller.inside)
+  #expect(state.workspace.folders.map(\.id) == ids)
+  cancelledEnd([])
+  #expect(!controller.inside)
+  #expect(controller.preview == nil)
+  #expect(source.layer?.opacity == 1)
+  #expect(state.workspace.folders.map(\.id) == ids)
+
+  let (_, writer, end) = begin()
+  let item = try #require(writer as? NSPasteboardItem)
+  let data = try #require(item.data(forType: folderType))
+  didBegin(window.convertPoint(toScreen: from))
+  let pasteboard = NSPasteboard(name: .init("folder-slot-" + UUID().uuidString))
+  pasteboard.declareTypes([folderType], owner: nil)
+  pasteboard.setData(data, forType: folderType)
+  let foreign = DraggingInfoProbe(window: window, location: to, pasteboard: pasteboard)
+  #expect(region.draggingEntered(foreign).isEmpty)
+  let native = ReorderNativeSource(id: UUID(), source: nil, began: nil, end: end)
+  let payload = DraggingInfoProbe(window: window, location: to, pasteboard: pasteboard, source: native)
+  #expect(region.draggingEntered(payload) == .move)
+  #expect(controller.preview?.destination == 2)
+  #expect(state.workspace.folders.map(\.id) == ids)
+  #expect((final.layer?.transform.m41 ?? 0) < 0)
+  #expect(region.prepareForDragOperation(payload))
+  #expect(!payload.animatesToDestination)
+  #expect(region.performDragOperation(payload))
+  #expect(!region.performDragOperation(payload))
+  let expected = [ids[1], ids[2], ids[0]]
+  #expect(state.workspace.folders.map(\.id) == expected)
+  #expect(state.workspace.selectedNoteID == note.id)
+  if surface != .menu { native.end(.move) }
+  for _ in 0..<40 {
+    host.layoutSubtreeIfNeeded()
+    if controller.committedClearTask == nil { break }
+    await Task.yield()
+  }
+  #expect(controller.committedClearTask == nil)
+  let placed = region.reorderSourceViews()
+  #expect(placed[ids[2]]?.layer?.transform.m41 == 0)
+  #expect(placed[ids[1]]?.layer?.transform.m41 == 0)
+  if surface == .menu { native.end(.move) }
+  #expect(controller.preview == nil)
+  #expect(source.layer?.opacity == 1)
+  try await state.flushPendingPersistenceForAgent()
+  let reopened = try await LocalStore(rootURL: root).loadWorkspace()
+  #expect(reopened.folders.map(\.id) == expected)
+  await state.quiescePersistenceForTesting()
+  await runtime.shutdown()
+}
+
 @Test @MainActor
 func menuWindowDropRejectsForeignSourceAndForgedOrMalformedActivePayload() throws {
   let source = NoteDropSource(noteID: UUID(), sourceFolderID: nil)

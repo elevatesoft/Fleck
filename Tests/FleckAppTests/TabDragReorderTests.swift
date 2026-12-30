@@ -230,9 +230,11 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   let navigator = try #require(
     source.components(separatedBy: "private struct FolderNavigator").last
   )
-  let tabDropDelegate = try #require(
-    source.components(separatedBy: "private struct TabDropDelegate").last?
-      .components(separatedBy: "private struct ToolbarIconLabel").first
+  let controller = try #require(
+    source.range(of: "final class FluidTabDragController").flatMap { start in
+      source.range(of: "final class FluidTabDestinationView", range: start.upperBound..<source.endIndex)
+        .map { source[start.upperBound..<$0.lowerBound] }
+    }
   )
 
   #expect(payload.contains("let dragSessionID: UUID"))
@@ -243,7 +245,7 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   #expect(tabStrip.contains("noteDropSource = source"))
   #expect(tabStrip.contains("noteProvider(source: source)"))
   #expect(tabStrip.contains("reorderDragSession?.cancel()"))
-  #expect(tabDropDelegate.contains("session.acceptReorder"))
+  #expect(controller.contains("session.acceptReorder"))
   #expect(navigator.contains("delegate: noteDropDelegate("))
   #expect(navigator.contains("expectedSource: NoteDropSource"))
   #expect(navigator.contains("dragSession.acceptNoteTransfer"))
@@ -296,16 +298,21 @@ private func nativeTabDragMaximumPixelComponentDelta(from source: NSImage, to re
   let navigator = try #require(
     source.components(separatedBy: "private struct FolderNavigator").last
   )
-  let dropDelegate = try #require(
-    source.components(separatedBy: "private struct TabDropDelegate").last?
-      .components(separatedBy: "private struct ToolbarIconLabel").first
+  let controller = try #require(
+    source.range(of: "final class FluidTabDragController").flatMap { start in
+      source.range(of: "final class FluidTabDestinationView", range: start.upperBound..<source.endIndex)
+        .map { source[start.upperBound..<$0.lowerBound] }
+    }
   )
 
   #expect(tabStrip.contains("let source = NoteDropSource"))
   #expect(tabStrip.contains("noteDropSource = source"))
   #expect(tabStrip.contains("sourceFolderID: note.folderID"))
   #expect(tabStrip.contains("if noteDropSource == source { noteDropSource = nil }"))
-  #expect(dropDelegate.contains("interaction = nil"))
+  #expect(controller.contains("func ended(sessionID: UUID, operation: NSDragOperation)"))
+  #expect(controller.contains("reset(animated: !committed, keepSourceHidden: settling)"))
+  #expect(controller.contains("pendingInteraction = nil"))
+  #expect(controller.contains("preview = nil"))
   #expect(navigator.contains("NoteDropPresentation.isValidTarget"))
   #expect(navigator.contains("draggedSource"))
   #expect(navigator.contains(".onChange(of: draggedSource)"))
@@ -1436,24 +1443,6 @@ private func hostedTabReorderDiagnosticNumber(_ value: Double?) -> String {
   #expect(drag.destination == nil)
 }
 
-
-@Test @MainActor
-func reorderInteractionNativeLifetimeDoesNotEndBetweenPointerEvents() throws {
-  // The real native drag trace reports zero global pressed buttons after onDrag.
-  // A live source must survive the edge-scroll timer until its native end signal.
-  let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 50),
-    styleMask: [.borderless], backing: .buffered, defer: false)
-  window.isReleasedWhenClosed = false
-  let view = ReorderDragLifecycle.DragView(frame: window.contentView!.bounds)
-  var cancellations = 0
-  view.cancel = { cancellations += 1 }
-  window.contentView!.addSubview(view)
-  defer { view.setActive(false); window.close() }
-  #expect(NSEvent.pressedMouseButtons == 0)
-  view.setActive(true)
-  RunLoop.main.run(until: Date().addingTimeInterval(0.12))
-  #expect(cancellations == 0)
-}
 
 @Test @MainActor func hostedNotesPanelTabOverflowNativeDestinationMeasuresRealUnequalSourcesAndBlankTail() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
