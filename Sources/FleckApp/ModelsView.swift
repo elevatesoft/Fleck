@@ -584,14 +584,15 @@
         )
         .accessibilityIdentifier("models-empty-cleanup")
       } else {
-        SettingsInlineEmptyState(
-          symbol: "magnifyingglass",
+        SettingsEmptyState(
+          art: .symbol("magnifyingglass"),
           title: "No models match",
           detail: noMatchesDetail,
           actionTitle: "Clear filters",
           actionID: "models-clear-filters",
           action: clearFilters
         )
+        .padding(.vertical, 56)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("models-empty-filter-results")
       }

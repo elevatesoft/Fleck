@@ -74,7 +74,7 @@ import Testing
   #expect(!source.contains(#"Text("Active engine:"#))
   #expect(source.contains("private var dictationReadinessButton: some View"))
   #expect(source.contains(
-    "Button(\"Check readiness…\") {\n          isReadinessPopoverPresented.toggle()\n        }\n        .buttonStyle(DictationPaperButtonStyle(minWidth: 126, labelFont: dictationActionFont))"
+    "Button(\"Check readiness…\") {\n          isReadinessPopoverPresented.toggle()\n        }\n        .buttonStyle(DictationPaperButtonStyle(minWidth: 126))"
   ))
   #expect(source.contains("private var dictationReadinessPopover: some View"))
   #expect(source.contains(".popover(isPresented: $isReadinessPopoverPresented"))
@@ -10370,6 +10370,20 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
     NotificationCenter.default.post(name: NSTableView.selectionDidChangeNotification, object: sidebar)
     await settleSettingsHost(host)
 
+    let captureFrames = try ["Modifier key", "Shortcut behavior", "Microphone"].map { label in
+      let picker = try #require(settingsAccessibilityElements(
+        in: host, identifier: label, attribute: "accessibilityLabel"
+      ).first { settingsAccessibilityRole($0) == "AXButton" })
+      return try #require(settingsAccessibilityFrame(picker))
+    }
+    for frame in captureFrames {
+      #expect(abs(frame.width - captureFrames[0].width) < 0.5)
+      #expect(abs(frame.maxX - captureFrames[0].maxX) < 0.5)
+    }
+    if let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+      try settingsCapture(host, named: "dictation-controls-\(name).png", in: directory)
+    }
+
     let clearProbe = try #require(
       settingsSearchProbe(SettingsSearchTarget.dictationClearHistory.accessibilityIdentifier, in: host)
     )
@@ -10386,6 +10400,12 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
     let open = try #require(findOpen())
     #expect(settingsAccessibilityAttribute(open, "accessibilityLabel") as? String == "Open Dictation History")
     let openFrame = try #require(settingsAccessibilityFrame(open))
+    let clear = try #require(settingsAccessibilityElements(
+      in: host, identifier: "Clear History…", attribute: "accessibilityLabel"
+    ).first { settingsAccessibilityRole($0) == "AXButton" })
+    let clearButtonFrame = try #require(settingsAccessibilityFrame(clear))
+    #expect(abs(openFrame.width - clearButtonFrame.width) < 0.5)
+    #expect(abs(openFrame.maxX - clearButtonFrame.maxX) < 0.5)
     let clearFrame = window.convertToScreen(clearProbe.convert(clearProbe.bounds, to: nil))
     #expect(openFrame.minY > clearFrame.midY)
     #expect(openFrame.minY - clearFrame.maxY < 80)

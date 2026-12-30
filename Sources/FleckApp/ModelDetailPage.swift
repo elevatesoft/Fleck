@@ -163,24 +163,79 @@
 
   struct ModelsBackLink: View {
     @Environment(\.fleckThemeSnapshot) private var theme
+    @FocusState private var focused: Bool
+    @State private var hovered = false
     let onBack: () -> Void
 
     var body: some View {
+      let paint = ModelsPaint(theme: theme)
       Button(action: onBack) {
         HStack(spacing: 5) {
           Image(systemName: "chevron.left")
-            .font(.system(size: 10, weight: .semibold))
-            .frame(width: 12, height: 12)
+            .font(.system(size: 11, weight: .semibold))
             .accessibilityHidden(true)
           Text("Models")
-            .font(.system(size: 12))
+            .font(.system(size: 13, weight: .medium))
         }
-        .foregroundStyle(ModelsPaint(theme: theme).secondary)
+        .foregroundStyle(paint.title)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 28)
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(ModelsBackLinkStyle(paint: paint, hovered: hovered))
+      .onHover { hovered = $0 }
+      .focused($focused)
+      .focusEffectDisabled()
+      .fleckNeutralControlOutline(isFocused: focused, cornerRadius: 7)
+      .padding(.leading, -6)
+      .help("Back to Models")
       .accessibilityLabel("Back to Models")
       .accessibilityIdentifier("models-back")
+    }
+  }
+
+  private struct ModelsBackLinkStyle: ButtonStyle {
+    let paint: ModelsPaint
+    let hovered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label.background(
+        configuration.isPressed ? paint.controlPressed
+          : hovered ? paint.controlPressed.opacity(0.65) : .clear,
+        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+      )
+    }
+  }
+
+  private struct ModelDetailStatsLayout: Layout {
+    func sizeThatFits(
+      proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) -> CGSize {
+      guard !subviews.isEmpty else { return .zero }
+      let count = CGFloat(subviews.count)
+      let width: CGFloat
+      if let proposedWidth = proposal.width, proposedWidth.isFinite {
+        width = proposedWidth
+      } else {
+        width = (subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0) * count
+      }
+      let tile = ProposedViewSize(width: width / count, height: nil)
+      return CGSize(width: width, height: subviews.map { $0.sizeThatFits(tile).height }.max() ?? 0)
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      guard !subviews.isEmpty else { return }
+      let width = bounds.width / CGFloat(subviews.count)
+      let tile = ProposedViewSize(width: width, height: bounds.height)
+      for (index, subview) in subviews.enumerated() {
+        subview.place(
+          at: CGPoint(x: bounds.minX + CGFloat(index) * width, y: bounds.minY),
+          anchor: .topLeading, proposal: tile
+        )
+      }
     }
   }
 
@@ -244,8 +299,10 @@
     var body: some View {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          ModelsBackLink(onBack: onBack)
-          header
+          VStack(alignment: .leading, spacing: 12) {
+            ModelsBackLink(onBack: onBack)
+            header
+          }
           descriptionBlock
           glanceSection
           if let example = content.example {
@@ -309,12 +366,14 @@
     private var glanceSection: some View {
       ModelsCard {
         VStack(spacing: 0) {
-          HStack(spacing: 0) {
+          ModelDetailStatsLayout {
             ForEach(Array(content.stats.enumerated()), id: \.element.id) { index, stat in
-              if index > 0 {
-                Rectangle().fill(paint.hairline).frame(width: 1).accessibilityHidden(true)
-              }
               statTile(stat)
+                .overlay(alignment: .leading) {
+                  if index > 0 {
+                    Rectangle().fill(paint.hairline).frame(width: 1).accessibilityHidden(true)
+                  }
+                }
             }
           }
           .fixedSize(horizontal: false, vertical: true)
@@ -467,11 +526,13 @@
     var body: some View {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          ModelsBackLink(onBack: onBack)
-          Text("Credits and licenses")
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(paint.title)
-            .accessibilityAddTraits(.isHeader)
+          VStack(alignment: .leading, spacing: 12) {
+            ModelsBackLink(onBack: onBack)
+            Text("Credits and licenses")
+              .font(.system(size: 20, weight: .semibold))
+              .foregroundStyle(paint.title)
+              .accessibilityAddTraits(.isHeader)
+          }
           Text("These models are third-party material and are not covered by Fleck’s MPL-2.0 license.")
             .font(.system(size: 13))
             .foregroundStyle(paint.body)

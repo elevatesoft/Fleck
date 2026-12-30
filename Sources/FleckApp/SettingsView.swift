@@ -3307,7 +3307,7 @@
           HStack {
             dictationReadinessButton
             Spacer()
-            modelsLink.buttonStyle(DictationPaperButtonStyle(minWidth: 97, labelFont: dictationActionFont))
+            modelsLink.buttonStyle(DictationPaperButtonStyle(minWidth: 97))
           }
           .padding(.top, 3)
         } else {
@@ -3376,7 +3376,7 @@
         Button("Check readiness…") {
           isReadinessPopoverPresented.toggle()
         }
-        .buttonStyle(DictationPaperButtonStyle(minWidth: 126, labelFont: dictationActionFont))
+        .buttonStyle(DictationPaperButtonStyle(minWidth: 126))
       } else {
         Button {
           isReadinessPopoverPresented.toggle()
@@ -3497,10 +3497,6 @@
 
     private var readinessFont: Font {
       uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize), weight: .medium)
-    }
-
-    private var dictationActionFont: Font {
-      uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize))
     }
 
     private func readinessColor(_ dark: String, _ light: String) -> Color {
@@ -3785,14 +3781,18 @@
       options: [(value: Selection, title: String)],
       disabled: Set<Selection> = []
     ) -> some View {
-      SettingsPaperMenuSelector(
+      let width = SettingsPaperStyle.scaled(190, for: typeSize)
+      return SettingsPaperMenuSelector(
         title: title,
         selection: selection,
         options: options,
         disabledValues: disabled,
         menuEdge: .trailing,
-        minWidth: SettingsPaperStyle.scaled(190, for: typeSize)
+        maximumLabelWidth: width,
+        compressesWhenNarrow: true,
+        contentSpacing: 8
       )
+      .frame(width: width)
     }
 
     private var experienceAndHistory: some View {
@@ -3812,7 +3812,7 @@
           .accessibilityLabel("Open Dictation History")
           .accessibilityIdentifier("fleck-settings-open-dictation-history")
           if usesPaperPane {
-            open.buttonStyle(DictationPaperButtonStyle(minWidth: 105))
+            open.buttonStyle(DictationPaperButtonStyle(minWidth: 112))
           } else {
             open
           }
@@ -3828,7 +3828,7 @@
             showsHistoryClearConfirmation = true
           }
           if usesPaperPane {
-            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 105, labelFont: dictationActionFont))
+            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 112))
           } else {
             clear
           }
@@ -3956,7 +3956,7 @@
             Text(title)
               .font(uiFont.font(
                 size: SettingsPaperStyle.scaled(13, for: typeSize),
-                weight: .regular
+                weight: .medium
               ))
               .foregroundStyle(shellColor(Color(nsColor: NSColor(hex: "#ECECEA")!), .textPrimary))
               .frame(minHeight: 18, alignment: .leading)
@@ -4001,7 +4001,7 @@
       if usesPaperPane {
         VStack(alignment: .leading, spacing: 9) {
           Text(group.rawValue)
-            .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize), weight: .medium))
+            .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize), weight: .semibold))
             .foregroundStyle(SettingsPaperStyle.section(theme))
             .frame(minHeight: 17)
             .accessibilityAddTraits(.isHeader)
@@ -4256,11 +4256,10 @@
 
   private struct DictationPaperButtonStyle: ButtonStyle {
     var minWidth: CGFloat = 0
-    var labelFont: Font? = nil
 
     func makeBody(configuration: Configuration) -> some View {
       configuration.label.modifier(
-        DictationPaperControlSurface(minWidth: minWidth, isPressed: configuration.isPressed, labelFont: labelFont)
+        DictationPaperControlSurface(minWidth: minWidth, isPressed: configuration.isPressed)
       )
     }
   }
@@ -4294,23 +4293,17 @@
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.isEnabled) private var isEnabled
     let minWidth: CGFloat
-    var horizontalPadding: CGFloat = 10
-    var isPressed = false
-    var alignment: Alignment = .center
-    var labelFont: Font? = nil
+    let isPressed: Bool
 
     func body(content: Content) -> some View {
-      let shape = RoundedRectangle(cornerRadius: 5)
+      let shape = RoundedRectangle(cornerRadius: 7)
       return content
-        .font(labelFont ?? uiFont.font(
-          size: SettingsPaperStyle.scaled(12, for: typeSize),
-          weight: theme.increasedContrast ? .regular : .light
-        ))
+        .font(uiFont.font(size: SettingsPaperStyle.scaled(12.5, for: typeSize)))
         .foregroundStyle(SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#ECECEA")!),
           fallback: .textPrimary, theme: theme))
-        .padding(.horizontal, horizontalPadding)
+        .padding(.horizontal, 10)
         .padding(.vertical, 3)
-        .frame(minWidth: minWidth, minHeight: 27, alignment: alignment)
+        .frame(minWidth: minWidth, minHeight: 27)
         .fleckHoverFill(in: shape)
         .background(SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#3A3A3A")!),
           fallback: .raised, theme: theme), in: shape)
