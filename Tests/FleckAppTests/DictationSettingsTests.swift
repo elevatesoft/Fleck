@@ -3783,6 +3783,209 @@ func DictationRuntimeSystemInterruptionFinishesAToolbarStartedCapture(
   await fixture.runtime.shutdown()
 }
 
+@Test(arguments: [true, false]) @MainActor
+func DictationRuntimeRefreshesChangedCapturePermissionOnceAfterSaveAndBeforeEveryCapture(
+  revokesMicrophone: Bool
+) async throws {
+  func availability(
+    microphone: DictationPermissionStatus = .authorized,
+    speech: DictationPermissionStatus = .authorized
+  ) -> DictationAvailability {
+    .evaluate(.init(
+      osMajorVersion: 26,
+      architecture: .appleSilicon,
+      microphonePermission: microphone,
+      speechPermission: speech,
+      appleOnDeviceRecognitionSupported: true,
+      enhancedModelReady: false,
+      foundationModelAvailable: true
+    ))
+  }
+
+  let granted = availability()
+  let denied = revokesMicrophone
+    ? availability(microphone: .denied)
+    : availability(speech: .denied)
+  let deniedCopy = try #require(denied.standardFailureCopy)
+  let permissions = RuntimeAvailabilityBox(granted)
+  var queryCount = 0
+  var queryCountAtCompletion: Int?
+  var revokesAtCompletion = true
+  let fixture = try await RuntimeFixture(
+    finalText: "saved",
+    capsuleEnabled: true,
+    availabilityProvider: {
+      queryCount += 1
+      return permissions.value
+    }
+  )
+  await fixture.runtime.awaitStartupAssessment()
+  let completion = fixture.runtime.savedDestinations.sink { _ in
+    if revokesAtCompletion { permissions.value = denied }
+    queryCountAtCompletion = queryCount
+  }
+  defer { completion.cancel() }
+
+  await fixture.runtime.toggle()
+  #expect(fixture.runtime.currentCapsuleStatus == .listening)
+  await fixture.runtime.toggle()
+  await fixture.runtime.waitForTerminalSynchronization()
+
+  let firstCompletion = try #require(queryCountAtCompletion)
+  #expect(queryCount - firstCompletion == 1)
+  #expect(!fixture.runtime.availability.standardAvailable)
+  #expect(fixture.runtime.currentCapsuleStatus == .idle)
+
+  await fixture.runtime.toggle()
+  #expect(fixture.runtime.currentCapsuleStatus == .failed(deniedCopy))
+  #expect(fixture.provider.requestCount == 1)
+
+  permissions.value = granted
+  revokesAtCompletion = false
+  queryCountAtCompletion = nil
+  await fixture.runtime.toggle()
+  #expect(fixture.runtime.currentCapsuleStatus == .listening)
+  #expect(fixture.provider.requestCount == 2)
+  await fixture.runtime.toggle()
+  await fixture.runtime.waitForTerminalSynchronization()
+
+  let secondCompletion = try #require(queryCountAtCompletion)
+  #expect(queryCount - secondCompletion == 1)
+  #expect(fixture.runtime.availability.standardAvailable)
+  #expect(fixture.runtime.currentCapsuleStatus == .idle)
+
+  permissions.value = denied
+  await fixture.runtime.toggle()
+  #expect(fixture.runtime.currentCapsuleStatus == .failed(deniedCopy))
+  #expect(fixture.provider.requestCount == 2)
+  await fixture.runtime.shutdown()
+}
+
+@Test @MainActor
+func DictationRuntimeRecoversModifierAfterInputMonitoringIsRevokedWhileRunning() async throws {
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: true)
+  let runtime = try #require(fixture.runtime)
+  await runtime.awaitStartupAssessment()
+  await runtime.shortcutController.drainEvents()
+  #expect(runtime.actualModifier == .rightOption)
+
+  fixture.monitor.accessGranted = false
+  fixture.monitor.publish(.unauthorized)
+  await runtime.shortcutController.drainEvents()
+  fixture.appState.updatePreferences { $0.dictationModifierKey = .leftOption }
+  runtime.preferencesDidChange()
+  #expect(runtime.modifierMonitorState == .unauthorized)
+  #expect(runtime.actualModifier == nil)
+
+  fixture.monitor.accessGranted = true
+  runtime.applicationDidBecomeActive()
+  await runtime.shortcutController.drainEvents()
+  #expect(runtime.modifierMonitorState == .running)
+  #expect(runtime.actualModifier == .leftOption)
+
+  fixture.monitor.accessGranted = false
+  fixture.monitor.publish(.unauthorized)
+  await runtime.shortcutController.drainEvents()
+  #expect(runtime.actualModifier == nil)
+
+  fixture.monitor.accessGranted = true
+  #expect(await runtime.retryModifierMonitoring())
+  #expect(runtime.actualModifier == .leftOption)
+
+  fixture.monitor.emit(.pressed(.leftOption))
+  await runtime.shortcutController.drainEvents()
+  let listening = await waitForRuntimeCondition { runtime.currentCapsuleStatus == .listening }
+  #expect(listening)
+  #expect(runtime.shortcutController.activeOwnership?.trigger == .hold)
+  await runtime.cancel()
+  fixture.monitor.emit(.released(.leftOption))
+  await runtime.shortcutController.drainEvents()
+  await runtime.shortcutController.waitForTerminalObservation()
+  await runtime.shutdown()
+}
+
+@Test(arguments: [false, true]) @MainActor
+func DictationRuntimeAppliesPostSavePermissionReadUnlessSuperseded(superseded: Bool)
+  async throws
+{
+  func availability(microphone: DictationPermissionStatus) -> DictationAvailability {
+    .evaluate(.init(
+      osMajorVersion: 26,
+      architecture: .appleSilicon,
+      microphonePermission: microphone,
+      speechPermission: .authorized,
+      appleOnDeviceRecognitionSupported: true,
+      enhancedModelReady: false,
+      foundationModelAvailable: true
+    ))
+  }
+
+  let permissions = RuntimeAvailabilityBox(availability(microphone: .authorized))
+  let read = DictationTestGate()
+  var reading = false
+  var queryCount = 0
+  let fixture = try await RuntimeFixture(
+    finalText: "saved",
+    capsuleEnabled: true,
+    availabilityProvider: {
+      queryCount += 1
+      return permissions.value
+    },
+    readPermissionStatuses: {
+      reading = true
+      await read.wait()
+      return .init(microphone: superseded ? .authorized : .denied, speech: .authorized)
+    }
+  )
+  await fixture.runtime.awaitStartupAssessment()
+  await fixture.runtime.toggle()
+  await fixture.runtime.toggle()
+  let started = await waitForRuntimeCondition { reading }
+  #expect(started)
+
+  permissions.value = availability(microphone: .denied)
+  if superseded {
+    fixture.runtime.applicationDidBecomeActive()
+    permissions.value = availability(microphone: .authorized)
+  }
+  let countBeforeResume = queryCount
+  await read.open()
+  await fixture.runtime.waitForTerminalSynchronization()
+
+  #expect(queryCount == countBeforeResume + (superseded ? 0 : 1))
+  #expect(fixture.runtime.availability.microphonePermission == .denied)
+  await fixture.runtime.shutdown()
+}
+
+@Test @MainActor func DictationRuntimeUsesSuppliedPermissionStatusesWithoutPolling() {
+  var microphoneReads = 0
+  var speechReads = 0
+  let permissions = DictationPermissionController(
+    microphoneStatus: {
+      microphoneReads += 1
+      return .authorized
+    },
+    speechStatus: {
+      speechReads += 1
+      return .authorized
+    },
+    requestMicrophone: { false },
+    requestSpeech: { false }
+  )
+
+  let availability = DictationAvailability.current(
+    permissions: permissions,
+    enhancedModelReady: false,
+    usesCleanupRules: true,
+    permissionStatuses: .init(microphone: .denied, speech: .restricted)
+  )
+
+  #expect(microphoneReads == 0)
+  #expect(speechReads == 0)
+  #expect(availability.microphonePermission == .denied)
+  #expect(availability.speechPermission == .restricted)
+}
+
 @Test @MainActor func DictationRuntimeNoSpeechReturnTimerCannotEndANewerNoSpeechResult()
   async throws
 {
@@ -7702,6 +7905,7 @@ private final class RuntimeFixture {
       foundationModelAvailable: true
     )),
     availabilityProvider: (@MainActor () -> DictationAvailability)? = nil,
+    readPermissionStatuses: (@MainActor () async -> DictationPermissionStatuses)? = nil,
     installer: (any AdmittedModelInstalling)? = nil,
     speechModelViewModel: AdmittedModelSettingsViewModel? = nil,
     cleanupModelViewModel: AdmittedModelSettingsViewModel? = nil,
@@ -7863,6 +8067,7 @@ private final class RuntimeFixture {
       admittedModelSettingsViewModel: admittedModelSettingsViewModel,
       cleanupAdmittedModelSettingsViewModel: cleanupModelViewModel,
       availabilityProvider: availabilityProvider ?? { availability },
+      readPermissionStatuses: readPermissionStatuses,
       capsuleSleeper: capsuleSleeper,
       scheduleEscapeCancellation: scheduleEscapeCancellation,
       startResourceMonitoring: {
