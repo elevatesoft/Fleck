@@ -12,8 +12,7 @@ public struct NoteExport: Equatable, Sendable {
   public var data: Data
 
   public init(note: Note, format: NoteExportFormat) {
-    let basename = Self.safeFilename(note.displayTitle)
-    suggestedFilename = "\(basename).\(format.rawValue)"
+    suggestedFilename = Self.filename(for: note, fileExtension: format.rawValue)
     switch format {
     case .plainText:
       contentType = "text/plain"
@@ -25,6 +24,10 @@ public struct NoteExport: Equatable, Sendable {
       contentType = "application/rtf"
       data = note.richTextRTF ?? Data(Self.rtf(note.body).utf8)
     }
+  }
+
+  package static func filename(for note: Note, fileExtension: String) -> String {
+    "\(safeFilename(note.displayTitle)).\(fileExtension)"
   }
 
   private static func safeFilename(_ value: String) -> String {

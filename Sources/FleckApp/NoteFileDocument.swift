@@ -18,11 +18,17 @@
       case .richText: type = .rtf
       }
     }
+
+    init(note: Note, pdf: Data) {
+      document = NoteFileDocument(data: pdf)
+      filename = NoteExport.filename(for: note, fileExtension: "pdf")
+      type = .pdf
+    }
   }
 
   struct NoteFileDocument: FileDocument {
     static let markdownContentType = UTType(filenameExtension: "md") ?? .plainText
-    static let readableContentTypes: [UTType] = [.plainText, markdownContentType, .rtf]
+    static let readableContentTypes: [UTType] = [.plainText, markdownContentType, .rtf, .pdf]
 
     var data: Data
 
