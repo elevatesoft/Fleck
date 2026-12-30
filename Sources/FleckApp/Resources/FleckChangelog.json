@@ -2,6 +2,67 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "2.1.0-beta.1",
+      "date": "2026-12-30",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Added",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Add web links to notes, export notes as formatted PDFs, and choose custom note and theme colors."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Drag folder tabs to reorder them in Notes, just like note tabs."
+            }
+          ]
+        },
+        {
+          "heading": "Changed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Agent Access folder rows no longer repeat the “Includes future notes in …” line."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Fleck moves agent credentials out of Keychain while keeping your existing connections and access."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Tables no longer need blank lines around them. The Table and Chart controls sit below the grid without moving the surrounding text."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Neutral, Smoke, Pearl, and Frosted glass look more distinct in Notes and Settings. Notes text has better contrast on Light Smoke and Dark Pearl."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Star words directly in Vocabulary. Vocabulary, Models, and Dictation Settings have clearer controls and empty states."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Dictation History groups dictations by day and lets you open saved notes or reveal your exact words."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": true
+    },
+    {
       "version": "2.0.1-beta.1",
       "date": "2026-12-30",
       "title": "",
