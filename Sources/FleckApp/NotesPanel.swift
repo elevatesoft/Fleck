@@ -2043,10 +2043,7 @@
 
     private var pinnedPinIcon: some View {
       Image(systemName: "pin.fill")
-        .foregroundStyle(
-          usesPinnedHeaderPaint && !theme.increasedContrast
-            ? PinnedNotesHeaderPaint.pinInk : theme.color(.accent)
-        )
+        .foregroundStyle(theme.color(.accent))
     }
 
     private var folderNavigator: some View {

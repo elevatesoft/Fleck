@@ -78,13 +78,35 @@ import Testing
   let image = try await pinnedNotesHeaderImage(customBackground: customBackground)
   let strip = try #require(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 6))
   let navigation = try #require(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh * 5 / 6))
-  let stripHex = try #require(FleckColorHex.hex(from: strip))
-  #expect(stripHex == FleckColorHex.hex(from: navigation))
-  #expect(stripHex == (customBackground ? "#323044" : "#191A1B"))
+  let expected = try #require(FleckColorHex.nsColor(from: customBackground ? "#323044" : "#191A1B"))
+  #expect(matchesPinnedHeaderColor(strip, expected))
+  #expect(matchesPinnedHeaderColor(navigation, expected))
+}
+
+@Test(arguments: [false, true])
+@MainActor func pinnedMonochromePinUsesTheResolvedAccent(customAccent: Bool) async throws {
+  let image = try await pinnedNotesHeaderImage(customBackground: false, customAccent: customAccent)
+  let expectedHex = customAccent ? "#F58ABC" : "#D4D7DA"
+  let expected = try #require(FleckColorHex.nsColor(from: expectedHex))
+  let hasAccent = (image.pixelsWide * 3 / 4..<image.pixelsWide).contains { x in
+    (image.pixelsHigh / 8..<image.pixelsHigh / 2).contains { y in
+      matchesPinnedHeaderColor(image.colorAt(x: x, y: y), expected)
+    }
+  }
+  #expect(hasAccent, "Expected the pinned toolbar glyph to use \(expectedHex)")
+}
+
+private func matchesPinnedHeaderColor(_ pixel: NSColor?, _ expected: NSColor) -> Bool {
+  guard let pixel = pixel?.usingColorSpace(.sRGB) else { return false }
+  let tolerance: CGFloat = 2.0 / 255
+  return abs(pixel.redComponent - expected.redComponent) <= tolerance
+    && abs(pixel.greenComponent - expected.greenComponent) <= tolerance
+    && abs(pixel.blueComponent - expected.blueComponent) <= tolerance
+    && abs(pixel.alphaComponent - 1) <= tolerance
 }
 
 @MainActor private func pinnedNotesHeaderImage(
-  customBackground: Bool
+  customBackground: Bool, customAccent: Bool = false
 ) async throws -> NSBitmapImageRep {
   _ = NSApplication.shared
   let size = NSSize(width: 720, height: 430)
@@ -98,9 +120,10 @@ import Testing
     $0.theme = .dark
     $0.colorTheme = .monochrome
     $0.chromeAppearance = .solid
-    if customBackground {
+    if customBackground || customAccent {
       var colors = FleckCustomColors()
-      colors.set("#323044", for: .editorOpaque, in: .dark)
+      if customBackground { colors.set("#323044", for: .editorOpaque, in: .dark) }
+      if customAccent { colors.set("#F58ABC", for: .accent, in: .dark) }
       $0.customColors = colors
     }
   }

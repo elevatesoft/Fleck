@@ -7,7 +7,6 @@
     static let hoverFill = Color(nsColor: NSColor(hex: "#26282A")!)
     static let ink = Color(nsColor: NSColor(hex: "#BCC0C3")!)
     static let brightInk = Color(nsColor: NSColor(hex: "#F2F2F0")!)
-    static let pinInk = Color(nsColor: NSColor(hex: "#4A6EED")!)
   }
 
   extension EnvironmentValues {
