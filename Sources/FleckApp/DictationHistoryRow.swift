@@ -263,7 +263,7 @@
           }
           .padding(.horizontal, 10)
           .frame(width: 150, height: 28)
-          .foregroundStyle(palette.ink)
+          .foregroundStyle(palette.fieldInk)
           .background(palette.field, in: RoundedRectangle(cornerRadius: 6))
           .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.outline).allowsHitTesting(false) }
           .contentShape(Rectangle())
@@ -281,7 +281,7 @@
       } label: {
         Image(systemName: "square.on.square")
           .font(.system(size: 15))
-          .foregroundStyle(palette.ink)
+          .foregroundStyle(palette.fieldInk)
           .frame(width: 28, height: 28)
           .background(palette.field, in: RoundedRectangle(cornerRadius: 6))
           .contentShape(Rectangle())
