@@ -44,10 +44,19 @@
       let links = links(in: note)
       guard !links.isEmpty else { return note.body }
       let body = note.body as NSString
+      let tables = NoteMarkdownTable.blocks(in: note.body)
+      var tableIndex = 0
       var cursor = 0
       var output = ""
       for link in links {
         let end = link.utf16Start + link.utf16Length
+        while tableIndex < tables.count, NSMaxRange(tables[tableIndex].sourceRange) <= link.utf16Start {
+          tableIndex += 1
+        }
+        if tableIndex < tables.count,
+          tables[tableIndex].sourceRange.location < end,
+          !isTableCellLink(link, in: tables[tableIndex].sourceRange, body: body)
+        { continue }
         guard EditorWebLink.validatedURL(link.title)?.absoluteString != link.destination,
           !isMarkdownDestination(in: body, start: link.utf16Start, end: end)
         else { continue }
@@ -59,6 +68,19 @@
       }
       output += body.substring(from: cursor)
       return output
+    }
+
+    private static func isTableCellLink(_ link: AgentNoteWebLink, in table: NSRange, body: NSString) -> Bool {
+      let range = NSRange(location: link.utf16Start, length: link.utf16Length)
+      guard NSIntersectionRange(range, table) == range,
+        !link.title.contains("|"), !link.title.contains("\\")
+      else { return false }
+
+      var delimiterStart = 0
+      body.getLineStart(nil, end: &delimiterStart, contentsEnd: nil, for: NSRange(location: table.location, length: 0))
+      let delimiter = body.lineRange(for: NSRange(location: delimiterStart, length: 0))
+      return !NSLocationInRange(range.location, delimiter)
+        && (range.location == 0 || body.character(at: range.location - 1) != 92)
     }
 
     private static func isMarkdownDestination(in body: NSString, start: Int, end: Int) -> Bool {
