@@ -51,7 +51,8 @@ import Testing
 
 @MainActor
 private func presentDropdown(
-  itemCount: Int, selected: Int?, anchorBottomInset: CGFloat? = nil
+  itemCount: Int, selected: Int?, anchorBottomInset: CGFloat? = nil,
+  edge: SettingsDropdownEdge = .leading, matchesAnchorWidth: Bool = true
 ) throws -> (
   anchor: SettingsDropdownAnchor, window: NSWindow, anchorRect: NSRect, panel: NSWindow
 ) {
@@ -84,7 +85,7 @@ private func presentDropdown(
   let items = (0..<itemCount).map { index in
     SettingsDropdownItem(title: "Synthetic item \(index)", isSelected: index == selected, action: {})
   }
-  anchor.present(items, edge: .leading, matchesAnchorWidth: true)
+  anchor.present(items, edge: edge, matchesAnchorWidth: matchesAnchorWidth)
   try #require(anchor.isPresented)
   let panel = try #require(window.childWindows?.first)
   return (anchor, window, anchorRect, panel)
@@ -92,14 +93,14 @@ private func presentDropdown(
 
 @MainActor
 @Test func settingsDropdownCapsALongListToTheScreenBelowItsAnchorAndScrolls() throws {
-  let shown = try presentDropdown(itemCount: 80, selected: 60, anchorBottomInset: 372)
+  let shown = try presentDropdown(itemCount: 80, selected: 60)
   defer {
     shown.anchor.dismiss()
     shown.window.close()
   }
   let visible = try #require(shown.window.screen ?? NSScreen.main).visibleFrame
   let room = shown.anchorRect.minY - 4 - 8 - visible.minY
-  #expect((354...366).contains(room))
+  #expect(room > 100)
   #expect(shown.panel.frame.height <= room + 0.5)
   #expect(abs(shown.panel.frame.maxY - (shown.anchorRect.minY - 4)) < 0.5)
   #expect(shown.panel.frame.minY >= visible.minY - 0.5)
@@ -108,8 +109,10 @@ private func presentDropdown(
 }
 
 @MainActor
-@Test func settingsDropdownKeepsAShortListAtItsNaturalHeightBelowItsAnchor() throws {
-  let shown = try presentDropdown(itemCount: 3, selected: 1)
+@Test(arguments: [nil as Int?, 170])
+func settingsDropdownKeepsAShortListAtItsNaturalHeightBelowItsAnchor(bottomInset: Int?) throws {
+  let shown = try presentDropdown(
+    itemCount: 3, selected: 1, anchorBottomInset: bottomInset.map { CGFloat($0) })
   defer {
     shown.anchor.dismiss()
     shown.window.close()
@@ -120,33 +123,47 @@ private func presentDropdown(
 }
 
 @MainActor
-@Test func settingsDropdownCapsToTheActualRoomBelowANearBottomAnchor() throws {
-  let shown = try presentDropdown(itemCount: 40, selected: 2, anchorBottomInset: 56)
+@Test func settingsDropdownUsesTheLargerSideAboveANearBottomAnchorAndScrolls() throws {
+  let shown = try presentDropdown(itemCount: 80, selected: 2, anchorBottomInset: 56)
   defer {
     shown.anchor.dismiss()
     shown.window.close()
   }
   let visible = try #require(shown.window.screen ?? NSScreen.main).visibleFrame
-  let room = shown.anchorRect.minY - 4 - 8 - visible.minY
-  #expect((36...52).contains(room))
-  #expect(shown.panel.frame.height <= room + 0.5)
-  #expect(abs(shown.panel.frame.maxY - (shown.anchorRect.minY - 4)) < 0.5)
-  #expect(abs(shown.panel.frame.minY - (visible.minY + 8)) < 0.5)
+  #expect(abs(shown.panel.frame.minY - (shown.anchorRect.maxY + 4)) < 0.5)
+  #expect(abs(shown.panel.frame.maxY - (visible.maxY - 8)) < 0.5)
+  #expect(abs(shown.panel.frame.minX - shown.anchorRect.minX) < 0.5)
   #expect(abs(shown.panel.frame.width - shown.anchorRect.width) < 0.5)
+  shown.panel.contentView?.layoutSubtreeIfNeeded()
+  #expect(dropdownScrollView(in: shown.panel.contentView) != nil)
+}
+
+@MainActor
+@Test func settingsActionDropdownFlipsAboveAndKeepsItsTrailingEdge() throws {
+  let shown = try presentDropdown(
+    itemCount: 3, selected: nil, anchorBottomInset: 56, edge: .trailing, matchesAnchorWidth: false)
+  defer {
+    shown.anchor.dismiss()
+    shown.window.close()
+  }
+  #expect(abs(shown.panel.frame.minY - (shown.anchorRect.maxY + 4)) < 0.5)
+  #expect(abs(shown.panel.frame.maxX - shown.anchorRect.maxX) < 0.5)
+  #expect((80...140).contains(shown.panel.frame.height))
+  #expect(dropdownScrollView(in: shown.panel.contentView) == nil)
 }
 
 @MainActor
 @Test func settingsDropdownRevealsANearEndSelectionWhenItOpens() throws {
   let previousAXEnhancedUserInterface = enableHostedAccessibility()
   defer { restoreHostedAccessibility(previousAXEnhancedUserInterface) }
-  let shown = try presentDropdown(itemCount: 80, selected: 76, anchorBottomInset: 372)
+  let shown = try presentDropdown(itemCount: 80, selected: 76)
   defer {
     shown.anchor.dismiss()
     shown.window.close()
   }
   let visible = try #require(shown.window.screen ?? NSScreen.main).visibleFrame
   let room = shown.anchorRect.minY - 4 - 8 - visible.minY
-  #expect((354...366).contains(room))
+  #expect(room > 100)
   #expect(abs(shown.panel.frame.height - room) < 0.5)
   for _ in 0..<20 {
     shown.panel.contentView?.layoutSubtreeIfNeeded()
@@ -306,7 +323,7 @@ private func flec573RoomFixture(room: CGFloat) throws -> Flec573RoomFixture {
 private func flec573CaptureLiveEditor(
   _ fixture: Flec573RoomFixture
 ) throws -> (NSTextView, NSRange) {
-  try #require(fixture.window.isKeyWindow, "the refusal path only restores inside a key owner")
+  try #require(fixture.window.isKeyWindow, "the focus restoration fixture needs a key owner")
   try #require(fixture.window.makeFirstResponder(fixture.field))
   let editor = try #require(fixture.field.currentEditor() as? NSTextView)
   editor.setSelectedRange(NSRange(location: 3, length: 4))
@@ -317,7 +334,7 @@ private func flec573CaptureLiveEditor(
 }
 
 @Test(arguments: [-4, 1, 39]) @MainActor
-func settingsDropdownRefusesInsufficientRoomAndKeepsThePendingEditor(room: Int) throws {
+func settingsDropdownFlipsWhenOneRowCannotFitBelowAndRestoresThePendingEditor(room: Int) throws {
   do {
     let fixture = try flec573RoomFixture(room: CGFloat(room))
     defer { fixture.close() }
@@ -331,10 +348,16 @@ func settingsDropdownRefusesInsufficientRoomAndKeepsThePendingEditor(room: Int) 
       [SettingsDropdownItem(title: "Option", action: {})], edge: .leading,
       matchesAnchorWidth: true)
 
-    #expect(!fixture.anchor.isPresented, "room \(room) must not present a dropdown")
+    try #require(fixture.anchor.isPresented, "room \(room) must present above the anchor")
+    let panel = try #require(fixture.window.childWindows?.first)
+    #expect(abs(panel.frame.minY - (fixture.anchorRect.maxY + 4)) < 0.5)
+    #expect(abs(panel.frame.width - fixture.anchorRect.width) < 0.5)
+
+    panel.cancelOperation(nil)
+    #expect(!fixture.anchor.isPresented)
     #expect(
       (fixture.window.childWindows ?? []).isEmpty,
-      "room \(room) must not leave a child panel behind")
+      "Escape must not leave a child panel behind")
     let restoredEditor = try #require(
       fixture.field.currentEditor() as? NSTextView,
       "room \(room) must hand the pending editor back")
