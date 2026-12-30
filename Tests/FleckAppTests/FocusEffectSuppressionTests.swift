@@ -3,7 +3,7 @@ import Testing
 
 @testable import FleckApp
 
-private func fleckProductSource(_ relativePath: String) throws -> String {
+func fleckProductSource(_ relativePath: String) throws -> String {
   let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
