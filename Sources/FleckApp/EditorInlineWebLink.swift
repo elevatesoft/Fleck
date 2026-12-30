@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import FleckCore
   import SwiftUI
 
   extension ListAwareTextView {
@@ -56,8 +57,15 @@
         let storage = textStorage
       else { return false }
       let selection = selectedRange()
-      let range = selection.length == 0 ? selection : trimmingLineEndings(selection, in: storage.string as NSString)
+      let source = storage.string
+      let range = selection.length == 0 ? selection : trimmingLineEndings(selection, in: source as NSString)
       guard selection.length == 0 || range.length > 0 else { return false }
+      guard !NoteMarkdownTable.blocks(in: source).contains(where: { table in
+        let body = table.sourceRange
+        return range.length == 0
+          ? range.location >= body.location && range.location <= NSMaxRange(body)
+          : NSIntersectionRange(range, body).length > 0
+      }) else { return false }
       if range.length > 0 {
         var effective = NSRange()
         let existing = storage.attribute(
