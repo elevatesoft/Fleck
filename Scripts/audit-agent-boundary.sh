@@ -217,7 +217,7 @@ if [[ "$cli_stdout_branches" != $'help\nconfigure\ndisconnect\nworkspace' ]]; th
 fi
 
 # Generated client setup snippets identify only the helper and profile. The
-# one-time credential must remain on stdin/Keychain and never enter snippets.
+# one-time credential must remain on stdin or in private storage, never snippets.
 fail_matches \
   'generated client setup contains a credential-bearing field' \
   '\b(token|credential|secret|canonicalBase64)\b' \

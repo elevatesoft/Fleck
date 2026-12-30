@@ -61,6 +61,12 @@
         do {
           credential = try loadCredential(profileID)
         } catch BridgeCredentialStoreError.credentialNotFound {
+          if (recoveryFailure as? AgentIPCClientError) == .responseTimedOut {
+            throw AgentWorkspaceError(
+              code: .fleckUnavailable,
+              recoveryAction: FleckMCPToolRegistry.responseTimeoutHint
+            )
+          }
           throw recoveryFailure ?? BridgeCredentialStoreError.credentialNotFound
         }
       }
