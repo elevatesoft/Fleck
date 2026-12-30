@@ -130,7 +130,8 @@ struct FolderNavigatorPresentationTests {
 
   @Test func coveredRowsGateNativeDropsReorderKeyboardAndAccessibility() throws {
     let source = try folderNavigatorSource()
-    #expect(source.contains("accepts: { !isCovered(.folder(folder.id)) }"))
+    #expect(source.contains("guard !isCreatingFolder, editingFolderID == nil, !isCovered(.folder(folder.id)) else"))
+    #expect(source.contains("guard !isCovered(.folder(folder.id)) else { return }"))
     #expect(source.contains("if hovered && !isCovered(target)"))
     #expect(
       source.components(separatedBy: "guard !isCovered(target) else { return false }").count
@@ -150,7 +151,7 @@ struct FolderNavigatorPresentationTests {
     #expect(source.contains("case .folder(let id): !isCovered(.folder(id))"))
     #expect(source.contains("func controlTextDidBeginEditing"))
     #expect(source.contains("func controlTextDidEndEditing"))
-    #expect(source.contains("return reduceMotion ? nil : .smooth(duration: 0.22, extraBounce: 0)"))
+    #expect(source.contains("private var folderMorphAnimation: Animation? {\n      reduceMotion ? nil : .smooth(duration: 0.22, extraBounce: 0)"))
     #expect(source.contains("if reduceMotion { return .opacity.animation(motion.state) }"))
     #expect(source.contains("case .keyboard:\n        return nil"))
     #expect(source.contains(".transition(composerTransition)"))
@@ -162,7 +163,8 @@ struct FolderNavigatorPresentationTests {
     #expect(source.contains("isFocused: isFocused && (solidChrome.isActive || !isSelected)"))
     #expect(source.contains("cornerRadius: 6"))
     #expect(!source.contains(".strokeBorder(theme.color(.focusRing), lineWidth: 1)"))
-    #expect(source.contains("? theme.color(.hoverFill)"))
+    #expect(source.contains("let dropFill = theme.color(.hoverFill)"))
+    #expect(source.contains("isDropTarget\n          ? dropFill"))
     #expect(source.contains("isSelected ? theme.color(.selectionFill) : .clear"))
     #expect(source.contains(".accessibilityHint(isEmpty ? \"Empty folder\" : \"\")"))
   }
