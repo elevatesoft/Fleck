@@ -102,7 +102,6 @@
     let edgePadding: EdgeInsets
     let openSettings: () -> Void
 
-    private static let message = "Fleck now shares anonymous usage counts and speed."
     private static let detail = "No notes, search text, or fixed ID. You can turn this off in Settings."
 
     var body: some View {
@@ -111,7 +110,7 @@
           if isSolid {
             NotesBannerNotice(
               icon: .system("chart.bar"),
-              message: Self.message,
+              message: usageAnalytics.defaultOnNoticeMessage,
               detail: Self.detail,
               actions: [.init(title: "Settings…", identifier: "usage-reports-notice-settings") { showSettings() }],
               onDismiss: .init(title: "Dismiss usage reports notice") {
@@ -122,7 +121,7 @@
             .padding(.vertical, 7)
           } else {
             HStack(spacing: 8) {
-              Label(Self.message, systemImage: "chart.bar")
+              Label(usageAnalytics.defaultOnNoticeMessage, systemImage: "chart.bar")
                 .fleckUIFont(.caption)
                 .help(Self.detail)
               Spacer()

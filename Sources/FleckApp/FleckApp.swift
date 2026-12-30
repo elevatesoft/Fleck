@@ -10,8 +10,14 @@ import FleckFiling
   struct FleckStartupContext {
     let applicationSupportURL: URL
     let migrationError: FleckProductMigrationError?
+    let isFreshInstall: Bool
 
     init(outcome: FleckProductMigrationOutcome) {
+      if case .freshInstall = outcome {
+        isFreshInstall = true
+      } else {
+        isFreshInstall = false
+      }
       switch outcome {
       case .freshInstall(let url), .migrated(let url), .alreadyMigrated(let url):
         applicationSupportURL = url
@@ -200,7 +206,8 @@ import FleckFiling
       _dictationRuntime = StateObject(wrappedValue: dictationRuntime)
       _onboarding = StateObject(wrappedValue: onboarding)
       #endif
-      _ = UsageAnalytics.shared
+      let analytics = UsageAnalytics.shared
+      if startup.isFreshInstall { analytics.noteFreshInstall() }
       let installDate = try? appSupport.resourceValues(forKeys: [.creationDateKey]).creationDate
       let processStart = UsageAnalytics.processStartDate()
       DispatchQueue.main.async {

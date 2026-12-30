@@ -31,6 +31,7 @@
     static let preferenceKey = "FleckPostHogAnalyticsConsentV1"
     static let sharedChoiceKey = "FleckPostHogAnalyticsConsentV2"
     static let defaultOnNoticeKey = "FleckAnalyticsDefaultOnNoticePending"
+    private static let freshInstallNoticeKey = "FleckAnalyticsFreshInstallNotice"
     private static let firstSeenDayKey = "FleckAnalyticsFirstSeenDay"
     private static let lastInstallReportDayKey = "FleckAnalyticsLastInstallReportDay"
     private static let lastEditingInstallReportDayKey = "FleckAnalyticsLastEditingInstallReportDay"
@@ -68,6 +69,11 @@
     @Published private(set) var isEnabled = false
     @Published private(set) var showsDefaultOnNotice = false
     var isAvailable: Bool { upload != nil }
+    var defaultOnNoticeMessage: String {
+      defaults.bool(forKey: Self.freshInstallNoticeKey)
+        ? "Fleck shares anonymous usage counts and speed."
+        : "Fleck now shares anonymous usage counts and speed."
+    }
 
     private let defaults: UserDefaults
     private let upload: UploadWithReceipt?
@@ -154,8 +160,14 @@
       keys.compactMap { defaults.object(forKey: $0) as? Int }.max()
     }
 
+    func noteFreshInstall() {
+      guard showsDefaultOnNotice else { return }
+      defaults.set(true, forKey: Self.freshInstallNoticeKey)
+    }
+
     func acknowledgeDefaultOnNotice() {
       defaults.removeObject(forKey: Self.defaultOnNoticeKey)
+      defaults.removeObject(forKey: Self.freshInstallNoticeKey)
       showsDefaultOnNotice = false
     }
 

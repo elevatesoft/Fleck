@@ -49,6 +49,26 @@
       }
     }
 
+    @Test func aFreshInstallKeepsItsNoticeCopyAfterRelaunch() async throws {
+      try await withDefaults { defaults, ingest in
+        let first = analytics(defaults, ingest)
+        first.noteFreshInstall()
+        #expect(first.defaultOnNoticeMessage == "Fleck shares anonymous usage counts and speed.")
+
+        let relaunched = analytics(defaults, ingest)
+        #expect(relaunched.showsDefaultOnNotice)
+        #expect(relaunched.defaultOnNoticeMessage == first.defaultOnNoticeMessage)
+      }
+    }
+
+    @Test func anUpdateKeepsTheExistingNoticeCopy() async throws {
+      try await withDefaults { defaults, ingest in
+        let updated = analytics(defaults, ingest)
+        #expect(updated.showsDefaultOnNotice)
+        #expect(updated.defaultOnNoticeMessage == "Fleck now shares anonymous usage counts and speed.")
+      }
+    }
+
     @Test func anExplicitChoiceOrAnUnconfiguredBuildIsNeverOverriddenByTheDefault() async throws {
       try await withDefaults { defaults, ingest in
         defaults.set(false, forKey: UsageAnalytics.preferenceKey)
