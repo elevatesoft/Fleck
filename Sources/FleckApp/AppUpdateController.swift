@@ -182,7 +182,7 @@ struct AppUpdateCurrentIdentity: Equatable, Sendable {
     guard let info,
       bundleIdentifier == distribution.bundleIdentifier,
       info["CFBundleIdentifier"] as? String == distribution.bundleIdentifier,
-      AppUpdateConfiguration.plistBoolean(info["FleckAppleDictationOnly"]) == true,
+      AppUpdateConfiguration.plistBoolean(info["FleckAppleDictationOnly"]) != nil,
       AppUpdateConfiguration.plistBoolean(info["FleckDevelopmentAccess"]) == false,
       identity.isPackaged,
       let productVersionString = identity.productVersion,
@@ -509,7 +509,7 @@ final class AppUpdateController: ObservableObject {
   private var activeCheckID: UUID?
 
   convenience init() {
-    #if canImport(Sparkle) && FLECK_APPLE_DICTATION_ONLY
+    #if canImport(Sparkle)
     self.init(
       infoDictionary: Bundle.main.infoDictionary,
       bundleIdentifier: Bundle.main.bundleIdentifier,

@@ -9,8 +9,7 @@ contain. It describes Fleck 2.0.0.
 - **Notes.** Readable Markdown files, with optional RTF sidecars and JSON
   settings, in `~/Library/Application Support/Fleck`.
 - **Your voice.** Speech is turned into text on your Mac. Fleck doesn't keep a
-  recording once it's text. One that couldn't be transcribed stays in Dictation
-  History while Fleck is open, so you can export or delete it.
+  recording once it's text. A recording that doesn't get transcribed is saved on your Mac, even if you quit Fleck or have history turned off. It stays until Fleck transcribes it or you delete it in Dictation History.
 - **Dictation history.** The text and where it went, for 30 days.
 
 Fleck doesn't encrypt your notes. Software already running as your macOS user
@@ -21,7 +20,7 @@ files or preferences.
 
 | Feature | When | What it contacts |
 | --- | --- | --- |
-| Anonymous usage reports | On by default in 2.0.0 unless you turned them off in an earlier version. You can turn them off at any time. | PostHog in the US |
+| Anonymous usage reports | Usage reports are on by default. If you turned them off in Fleck 1.15, they stay off. A choice from an older version may not carry over, so check Settings → General → Privacy. | PostHog in the US |
 | Voice, filing and wording models | When you download the voice model. The filing and wording models come with it. | Hugging Face |
 | Updates | When you choose **Check for Updates…**. Fleck doesn't check on a schedule, and downloads only after you choose **Install Update**. | GitHub |
 | Agent event callbacks | Only if you approve a subscription | The HTTPS endpoint you approved |
@@ -35,9 +34,9 @@ notes you let it read can be sent to that provider under its own terms.
 
 ## Anonymous usage reports
 
-Reports are on by default in 2.0.0. If you turned them off in an earlier
-version, they stay off when you update. Reports are used only to improve
-Fleck. A first-use notice in the Notes window links to Settings.
+Usage reports are on by default. If you turned them off in Fleck 1.15, they stay off. A choice from an older version may not carry over, so check Settings → General → Privacy.
+
+Reports are used only to improve Fleck. A first-use notice in the Notes window links to Settings.
 
 **To turn them off:** open **Settings → General → Privacy** and switch off
 **Share anonymous usage reports**. Anything not sent yet is dropped. Reports
