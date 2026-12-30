@@ -3410,6 +3410,7 @@
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
+    @Environment(\.layoutDirection) private var layoutDirection
     @FocusState private var focusedRow: FocusedRow?
     @FocusState private var isUnfiledDisclosureFocused: Bool
     @State private var pointerFocusedRow: FocusedRow?
@@ -3419,7 +3420,7 @@
     @State private var isCreatingFolder = false
     @State private var folderNameDraft = ""
     @State private var noteDropTarget: NoteDropTarget?
-    @State private var folderReorder: ReorderInteraction?
+    @StateObject private var folderDrag = FluidTabDragController()
     @State private var isUnfiledHovered = false
     @State private var unfiledInteractionSource: AppInteractionSource = .keyboard
     @State private var folderContentWidth: CGFloat = 0
@@ -3579,7 +3580,10 @@
       .coordinateSpace(name: "folder-navigator-band")
       .onPreferenceChange(FolderContentWidthKey.self) { folderContentWidth = $0 }
       .onPreferenceChange(FolderBandWidthKey.self) { preTrashBandWidth = $0 }
-      .onPreferenceChange(FolderRowFrameKey.self) { rowFrames = $0 }
+      .onPreferenceChange(FolderRowFrameKey.self) {
+        rowFrames = $0
+        folderDrag.clearFolderDisplacementsAfterLayout()
+      }
       .onChange(of: focusedRow) { previous, row in
         if previous == nil, row == .unfiled, NSApp.currentEvent?.type != .keyDown {
           // The window focuses its first control when it opens. Nobody pressed a key.
@@ -3622,20 +3626,31 @@
         onDelete(folder)
       }
       .onChange(of: folders.map(\.id)) { _, ids in
-        if let folderReorder, folderReorder.originalIDs != ids { self.folderReorder = nil }
         if let editingFolderID, !ids.contains(editingFolderID) {
           cancelFolderEditing()
         }
       }
       .onChange(of: newFolderRequest) { _, _ in beginNewFolder(source: .keyboard) }
-      .onDisappear { folderReorder = nil }
+      .onDisappear { folderDrag.cancel() }
       .onExitCommand {
         guard !isFolderTextInputActive else { return }
-        folderReorder = nil
-        cancelFolderEditing()
+        if folderDrag.preview != nil {
+          folderDrag.cancel()
+        } else {
+          cancelFolderEditing()
+        }
       }
       .onKeyPress(phases: .down) { press in
         guard !isFolderTextInputActive else { return .ignored }
+        let modifiers = press.modifiers.intersection([.command, .option, .control, .shift])
+        if modifiers == .option, case .folder(let id) = focusedRow {
+          if press.key == .leftArrow {
+            return moveFolder(id, offset: leadingFolderOffset) ? .handled : .ignored
+          }
+          if press.key == .rightArrow {
+            return moveFolder(id, offset: -leadingFolderOffset) ? .handled : .ignored
+          }
+        }
         guard isF2(press), beginRename() else { return .ignored }
         return .handled
       }
@@ -3648,40 +3663,45 @@
     }
 
     private var folderNavigationLayer: some View {
-      HStack(spacing: 0) {
+      let folderIDs = folders.map(\.id)
+      let folderIndices = Dictionary(uniqueKeysWithValues: zip(folderIDs, folders.indices))
+      return HStack(spacing: 0) {
         rootRow
           .background(rowFrameReader(for: .unfiled))
           .padding(.trailing, 4)
 
         ScrollViewReader { scrollProxy in
           HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-              HStack(spacing: 0) {
-                Color.clear
-                  .frame(width: 0, height: 0)
-                  .id(FolderScrollTarget.leading)
-                HStack(spacing: 3) {
-                  ForEach(folders, id: \.id) { folder in
-                    folderRow(folder)
-                      .background(rowFrameReader(for: .folder(folder.id)))
+            GeometryReader { viewport in
+              ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                  Color.clear
+                    .frame(width: 0, height: 0)
+                    .id(FolderScrollTarget.leading)
+                  HStack(spacing: 3) {
+                    ForEach(folders, id: \.id) { folder in
+                      folderRow(folder, index: folderIndices[folder.id] ?? 0)
+                        .background(rowFrameReader(for: .folder(folder.id)))
+                    }
                   }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .background {
-                  GeometryReader { content in
-                    Color.clear.preference(
-                      key: FolderContentWidthKey.self,
-                      value: content.size.width
-                    )
+                  .fixedSize(horizontal: true, vertical: false)
+                  .background {
+                    GeometryReader { content in
+                      Color.clear.preference(
+                        key: FolderContentWidthKey.self,
+                        value: content.size.width
+                      )
+                    }
                   }
+                  Color.clear
+                    .frame(width: 0, height: 0)
+                    .id(FolderScrollTarget.trailing)
                 }
-                .background(ReorderDragLifecycle(active: folderReorder != nil,
-                  hasTarget: folderReorder?.targetID != nil
-                    && folderReorder?.originalIDs == folders.map(\.id),
-                  cancel: { folderReorder = nil }))
-                Color.clear
-                  .frame(width: 0, height: 0)
-                  .id(FolderScrollTarget.trailing)
+                .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .leading)
+                .overlay {
+                  FolderTabDropRegion(controller: folderDrag, reduceMotion: reduceMotion,
+                    folderIDs: folderIDs)
+                }
               }
             }
             .frame(maxWidth: .infinity)
@@ -4139,7 +4159,7 @@
     }
 
     @ViewBuilder
-    private func folderRow(_ folder: Folder) -> some View {
+    private func folderRow(_ folder: Folder, index: Int) -> some View {
       let count = noteCounts[folder.id] ?? 0
       if editingFolderID == folder.id {
         folderEditor(
@@ -4155,6 +4175,7 @@
           isSelected ? "Selected" : nil,
           isEmpty ? "Empty" : nil,
           isDropTarget ? "Drop target" : nil,
+          "\(index + 1) of \(folders.count)",
         ]
         let accessibilityValue = accessibilityParts.compactMap { $0 }.joined(separator: ", ")
         Button {
@@ -4174,59 +4195,51 @@
         .buttonStyle(.plain)
         .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6))
         .background(nativeNoteDropAnchor(.folder(folder.id)))
-        .modifier(ReorderDropTarget(
-          destinationID: folder.id, type: FolderDragPayload.folderType,
-          interaction: $folderReorder,
-          session: $dragSession,
-          currentIDs: { appState.workspace.folders.map(\.id) },
-          currentPinnedIDs: { [] },
-          accepts: { !isCovered(.folder(folder.id)) },
-          finish: {},
-          move: { id, destination in
-            do {
-              try appState.reorderFolder(id: id, to: destination)
-              return true
-            } catch {
-              return false
-            }
-          },
-          usesNativeReorder: usesDirectNoteDrop,
-          noteDrop: usesDirectNoteDrop ? nil : noteDropDelegate(.folder(folder.id))
-        ))
-        .modifier(ReorderDragSource(begin: {
-          let interaction = ReorderInteraction(sourceID: folder.id,
-            originalIDs: appState.workspace.folders.map(\.id))
-          let session = ReorderDropSession(folder:
-            .init(folderID: folder.id, sessionID: interaction.sessionID))
+        .onDrop(of: usesDirectNoteDrop ? [] : [FolderDragPayload.noteType],
+          delegate: noteDropDelegate(.folder(folder.id)))
+        .modifier(ReorderDragSource(begin: { [folderDrag] in
+          guard !isCreatingFolder, editingFolderID == nil, !isCovered(.folder(folder.id)) else {
+            return (NSItemProvider(), nil, { _ in })
+          }
+          let currentIDs = { appState.workspace.folders.map(\.id) }
+          let interaction = ReorderInteraction(sourceID: folder.id, originalIDs: currentIDs())
+          let value = FolderDragPayload.FolderValue(folderID: folder.id, sessionID: interaction.sessionID)
+          let session = ReorderDropSession(folder: value)
           dragSession?.cancel()
           dragSession = session
-          folderReorder = interaction
+          folderDrag.prepareFolder(interaction: interaction, session: session, currentIDs: currentIDs,
+            workspaceGeneration: { appState.persistenceGeneration },
+            move: { commitFolderMove($0, to: $1) },
+            finish: { if dragSession === session { dragSession = nil } }, spacing: 3)
           return (FolderDragPayload.folderProvider(folderID: folder.id, sessionID: interaction.sessionID),
             FolderDragPayload.folderPasteboardItem(folderID: folder.id, sessionID: interaction.sessionID), { operation in
             session.end(operation: operation)
-            guard folderReorder?.sessionID == interaction.sessionID else { return }
-            folderReorder = nil
+            folderDrag.ended(sessionID: session.id, operation: operation)
           })
-        }, activate: {
+        }, began: { point in folderDrag.began(at: point) },
+          moved: { point in folderDrag.moved(to: point) }, activate: {
           guard !isCovered(.folder(folder.id)) else { return }
           selectFolder(folder.id, source: .pointer)
-        }, folderLabel: FolderChipHostState(
+        }, folderDrag: folderDrag, folderLabel: FolderChipHostState(
           stateOwner: ObjectIdentifier(appState), dropCoordinator: menuWindowDrop.map(ObjectIdentifier.init),
           id: folder.id, name: folder.name,
           count: count, selected: isSelected,
           focused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id),
           dropTarget: isDropTarget, covered: isCovered(.folder(folder.id)),
           directDrop: usesDirectNoteDrop, theme: theme, font: uiFont, chrome: chromeAppearance,
-          activeInteraction: folderReorder != nil || draggedSource != nil
-            || isCreatingFolder || editingFolderID != nil
+          activeInteraction: draggedSource != nil || isCreatingFolder || editingFolderID != nil
         )))
         .overlay { nativeNoteDropAnchor(.folder(folder.id), direct: true) }
         .focusable()
         .focused($focusedRow, equals: .folder(folder.id))
         .focusEffectDisabled()
         .contextMenu {
-          Button("Move Left", systemImage: "arrow.left") { moveFolder(folder.id, offset: -1) }
-          Button("Move Right", systemImage: "arrow.right") { moveFolder(folder.id, offset: 1) }
+          Button("Move Left", systemImage: "arrow.left") {
+            _ = moveFolder(folder.id, offset: leadingFolderOffset)
+          }
+          Button("Move Right", systemImage: "arrow.right") {
+            _ = moveFolder(folder.id, offset: -leadingFolderOffset)
+          }
           Button("Rename", systemImage: "pencil") {
             _ = beginRename(folderID: folder.id)
           }
@@ -4238,6 +4251,14 @@
         .accessibilityIdentifier("folder-\(folder.id.uuidString)")
         .accessibilityValue(accessibilityValue)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityActions {
+          if folders.indices.contains(index + leadingFolderOffset) {
+            Button("Move Left") { _ = moveFolder(folder.id, offset: leadingFolderOffset) }
+          }
+          if folders.indices.contains(index - leadingFolderOffset) {
+            Button("Move Right") { _ = moveFolder(folder.id, offset: -leadingFolderOffset) }
+          }
+        }
         .disabled(isCovered(.folder(folder.id)))
         .allowsHitTesting(!isCovered(.folder(folder.id)))
         .accessibilityHidden(isCovered(.folder(folder.id)))
@@ -4508,7 +4529,7 @@
       focusedRowBeforeComposition = focusedRow
       wasUnfiledDisclosureFocusedBeforeComposition = isUnfiledDisclosureFocused
       noteDropTarget = nil
-      folderReorder = nil
+      folderDrag.cancel()
       withAnimation(folderCreationAnimation(for: source)) {
         isCreatingFolder = true
         focusedRow = .newFolder
@@ -4528,6 +4549,7 @@
         !isCovered(.folder(id)),
         let folder = appState.workspace.folders.first(where: { $0.id == id })
       else { return false }
+      folderDrag.cancel()
       isCreatingFolder = false
       isNewFolderTextEditing = false
       frozenOverflow = nil
@@ -4766,10 +4788,26 @@
       }
     }
 
-    private func moveFolder(_ id: UUID, offset: Int) {
-      guard let index = appState.workspace.folders.firstIndex(where: { $0.id == id }) else { return }
-      try? appState.reorderFolder(id: id,
-        to: min(max(index + offset, 0), appState.workspace.folders.count - 1))
+    private var leadingFolderOffset: Int { layoutDirection == .rightToLeft ? 1 : -1 }
+
+    private func moveFolder(_ id: UUID, offset: Int) -> Bool {
+      guard !isFolderTextInputActive, !isCovered(.folder(id)),
+        let index = appState.workspace.folders.firstIndex(where: { $0.id == id }),
+        appState.workspace.folders.indices.contains(index + offset)
+      else { return false }
+      folderDrag.cancel()
+      guard commitFolderMove(id, to: index + offset) else { return false }
+      focusedRow = .folder(id)
+      return true
+    }
+
+    private func commitFolderMove(_ id: UUID, to index: Int) -> Bool {
+      do {
+        try appState.reorderFolder(id: id, to: index)
+        return true
+      } catch {
+        return false
+      }
     }
 
   }
@@ -7257,6 +7295,11 @@
     }
   }
 
+  @MainActor protocol FluidTabDragDestination: AnyObject {
+    var dropRegion: NSView? { get }
+    func reorderSourceViews() -> [UUID: ReorderSourceHostingView]
+  }
+
   @MainActor final class FluidTabDragController: ObservableObject {
     private(set) var preview: FluidTabReorder?
     private(set) var inside = false
@@ -7268,14 +7311,18 @@
         }
       }
     }
-    weak var view: FluidTabDestinationView?
+    weak var view: (NSView & FluidTabDragDestination)?
     private var session: ReorderDropSession?
     private var currentIDs: (() -> [UUID])?
     private var currentPins: (() -> Set<UUID>)?
     private var workspaceGeneration: (() -> UInt64)?
     private var validatedGeneration: UInt64?
     private var canSettleInFrozenSlot: (() -> Bool)?
-    private var move: ((UUID, Int) -> Void)?
+    private enum Commit {
+      case note((UUID, Int) -> Void)
+      case folder((UUID, Int) -> Bool)
+    }
+    private var commit: Commit?
     private var finish: (() -> Void)?
     private var timer: Timer?
     private var nativePoint: NSPoint?
@@ -7292,6 +7339,7 @@
     private var acceptedSlot: NSRect?
     private var settlingPreview: ReorderNativePreview?
     private var committedSources: [UUID: ReorderSourceHostingView] = [:]
+    private var committedFolderFrames: [UUID: CGRect]?
     private(set) var committedClearTask: Task<Void, Never>?
 
     private var pendingInteraction: ReorderInteraction?
@@ -7301,6 +7349,23 @@
       workspaceGeneration: (() -> UInt64)? = nil,
       canSettleInFrozenSlot: (() -> Bool)? = nil,
       move: @escaping (UUID, Int) -> Void, finish: @escaping () -> Void, spacing: CGFloat = 6) {
+      prepare(interaction: interaction, session: session, currentIDs: currentIDs, currentPins: currentPins,
+        workspaceGeneration: workspaceGeneration, canSettleInFrozenSlot: canSettleInFrozenSlot,
+        commit: .note(move), finish: finish, spacing: spacing)
+    }
+
+    func prepareFolder(interaction: ReorderInteraction, session: ReorderDropSession,
+      currentIDs: @escaping () -> [UUID], workspaceGeneration: @escaping () -> UInt64,
+      move: @escaping (UUID, Int) -> Bool, finish: @escaping () -> Void, spacing: CGFloat) {
+      prepare(interaction: interaction, session: session, currentIDs: currentIDs, currentPins: { [] },
+        workspaceGeneration: workspaceGeneration, canSettleInFrozenSlot: { true },
+        commit: .folder(move), finish: finish, spacing: spacing)
+    }
+
+    private func prepare(interaction: ReorderInteraction, session: ReorderDropSession,
+      currentIDs: @escaping () -> [UUID], currentPins: @escaping () -> Set<UUID>,
+      workspaceGeneration: (() -> UInt64)?, canSettleInFrozenSlot: (() -> Bool)?,
+      commit: Commit, finish: @escaping () -> Void, spacing: CGFloat) {
       clearCommittedDisplacements()
       cancel()
       pendingInteraction = interaction
@@ -7309,7 +7374,7 @@
       self.currentPins = currentPins
       self.workspaceGeneration = workspaceGeneration
       self.canSettleInFrozenSlot = canSettleInFrozenSlot
-      self.move = move
+      self.commit = commit
       self.finish = finish
       self.spacing = spacing
     }
@@ -7340,7 +7405,22 @@
       nativePoint = pointer
     }
 
-    func sourceGeometryDidChange() { geometryDirty = true }
+    func sourceGeometryDidChange() {
+      geometryDirty = true
+      if committedFolderFrames != nil { clearFolderDisplacementsAfterLayout() }
+    }
+
+    func clearFolderDisplacementsAfterLayout() {
+      guard let frames = committedFolderFrames, let view, let window = view.window else { return }
+      let tolerance = 1 / max(1, window.backingScaleFactor)
+      guard frames.allSatisfy({ id, expected in
+        guard let source = committedSources[id], source.window === window else { return false }
+        let actual = view.convert(source.bounds, from: source)
+        return abs(actual.minX - expected.minX) <= tolerance
+          && abs(actual.minY - expected.minY) <= tolerance
+      }) else { return }
+      clearCommittedDisplacements()
+    }
 
     private func observeSourceGeometry() {
       for source in sources.values {
@@ -7375,7 +7455,7 @@
       return true
     }
 
-    private func viewport(for view: FluidTabDestinationView) -> NSView {
+    private func viewport(for view: NSView & FluidTabDragDestination) -> NSView {
       view.dropRegion ?? (view.enclosingScrollView?.contentView as NSView?) ?? view
     }
 
@@ -7420,6 +7500,10 @@
     func clearCommittedDisplacements() {
       committedClearTask?.cancel()
       committedClearTask = nil
+      if committedFolderFrames != nil {
+        committedFolderFrames = nil
+        geometryObservers.removeAll()
+      }
       guard !committedSources.isEmpty else { return }
       CATransaction.begin()
       CATransaction.setDisableActions(true)
@@ -7431,11 +7515,19 @@
     func operation(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard let view, let window = view.window else { return [] }
       let location = sender.draggingLocation
+      let type = session?.type ?? FolderDragPayload.noteType
+      if type == FolderDragPayload.folderType {
+        guard sender.draggingDestinationWindow === window,
+          sender.draggingSource is ReorderNativeSource,
+          sender.draggingSourceOperationMask.contains(.move),
+          MenuWindowDropGeometry.targetRect(for: view, in: window)?.contains(location) == true
+        else { return [] }
+      }
       update(at: location, screenPoint: window.convertPoint(toScreen: location))
       let canAccept = session?.canAcceptDrop == true
       let sourcePresent = sender.draggingSource != nil
       let payloadPresent = sender.draggingPasteboard.availableType(
-        from: [.init(FolderDragPayload.noteType.identifier)]
+        from: [.init(type.identifier)]
       ) != nil
       return preview != nil && inside && canAccept && sourcePresent && payloadPresent ? .move : []
     }
@@ -7455,21 +7547,34 @@
 
     func perform(_ sender: any NSDraggingInfo) -> Bool {
       let requestedOperation = operation(sender)
-      let data = sender.draggingPasteboard.data(
-        forType: .init(FolderDragPayload.noteType.identifier)
-      )
       guard requestedOperation == .move else { return false }
       guard validate(force: true) else { cancel(); return false }
       guard let preview, let session, let currentIDs,
-        let currentPins, let move,
-        let data
+        let currentPins, let commit,
+        let data = sender.draggingPasteboard.data(forType: .init(session.type.identifier))
       else { return false }
       let didAccept: Bool
       if preview.destination == preview.originalIndex {
         didAccept = session.acceptDrop(data: data, commit: {})
       } else {
-        didAccept = session.acceptReorder(data: data, interaction: preview.interaction,
-          currentIDs: currentIDs, currentPinnedIDs: currentPins, move: move)
+        switch commit {
+        case .note(let move):
+          didAccept = session.acceptReorder(data: data, interaction: preview.interaction,
+            currentIDs: currentIDs, currentPinnedIDs: currentPins, move: move)
+        case .folder(let move):
+          didAccept = session.commitFolderReorderFromDestination(data: data, interaction: preview.interaction,
+            currentIDs: currentIDs()) { id, destination in
+            accepted = true
+            stageFolderDisplacements(preview)
+            guard move(id, destination) else {
+              accepted = false
+              clearCommittedDisplacements()
+              return false
+            }
+            clearFolderDisplacementsAfterLayout()
+            return true
+          }
+        }
       }
       guard didAccept else { return false }
       accepted = true
@@ -7478,6 +7583,24 @@
       }
       stopTimer()
       return true
+    }
+
+    private func stageFolderDisplacements(_ preview: FluidTabReorder) {
+      committedSources = sources.filter { $0.key != preview.interaction.sourceID }
+      committedFolderFrames = preview.frames.reduce(into: [:]) { frames, entry in
+        let offset = preview.offset(for: entry.key)
+        if offset != 0 { frames[entry.key] = entry.value.offsetBy(dx: offset, dy: 0) }
+      }
+      scheduleCommittedDisplacementClear()
+    }
+
+    private func scheduleCommittedDisplacementClear() {
+      committedClearTask?.cancel()
+      committedClearTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        self?.clearCommittedDisplacements()
+      }
     }
 
     func ended(sessionID: UUID, operation: NSDragOperation) {
@@ -7511,17 +7634,15 @@
       sourceView = nil
       inside = false
       if animated {
+        if committedFolderFrames != nil { clearCommittedDisplacements() }
         presentDisplacement(animated: true)
-      } else {
+      } else if session?.type != FolderDragPayload.folderType {
         committedSources = sources.filter { $0.key != preview?.interaction.sourceID }
-        committedClearTask?.cancel()
-        committedClearTask = Task { @MainActor [weak self] in
-          try? await Task.sleep(for: .milliseconds(150))
-          guard !Task.isCancelled else { return }
-          self?.clearCommittedDisplacements()
-        }
+        scheduleCommittedDisplacementClear()
+      } else {
+        clearFolderDisplacementsAfterLayout()
       }
-      geometryObservers.removeAll()
+      if committedFolderFrames == nil { geometryObservers.removeAll() }
       sources.removeAll()
       let finish = finish
       self.finish = nil
@@ -7530,7 +7651,7 @@
       workspaceGeneration = nil
       validatedGeneration = nil
       canSettleInFrozenSlot = nil
-      move = nil
+      commit = nil
       viewportView = nil
       scrollView = nil
       viewportSize = nil
@@ -7658,7 +7779,7 @@
     }
   }
 
-  final class FluidTabDestinationView: NSHostingView<AnyView> {
+  final class FluidTabDestinationView: NSHostingView<AnyView>, FluidTabDragDestination {
     weak var controller: FluidTabDragController?
     weak var dropRegion: NSView? {
       didSet {
@@ -7950,145 +8071,100 @@
     }
   }
 
-  private struct ReorderDropTarget: ViewModifier {
-    let destinationID: UUID
-    let type: UTType
-    @Binding var interaction: ReorderInteraction?
-    @Binding var session: ReorderDropSession?
-    let currentIDs: () -> [UUID]
-    let currentPinnedIDs: () -> Set<UUID>
-    let accepts: () -> Bool
-    let finish: () -> Void
-    let move: (UUID, Int) -> Bool
-    let usesNativeReorder: Bool
-    var noteDrop: (any DropDelegate)? = nil
-    @State private var width: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.fleckThemeSnapshot) private var theme
+  private struct FolderTabDropRegion: NSViewRepresentable {
+    let controller: FluidTabDragController
+    let reduceMotion: Bool
+    let folderIDs: [UUID]
 
-    func body(content: Content) -> some View {
-      content
-        .padding(.leading, interaction?.targetID == destinationID && interaction?.after == false ? 3 : 0)
-        .padding(.trailing, interaction?.targetID == destinationID && interaction?.after == true ? 3 : 0)
-        .animation(AppMotion(reduceMotion: reduceMotion).spatial, value: interaction)
-        .background(GeometryReader { geometry in
-          Color.clear.onAppear { width = geometry.size.width }
-            .onChange(of: geometry.size.width) { _, value in width = value }
-        })
-        .overlay(alignment: interaction?.after == true ? .trailing : .leading) {
-          if interaction?.targetID == destinationID {
-            Capsule().fill(theme.color(.accent)).frame(width: 2, height: 22)
-              .offset(x: interaction?.after == true ? 3 : -3)
-              .allowsHitTesting(false)
-              .accessibilityHidden(true)
-          }
-        }
-        .onDrop(of: (usesNativeReorder ? [] : [type]) + (noteDrop == nil ? [] : [FolderDragPayload.noteType]),
-          delegate: TabDropDelegate(
-          destinationID: destinationID, width: width, type: type,
-          interaction: $interaction, session: $session, currentIDs: currentIDs,
-          currentPinnedIDs: currentPinnedIDs,
-          accepts: accepts, finish: finish, move: { _ = move($0, $1) }, noteDrop: noteDrop
-        ))
-        .overlay {
-          if usesNativeReorder {
-            MenuWindowFolderDropAnchor(coordinator: nil, type: type,
-              canAccept: updateNativeReorder,
-              perform: { data, _ in
-                guard let proposal = interaction, let session,
-                  session.commitFolderReorderFromDestination(data: data, interaction: proposal,
-                    currentIDs: currentIDs(), move: move)
-                else { return false }
-                interaction = nil
-                finish()
-                return true
-              },
-              setHovered: { hovered in
-                if !hovered, interaction?.targetID == destinationID {
-                  interaction?.clearTarget()
-                }
-              })
-          }
-        }
+    func makeNSView(context: Context) -> FolderTabDropRegionView {
+      let view = FolderTabDropRegionView()
+      view.controller = controller
+      view.registerForDraggedTypes([.init(FolderDragPayload.folderType.identifier)])
+      controller.view = view
+      return view
     }
 
-    private func updateNativeReorder(_ data: Data, after: Bool) -> Bool {
-      guard accepts(), var proposal = interaction, let session,
-        session.canAcceptDrop, session.id == proposal.sessionID, session.type == type,
-        FolderDragPayload.folderValue(from: data) == .init(folderID: proposal.sourceID, sessionID: proposal.sessionID)
-      else { return false }
-      let ids = currentIDs()
-      guard proposal.originalIDs == ids, proposal.sourceID != destinationID else { return false }
-      if proposal.targetID != destinationID || proposal.after != after {
-        proposal.propose(over: destinationID, after: after, currentIDs: ids)
-        guard proposal.targetID == destinationID else { return false }
-        interaction = proposal
-      }
-      return true
+    func updateNSView(_ view: FolderTabDropRegionView, context: Context) {
+      controller.reduceMotion = reduceMotion
+      view.setFolderIDs(folderIDs)
+    }
+
+    static func dismantleNSView(_ view: FolderTabDropRegionView, coordinator: ()) {
+      view.detachController()
     }
   }
 
-  private struct TabDropDelegate: DropDelegate {
-    let destinationID: UUID
-    let width: CGFloat
-    let type: UTType
-    @Binding var interaction: ReorderInteraction?
-    @Binding var session: ReorderDropSession?
-    let currentIDs: () -> [UUID]
-    let currentPinnedIDs: () -> Set<UUID>
-    let accepts: () -> Bool
-    let finish: () -> Void
-    let move: (UUID, Int) -> Void
-    var noteDrop: (any DropDelegate)? = nil
+  final class FolderTabDropRegionView: NSView, FluidTabDragDestination {
+    weak var controller: FluidTabDragController?
+    var dropRegion: NSView? { nil }
+    private var folderIDs: [UUID] = []
 
-    private var activeNoteDrop: (any DropDelegate)? {
-      session?.type == FolderDragPayload.noteType ? noteDrop : nil
+    func setFolderIDs(_ ids: [UUID]) {
+      guard folderIDs != ids else { return }
+      folderIDs = ids
+      controller?.clearFolderDisplacementsAfterLayout()
+      needsLayout = true
     }
 
-    func validateDrop(info: DropInfo) -> Bool {
-      if let activeNoteDrop { return activeNoteDrop.validateDrop(info: info) }
-      let accepted = session?.canAcceptDrop == true && session?.id == interaction?.sessionID
-        && session?.type == type
-        && info.hasItemsConforming(to: [type]) && accepts()
-      return interaction != nil && interaction?.sourceID != destinationID
-        && accepted && interaction?.originalIDs == currentIDs()
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+      super.layout()
+      controller?.clearFolderDisplacementsAfterLayout()
     }
 
-    func dropEntered(info: DropInfo) {
-      if let activeNoteDrop { activeNoteDrop.dropEntered(info: info); return }
-      update(info)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      if window != nil, newWindow !== window { detachController() }
+      super.viewWillMove(toWindow: newWindow)
     }
 
-    private func update(_ info: DropInfo) {
-      guard validateDrop(info: info) else {
-        interaction?.clearTarget()
-        return
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if window != nil { controller?.view = self }
+    }
+
+    func detachController() {
+      guard let controller, controller.view === self else { return }
+      controller.cancel()
+      controller.clearCommittedDisplacements()
+      controller.view = nil
+    }
+
+    func reorderSourceViews() -> [UUID: ReorderSourceHostingView] {
+      guard let controller, let document = enclosingScrollView?.documentView else { return [:] }
+      var sources: [UUID: ReorderSourceHostingView] = [:]
+      func collect(_ view: NSView) {
+        if let source = view as? ReorderSourceHostingView,
+          source.folderDrag === controller, let id = source.folderLabel?.id {
+          sources[id] = source
+          return
+        }
+        for child in view.subviews { collect(child) }
       }
-      interaction?.propose(over: destinationID, after: info.location.x >= width / 2,
-        currentIDs: currentIDs())
+      collect(document)
+      return sources
     }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-      if let activeNoteDrop { return activeNoteDrop.dropUpdated(info: info) }
-      update(info)
-      return DropProposal(operation: validateDrop(info: info) ? .move : .forbidden)
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      controller?.operation(sender) ?? []
     }
 
-    func dropExited(info: DropInfo) {
-      if let activeNoteDrop { activeNoteDrop.dropExited(info: info); return }
-      if interaction?.targetID == destinationID { interaction?.clearTarget() }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      controller?.operation(sender) ?? []
     }
 
-    func performDrop(info: DropInfo) -> Bool {
-      if let activeNoteDrop { return activeNoteDrop.performDrop(info: info) }
-      update(info)
-      guard validateDrop(info: info), let proposal = interaction, let session,
-        session.acceptReorder(from: info.itemProviders(for: [type]), interaction: proposal,
-          currentIDs: currentIDs, currentPinnedIDs: currentPinnedIDs, move: move) != nil
-      else { return false }
-      interaction = nil
-      finish()
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+      controller?.exited()
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      guard controller?.operation(sender) == .move else { return false }
+      sender.animatesToDestination = false
       return true
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      controller?.perform(sender) ?? false
     }
   }
 
@@ -8136,11 +8212,12 @@
     var activate: (() -> Void)? = nil
     var noteID: UUID? = nil
     var tabLabel: NoteTabLabelState? = nil
+    var folderDrag: FluidTabDragController? = nil
     var folderLabel: FolderChipHostState? = nil
 
     func body(content: Content) -> some View {
       let host = ReorderDragHost(content: content, begin: begin, began: began, moved: moved,
-        activate: activate, noteID: noteID, tabLabel: tabLabel, folderLabel: folderLabel)
+        activate: activate, noteID: noteID, tabLabel: tabLabel, folderDrag: folderDrag, folderLabel: folderLabel)
       if noteID != nil {
         host.accessibilityRepresentation { content }
       } else {
@@ -8157,12 +8234,13 @@
     let activate: (() -> Void)?
     let noteID: UUID?
     let tabLabel: NoteTabLabelState?
+    let folderDrag: FluidTabDragController?
     let folderLabel: FolderChipHostState?
 
     func makeNSView(context: Context) -> ReorderSourceHostingView {
       let view = ReorderSourceHostingView(rootView: AnyView(EmptyView()))
       view.sizingOptions = tabLabel == nil ? [.intrinsicContentSize] : []
-      if tabLabel != nil { view.wantsLayer = true }
+      if tabLabel != nil || folderDrag != nil { view.wantsLayer = true }
       return view
     }
 
@@ -8176,6 +8254,7 @@
     func updateNSView(_ view: ReorderSourceHostingView, context: Context) {
       let changedNote = view.noteID != noteID
       view.noteID = noteID
+      view.folderDrag = folderDrag
       view.onBegan = began
       view.onMoved = moved
       view.onNativeBegin = begin
@@ -8203,6 +8282,7 @@
 
   final class ReorderSourceHostingView: NSHostingView<AnyView> {
     var noteID: UUID?
+    weak var folderDrag: FluidTabDragController?
     var tabLabel: NoteTabLabelState?
     var tabLayoutDirection: LayoutDirection?
     var tabEnabled: Bool?
@@ -8298,9 +8378,9 @@
       guard distance.x * distance.x + distance.y * distance.y >= 16 else { return }
       pointerDown = nil
       let image = draggingImage()
-      let isFolder = noteID == nil
+      let usesOverlay = noteID != nil || folderDrag != nil
       let preview: ReorderNativePreview?
-      if isFolder {
+      if !usesOverlay {
         preview = nil
       } else {
         guard let tabPreview = ReorderNativePreview(
@@ -8315,7 +8395,7 @@
         return
       }
       let item = NSDraggingItem(pasteboardWriter: pasteboardWriter)
-      item.setDraggingFrame(bounds, contents: isFolder ? image : nil)
+      item.setDraggingFrame(bounds, contents: usesOverlay ? nil : image)
       let id = UUID()
       let proxy = ReorderNativeSource(
         id: id, source: nil, began: onBegan, preview: preview
@@ -8332,7 +8412,7 @@
         }
       #endif
       let session = super.beginDraggingSession(with: [item],
-        event: isFolder ? event : press.event, source: proxy)
+        event: usesOverlay ? press.event : event, source: proxy)
       session.animatesToStartingPositionsOnCancelOrFail = false
     }
 
@@ -8591,75 +8671,6 @@
       operation: NSDragOperation) {
       source?.draggingSession?(session, endedAt: point, operation: operation)
       end(operation)
-    }
-  }
-
-  // Native dragging can end outside every SwiftUI drop target. Watch its lifetime,
-  // and scroll only the enclosing strip while a validated proposal is active.
-  struct ReorderDragLifecycle: NSViewRepresentable {
-    let active: Bool
-    let hasTarget: Bool
-    let cancel: () -> Void
-
-    func makeNSView(context: Context) -> DragView { DragView() }
-    func updateNSView(_ view: DragView, context: Context) {
-      view.cancel = cancel
-      view.hasTarget = hasTarget
-      view.setActive(active)
-    }
-    static func dismantleNSView(_ view: DragView, coordinator: ()) { view.setActive(false) }
-
-    final class DragView: NSView {
-      var cancel: (() -> Void)?
-      var hasTarget = false
-      private var timer: Timer?
-      private var escapeMonitor: Any?
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-      func setActive(_ active: Bool) {
-        guard active else {
-          timer?.invalidate()
-          timer = nil
-          if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-          escapeMonitor = nil
-          return
-        }
-        guard timer == nil else { return }
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-          if event.keyCode == 53 {
-            self?.end()
-          }
-          return event
-        }
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-          MainActor.assumeIsolated { self?.tick() }
-        }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
-        RunLoop.main.add(timer, forMode: .eventTracking)
-      }
-
-      private func end() {
-        setActive(false)
-        cancel?()
-      }
-
-      private func tick() {
-        guard let window else {
-          end()
-          return
-        }
-        guard hasTarget, let scroll = enclosingScrollView else { return }
-        let clip = scroll.contentView
-        let point = clip.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-        guard clip.bounds.contains(point), let document = scroll.documentView else { return }
-        let delta: CGFloat = point.x < clip.bounds.minX + 24 ? -5
-          : point.x > clip.bounds.maxX - 24 ? 5 : 0
-        guard delta != 0 else { return }
-        let x = min(max(clip.bounds.minX + delta, 0), max(0, document.bounds.width - clip.bounds.width))
-        clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
-        scroll.reflectScrolledClipView(clip)
-      }
     }
   }
 

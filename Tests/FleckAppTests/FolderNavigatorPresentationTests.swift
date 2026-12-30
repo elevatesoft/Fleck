@@ -810,6 +810,20 @@ struct FolderNavigatorPresentationTests {
     #expect(abs(try fixture.frame(identifier: "folder-new").minX - newFolderFrame.minX) < 1)
   }
 
+  @Test func reorderableFoldersRemainCenteredWithFixedTabsAtRest() async throws {
+    let fixture = try await FolderNavigatorFixture(width: 680)
+    defer { fixture.close() }
+    let folder = try #require(fixture.state.workspace.folders.first)
+    for chrome in [FleckChromeAppearance.solid, .glass] {
+      fixture.state.updatePreferences { $0.chromeAppearance = chrome }
+      await fixture.settle()
+      let chip = try fixture.frame(identifier: "folder-\(folder.id.uuidString)")
+      let unfiled = try fixture.frame(identifier: "folder-unfiled")
+      let tolerance = 1 / max(1, fixture.window.backingScaleFactor)
+      #expect(abs(chip.midY - unfiled.midY) <= tolerance)
+    }
+  }
+
   @Test func composerFocusValidationCancellationAndCreationStayNative() async throws {
     let fixture = try await FolderNavigatorFixture(width: 380)
     defer { fixture.close() }
