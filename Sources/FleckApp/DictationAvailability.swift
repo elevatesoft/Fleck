@@ -23,6 +23,11 @@ enum DictationPermissionStatus: Equatable, Sendable {
   }
 }
 
+struct DictationPermissionStatuses: Equatable, Sendable {
+  let microphone: DictationPermissionStatus
+  let speech: DictationPermissionStatus
+}
+
 enum DictationRoutingAvailability: Equatable, Sendable {
   case exactTitle
   case foundationModel
@@ -242,14 +247,15 @@ struct DictationAvailability: Equatable, Sendable {
     cleanupModelReady: Bool = false,
     localRoutingModelReady: Bool = false,
     cleanupMemoryLimited: Bool = false,
-    usesCleanupRules: Bool = false
+    usesCleanupRules: Bool = false,
+    permissionStatuses: DictationPermissionStatuses? = nil
   ) -> Self {
     let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     return evaluate(.init(
       osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
       architecture: currentArchitecture(),
-      microphonePermission: permissions.currentMicrophoneStatus,
-      speechPermission: permissions.currentSpeechStatus,
+      microphonePermission: permissionStatuses?.microphone ?? permissions.currentMicrophoneStatus,
+      speechPermission: permissionStatuses?.speech ?? permissions.currentSpeechStatus,
       appleOnDeviceRecognitionSupported: recognizer?.supportsOnDeviceRecognition == true,
       enhancedModelReady: enhancedModelReady,
       foundationModelAvailability: usesCleanupRules ? .unsupportedOS : currentFoundationModelAvailability,
@@ -421,19 +427,14 @@ final class DictationPermissionController {
   private let speechStatus: () -> DictationPermissionStatus
   private let requestMicrophone: () async -> Bool
   private let requestSpeech: () async -> Bool
+  let readStatuses: @MainActor () async -> DictationPermissionStatuses
 
   var currentMicrophoneStatus: DictationPermissionStatus { microphoneStatus() }
   var currentSpeechStatus: DictationPermissionStatus { speechStatus() }
 
   init(
-    microphoneStatus: @escaping () -> DictationPermissionStatus = {
-      DictationPermissionController.permissionStatus(
-        AVCaptureDevice.authorizationStatus(for: .audio)
-      )
-    },
-    speechStatus: @escaping () -> DictationPermissionStatus = {
-      DictationPermissionController.permissionStatus(SFSpeechRecognizer.authorizationStatus())
-    },
+    microphoneStatus: (() -> DictationPermissionStatus)? = nil,
+    speechStatus: (() -> DictationPermissionStatus)? = nil,
     requestMicrophone: @escaping () async -> Bool = {
       await AVCaptureDevice.requestAccess(for: .audio)
     },
@@ -445,10 +446,29 @@ final class DictationPermissionController {
       }
     }
   ) {
-    self.microphoneStatus = microphoneStatus
-    self.speechStatus = speechStatus
+    self.microphoneStatus = microphoneStatus ?? { Self.systemMicrophoneStatus() }
+    self.speechStatus = speechStatus ?? { Self.systemSpeechStatus() }
     self.requestMicrophone = requestMicrophone
     self.requestSpeech = requestSpeech
+    if microphoneStatus == nil && speechStatus == nil {
+      readStatuses = { await Self.readSystemStatuses() }
+    } else {
+      let microphone = self.microphoneStatus
+      let speech = self.speechStatus
+      readStatuses = { .init(microphone: microphone(), speech: speech()) }
+    }
+  }
+
+  @concurrent private nonisolated static func readSystemStatuses() async -> DictationPermissionStatuses {
+    .init(microphone: systemMicrophoneStatus(), speech: systemSpeechStatus())
+  }
+
+  private nonisolated static func systemMicrophoneStatus() -> DictationPermissionStatus {
+    permissionStatus(AVCaptureDevice.authorizationStatus(for: .audio))
+  }
+
+  private nonisolated static func systemSpeechStatus() -> DictationPermissionStatus {
+    permissionStatus(SFSpeechRecognizer.authorizationStatus())
   }
 
   func requestAccess(
@@ -492,7 +512,7 @@ final class DictationPermissionController {
     return result
   }
 
-  private static func permissionStatus(_ status: AVAuthorizationStatus) -> DictationPermissionStatus {
+  private nonisolated static func permissionStatus(_ status: AVAuthorizationStatus) -> DictationPermissionStatus {
     switch status {
     case .notDetermined:
       .notDetermined
@@ -507,7 +527,7 @@ final class DictationPermissionController {
     }
   }
 
-  private static func permissionStatus(
+  private nonisolated static func permissionStatus(
     _ status: SFSpeechRecognizerAuthorizationStatus
   ) -> DictationPermissionStatus {
     switch status {
