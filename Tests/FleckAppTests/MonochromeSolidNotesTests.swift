@@ -4393,6 +4393,23 @@
       #expect(stage == stageTexts.count - 1, "redo did not replay every structural edit")
       try await expectLiveMatchesFresh("the end of the undo history")
       #expect(snapshot().hosts == forward[forward.count - 1].hosts)
+
+      let proseLine = (editor.string as NSString).range(of: "second paragraph")
+      try #require(proseLine.location != NSNotFound, "the fixture lost its prose line")
+      editor.setSelectedRange(NSRange(location: NSMaxRange(proseLine), length: 0))
+      for typed in [".", " ", "a", " · ", "≥", ", plain words keep wrapping at the end of this line, past its edge"] {
+        for character in typed { insert(String(character), in: editor.selectedRange()) }
+        try await expectLiveMatchesFresh("typing \(typed) at the end of a line")
+      }
+      let wrapped = editor.string
+      try #require(undo.canUndo)
+      undo.undo()
+      #expect(editor.string != wrapped)
+      try await expectLiveMatchesFresh("undo on a wrapped Unicode line")
+      try #require(undo.canRedo)
+      undo.redo()
+      #expect(editor.string == wrapped)
+      try await expectLiveMatchesFresh("redo on a wrapped Unicode line")
     }
 
   }
