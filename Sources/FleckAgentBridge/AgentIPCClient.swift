@@ -17,6 +17,7 @@
   }
 
   final class AgentIPCClient {
+    private static let readResponseTimeout: TimeInterval = 15
     private static let prepareEventSubscriptionResponseTimeout: TimeInterval = 120
 
     typealias Connector = (URL) throws -> Int32
@@ -83,9 +84,12 @@
       try Task.checkCancellation()
 
       let requestResponseTimeout: TimeInterval
-      if case .prepareEventSubscription = request.command {
+      switch request.command {
+      case .readNote, .getCapabilities:
+        requestResponseTimeout = Self.readResponseTimeout
+      case .prepareEventSubscription:
         requestResponseTimeout = Self.prepareEventSubscriptionResponseTimeout
-      } else {
+      default:
         requestResponseTimeout = responseTimeout
       }
       let responseDeadline = now() + requestResponseTimeout

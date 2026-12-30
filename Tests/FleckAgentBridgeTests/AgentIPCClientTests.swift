@@ -176,6 +176,98 @@ private let clientProfileID = UUID(
   #expect(allowedWaits == [60, 20])
 }
 
+@Test(arguments: [
+  AgentWorkspaceCommand.readNote(request: .init(noteID: clientProfileID)),
+  .getCapabilities,
+])
+func noteReadAndCapabilitiesTimeOutFifteenSecondsAfterSend(
+  command: AgentWorkspaceCommand
+) throws {
+  let frame = try responseFrame(requestID: requestID)
+  var now: TimeInterval = 0
+  var allowedWaits: [TimeInterval] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    launch: {},
+    now: { now },
+    write: { _, _ in now = 9 },
+    read: { _, timeout in
+      allowedWaits.append(timeout)
+      now = 24
+      return frame
+    },
+    close: { _ in }
+  )
+
+  #expect(throws: AgentIPCClientError.responseTimedOut) {
+    _ = try client.send(request(command: command))
+  }
+  #expect(allowedWaits == [15])
+}
+
+@Test(arguments: [
+  AgentWorkspaceCommand.readNote(request: .init(noteID: clientProfileID)),
+  .getCapabilities,
+])
+func noteReadAndCapabilitiesAcceptResponsesWithinFifteenSeconds(
+  command: AgentWorkspaceCommand
+) throws {
+  let frame = try responseFrame(requestID: requestID)
+  var now: TimeInterval = 0
+  var allowedWaits: [TimeInterval] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    launch: {},
+    now: { now },
+    write: { _, _ in now = 9 },
+    read: { _, timeout in
+      allowedWaits.append(timeout)
+      now = 23.5
+      return frame
+    },
+    close: { _ in }
+  )
+
+  #expect(try client.send(request(command: command)) == .sharedNotes(notes: []))
+  #expect(allowedWaits == [15])
+}
+
+@Test(arguments: [
+  AgentWorkspaceCommand.listSharedNotes,
+  .appendText(
+    request: .init(
+      context: AgentWriteContext(
+        noteID: clientProfileID,
+        expectedRevision: 1,
+        operationID: requestID
+      ),
+      text: "hello"
+    )
+  ),
+])
+func otherCommandsKeepTheDefaultResponseBudget(
+  command: AgentWorkspaceCommand
+) throws {
+  let frame = try responseFrame(requestID: requestID)
+  var now: TimeInterval = 0
+  var allowedWaits: [TimeInterval] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    launch: {},
+    now: { now },
+    write: { _, _ in },
+    read: { _, timeout in
+      allowedWaits.append(timeout)
+      now = 59
+      return frame
+    },
+    close: { _ in }
+  )
+
+  #expect(try client.send(request(command: command)) == .sharedNotes(notes: []))
+  #expect(allowedWaits == [60])
+}
+
 @Test func prepareEventSubscriptionUsesLargerBoundedResponseBudget() throws {
   let receipt = AgentEventPendingReceipt(
     subscriptionID: "evt_" + String(repeating: "a", count: 64),
