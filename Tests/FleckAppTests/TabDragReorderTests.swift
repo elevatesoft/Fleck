@@ -1073,7 +1073,13 @@ private func assertContextMoves(folderID: UUID?, folders: [Folder]) async throws
   #expect(navigator.contains("targetFolderID"))
   #expect(navigator.contains("validTargetFolderIDs: { Set(appState.workspace.folders.map"))
   #expect(navigator.contains("of: [FolderDragPayload.noteType]"))
-  #expect(navigator.contains("type: FolderDragPayload.folderType"))
+  #expect(navigator.contains("FolderDragPayload.folderPasteboardItem(folderID: folder.id, sessionID: interaction.sessionID)"))
+  let folderDestination = try #require(
+    source.components(separatedBy: "private struct FolderTabDropRegion").last?
+      .components(separatedBy: "final class FolderTabDropRegionView").first
+  )
+  #expect(folderDestination.contains("registerForDraggedTypes([.init(FolderDragPayload.folderType.identifier)])"))
+  #expect(!folderDestination.contains("FolderDragPayload.noteType"))
   #expect(!navigator.contains("of: [FolderDragPayload.noteType, FolderDragPayload.folderType]"))
 }
 
@@ -1488,6 +1494,8 @@ private func hostedTabReorderDiagnosticNumber(_ value: Double?) -> String {
   #expect(abs(second.minX - first.maxX - NoteTabCompression.spacing) < 1)
   #expect(first.minX >= 0)
   #expect(destination.bounds.maxX - second.maxX > 30)
+  try await Task.sleep(for: .milliseconds(120))
+  #expect(controller.preview?.frames == preview.frames)
   func sourceView(_ view: NSView) -> ReorderSourceHostingView? {
     if let source = view as? ReorderSourceHostingView, source.noteID == notes[1].id { return source }
     return view.subviews.lazy.compactMap { sourceView($0) }.first
