@@ -125,7 +125,7 @@ or `transcribepsy2`. Use a separate scratch/cache/config per arm, the existing
 Mini Swift cache protections, and `--disable-keychain` on every Swift call.
 The output executable is `fleck-asr-comparison`; pass `frozen.json` and the
 verified model folder (`$weights/q8` for Nano; use the exact folder name
-`parakeet-tdt-0.6b-v2-coreml` for the shipping arm), then optional `--warmup <case-id>`
+`parakeet-tdt-0.6b-v2` for the shipping arm), then optional `--warmup <case-id>`
 for an unscored first decode, or just a case ID for one cold process. This uses an offline local
 loader and an isolated process. Nano is English, verbatim, alignment off.
 Psy2 uses the `.ultra` loader; confirm vocabulary/front end and compare several

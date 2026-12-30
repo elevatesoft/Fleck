@@ -104,7 +104,7 @@ struct Batch {
     }
     #else
     #if PARAKEET_V2
-    guard folder.lastPathComponent == "parakeet-tdt-0.6b-v2-coreml" else {
+    guard folder.lastPathComponent == "parakeet-tdt-0.6b-v2" else {
       throw BatchError.invalidModelFolder
     }
     let models = try await AsrModels.load(from: folder, configuration: AsrModels.defaultConfiguration(),
