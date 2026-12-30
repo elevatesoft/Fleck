@@ -479,7 +479,7 @@
       return InlineNoteTableCellEditor(
         text: displayText(cell),
         font: font,
-        ink: theme.nsColor(.textPrimary),
+        ink: NSColor(style.ink),
         alignment: InlineNoteTableMetrics.nsAlignment(alignment),
         handle: handle,
         cell: cell,
@@ -607,7 +607,7 @@
       } label: {
         Image(systemName: "ellipsis")
           .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(style.secondary)
+          .foregroundStyle(style.barInk)
           .frame(width: Footer.iconWidth, height: Footer.iconWidth)
           .contentShape(RoundedRectangle(cornerRadius: 6))
           .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.06)
@@ -627,7 +627,7 @@
         Text(title)
           .font(.system(size: 12, weight: .medium))
       }
-      .foregroundStyle(style.secondary)
+      .foregroundStyle(style.barInk)
       .frame(width: Footer.labelWidth, height: Footer.iconWidth)
       .contentShape(RoundedRectangle(cornerRadius: 6))
       .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.06)
@@ -639,7 +639,7 @@
       Button(action: action) {
         Image(systemName: symbol)
           .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(style.secondary)
+          .foregroundStyle(style.barInk)
           .frame(width: Footer.iconWidth, height: Footer.iconWidth)
           .contentShape(RoundedRectangle(cornerRadius: 6))
           .fleckHoverFill(in: RoundedRectangle(cornerRadius: 6), opacity: 0.06)
@@ -1177,21 +1177,34 @@
     let focusFill: Color
     let keycapBorder: Color
     let barSurface: Color
+    let barInk: Color
     let barBorder: Color
     let error: Color
 
     init(theme: FleckThemeSnapshot, chrome: NotesSolidChrome) {
-      let ink = theme.color(.textPrimary)
+      let custom = theme.customColorRoles
       let contrast = theme.increasedContrast
+      let canvas = theme.nsColor(.editorOpaque)
+      let rowHover = custom.contains(.hoverFill)
+        ? theme.color(.hoverFill) : theme.color(.textPrimary).opacity(contrast ? 0.09 : 0.04)
+      let ink = custom.isDisjoint(with: [.editorOpaque, .textPrimary, .hoverFill])
+        ? theme.color(.textPrimary) : Color(nsColor: NotesPanelTone.readable(
+          theme.nsColor(.textPrimary),
+          on: [canvas, FleckColorContrast.composite(NSColor(rowHover), over: canvas)],
+          minimum: contrast ? 7 : 4.5
+        ))
       self.ink = ink
-      secondary = theme.color(.caption)
-      headerHairline = ink.opacity(contrast ? 0.28 : 0.10)
-      rowHover = ink.opacity(contrast ? 0.09 : 0.04)
-      focusInk = ink.opacity(contrast ? 0.55 : 0.30)
+      secondary = custom.isDisjoint(with: [.editorOpaque, .caption]) ? theme.color(.caption)
+        : Color(nsColor: chrome.readableInk(.caption, on: theme.color(.editorOpaque)))
+      headerHairline = chrome.custom(.border) ?? ink.opacity(contrast ? 0.28 : 0.10)
+      self.rowHover = rowHover
+      focusInk = chrome.custom(.focusRing) ?? ink.opacity(contrast ? 0.55 : 0.30)
       focusFill = ink.opacity(contrast ? 0.10 : 0.06)
-      keycapBorder = ink.opacity(contrast ? 0.34 : 0.16)
+      keycapBorder = chrome.custom(.border) ?? ink.opacity(contrast ? 0.34 : 0.16)
       barSurface = chrome.popoverSurface
-      barBorder = ink.opacity(contrast ? 0.30 : 0.06)
+      barInk = custom.isDisjoint(with: [.raised, .card, .caption]) ? secondary
+        : Color(nsColor: chrome.readableInk(.caption, on: chrome.popoverSurface))
+      barBorder = chrome.custom(.border) ?? ink.opacity(contrast ? 0.30 : 0.06)
       error = theme.color(.error)
     }
   }
