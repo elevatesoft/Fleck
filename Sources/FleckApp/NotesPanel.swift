@@ -1657,7 +1657,6 @@
       .onChange(of: appState.historyNoteRevealCount) { _, _ in
         activeFolderID = appState.folderScopeForSelectedNote()
         if isShowingDictationHistory { isShowingDictationHistory = false }
-        if isShowingTrash { isShowingTrash = false }
         if noteLinkPickerController.isPresented { noteLinkPickerController.dismiss() }
         dismissWorkspaceSearch()
       }
