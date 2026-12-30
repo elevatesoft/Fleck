@@ -217,11 +217,15 @@ func groupedHistoryPreservesProjectedImageAndReconcilesChartedTable(_ chartGap: 
   #expect(Set(view.inlineChartHeights.keys) == [finalMarker])
 
   if chartGap == "\n\n" {
+    let tableEnd = NSRange(location: finalMarker - 2, length: 0)
+    view.setSelectedRange(tableEnd)
+    try #require(view.selectedRange() == tableEnd)
     let blankLine = NSRange(location: finalMarker - 1, length: 1)
     try #require(view.applyProgrammaticEdit(
       range: blankLine, replacement: NSAttributedString(string: ""), actionName: "Delete Blank Line"))
     #expect(note.body == finalBody.replacingOccurrences(of: "\n\n" + marker, with: "\n" + marker))
     #expect(Set(view.inlineChartHeights.keys) == [finalMarker - 1])
+    #expect(view.selectedRange() == tableEnd)
     commands.undo()
     #expect(note.body == finalBody)
     #expect(Set(view.inlineChartHeights.keys) == [finalMarker])

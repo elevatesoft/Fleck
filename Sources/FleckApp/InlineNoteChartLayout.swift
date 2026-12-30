@@ -94,12 +94,35 @@
     }
 
     var hiddenChartBoundaries: [(marker: NSRange, separator: NSRange, allowsDirectAttachment: Bool)] {
-      entries.values.compactMap { entry in
+      var liveText: NSString?
+      return entries.values.compactMap { entry in
         guard let marker = entry.hiddenMarker, let sourceMarker = entry.block.chartRange else { return nil }
-        let length = sourceMarker.location - NSMaxRange(entry.block.sourceRange)
-        guard length > 0, marker.location >= length else { return nil }
-        return (marker, NSRange(location: marker.location - length, length: length), entry.block.chart != nil)
+        let start: Int
+        if marker == entry.marker {
+          let length = sourceMarker.location - NSMaxRange(entry.block.sourceRange)
+          start = marker.location - length
+        } else {
+          if liveText == nil, let text = document?.textView.string { liveText = text as NSString }
+          guard let liveText, marker.location > 0, marker.location <= liveText.length else { return nil }
+          start = Self.liveTableEnd(before: marker.location, in: liveText)
+        }
+        guard start >= 0, start < marker.location else { return nil }
+        return (marker, NSRange(location: start, length: marker.location - start), entry.block.chart != nil)
       }
+    }
+
+    private static func liveTableEnd(before marker: Int, in text: NSString) -> Int {
+      var lineStart = 0
+      var contentEnd = 0
+      text.getLineStart(&lineStart, end: nil, contentsEnd: &contentEnd,
+        for: NSRange(location: marker - 1, length: 0))
+      let content = NSRange(location: lineStart, length: contentEnd - lineStart)
+      let nonWhitespace = text.rangeOfCharacter(from: .whitespaces.inverted, options: [], range: content)
+      if lineStart > 0, nonWhitespace.location == NSNotFound {
+        text.getLineStart(nil, end: nil, contentsEnd: &contentEnd,
+          for: NSRange(location: lineStart - 1, length: 0))
+      }
+      return contentEnd
     }
 
     func hidesCharacter(at location: Int) -> Bool {
