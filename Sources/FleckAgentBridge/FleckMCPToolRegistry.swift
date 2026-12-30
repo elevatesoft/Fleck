@@ -6,6 +6,9 @@
 
   enum FleckMCPToolRegistry {
     static let maximumTextBytes = 65_536
+    static let responseTimeoutHint =
+      "Fleck didn’t respond. Switch to Fleck and check that it’s working, then try again."
+    static let toolListTimeoutError = MCPError.internalError(responseTimeoutHint)
 
     struct Registration {
       let tool: Tool
@@ -334,9 +337,28 @@
       _ parameters: CallTool.Parameters,
       client: AgentWorkspaceClient
     ) -> CallTool.Result {
+      var isNoteRead = false
       do {
         let command = try command(for: parameters)
+        if case .readNote = command { isNoteRead = true }
         return try result(for: client.execute(command))
+      } catch AgentIPCClientError.responseTimedOut where isNoteRead {
+        return fallbackResult(
+          for: AgentWorkspaceError(
+            code: .fleckUnavailable,
+            recoveryAction: responseTimeoutHint
+          )
+        )
+      } catch AgentIPCClientError.responseTimedOut where registrations.contains(where: {
+        $0.tool.name == parameters.name
+          && ($0.capability == .writeNotes || $0.capability == .undoChanges)
+      }) {
+        return fallbackResult(
+          for: AgentWorkspaceError(
+            code: .fleckUnavailable,
+            recoveryAction: "Fleck didn’t confirm the change. Check whether it took effect in Fleck."
+          )
+        )
       } catch let error as AgentWorkspaceError {
         return fallbackResult(for: error)
       } catch BridgeCredentialStoreError.credentialNotFound {

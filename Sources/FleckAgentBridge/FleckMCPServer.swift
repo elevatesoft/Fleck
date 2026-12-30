@@ -29,11 +29,19 @@
       return server
     }
 
+    static func toolListHandler(client: AgentWorkspaceClient) -> ToolListHandler {
+      {
+        do {
+          return FleckMCPToolRegistry.tools(for: try client.capabilities())
+        } catch AgentIPCClientError.responseTimedOut {
+          throw FleckMCPToolRegistry.toolListTimeoutError
+        }
+      }
+    }
+
     static func run(profileID: UUID) async throws {
       let client = AgentWorkspaceClient(profileID: profileID)
-      let listTools: ToolListHandler = {
-        FleckMCPToolRegistry.tools(for: try client.capabilities())
-      }
+      let listTools = toolListHandler(client: client)
       let callTool: ToolHandler = { parameters in
         FleckMCPToolRegistry.call(parameters, client: client)
       }
