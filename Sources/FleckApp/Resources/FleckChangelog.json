@@ -48,6 +48,11 @@
             {
               "type": "text",
               "lead": "",
+              "text": "In Monochrome, the top bar matches the pinned Notes window. The pin uses the active theme's accent color, including custom accents."
+            },
+            {
+              "type": "text",
+              "lead": "",
               "text": "Star words directly in Vocabulary. Vocabulary, Models, and Dictation Settings have clearer controls and empty states."
             },
             {

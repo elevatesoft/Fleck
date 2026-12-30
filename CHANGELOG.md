@@ -17,6 +17,7 @@ add a changelog entry.
 - Fleck moves agent credentials out of Keychain while keeping your existing connections and access.
 - Tables no longer need blank lines around them. The Table and Chart controls sit below the grid without moving the surrounding text.
 - Neutral, Smoke, Pearl, and Frosted glass look more distinct in Notes and Settings. Notes text has better contrast on Light Smoke and Dark Pearl.
+- In Monochrome, the top bar matches the pinned Notes window. The pin uses the active theme's accent color, including custom accents.
 - Star words directly in Vocabulary. Vocabulary, Models, and Dictation Settings have clearer controls and empty states.
 - Dictation History groups dictations by day and lets you open saved notes or reveal your exact words.
 
