@@ -122,8 +122,8 @@ func groupedNativeTypingHistoryPublishesOnceAndRestoresInk(
   ) as? Int == NSUnderlineStyle.single.rawValue)
 }
 
-@Test @MainActor
-func groupedHistoryPreservesProjectedImageAndReconcilesChartedTable() async throws {
+@Test(arguments: ["\n", "\n\n"]) @MainActor
+func groupedHistoryPreservesProjectedImageAndReconcilesChartedTable(_ chartGap: String) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(
     UUID().uuidString, isDirectory: true
   )
@@ -142,7 +142,7 @@ func groupedHistoryPreservesProjectedImageAndReconcilesChartedTable() async thro
   let chart = NoteTableChartSpec(
     kind: .bar, title: "Total", categoryHeader: "Week", valueHeader: "Total")
   let marker = try #require(chart.markdownMarker())
-  let body = "Opening\n\n\(reference)\n\n\(table)\n\n\(marker)\n\nEnd"
+  let body = "Opening\n\n\(reference)\n\n\(table)\(chartGap)\(marker)\n\nEnd"
   var note = Note(title: "Grouped fixture", body: body)
   var changes: [(String, Data?)] = []
   let commands = EditorCommands()
@@ -174,6 +174,11 @@ func groupedHistoryPreservesProjectedImageAndReconcilesChartedTable() async thro
   try #require(imageIndex != NSNotFound)
   let originalMarker = (view.string as NSString).range(of: marker).location
   try #require(Set(view.inlineChartHeights.keys) == [originalMarker])
+  let lastCell = (view.string as NSString).range(of: "40")
+  try #require(lastCell.location != NSNotFound)
+  let lastRowCaret = NSRange(location: lastCell.location + 1, length: 0)
+  view.setSelectedRange(lastRowCaret)
+  #expect(view.selectedRange() == lastRowCaret)
   let initialRTF = try NoteRichTextCodec.encode(InlineNoteImageProjection.expanded(storage))
   let undo = try #require(view.undoManager)
   undo.groupsByEvent = false
@@ -210,6 +215,17 @@ func groupedHistoryPreservesProjectedImageAndReconcilesChartedTable() async thro
   #expect(changes.last?.1 == finalRTF)
   #expect(storage.attribute(.attachment, at: imageIndex + 1, effectiveRange: nil) is InlineNoteImageAttachment)
   #expect(Set(view.inlineChartHeights.keys) == [finalMarker])
+
+  if chartGap == "\n\n" {
+    let blankLine = NSRange(location: finalMarker - 1, length: 1)
+    try #require(view.applyProgrammaticEdit(
+      range: blankLine, replacement: NSAttributedString(string: ""), actionName: "Delete Blank Line"))
+    #expect(note.body == finalBody.replacingOccurrences(of: "\n\n" + marker, with: "\n" + marker))
+    #expect(Set(view.inlineChartHeights.keys) == [finalMarker - 1])
+    commands.undo()
+    #expect(note.body == finalBody)
+    #expect(Set(view.inlineChartHeights.keys) == [finalMarker])
+  }
 }
 
 @Test @MainActor

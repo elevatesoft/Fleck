@@ -93,6 +93,15 @@
       entries.values.compactMap(\.hiddenMarker)
     }
 
+    var hiddenChartBoundaries: [(marker: NSRange, separator: NSRange, allowsDirectAttachment: Bool)] {
+      entries.values.compactMap { entry in
+        guard let marker = entry.hiddenMarker, let sourceMarker = entry.block.chartRange else { return nil }
+        let length = sourceMarker.location - NSMaxRange(entry.block.sourceRange)
+        guard length > 0, marker.location >= length else { return nil }
+        return (marker, NSRange(location: marker.location - length, length: length), entry.block.chart != nil)
+      }
+    }
+
     func hidesCharacter(at location: Int) -> Bool {
       hiddenCharacters.contains(location)
     }

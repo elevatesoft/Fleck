@@ -4801,8 +4801,7 @@
     }
 
     /// Refuses an edit that would change part of a hidden chart marker, join
-    /// other text onto its line, or change the blank line that ties it to its
-    /// table; any of these would turn the chart back into text.
+    /// other text onto its line, or break the separator tying it to its table.
     fileprivate func chartMetadataSurvives(_ range: NSRange, replacement: String?) -> Bool {
       guard range.location != NSNotFound, let replacement,
         let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters
@@ -4811,27 +4810,32 @@
       func isLineBreak(_ character: unichar?) -> Bool {
         character.map { $0 == 0x0A || $0 == 0x0D } ?? true
       }
-      for marker in charts.hiddenMarkerRanges {
+      for (marker, separator, allowsDirectAttachment) in charts.hiddenChartBoundaries {
         if range.location <= marker.location && NSMaxRange(range) >= NSMaxRange(marker) && range.length > 0 {
           continue
         }
         if range.location < NSMaxRange(marker) && NSMaxRange(range) > marker.location { return false }
         if range.location > marker.location && range.location < NSMaxRange(marker) { return false }
-        if marker.location > 0 {
-          var lineStart = 0
-          var lineEnd = 0
-          var tableEnd = 0
-          let blank = text.lineRange(for: NSRange(location: marker.location - 1, length: 0))
-          text.getLineStart(
-            &lineStart, end: &lineEnd, contentsEnd: &tableEnd,
-            for: NSRange(location: max(blank.location - 1, 0), length: 0)
-          )
-          let boundary = NSRange(location: tableEnd, length: marker.location - tableEnd)
-          if range.length > 0 && NSIntersectionRange(range, boundary).length > 0 { return false }
-          if range.location > boundary.location && range.location <= marker.location { return false }
-          if range.location == boundary.location && range.length == 0
-            && replacement.rangeOfCharacter(from: .newlines) != nil
-          { return false }
+        if NSIntersectionRange(range, separator).length > 0
+          || (range.location > separator.location && range.location <= marker.location)
+          || (range.location == separator.location && range.length == 0
+            && replacement.rangeOfCharacter(from: .newlines) != nil)
+        {
+          guard allowsDirectAttachment, range.location >= separator.location, NSMaxRange(range) <= marker.location
+          else { return false }
+          let existing = text.substring(with: separator) as NSString
+          let local = NSRange(location: range.location - separator.location, length: range.length)
+          let updated = existing.replacingCharacters(in: local, with: replacement)
+          let lines = updated.split(omittingEmptySubsequences: false, whereSeparator: {
+            switch $0 {
+            case "\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}": true
+            default: false
+            }
+          })
+          guard (2...3).contains(lines.count), lines.first?.isEmpty == true, lines.last?.isEmpty == true,
+            lines.count == 2 || lines[1].trimmingCharacters(in: .whitespaces).isEmpty
+          else { return false }
+          continue
         }
         if range.location == NSMaxRange(marker) {
           let after = replacement.utf16.first
@@ -7162,21 +7166,13 @@
         }
         return NSRange(location: start, length: end - start)
       }
-      let text = string as NSString
-      guard let marker = charts.hiddenMarkerRanges.first(where: { marker in
-        let above = text.lineRange(for: NSRange(location: max(0, marker.location - 1), length: 0))
-        return range.location >= above.location && range.location < NSMaxRange(marker)
+      guard let boundary = charts.hiddenChartBoundaries.first(where: {
+        range.location > $0.separator.location && range.location < NSMaxRange($0.marker)
       }) else { return range }
-      guard selectedRange().location >= NSMaxRange(marker), marker.location > 0 else {
-        return NSRange(location: NSMaxRange(marker), length: 0)
+      guard selectedRange().location >= NSMaxRange(boundary.marker) else {
+        return NSRange(location: NSMaxRange(boundary.marker), length: 0)
       }
-      let above = text.lineRange(for: NSRange(location: marker.location - 1, length: 0))
-      var tableEnd = 0
-      text.getLineStart(
-        nil, end: nil, contentsEnd: &tableEnd,
-        for: NSRange(location: max(0, above.location - 1), length: 0)
-      )
-      return NSRange(location: tableEnd, length: 0)
+      return NSRange(location: boundary.separator.location, length: 0)
     }
 
     override func setSelectedRange(_ range: NSRange) {
