@@ -4,6 +4,7 @@ import SwiftUI
 #if os(macOS)
   struct SettingsPaneHost<Pane: View>: NSViewRepresentable {
     @Environment(\.self) private var environment
+    @Environment(\.fleckThemeSnapshot) private var theme
 
     let section: SettingsSection
     let pane: (SettingsSection) -> Pane
@@ -14,9 +15,15 @@ import SwiftUI
 
     func updateNSView(_ view: Container, context: Context) {
       let environment = self.environment
+      let theme = self.theme
       let pane = self.pane
       view.show(section) { section in
-        AnyView(pane(section).environment(\.self, environment))
+        AnyView(
+          pane(section)
+            .environment(\.fleckThemeSnapshot, theme)
+            .environment(\.colorScheme, theme.colorScheme)
+            .environment(\.self, environment)
+        )
       }
     }
 

@@ -1923,3 +1923,126 @@ private actor CancelledGenericFailureSave {
     firstSaveContinuation = nil
   }
 }
+
+@Test(arguments: [false, true]) @MainActor
+func appStateReplaceSmartCaptureSwapsTheRawTailInPlaceAndRestoresIt(_ emptyNote: Bool) async throws {
+  let root = temporaryStoreRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let destination = Note(title: "Projects", body: emptyNote ? "" : "Existing")
+  let store = LocalStore(rootURL: root)
+  try await store.save(
+    workspace: Workspace(notes: [destination], selectedNoteID: destination.id),
+    preferences: .init()
+  )
+  let state = try await loadedState(store: store, noteIDs: [destination.id])
+  let raw = try await state.saveSmartCapture(
+    text: "um buy tea tomorrow",
+    captureID: UUID(),
+    destinationID: destination.id
+  )
+
+  let cleaned = try #require(await state.replaceSmartCapture(
+    raw, replacing: "um buy tea tomorrow", with: "Buy tea tomorrow."
+  ))
+  let separator = emptyNote ? "" : "\n\n"
+  let prefix = emptyNote ? "" : "Existing"
+  #expect(cleaned.captureID == raw.captureID)
+  #expect(cleaned.noteID == destination.id)
+  #expect(cleaned.insertedSuffix == separator + "Buy tea tomorrow.")
+  let afterReplace = try #require(state.workspace.notes.first { $0.id == destination.id })
+  #expect(afterReplace.body == prefix + separator + "Buy tea tomorrow.")
+  #expect(try attributedString(from: #require(afterReplace.richTextRTF)).string == afterReplace.body)
+  #expect(try await store.loadWorkspace().notes.first { $0.id == destination.id }?.body == afterReplace.body)
+  #expect(await state.replaceSmartCapture(raw, replacing: "um buy tea tomorrow", with: "Other") == nil)
+
+  let restored = try #require(await state.replaceSmartCapture(
+    cleaned, replacing: "Buy tea tomorrow.", with: "um buy tea tomorrow"
+  ))
+  #expect(restored.insertedSuffix == raw.insertedSuffix)
+  let afterRestore = try #require(state.workspace.notes.first { $0.id == destination.id })
+  #expect(afterRestore.body == prefix + separator + "um buy tea tomorrow")
+  #expect(await state.undoSmartCapture(restored))
+  #expect(state.workspace.notes.first { $0.id == destination.id }?.body == prefix)
+}
+
+@Test @MainActor
+func appStateReplaceSmartCaptureRefusesWhileTheWordsAreInUseOrTheNoteHasMoved() async throws {
+  let root = temporaryStoreRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let destination = Note(title: "Projects", body: "Existing")
+  let store = LocalStore(rootURL: root)
+  try await store.save(
+    workspace: Workspace(notes: [destination], selectedNoteID: destination.id), preferences: .init()
+  )
+  let state = try await loadedState(store: store, noteIDs: [destination.id])
+  let receipt = try await state.saveSmartCapture(
+    text: "Captured", captureID: UUID(), destinationID: destination.id
+  )
+  let index = try #require(state.workspace.notes.firstIndex { $0.id == destination.id })
+  let before = state.workspace.notes[index]
+
+  var asked: [NSRange] = []
+  state.isDictationInUse = { id, range in
+    #expect(id == destination.id)
+    asked.append(range)
+    return true
+  }
+  #expect(await state.replaceSmartCapture(receipt, replacing: "Captured", with: "Cleaned") == nil)
+  #expect(asked == [NSRange(location: 10, length: 8)])
+  #expect(state.workspace.notes[index] == before)
+
+  state.isDictationInUse = { _, _ in false }
+  state.workspace.notes[index].folderID = UUID()
+  #expect(await state.replaceSmartCapture(receipt, replacing: "Captured", with: "Cleaned") == nil)
+  state.workspace.notes[index].folderID = before.folderID
+  var reworded: [UUID] = []
+  state.willRewordDictation = { reworded.append($0) }
+  defer { #expect(reworded == [destination.id]) }
+  let selected = state.workspace.selectedNoteID
+  #expect(await state.replaceSmartCapture(receipt, replacing: "Captured", with: "Cleaned") != nil)
+  #expect(state.workspace.selectedNoteID == selected)
+}
+
+@Test @MainActor
+func appStateReplaceSmartCaptureRefusesAfterAnyLaterEditAndLeavesTheNoteUntouched() async throws {
+  let root = temporaryStoreRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let destination = Note(title: "Projects", body: "Existing")
+  let store = LocalStore(rootURL: root)
+  try await store.save(
+    workspace: Workspace(notes: [destination], selectedNoteID: destination.id),
+    preferences: .init()
+  )
+  let state = try await loadedState(store: store, noteIDs: [destination.id])
+  let receipt = try await state.saveSmartCapture(
+    text: "Captured", captureID: UUID(), destinationID: destination.id
+  )
+  let index = try #require(state.workspace.notes.firstIndex { $0.id == destination.id })
+  let later = NoteTextAppender.appending("Later edit", to: state.workspace.notes[index])
+  state.workspace.updateContent(id: destination.id, body: later.body, rtf: later.richTextRTF)
+  let before = state.workspace.notes[index]
+
+  #expect(await state.replaceSmartCapture(receipt, replacing: "Captured", with: "Cleaned") == nil)
+  #expect(state.workspace.notes[index] == before)
+}
+
+@Test @MainActor
+func appStateReplaceSmartCaptureRefusesMismatchedRawTextAndEmptyReplacement() async throws {
+  let root = temporaryStoreRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let destination = Note(title: "Projects", body: "Existing")
+  let store = LocalStore(rootURL: root)
+  try await store.save(
+    workspace: Workspace(notes: [destination], selectedNoteID: destination.id),
+    preferences: .init()
+  )
+  let state = try await loadedState(store: store, noteIDs: [destination.id])
+  let receipt = try await state.saveSmartCapture(
+    text: "Captured", captureID: UUID(), destinationID: destination.id
+  )
+  let before = state.workspace.notes[0]
+  #expect(await state.replaceSmartCapture(receipt, replacing: "Different", with: "Cleaned") == nil)
+  #expect(await state.replaceSmartCapture(receipt, replacing: "Captured", with: "") == nil)
+  #expect(state.workspace.notes[0] == before)
+  #expect(await state.undoSmartCapture(receipt))
+}

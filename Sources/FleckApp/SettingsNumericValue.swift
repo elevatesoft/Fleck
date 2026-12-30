@@ -12,6 +12,7 @@
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.fleckUIFont) private var uiFont
+    @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
     @State private var draft = ""
     @State private var isEditing = false
@@ -20,6 +21,7 @@
     var body: some View {
       sizedValue
         .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize)).monospacedDigit())
+        .opacity(isEnabled ? 1 : 0.45)
         .background(NumericFieldOutsideClickMonitor(isActive: isEditing) {
           finishEditing(commit: true)
         })

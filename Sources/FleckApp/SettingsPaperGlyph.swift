@@ -34,7 +34,7 @@
         .accessibilityHidden(true)
     }
 
-    private var outline: Path {
+    var outline: Path {
       var path = Path()
       func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: CGPoint(x: x, y: y)) }
       func line(_ x: CGFloat, _ y: CGFloat) { path.addLine(to: CGPoint(x: x, y: y)) }

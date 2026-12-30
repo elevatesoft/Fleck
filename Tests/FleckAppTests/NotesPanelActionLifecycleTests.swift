@@ -18,10 +18,12 @@ struct NotesPanelActionLifecycleTests {
     #expect(!source.contains(".sheet(isPresented: $isShowingTrash)"))
     #expect(!trashSource.contains(".frame(minWidth: 440, minHeight: 320)"))
     #expect(source.contains("onConfirm: { confirmFolderDeletion(folderPendingDeletion) }"))
-    #expect(source.contains("onDone: { isShowingTrash = false }"))
+    #expect(source.contains(
+      "TrashPanelOverlay(controller: searchController, onDone: dismissWorkspaceSearch)"
+    ))
     #expect(
       source.contains(
-        "|| notePendingDeletion != nil || folderPendingDeletion != nil || isShowingTrash"
+        "searchController.isPresented\n        || notePendingDeletion != nil || folderPendingDeletion != nil"
       )
     )
   }
@@ -171,7 +173,9 @@ struct NotesPanelActionLifecycleTests {
     }
     let card = try #require(hostedNotesAccessibilityFrame(labeled: "Trash", role: .group, in: host))
     let restore = try #require(restoreFrame, "No Restore button for the saved note in \(appearance)")
-    let done = try #require(hostedNotesAccessibilityFrame(labeled: "Done", role: .button, in: host))
+    let done = try #require(
+      hostedNotesAccessibilityFrame(labeled: "Close Trash", role: .button, in: host)
+    )
     let hostFrame = window.convertToScreen(host.convert(host.bounds, to: nil))
     #expect(abs(hostFrame.width - hostCase.size.width) <= 0.5)
     #expect(abs(hostFrame.height - hostCase.size.height) <= 0.5)
@@ -200,6 +204,12 @@ struct NotesPanelActionLifecycleTests {
     let restoreCount = await restoreCounter.value
     #expect(restoreCount == 1)
     sendKey(.return, to: window)
+    await settle(host)
+
+    #expect(window.isVisible)
+    #expect(doneCount == 0)
+    #expect(await restoreCounter.value == 1)
+    sendKey(.escape, to: window)
     await settle(host)
 
     #expect(window.isVisible)

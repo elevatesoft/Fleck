@@ -1,153 +1,322 @@
 #if os(macOS) && !FLECK_APPLE_DICTATION_ONLY
   import AppKit
-  import SwiftUI
   import FleckCore
+  import SwiftUI
 
-  struct OnboardingLayoutPresentation: Equatable {
-    enum Tier: Equatable {
-      case compact
-      case regular
+  struct OnboardingLayout: Equatable {
+    static let contentWidth: CGFloat = 436
+    static let stageInset: CGFloat = 12
+    static let designHeight: CGFloat = 800
+    static let designContentTop: CGFloat = 190
+
+    let contentTop: CGFloat
+    let stageSize: CGSize
+    let clockWidth: CGFloat
+
+    init(size: CGSize, clockWidth: CGFloat? = nil) {
+      contentTop = max(72, Self.designContentTop - max(0, Self.designHeight - size.height))
+      stageSize = CGSize(
+        width: max(0, size.width - Self.contentWidth - Self.stageInset),
+        height: max(0, size.height - 2 * Self.stageInset)
+      )
+      self.clockWidth = clockWidth
+        ?? OnboardingMenuBar.clockWidth(showsDate: !OnboardingMenuBar.isCompact(width: stageSize.width))
     }
 
-    let tier: Tier
-
-    init(width: CGFloat, height: CGFloat) {
-      tier = width >= 920 && height >= 620 ? .regular : .compact
+    var fleckItemMaxX: CGFloat {
+      stageSize.width - OnboardingMenuBar.widthAfterFleck(clockWidth: clockWidth)
     }
 
-    var railWidth: CGFloat { tier == .regular ? 240 : 188 }
-    var contentPadding: CGFloat { tier == .regular ? 32 : 20 }
-    var footerHeight: CGFloat { tier == .regular ? 72 : 64 }
-    var minimumEditorHeight: CGFloat { tier == .regular ? 240 : 180 }
-  }
+    func notesSize(for step: OnboardingStep) -> CGSize {
+      var size = fitted(CGSize(width: 638, height: 461))
+      if step == .finish {
+        size.width = min(size.width, max(0, fleckItemMaxX - OnboardingMenuBar.panelInset - 8))
+      }
+      return size
+    }
 
-  enum OnboardingRailItemState: Equatable {
-    case completed
-    case current
-    case upcoming
+    func fitted(_ size: CGSize) -> CGSize {
+      CGSize(
+        width: min(size.width, max(0, stageSize.width - 32)),
+        height: min(size.height, max(0, stageSize.height - 48))
+      )
+    }
 
-    var accessibilityValue: String {
-      switch self {
-      case .completed: "completed"
-      case .current: "current"
-      case .upcoming: "upcoming"
+    func notesOrigin(for step: OnboardingStep) -> CGPoint {
+      let size = notesSize(for: step)
+      let centered = CGPoint(
+        x: (stageSize.width - size.width) / 2,
+        y: (stageSize.height - size.height) / 2
+      )
+      switch step {
+      case .dictationTry:
+        return CGPoint(x: centered.x, y: max(16, centered.y - 27))
+      case .finish:
+        return CGPoint(
+          x: fleckItemMaxX - OnboardingMenuBar.panelInset - size.width,
+          y: OnboardingMenuBar.height + 2
+        )
+      default:
+        return centered
+      }
+    }
+
+    static func showsNotes(for step: OnboardingStep) -> Bool {
+      switch step {
+      case .welcome, .firstNote, .dictationAccess, .dictationTry, .finish: true
+      case .models, .dictationKey, .agents: false
       }
     }
   }
 
-  struct OnboardingRailItemPresentation: Equatable, Identifiable {
-    let step: OnboardingStep
+  struct OnboardingPalette {
+    let window: Color
+    let stage: Color
+    let ink: Color
+    let subtitle: Color
+    let body: Color
+    let detail: Color
+    let skip: Color
+    let icon: Color
+    let separator: Color
+    let primary: Color
+    let primaryInk: Color
+    let secondary: Color
+    let secondaryEdge: Color
+    let panel: Color
+    let panelEdge: Color
+    let key: Color
+    let keyPressed: Color
+    let keyEdge: Color
+    let keyPressedEdge: Color
+    let deckTop: Color
+    let deckBottom: Color
+    let deckEdge: Color
+    let capTop: Color
+    let capBottom: Color
+    let capEdge: Color
+    let capHighlight: Color
+    let legend: Color
+    let menuBarInk: Color
+    let menuBarSelection: Color
+    let shadow: Color
+    let contactShadow: Color
+
+    init(theme: FleckThemeSnapshot) {
+      func hex(_ value: String) -> Color { Color(nsColor: NSColor(hex: value)!) }
+      let strong = theme.increasedContrast
+      if !SettingsPaperStyle.isMonochrome(theme) {
+        let button = SettingsPaperStyle.primaryButtonColors(theme, highlighted: false, pressed: false)
+        window = theme.color(.window)
+        stage = theme.color(.sidebar)
+        ink = theme.color(.textPrimary)
+        subtitle = theme.color(.textSecondary)
+        body = theme.color(.textSecondary)
+        detail = theme.color(.textSecondary)
+        skip = theme.color(.textSecondary)
+        icon = theme.color(.textPrimary)
+        separator = theme.color(.border)
+        primary = Color(nsColor: button.fill)
+        primaryInk = Color(nsColor: button.ink)
+        secondary = theme.color(.raised)
+        secondaryEdge = theme.color(.border)
+        panel = theme.color(.card)
+        panelEdge = theme.color(.border)
+        key = theme.color(.raised)
+        keyPressed = theme.color(.selectionFill)
+        keyEdge = theme.color(.border)
+        keyPressedEdge = theme.color(.focusRing)
+        deckTop = theme.color(.raised)
+        deckBottom = theme.color(.sidebar)
+        deckEdge = theme.color(.border)
+        capTop = theme.color(.card)
+        capBottom = theme.color(.raised)
+        capEdge = theme.color(.border)
+        capHighlight = .white.opacity(theme.appearance == .dark ? 0.07 : 0.3)
+        legend = theme.color(.textPrimary)
+        menuBarInk = theme.color(.textPrimary).opacity(0.93)
+        menuBarSelection = theme.color(.selectionFill)
+        shadow = .black.opacity(theme.appearance == .dark ? 0.45 : 0.10)
+        contactShadow = .black.opacity(theme.appearance == .dark ? 0.35 : 0.08)
+      } else if theme.appearance == .dark {
+        window = hex("#18191A")
+        stage = hex("#222426")
+        ink = hex("#F2F2F0")
+        subtitle = hex(strong ? "#BCC0C3" : "#9BA0A5")
+        body = hex("#BCC0C3")
+        detail = hex("#AEB3B7")
+        skip = hex(strong ? "#BCC0C3" : "#A4A9AD")
+        icon = hex("#BCC0C3")
+        separator = hex("#3A3D40")
+        primary = hex("#E8E9EA")
+        primaryInk = hex("#18191A")
+        secondary = hex("#2B2D30")
+        secondaryEdge = hex("#45484C")
+        panel = hex("#222426")
+        panelEdge = hex("#3A3D40")
+        key = hex("#2B2D30")
+        keyPressed = hex("#3B3E42")
+        keyEdge = hex("#45484C")
+        keyPressedEdge = hex("#5A5E63")
+        deckTop = hex("#303336")
+        deckBottom = hex("#282A2D")
+        deckEdge = hex("#45484C")
+        capTop = hex("#1D1E20")
+        capBottom = hex("#17181A")
+        capEdge = hex("#0B0C0D")
+        capHighlight = .white.opacity(0.07)
+        legend = hex(strong ? "#BCC0C3" : "#8D9297")
+        menuBarInk = .white.opacity(0.93)
+        menuBarSelection = .white.opacity(0.09)
+        shadow = .black.opacity(0.45)
+        contactShadow = .black.opacity(0.35)
+      } else {
+        window = hex("#FFFFFF")
+        stage = hex("#F2F4F6")
+        ink = hex("#17191C")
+        subtitle = hex(strong ? "#515960" : "#6B737B")
+        body = hex("#515960")
+        detail = hex("#616971")
+        skip = hex(strong ? "#515960" : "#616971")
+        icon = hex("#424A50")
+        separator = hex("#E0E3E6")
+        primary = hex("#17191C")
+        primaryInk = hex("#FFFFFF")
+        secondary = hex("#FFFFFF")
+        secondaryEdge = hex("#D3D5D7")
+        panel = hex("#FFFFFF")
+        panelEdge = hex("#D1D5DA")
+        key = hex("#FFFFFF")
+        keyPressed = hex("#E4E6E9")
+        keyEdge = hex("#D3D5D7")
+        keyPressedEdge = hex("#B9BDC2")
+        deckTop = hex("#E4E6E9")
+        deckBottom = hex("#D9DCE0")
+        deckEdge = hex("#C6CACF")
+        capTop = hex("#FFFFFF")
+        capBottom = hex("#FAFBFC")
+        capEdge = hex("#B4B9BF")
+        capHighlight = .white
+        legend = hex(strong ? "#515960" : "#6B737B")
+        menuBarInk = .black.opacity(0.88)
+        menuBarSelection = .black.opacity(0.09)
+        shadow = hex("#17191C").opacity(0.10)
+        contactShadow = hex("#17191C").opacity(0.08)
+      }
+    }
+  }
+
+  struct OnboardingKeyPresentation: Equatable {
+    let name: String
+    let symbol: String
+    let image: String
+    let label: String
+    let position: String
+    let isTrailing: Bool
+
+    init(_ modifier: DictationModifierKey) {
+      name = modifier.displayName
+      image = switch modifier {
+      case .function: "globe"
+      case .leftCommand, .rightCommand: "command"
+      case .leftOption, .rightOption: "option"
+      case .leftControl, .rightControl: "control"
+      }
+      isTrailing = switch modifier {
+      case .rightCommand, .rightOption, .rightControl: true
+      default: false
+      }
+      switch modifier {
+      case .function:
+        (symbol, label) = ("🌐\u{FE0E}", "fn")
+      case .leftCommand, .rightCommand:
+        (symbol, label) = ("⌘", "command")
+      case .leftOption, .rightOption:
+        (symbol, label) = ("⌥", "option")
+      case .leftControl, .rightControl:
+        (symbol, label) = ("⌃", "control")
+      }
+      position = switch modifier {
+      case .function: "Bottom left of the keyboard"
+      case .leftCommand, .leftOption, .leftControl: "Left of the space bar"
+      case .rightCommand, .rightOption, .rightControl: "Right of the space bar"
+      }
+    }
+  }
+
+  struct OnboardingScreenPresentation: Equatable {
     let title: String
     let subtitle: String?
-    let state: OnboardingRailItemState
-    var id: OnboardingStep { step }
-  }
-
-  struct OnboardingRailPresentation: Equatable {
-    let items: [OnboardingRailItemPresentation]
-
-    init(current: OnboardingStep) {
-      let titles = [
-        "Welcome",
-        "Your first note",
-        "Dictation",
-        "Permissions",
-        "Get Fleck",
-      ]
-      let currentIndex = OnboardingStep.allCases.firstIndex(of: current) ?? 0
-      items = zip(OnboardingStep.allCases, titles).enumerated().map {
-        index, pair in
-        let state: OnboardingRailItemState =
-          index < currentIndex ? .completed : index == currentIndex ? .current : .upcoming
-        return .init(
-          step: pair.0,
-          title: pair.1,
-          subtitle: nil,
-          state: state
-        )
-      }
-    }
-  }
-
-  enum OnboardingWelcomePresentation {
-    static let title = "Welcome to Fleck"
-    static let body =
-      "Fleck lives in your menu bar, so a thought is always close. "
-      + "Your notes stay on this Mac. No sign-up or subscription."
-  }
-
-  struct OnboardingPermissionPresentation: Equatable {
-    let title: String
     let body: String
-    let primaryTitle: String
+    var primaryTitle = "Continue"
+    var showsBack = true
+    var skipTitle: String?
 
     init(
-      cursor: OnboardingPermissionCursor,
-      modifier: DictationModifierKey
+      step: OnboardingStep,
+      modifier: DictationModifierKey = .rightOption,
+      savedNoteTitle: String? = nil,
+      isDictationReady: Bool = true,
+      modelCount: Int = 2,
+      isVoiceModelInstalled: Bool = false
     ) {
-      switch cursor {
-      case .microphone:
-        title = "Let Fleck hear dictation"
-        body =
-          "Fleck uses the microphone only while you dictate. Audio stays in "
-          + "memory and is discarded when capture ends, is cancelled, or fails."
-        primaryTitle = "Allow Microphone"
-      case .speechRecognition:
-        title = "Turn speech into text"
-        body =
-          "Apple Speech turns your audio into text on this Mac. Fleck requires "
-          + "on-device recognition and does not use a cloud fallback."
-        primaryTitle = "Allow Speech Recognition"
-      case .inputMonitoring:
-        title = "Use \(modifier.displayName) anywhere"
-        body =
-          "Input Monitoring lets Fleck see press and release changes for your "
-          + "selected modifier. Fleck does not read, store, or log ordinary keys."
-        primaryTitle = "Allow Input Monitoring"
-      case .compatibility:
-        title = "What works on this Mac"
-        body =
-          "If cleanup is unavailable, Fleck keeps the original transcript. "
-          + "If Smart Capture is unavailable, Fleck saves safely to Inbox."
-        primaryTitle = "Continue"
+      switch step {
+      case .welcome:
+        title = "Welcome to Fleck"
+        subtitle = "Notes in your menu bar"
+        body = "Jot something down the moment you think of it, then get back to what you were doing. "
+          + "Your notes stay on this Mac. No account needed."
+        primaryTitle = "Get started"
+        showsBack = false
+      case .firstNote:
+        title = "Write your first note"
+        subtitle = "Just start typing"
+        body = "Type a few words to continue. Each note opens in its own tab, "
+          + "so you can keep a few going."
+      case .models:
+        title = "Talk instead of type"
+        subtitle = "Dictation is optional"
+        body = "Hold a key in any app, say something, and Fleck adds it to your notes. "
+          + "The voice model runs on this Mac, so your voice never leaves it."
+          + (isVoiceModelInstalled
+            ? "" : "\nYou can keep going while \(modelCount > 1 ? "models download" : "it downloads").")
+        skipTitle = "Skip dictation"
+      case .dictationAccess:
+        title = modelCount > 0 ? "Let Fleck hear you" : "Talk instead of type"
+        subtitle = modelCount > 0 ? "Allow three things, once" : "Dictation is optional"
+        body = "macOS asks before Fleck can listen or notice the key you hold. "
+          + "Speech turns into text on this Mac, and your voice never leaves it."
+        skipTitle = "Skip dictation"
+      case .dictationKey:
+        title = "Pick your talk key"
+        subtitle = "Hold it to talk, in any app"
+        body = "The highlighted key starts dictation. Click another key in the bottom row to change it."
+        skipTitle = "Skip dictation"
+      case .dictationTry:
+        title = savedNoteTitle == nil ? "Try it" : "That's it"
+        if let savedNoteTitle {
+          subtitle = "Saved to \(savedNoteTitle)"
+          body = "Fleck wrote down what you said and put it in your notes. "
+            + "Hold the key to add more."
+        } else {
+          subtitle = "Hold \(modifier.displayName) to talk"
+          body = "Say anything, like what you need from the store. "
+            + "The pill at the bottom opens while Fleck listens. Let go, and it's in your notes."
+          skipTitle = "Skip"
+        }
+      case .agents:
+        title = "Connect an AI app"
+        subtitle = "Optional, for coding tools"
+        body = "Let Claude Code, Cursor or Codex read and write your notes. "
+          + "A new connection can't see any notes until you choose them."
+      case .finish:
+        title = "You're all set"
+        subtitle = "Fleck lives in your menu bar"
+        body = "Click the Fleck icon at the top of your screen to open your notes."
+          + (isDictationReady ? " To talk, hold your key." : "")
+        primaryTitle = "Open Fleck"
+        showsBack = false
       }
-    }
-  }
-
-  struct OnboardingActionPresentation: Equatable, Identifiable {
-    let action: FleckAccessAction
-    let title: String
-    let enabled: Bool
-    var id: FleckAccessAction { action }
-  }
-
-  struct OnboardingGetFleckPresentation: Equatable {
-    let body =
-      "Full access to notes, dictation, Smart Capture, customization, and "
-      + "agent connections. No credit card. No Apple purchase sheet. "
-      + "You will not be charged automatically."
-    let actions: [OnboardingActionPresentation]
-
-    init(access: FleckAccessPresentation) {
-      actions = [
-        .init(
-          action: .startTrial,
-          title: "Start 7-Day Free Trial",
-          enabled: access.inFlightAction == nil
-        ),
-        .init(
-          action: .purchaseLifetime,
-          title: access.localizedLifetimePrice.map { "Buy Fleck — \($0)" }
-            ?? "Buy Fleck — Price unavailable",
-          enabled: access.localizedLifetimePrice != nil
-            && access.inFlightAction == nil
-        ),
-        .init(
-          action: .restorePurchase,
-          title: "Restore Purchase",
-          enabled: access.inFlightAction == nil
-        ),
-      ]
     }
   }
 
@@ -155,443 +324,523 @@
     @EnvironmentObject private var appState: AppState
     @Environment(\.fleckThemeSnapshot) private var theme
     @FleckReduceMotion private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var coordinator: OnboardingCoordinator
     @ObservedObject var dictationRuntime: DictationRuntime
+    @StateObject private var themeSwitch = OnboardingThemeSwitch()
+
+    static let stepDuration = 0.28
 
     var body: some View {
+      let theme = SettingsPaperStyle.snapshot(self.theme, preferences: appState.preferences)
+      let palette = OnboardingPalette(theme: theme)
       GeometryReader { geometry in
-        let layout = OnboardingLayoutPresentation(
-          width: geometry.size.width,
-          height: geometry.size.height
-        )
-
+        let layout = OnboardingLayout(size: geometry.size)
         HStack(spacing: 0) {
-          OnboardingRail(
-            presentation: .init(current: coordinator.visibleStep),
-            layout: layout
-          )
-          Divider().opacity(0.45)
-          VStack(spacing: 0) {
-            stepContent(layout: layout)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-              .clipped()
+          ZStack {
+            content(layout: layout, palette: palette)
               .id(coordinator.visibleStep)
-              .transition(
-                reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing))
-              )
-            Divider().opacity(0.45)
-            OnboardingFooter(coordinator: coordinator, layout: layout)
-              .fixedSize(horizontal: false, vertical: true)
+              .transition(contentTransition)
           }
+          .frame(width: OnboardingLayout.contentWidth)
+          OnboardingStage(
+            coordinator: coordinator,
+            dictationRuntime: dictationRuntime,
+            layout: layout,
+            palette: palette
+          )
+          .frame(width: layout.stageSize.width, height: layout.stageSize.height)
+          .background(palette.stage)
+          .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .padding(.vertical, OnboardingLayout.stageInset)
+          .padding(.trailing, OnboardingLayout.stageInset)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: Self.stepDuration), value: coordinator.visibleStep)
+        .overlay(alignment: .topLeading) {
+          OnboardingThemeButton(isDark: theme.appearance == .dark, ink: palette.icon) {
+            themeSwitch.toggle(appState: appState, reduceMotion: reduceMotion)
+          }
+          .padding(.leading, OnboardingThemeButton.origin.x)
+          .padding(.top, OnboardingThemeButton.origin.y)
+        }
+        .overlay(alignment: .topLeading) {
+          PinnedNotesNativeControls()
+            .frame(width: 72, height: OnboardingThemeButton.size)
+            .offset(x: 7.5, y: OnboardingThemeButton.origin.y)
+            .accessibilityHidden(true)
+        }
+        .background(palette.window)
+        .overlay { OnboardingThemeReveal(controller: themeSwitch) }
       }
       .frame(
         minWidth: OnboardingWindowPresenter.minimumSize.width,
         idealWidth: OnboardingWindowPresenter.defaultSize.width,
+        maxWidth: .infinity,
         minHeight: OnboardingWindowPresenter.minimumSize.height,
-        idealHeight: OnboardingWindowPresenter.defaultSize.height
+        idealHeight: OnboardingWindowPresenter.defaultSize.height,
+        maxHeight: .infinity
       )
-      .background {
-        if reduceTransparency {
-          Color(nsColor: .windowBackgroundColor)
-        } else {
-          Rectangle().fill(.ultraThinMaterial)
-        }
+      .environment(\.fleckThemeSnapshot, theme)
+      .tint(theme.color(.accent))
+      .ignoresSafeArea()
+      .background(FleckWindowTheme())
+      .background(OnboardingWindowReader { window in
+        themeSwitch.window = window
+        focus(for: coordinator.visibleStep)
+      })
+      .onChange(of: coordinator.visibleStep, initial: true) { _, step in
+        focus(for: step)
+        dictationRuntime.setCapsulePresentedInline(step == .dictationTry)
+        announce(step)
       }
-      .tint(.blue)
-      .preferredColorScheme(.dark)
-      .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: coordinator.visibleStep)
+      .onDisappear { dictationRuntime.setCapsulePresentedInline(false) }
     }
 
-    @ViewBuilder
-    private func stepContent(layout: OnboardingLayoutPresentation) -> some View {
-      switch coordinator.visibleStep {
-      case .welcome:
-        welcome(layout: layout)
-      case .firstNote:
-        firstNote(layout: layout)
-      case .dictation:
-        dictation(layout: layout)
-      case .permissions:
-        permissions(layout: layout)
-      case .getFleck:
-        getFleck(layout: layout)
+    private func announce(_ step: OnboardingStep) {
+      let screen = presentation(of: step)
+      let heading = [screen.title, screen.subtitle].compactMap { $0 }.joined(separator: ". ")
+      AccessibilityNotification.ScreenChanged().post()
+      AccessibilityNotification.Announcement(heading).post()
+    }
+
+    private func presentation(of step: OnboardingStep) -> OnboardingScreenPresentation {
+      OnboardingScreenPresentation(
+        step: step,
+        modifier: appState.preferences.dictationModifierKey,
+        savedNoteTitle: savedNoteTitle,
+        isDictationReady: coordinator.dictationAccess.isReady,
+        modelCount: coordinator.modelCount,
+        isVoiceModelInstalled: coordinator.voiceModelPhase == .installed
+      )
+    }
+
+    private func focus(for step: OnboardingStep) {
+      Task { @MainActor in
+        try? await Task.sleep(for: .seconds(Self.stepDuration))
+        guard step == coordinator.visibleStep, let window = themeSwitch.window else { return }
+        let editor = step == .firstNote ? window.contentView.flatMap(Self.noteEditor) : nil
+        window.makeFirstResponder(editor)
       }
     }
 
-    private func welcome(layout: OnboardingLayoutPresentation) -> some View {
-      adaptiveStaticStep(layout: layout) {
-        welcomeContent
+    private static func noteEditor(in view: NSView) -> NSTextView? {
+      if let editor = view as? ListAwareTextView { return editor }
+      return view.subviews.lazy.compactMap(noteEditor).first
+    }
+
+    private var contentTransition: AnyTransition {
+      guard !reduceMotion else { return .opacity }
+      return .asymmetric(
+        insertion: .offset(y: 6).combined(with: .opacity),
+        removal: .offset(y: -6).combined(with: .opacity)
+      )
+    }
+
+    private var savedNoteTitle: String? {
+      coordinator.savedNoteID.flatMap { id in
+        appState.workspace.notes.first { $0.id == id }?.title
       }
     }
 
-    private var welcomeContent: some View {
-      VStack(alignment: .leading, spacing: 24) {
-        Image(systemName: "note.text")
-          .font(.system(size: 36, weight: .medium))
-          .foregroundStyle(theme.color(.accent))
-        Text(OnboardingWelcomePresentation.title)
-          .font(.system(size: 34, weight: .semibold))
-          .accessibilityHeading(.h1)
-        Text(OnboardingWelcomePresentation.body)
-          .font(.title3)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        HStack(spacing: 18) {
-          Label("Menu bar ready", systemImage: "menubar.rectangle")
-          Label("Local-first", systemImage: "lock")
-          Label("No subscription", systemImage: "checkmark.circle")
-        }
-        .font(.callout)
-        .foregroundStyle(.secondary)
-      }
-      .frame(maxWidth: 650, alignment: .leading)
-    }
-
-    private func firstNote(layout: OnboardingLayoutPresentation) -> some View {
-      VStack(alignment: .leading, spacing: layout.tier == .regular ? 18 : 14) {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Write your first thought")
-            .font(.title2.weight(.semibold))
+    private func content(layout: OnboardingLayout, palette: OnboardingPalette) -> some View {
+      let step = coordinator.visibleStep
+      let modifier = appState.preferences.dictationModifierKey
+      let screen = presentation(of: step)
+      return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+          Text(screen.title)
+            .frame(minHeight: 32)
+            .foregroundStyle(palette.ink)
             .accessibilityHeading(.h1)
-          Text("This is Fleck's actual note. Add anything below to continue.")
-            .foregroundStyle(.secondary)
+          if let subtitle = screen.subtitle {
+            Text(subtitle).frame(minHeight: 32).foregroundStyle(palette.subtitle)
+          }
         }
-        liveEditorCanvas(layout: layout)
-      }
-      .padding(layout.contentPadding)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private func liveEditorCanvas(layout: OnboardingLayoutPresentation) -> some View {
-      NotesPanel(
-        dictationRuntime: dictationRuntime,
-        isPinned: true,
-        isEmbedded: true,
-        sizing: .container
-      )
-      .environmentObject(appState)
-      .frame(minHeight: layout.minimumEditorHeight, maxHeight: .infinity)
-      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-          .stroke(.white.opacity(0.1))
-      }
-      .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
-      .layoutPriority(1)
-    }
-
-    private func dictation(layout: OnboardingLayoutPresentation) -> some View {
-      VStack(
-        alignment: .leading,
-        spacing: layout.tier == .regular ? 18 : 12
-      ) {
-        Text("Dictate into the note you just made")
-          .font(.title2.weight(.semibold))
-          .accessibilityHeading(.h1)
-        Text(
-          "Choose the modifier you want to hold. Fleck's real dictation "
-            + "capsule appears at its configured screen edge."
-        )
-        .foregroundStyle(.secondary)
+        .font(.system(size: 26, weight: .semibold))
+        .tracking(-0.26)
         .fixedSize(horizontal: false, vertical: true)
-        SettingsPaperMenuSelector(
-          title: "Hold to dictate",
-          selection: $coordinator.selectedModifier,
-          options: DictationModifierKey.allCases.map { ($0, $0.displayName) },
-          minWidth: 200
-        )
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Try it in Fleck")
-            .font(.headline)
-          Text(
-            "Click in the editor, then use \(coordinator.selectedModifier.displayName) "
-              + "or Fleck's microphone button."
-          )
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        }
-        liveEditorCanvas(layout: layout)
-        if coordinator.dictationDemoSucceeded {
-          Label("Dictation added to First Note", systemImage: "checkmark.circle.fill")
-            .font(.callout.weight(.medium))
-            .foregroundStyle(theme.color(.success))
-        }
-      }
-      .padding(layout.contentPadding)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .onAppear {
-        coordinator.beginObservingDictationDemo()
-      }
-      .onChange(of: dictationRuntime.phase) {
-        coordinator.observeDictationTerminalState()
-      }
-    }
-
-    @ViewBuilder
-    private func permissions(layout: OnboardingLayoutPresentation) -> some View {
-      let presentation = OnboardingPermissionPresentation(
-        cursor: coordinator.permissionCursor,
-        modifier: coordinator.selectedModifier
-      )
-      VStack(spacing: 0) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 24) {
-            Text(presentation.title)
-              .font(.title2.weight(.semibold))
-              .accessibilityHeading(.h1)
-            Text(presentation.body)
-              .foregroundStyle(.secondary)
+        ScrollView(.vertical) {
+          VStack(alignment: .leading, spacing: 16) {
+            Text(screen.body)
+              .font(.system(size: 15))
+              .lineSpacing(4)
+              .foregroundStyle(palette.body)
               .fixedSize(horizontal: false, vertical: true)
-            if coordinator.permissionCursor == .compatibility {
-              compatibility
-            }
+              .padding(.vertical, 2)
+            detail(for: step, modifier: modifier, palette: palette)
           }
-          .padding(layout.contentPadding)
+          .padding(.top, 24)
           .frame(maxWidth: .infinity, alignment: .leading)
         }
-        if coordinator.permissionCursor != .compatibility {
-          Divider().opacity(0.25)
-          HStack {
-            Button("Not Now") {
-              Task { await coordinator.deferCurrentPermission() }
-            }
-            Spacer()
-            Button(presentation.primaryTitle) {
-              Task { await coordinator.requestCurrentPermission() }
-            }
-            .modifier(OnboardingPrimaryButtonStyle())
-          }
-          .padding(.horizontal, layout.contentPadding)
-          .frame(height: layout.footerHeight)
-        }
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var compatibility: some View {
-      let presentation = DictationCompatibilityPresentation(
-        availability: dictationRuntime.availability
-      )
-      return VStack(spacing: 10) {
-        ForEach(
-          [
-            presentation.notes,
-            presentation.appleSpeech,
-            presentation.cleanup,
-            presentation.smartCapture,
-          ],
-          id: \.title
-        ) { row in
-          HStack(alignment: .firstTextBaseline) {
-            Label(
-              row.title,
-              systemImage: row.available ? "checkmark.circle.fill" : "info.circle"
-            )
-            .foregroundStyle(
-              row.available ? theme.color(.success) : theme.color(.textSecondary)
-            )
-            Spacer()
-            Text(row.detail)
-              .foregroundStyle(.secondary)
-              .multilineTextAlignment(.trailing)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          .padding(12)
-          .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-        }
-        Text("You can change any deferred permission later in Settings → Dictation.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-      }
-    }
-
-    private func getFleck(layout: OnboardingLayoutPresentation) -> some View {
-      adaptiveStaticStep(layout: layout) {
-        getFleckContent
-      }
-    }
-
-    private var getFleckContent: some View {
-      let access = coordinator.accessActions.presentation
-      let presentation = OnboardingGetFleckPresentation(access: access)
-      return VStack(alignment: .leading, spacing: 24) {
-        Image(systemName: "checkmark.seal")
-          .font(.system(size: 34))
-          .foregroundStyle(theme.color(.accent))
-        Text("Get Fleck")
-          .font(.system(size: 32, weight: .semibold))
-          .accessibilityHeading(.h1)
-        Text("Try everything free for 7 days.")
-          .font(.title3.weight(.medium))
-        Text(presentation.body)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        VStack(spacing: 10) {
-          ForEach(presentation.actions) { action in
-            if action.action == .startTrial {
-              accessButton(action)
-                .modifier(OnboardingPrimaryButtonStyle())
-            } else {
-              accessButton(action)
-                .buttonStyle(.bordered)
-            }
-          }
-        }
-        if let message = coordinator.message ?? access.message {
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.automatic)
+        if let message = coordinator.message {
           Text(message)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 12))
+            .foregroundStyle(theme.color(.error))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 12)
         }
+        actions(for: screen, palette: palette)
       }
-      .frame(maxWidth: 620, alignment: .leading)
+      .padding(.top, layout.contentTop)
+      .padding(.leading, 64)
+      .padding(.trailing, 40)
+      .padding(.bottom, 48)
+      .frame(maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder
-    private func adaptiveStaticStep<Content: View>(
-      layout: OnboardingLayoutPresentation,
-      @ViewBuilder content: () -> Content
+    private func detail(
+      for step: OnboardingStep, modifier: DictationModifierKey, palette: OnboardingPalette
     ) -> some View {
-      ViewThatFits(in: .vertical) {
-        VStack {
-          Spacer(minLength: 0)
-          content()
-            .frame(maxWidth: .infinity, alignment: .leading)
-          Spacer(minLength: 0)
+      switch step {
+      case .dictationAccess:
+        OnboardingPermissionList(
+          access: coordinator.dictationAccess, palette: palette
+        ) { permission in
+          Task { await coordinator.allow(permission) }
         }
-        .padding(layout.contentPadding)
-        ScrollView {
-          content()
-            .padding(layout.contentPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-      }
-    }
-
-    private func accessButton(
-      _ action: OnboardingActionPresentation
-    ) -> some View {
-      Button(action.title) {
-        Task { await coordinator.performAccessAction(action.action) }
-      }
-      .controlSize(.large)
-      .frame(maxWidth: .infinity)
-      .disabled(!action.enabled || coordinator.isPerformingAccessAction)
-    }
-  }
-
-  private struct OnboardingRail: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    let presentation: OnboardingRailPresentation
-    let layout: OnboardingLayoutPresentation
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 0) {
-        Label("Fleck", systemImage: "note.text")
-          .font(.headline)
-          .padding(.bottom, 36)
-        ForEach(Array(presentation.items.enumerated()), id: \.element.id) {
-          index, item in
-          HStack(alignment: .top, spacing: 12) {
-            VStack(spacing: 4) {
-              ZStack {
-                Circle()
-                  .fill(item.state == .current ? theme.color(.accent) : theme.color(.raised))
-                  .frame(width: 26, height: 26)
-                if item.state == .completed {
-                  Image(systemName: "checkmark")
-                    .font(.caption.bold())
-                    .foregroundStyle(theme.color(.success))
-                } else {
-                  Text("\(index + 1)")
-                    .font(.caption.bold())
-                    .foregroundStyle(
-                      item.state == .current
-                        ? theme.color(.accentText)
-                        : theme.color(.textSecondary)
-                    )
-                }
-              }
-              if index < presentation.items.count - 1 {
-                Rectangle()
-                  .fill(
-                    item.state == .completed
-                      ? theme.color(.success).opacity(0.7)
-                      : theme.color(.border).opacity(0.32)
-                  )
-                  .frame(width: 1, height: 34)
-              }
+        .padding(.top, 8)
+      case .dictationKey:
+        OnboardingGestureList(palette: palette)
+          .padding(.top, 8)
+      case .dictationTry:
+        VStack(alignment: .leading, spacing: 20) {
+          OnboardingKeyRow(
+            key: .init(modifier),
+            status: dictationRuntime.phase == .idle && dictationRuntime.parkedPillHeld
+              ? Self.tryStatus(for: .finalizing, key: .init(modifier))
+              : Self.tryStatus(for: dictationRuntime.phase, key: .init(modifier)),
+            isPressed: dictationRuntime.isListening,
+            palette: palette
+          )
+          if coordinator.modelCount > 0, coordinator.voiceModelPhase != .installed {
+            OnboardingVoiceModelStatus(
+              presentation: dictationRuntime.admittedModelSettingsViewModel.presentation,
+              palette: palette
+            ) { action in
+              dictationRuntime.admittedModelSettingsViewModel.perform(action)
             }
-            Text(item.title)
-              .font(.callout.weight(item.state == .current ? .semibold : .regular))
-              .foregroundStyle(
-                item.state == .upcoming
-                  ? theme.color(.textSecondary)
-                  : theme.color(.textPrimary)
-              )
-              .padding(.top, 4)
-            Spacer()
           }
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel("\(item.title), \(item.state.accessibilityValue)")
         }
-        Spacer()
-        Label("Notes stay local", systemImage: "lock")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        .padding(.top, 8)
+      case .finish where coordinator.dictationAccess.isReady:
+        OnboardingKeyRow(
+          key: .init(modifier), status: "Hold to talk, in any app", isPressed: false, palette: palette
+        )
+        .padding(.top, 8)
+      default:
+        EmptyView()
       }
-      .padding(layout.tier == .regular ? 28 : 20)
-      .frame(width: layout.railWidth)
-      .frame(maxHeight: .infinity, alignment: .topLeading)
-      .background(theme.color(.sidebar))
+    }
+
+    static func tryStatus(for phase: DictationPhase, key: OnboardingKeyPresentation) -> String {
+      switch phase {
+      case .idle, .saved: key.position
+      case .arming, .listening: "Listening"
+      case .finalizing, .cleaning, .routing: "Turning speech into text"
+      case .failed(let message): message
+      }
+    }
+
+    private static func continuesOnReturn(_ step: OnboardingStep) -> Bool {
+      switch step {
+      case .welcome, .models, .dictationKey: true
+      case .firstNote, .dictationAccess, .dictationTry, .agents, .finish: false
+      }
+    }
+
+    private func actions(
+      for screen: OnboardingScreenPresentation, palette: OnboardingPalette
+    ) -> some View {
+      HStack(spacing: 8) {
+        OnboardingButton(title: screen.primaryTitle, kind: .primary, palette: palette) {
+          Task { await coordinator.continueFromCurrentStep() }
+        }
+        .disabled(!coordinator.canContinue)
+        .keyboardShortcut(Self.continuesOnReturn(coordinator.visibleStep) ? .defaultAction : nil)
+        .accessibilityIdentifier("onboarding-continue")
+        if screen.showsBack {
+          OnboardingButton(title: "Back", kind: .plain, palette: palette) { coordinator.goBack() }
+            .accessibilityIdentifier("onboarding-back")
+        }
+        if let skipTitle = screen.skipTitle {
+          Spacer(minLength: 0)
+          OnboardingButton(title: skipTitle, kind: .skip, palette: palette) {
+            Task { await coordinator.skipCurrentStep() }
+          }
+          .accessibilityIdentifier("onboarding-skip")
+        }
+      }
     }
   }
 
-  private struct OnboardingFooter: View {
-    @Environment(\.fleckThemeSnapshot) private var theme
-    @ObservedObject var coordinator: OnboardingCoordinator
-    let layout: OnboardingLayoutPresentation
+  struct OnboardingButton: View {
+    enum Kind {
+      case primary, secondary, plain, skip
+    }
+
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+    let title: String
+    let kind: Kind
+    var isSmall = false
+    let palette: OnboardingPalette
+    let action: () -> Void
 
     var body: some View {
-      HStack {
-        Button("Back") {
-          coordinator.goBack()
-        }
-        .disabled(coordinator.visibleStep == .welcome || coordinator.isSaving)
-        Spacer()
-        HStack(spacing: 6) {
-          ForEach(OnboardingStep.allCases, id: \.self) { step in
-            Circle()
-              .fill(
-                step == coordinator.visibleStep
-                  ? theme.color(.accent)
-                  : theme.color(.textSecondary).opacity(0.3)
-              )
-              .frame(width: 6, height: 6)
+      Button(action: action) {
+        Text(title)
+          .font(.system(size: isSmall ? 12 : 13, weight: .medium))
+          .foregroundStyle(ink)
+          .lineLimit(1)
+          .fixedSize()
+          .padding(.horizontal, kind == .skip ? 0 : isSmall ? 11 : 17)
+          .frame(height: isSmall ? 26 : 32)
+          .background(fill, in: shape)
+          .overlay {
+            if kind == .secondary || !isEnabled { shape.strokeBorder(palette.secondaryEdge, lineWidth: 1) }
           }
-        }
-        .accessibilityHidden(true)
-        Spacer()
-        if coordinator.visibleStep != .getFleck {
-          Button("Continue") {
-            Task { await coordinator.continueFromCurrentStep() }
-          }
-          .modifier(OnboardingPrimaryButtonStyle())
-          .disabled(!coordinator.canContinue || coordinator.isSaving)
-        }
+          .contentShape(shape)
       }
-      .padding(.horizontal, layout.tier == .regular ? 24 : 20)
-      .frame(height: layout.footerHeight)
+      .buttonStyle(OnboardingPressStyle())
+      .focused($isFocused)
+      .fleckNeutralControlOutline(isFocused: isFocused, cornerRadius: isSmall ? 7 : 8)
+          }
+
+    private var shape: RoundedRectangle {
+      RoundedRectangle(cornerRadius: isSmall ? 7 : 8, style: .continuous)
+    }
+
+    private var fill: Color {
+      switch kind {
+      case .primary: isEnabled ? palette.primary : palette.key
+      case .secondary: palette.secondary
+      case .plain, .skip: .clear
+      }
+    }
+
+    private var ink: Color {
+      switch kind {
+      case .primary: isEnabled ? palette.primaryInk : palette.subtitle
+      case .secondary: palette.ink
+      case .plain: palette.body
+      case .skip: palette.skip
+      }
     }
   }
-  struct OnboardingPrimaryButtonStyle: ViewModifier {
-    func body(content: Content) -> some View {
-      content
-        .buttonStyle(.borderedProminent)
-        .tint(Color(nsColor: NSColor(hex: "#0070D9")!))
+
+  private struct OnboardingPressStyle: ButtonStyle {
+    @FleckReduceMotion private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label
+        .opacity(configuration.isPressed ? 0.75 : 1)
+        .animation(AppMotion(reduceMotion: reduceMotion).press, value: configuration.isPressed)
+    }
+  }
+
+  private struct OnboardingPermissionList: View {
+    let access: OnboardingDictationAccess
+    let palette: OnboardingPalette
+    let allow: (OnboardingDictationAccess.Permission) -> Void
+
+    var body: some View {
+      VStack(spacing: 0) {
+        ForEach(OnboardingDictationAccess.Permission.allCases, id: \.self) { permission in
+          row(permission)
+          if permission != OnboardingDictationAccess.Permission.allCases.last {
+            Rectangle().fill(palette.separator).frame(height: 1).accessibilityHidden(true)
+          }
+        }
+      }
+    }
+
+    private func row(_ permission: OnboardingDictationAccess.Permission) -> some View {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(permission.title)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(palette.ink)
+          Text(permission.detail)
+            .font(.system(size: 13))
+            .foregroundStyle(palette.detail)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if access.isAllowed(permission) {
+          HStack(spacing: 5) {
+            OnboardingCheck()
+              .stroke(palette.body, style: .init(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+              .frame(width: 14, height: 14)
+              .accessibilityHidden(true)
+            Text("Allowed")
+              .font(.system(size: 12))
+              .foregroundStyle(palette.body)
+          }
+        } else {
+          OnboardingButton(
+            title: access.needsSystemSettings(permission) ? "Open Settings" : "Allow", kind: permission == access.nextPermission ? .primary : .secondary,
+            isSmall: true, palette: palette
+          ) { allow(permission) }
+          .accessibilityLabel(
+            access.needsSystemSettings(permission)
+              ? "Open Settings for \(permission.title)" : "Allow \(permission.title)"
+          )
+        }
+      }
+      .frame(minHeight: 36)
+      .padding(.vertical, 12)
+    }
+  }
+
+  extension OnboardingDictationAccess.Permission {
+    var title: String {
+      switch self {
+      case .microphone: "Microphone"
+      case .speechRecognition: "Speech Recognition"
+      case .inputMonitoring: "Input Monitoring"
+      }
+    }
+
+    var detail: String {
+      switch self {
+      case .microphone: "Only while you dictate"
+      case .speechRecognition: "Turns speech into text on this Mac"
+      case .inputMonitoring: "Sees only the key you hold"
+      }
+    }
+  }
+
+  struct OnboardingCheck: Shape {
+    func path(in rect: CGRect) -> Path {
+      let unit = rect.width / 24
+      var path = Path()
+      path.move(to: CGPoint(x: 20 * unit, y: 6 * unit))
+      path.addLine(to: CGPoint(x: 9 * unit, y: 17 * unit))
+      path.addLine(to: CGPoint(x: 4 * unit, y: 12 * unit))
+      return path
+    }
+  }
+
+  private struct OnboardingGestureList: View {
+    let palette: OnboardingPalette
+
+    var body: some View {
+      VStack(spacing: 0) {
+        row("Hold", "Talk while it's down. Let go to save.")
+        Rectangle().fill(palette.separator).frame(height: 1).accessibilityHidden(true)
+        row("Double-tap", "Talk hands-free. Press again to save.")
+      }
+    }
+
+    private func row(_ gesture: String, _ result: String) -> some View {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(gesture)
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(palette.ink)
+        Text(result)
+          .font(.system(size: 13))
+          .foregroundStyle(palette.detail)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.vertical, 12)
+      .accessibilityElement(children: .combine)
+    }
+  }
+
+  private struct OnboardingVoiceModelStatus: View {
+    let presentation: AdmittedModelSettingsPresentation
+    let palette: OnboardingPalette
+    let perform: (AdmittedModelSettingsAction) -> Void
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 12) {
+          Text(Self.message(for: presentation))
+            .font(.system(size: 13))
+            .foregroundStyle(palette.body)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          if let action = Self.recovery(for: presentation.phase) {
+            OnboardingButton(
+              title: action == .repair ? "Try again" : "Download", kind: .secondary, isSmall: true, palette: palette) {
+              perform(action)
+            }
+          }
+        }
+        if let progress = presentation.progress {
+          OnboardingProgressBar(progress: progress, palette: palette)
+        }
+      }
+    }
+
+    static func message(for presentation: AdmittedModelSettingsPresentation) -> String {
+      switch presentation.phase {
+      case .downloading: "Voice model still downloading. Until it's done, Fleck uses Apple Speech."
+      case .verifying, .installing, .ready, .starting, .calibrating:
+        "Voice model almost ready. Until then, Fleck uses Apple Speech."
+      case .failed, .repairRequired: "The voice model didn't install, so Fleck uses Apple Speech."
+      default: "Without the voice model, Fleck uses Apple Speech."
+      }
+    }
+
+    static func recovery(
+      for phase: AdmittedModelInstallPhase
+    ) -> AdmittedModelSettingsAction? {
+      switch phase {
+      case .failed, .repairRequired: .repair
+      case .notInstalled, .cancelled: .install
+      default: nil
+      }
+    }
+  }
+
+  struct OnboardingProgressBar: View {
+    let progress: Double
+    let palette: OnboardingPalette
+
+    var body: some View {
+      GeometryReader { geometry in
+        Capsule().fill(palette.separator)
+        Capsule().fill(palette.ink)
+          .frame(width: geometry.size.width * min(max(progress, 0), 1))
+      }
+      .frame(height: 4)
+      .accessibilityElement()
+      .accessibilityLabel("Download progress")
+      .accessibilityValue(progress.formatted(.percent.precision(.fractionLength(0))))
+    }
+  }
+
+  private struct OnboardingKeyRow: View {
+    let key: OnboardingKeyPresentation
+    let status: String
+    let isPressed: Bool
+    let palette: OnboardingPalette
+
+    var body: some View {
+      HStack(spacing: 12) {
+        OnboardingKeyLegend(key: key, symbolSize: 15, labelSize: 11)
+          .foregroundStyle(palette.ink)
+          .padding(.horizontal, 11)
+          .padding(.vertical, 10)
+          .frame(width: 92, height: 64)
+          .background {
+            OnboardingKeyCap(style: isPressed ? .pressed : .raised, radius: 10, palette: palette)
+          }
+        .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(key.name)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(palette.ink)
+          Text(status)
+            .font(.system(size: 13))
+            .foregroundStyle(palette.body)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .accessibilityElement(children: .combine)
     }
   }
 #endif

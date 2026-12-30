@@ -1,4 +1,5 @@
 import Foundation
+import os
 import FleckCore
 
 enum DictationPreparationIntent: Equatable, Sendable {
@@ -117,6 +118,55 @@ enum DictationRecognitionContextAcknowledgement: Equatable, Sendable {
   }
 }
 
+final class DictationHoldAuthorization: Equatable, Sendable {
+  private let decisions: AsyncStream<Bool>
+  private let decision: AsyncStream<Bool>.Continuation
+  private let audioEnded = OSAllocatedUnfairLock(initialState: false)
+  private let keyUp: AsyncStream<Void>
+  private let release: AsyncStream<Void>.Continuation
+
+  var isAudioOpen: Bool { audioEnded.withLock { !$0 } }
+
+  init() {
+    let (stream, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    decisions = stream
+    decision = continuation
+    let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    keyUp = events
+    release = signal
+  }
+
+  static func == (lhs: DictationHoldAuthorization, rhs: DictationHoldAuthorization) -> Bool {
+    lhs === rhs
+  }
+
+  func accept() {
+    decision.yield(true)
+    decision.finish()
+  }
+
+  func stopAudio() {
+    audioEnded.withLock { $0 = true }
+    release.yield(())
+    release.finish()
+  }
+
+  func waitForAudioStop() async -> Bool {
+    var iterator = keyUp.makeAsyncIterator()
+    return await iterator.next() != nil && !Task.isCancelled
+  }
+
+  func cancel() {
+    stopAudio()
+    decision.finish()
+  }
+
+  func waitForAcceptance() async -> Bool {
+    var iterator = decisions.makeAsyncIterator()
+    return await iterator.next() == true && !Task.isCancelled
+  }
+}
+
 struct DictationProcessingConfiguration: Equatable, Sendable {
   let captureID: UUID
   let captureGeneration: UInt64
@@ -124,22 +174,27 @@ struct DictationProcessingConfiguration: Equatable, Sendable {
   let recognitionContext: DictationRecognitionContext
   let engine: DictationSpeechEngine
   let captureContext: LocalWritingCaptureContext?
+  let holdAuthorization: DictationHoldAuthorization?
 
   init(
     captureID: UUID,
     mode: DictationMode,
     recognitionContext: DictationRecognitionContext,
-    engine: DictationSpeechEngine = .standard
+    engine: DictationSpeechEngine = .standard,
+    captureGeneration: UInt64 = 0,
+    holdAuthorization: DictationHoldAuthorization? = nil
   ) {
     self.captureID = captureID
-    captureGeneration = 0
+    self.captureGeneration = captureGeneration
     self.mode = mode
     self.recognitionContext = recognitionContext
     self.engine = engine
     captureContext = nil
+    self.holdAuthorization = holdAuthorization
   }
 
   init(mode: DictationMode, captureContext: LocalWritingCaptureContext) {
+    holdAuthorization = nil
     captureID = captureContext.captureID
     captureGeneration = captureContext.generation
     self.mode = mode
@@ -178,12 +233,14 @@ enum DictationStopOrigin: Equatable, Sendable {
   case physicalRelease(ContinuousClock.Instant)
   case handsFreeKeyPress(ContinuousClock.Instant)
   case toolbarAction(ContinuousClock.Instant)
+  case storedAudio(ContinuousClock.Instant, duration: Duration)
 
   var instant: ContinuousClock.Instant {
     switch self {
     case .physicalRelease(let instant),
       .handsFreeKeyPress(let instant),
-      .toolbarAction(let instant):
+      .toolbarAction(let instant),
+      .storedAudio(let instant, _):
       instant
     }
   }
@@ -191,6 +248,11 @@ enum DictationStopOrigin: Equatable, Sendable {
   var physicalReleaseAt: ContinuousClock.Instant? {
     guard case .physicalRelease(let instant) = self else { return nil }
     return instant
+  }
+
+  var storedAudioDuration: Duration? {
+    guard case .storedAudio(_, let duration) = self else { return nil }
+    return duration
   }
 }
 
@@ -634,6 +696,9 @@ struct DictationProcessingResult: Equatable, Sendable {
   let recognitionContextAcknowledgement: DictationRecognitionContextAcknowledgement?
   let protectedDictionaryForms: [String]
   let appliedDictionaryEntryIDs: [UUID]
+  let vocabularySwaps: [VocabularySwap]
+  let vocabularyUnavailable: Bool
+  let trustedRoutingText: String?
 
   var dictionaryRevision: UInt64? { captureContext?.dictionaryRevision }
   var dictionaryContentDigest: String? { captureContext?.dictionaryContentDigest }
@@ -649,7 +714,10 @@ struct DictationProcessingResult: Equatable, Sendable {
     captureContext: LocalWritingCaptureContext? = nil,
     recognitionContextAcknowledgement: DictationRecognitionContextAcknowledgement? = nil,
     protectedDictionaryForms: [String] = [],
-    appliedDictionaryEntryIDs: [UUID] = []
+    appliedDictionaryEntryIDs: [UUID] = [],
+    vocabularySwaps: [VocabularySwap] = [],
+    vocabularyUnavailable: Bool = false,
+    trustedRoutingText: String? = nil
   ) {
     self.rawTranscript = rawTranscript
     self.dictionaryBaseline = dictionaryBaseline
@@ -662,12 +730,26 @@ struct DictationProcessingResult: Equatable, Sendable {
     self.recognitionContextAcknowledgement = recognitionContextAcknowledgement
     self.protectedDictionaryForms = protectedDictionaryForms
     self.appliedDictionaryEntryIDs = appliedDictionaryEntryIDs
+    self.vocabularySwaps = vocabularySwaps
+    self.vocabularyUnavailable = vocabularyUnavailable
+    self.trustedRoutingText = trustedRoutingText
   }
 }
 
 struct DictationProcessingBudget: Equatable, Sendable {
   let insertion: Duration
   let cleanup: Duration
+  var recognitionOverride: Duration? = nil
+
+  func recognitionTimeout(engine: DictationSpeechEngine, captureDuration: Duration) -> Duration {
+    if let recognitionOverride { return recognitionOverride }
+    switch engine {
+    case .standard:
+      return min(.seconds(45), .seconds(15) + max(.zero, captureDuration) / 10)
+    case .enhancedLocal:
+      return min(.seconds(1_200), .seconds(30) + max(.zero, captureDuration) / 2)
+    }
+  }
 
   static let production = Self(
     insertion: .seconds(4),

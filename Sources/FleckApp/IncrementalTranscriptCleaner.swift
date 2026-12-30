@@ -6,6 +6,8 @@ struct IncrementalCleanupRequest: Equatable, Sendable {
   let protectedForms: [String]
   let replacements: Int
   let deadline: ContinuousClock.Instant
+  var releasedAt: ContinuousClock.Instant?
+  var formatOnly = false
 }
 
 enum IncrementalCleanupFallbackReason: Equatable, Sendable {
@@ -71,12 +73,23 @@ protocol CleanupGenerationSession: Sendable {
   func forceTerminate()
 }
 
+enum CleanupModelReadiness: Equatable, Sendable {
+  case ready
+  case cold
+  case unavailable
+}
+
 protocol BoundedCleanupGenerating: Sendable {
+  var readiness: CleanupModelReadiness { get }
   // This synchronous call only constructs a request-specific session.
   func start(
     _ request: IncrementalCleanupRequest,
     maximumOutputTokens: Int
   ) throws -> any CleanupGenerationSession
+}
+
+extension BoundedCleanupGenerating {
+  var readiness: CleanupModelReadiness { .ready }
 }
 
 enum CleanupTerminationDisposition: Equatable, Sendable {
@@ -101,6 +114,8 @@ actor IncrementalTranscriptCleaner {
     self.clock = clock
     self.cancellationBudget = cancellationBudget
   }
+
+  nonisolated var modelReadiness: CleanupModelReadiness { generator.readiness }
 
   func clean(_ request: IncrementalCleanupRequest) async throws -> IncrementalCleanupDecision {
     try Task.checkCancellation()
@@ -148,7 +163,8 @@ actor IncrementalTranscriptCleaner {
         baseline: deterministicFallback,
         protectedForms: request.protectedForms,
         replacements: request.replacements,
-        deadline: request.deadline
+        deadline: request.deadline,
+        formatOnly: request.formatOnly
       )
     } else {
       generationRequest = request

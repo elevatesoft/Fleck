@@ -3158,7 +3158,7 @@ func ownedWindowFindShortcutsDispatchExactlyOnceAndRespectEveryEditorGuard() asy
     #expect(try sendHostedKeyEquivalent("f", keyCode: 3, modifiers: [.command], to: window))
     let mounted = try await waitForHostedNotesState(host) {
       hostedDescendants(in: host, as: NSTextField.self).contains { field in
-        (field.placeholderAttributedString?.string ?? field.placeholderString) == "Search notes"
+        field.identifier == NotesPanelQueryField.identifier
       }
     }
     #expect(sink.finderActionTags == beforeWorkspaceSearch)

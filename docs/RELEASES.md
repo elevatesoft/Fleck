@@ -89,6 +89,24 @@ allocates a new build number and UUID, not a new public release.
   backup; don't assume an older app can read the upgraded store. Publish
   manual steps and limitations only after verifying them.
 
+## Usage reporting and editions in stable builds
+
+For a public stable build with usage reporting, provide the approved US
+PostHog project's ingestion-only token in `FLECK_POSTHOG_PROJECT_TOKEN` to
+both `stamp` and `package` in
+[`Scripts/fleck-stable-update-package.py`](../Scripts/fleck-stable-update-package.py).
+The token is embedded in the signed app, so never use a personal API key.
+Leave the variable unset at both steps to produce an app with no usage
+reporting option.
+
+The stable and manual release packagers take `--edition apple-speech` (the
+default) or `--edition full`. The full edition ships the pinned filing model
+source (`Contents/Resources/FilingModelSource`: the graphs, vocabulary and
+`recipe.json`, verified by `Scripts/verify-filing-models.sh --app-source`) and
+no filing model weights; `Scripts/check-release-size.sh --edition full`
+requires that source, rejects any bundled `FilingModels` weights, and still
+bans other model weights.
+
 ## First stable release: app-signing exception
 
 The [first public stable release, 1.13.0](https://github.com/elevatesoft/Fleck/releases/tag/v1.13.0),
@@ -110,6 +128,113 @@ SHA-256 don't replace these checks or Sparkle's feed and enclosure signatures.
 Stop if any gate fails rather than switching the release to manual downloads.
 Disclose the lack of Developer ID and notarization before the download links
 in the GitHub and website release notes. Don't instruct users to disable Gatekeeper.
+
+## 2.0.0 release: app-signing exception
+
+On 2026-12-23 the owner approved releasing 2.0.0 without Apple Developer ID or
+notarization, as 1.13.1 through 1.15.1 were released: ad-hoc signed, with the
+same Ed25519 update signing and canonical feed. This exception covers the
+2.0.0 full edition only and doesn't extend to later releases.
+
+Build the approved public full edition in Release mode from exact green `main`
+with the committed full-edition packagers and the explicit ad-hoc profile in
+[Stable updates](stable-updates.md). First stage the unsealed Sparkle app:
+
+```sh
+python3 Scripts/fleck-manual-release.py --edition full --stage-sparkle \
+  --source-commit "$RELEASE_COMMIT" --ci-run "$CI_RUN_ID" --output "$RELEASE_OUTPUT"
+```
+
+The app ships the filing model graphs and vocabulary from
+`Assets/FilingModelSource` with `recipe.json`, and no filing model weights; it
+downloads those from their publishers at runtime. Don't reuse a private, development,
+or `ci-unverified` artifact. Use the build number, UUID, and UTC date from
+`sparkle-stage-receipt.json` for both `stamp` and `package`:
+
+```sh
+python3 Scripts/fleck-stable-update-package.py stamp --edition full \
+  --signing-profile ad-hoc --public-key "$PUBLIC_KEY" --app "$APP" \
+  --source-commit "$RELEASE_COMMIT" --build-number "$NUMBER" \
+  --build-id "$BUILD_ID" --build-date "$BUILD_DATE"
+```
+
+Sign the Sparkle services, Autoupdate and Updater first, preserving their
+reviewed entitlements, then the framework, the helper
+(`com.harryjin.fleck.agent`) and the app (`com.harryjin.fleck`), without
+`--deep`. Sign the app with the stable designated requirement the 2.0.0
+builds use, so a 2.0.0 build's macOS privacy grants can carry to later 2.0.0
+builds:
+
+```sh
+codesign --force --sign - --identifier com.harryjin.fleck \
+  --requirements '=designated => identifier "com.harryjin.fleck"' "$APP"
+```
+
+Then package with the same inputs and a fresh versioned `--output` directory:
+
+```sh
+python3 Scripts/fleck-stable-update-package.py package --edition full \
+  --signing-profile ad-hoc --public-key "$PUBLIC_KEY" --app "$APP" \
+  --source-commit "$RELEASE_COMMIT" --build-number "$NUMBER" \
+  --build-id "$BUILD_ID" --build-date "$BUILD_DATE" --output "$RELEASE_OUTPUT"
+```
+
+The packager verifies strict ad-hoc signatures on every architecture of the
+required code, the full-edition release-size gate, the pinned filing models,
+and the extracted file bytes and link targets. Keep the JSON receipt beside
+the ZIP; `appCodeSigning: "ad-hoc"` and `appNotarized: false` describe the
+app, not the ZIP's Ed25519 signature. Use the same approved Ed25519 public
+key and update signing as 1.15.x, and independently verify the feed and final
+ZIP signatures before promotion. An ad-hoc app has no Team ID for Sparkle's
+same-team Developer ID archive fallback; Sparkle accepts the update through
+the valid Ed25519 archive signature with the same key.
+
+Before publication, verify on a clean supported Mac and record what actually
+happens:
+
+- The quarantined first open of the manual download.
+- An in-app update from the published 1.15.1 ZIP, with backed-up synthetic
+  data, that replaces and relaunches Fleck at the same installed path.
+- What Gatekeeper, Microphone, Speech Recognition and Input Monitoring
+  actually do after that update. macOS records an app's designated
+  requirement when a permission is granted. 1.15.1's grants are recorded
+  against its ad-hoc cdhash requirement, which no new build satisfies, so
+  expect the 2.0.0 app to ask again for Microphone and Speech Recognition on
+  first use, and to need Input Monitoring enabled in System Settings →
+  Privacy & Security for the full edition's global dictation shortcut, which
+  1.15.1 never requested. Neither edition requests Accessibility. Stop if a
+  permission cannot be granted or the grant does not hold as recorded.
+- That the signed updater refuses an invalid feed and a corrupt or wrongly
+  signed ZIP, doesn't download on decline, and keeps user data intact.
+
+Disclose the lack of Developer ID and notarization before the download links
+in the GitHub and website release notes, with the first-open steps below.
+Don't instruct users to disable Gatekeeper, and don't say permissions carry
+over from 1.15.x.
+
+The release notes' `## Download and install` section keeps the 1.15.x wording
+and adds the update's permission facts:
+
+> Requires an Apple silicon Mac with macOS 14 or later.
+>
+> Fleck 2.0.0 is ad-hoc signed. It is not signed with Apple Developer ID or
+> notarized, and Gatekeeper may block the first launch. Verify the ZIP checksum.
+> If you trust that copy, follow [Apple’s instructions for opening a blocked app](https://support.apple.com/guide/mac-help/open-an-app-by-overriding-security-settings-mh40617/mac).
+> Do not disable Gatekeeper. Sparkle separately verifies the signed update feed
+> and archive.
+>
+> Download the arm64 app ZIP and `SHA256SUMS.txt` from the
+> [Fleck 2.0.0 release](https://github.com/elevatesoft/Fleck/releases/tag/v2.0.0),
+> not the GitHub source archive. Verify the checksum, extract the app, and quit
+> Fleck before replacing the installed copy. Keep the downloaded ZIP and confirm
+> the version in **Settings → About**.
+>
+> Fleck 1.13.0 through 1.15.1 can update in the app from **Check for Updates…**
+> once the signed feed is live. Nothing downloads until you choose **Install
+> Update**. After updating from 1.15.x, macOS asks again for Microphone and
+> Speech Recognition when you next dictate, and the full edition's global
+> dictation shortcut needs Input Monitoring enabled in System Settings →
+> Privacy & Security.
 
 ## First public Developer Preview: 1.1.2-beta.2 (historical)
 

@@ -31,6 +31,19 @@
   }
 
   #if !FLECK_APPLE_DICTATION_ONLY
+  struct OnboardingLaunch: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    let onboarding: OnboardingCoordinator
+
+    func body(content: Content) -> some View {
+      content.task {
+        await onboarding.bootstrap()
+        guard onboarding.gateState == .required else { return }
+        openWindow(id: OnboardingWindowPresenter.windowIdentifier)
+      }
+    }
+  }
+
   struct FleckMenuBarRoot: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.openWindow) private var openWindow
@@ -85,7 +98,7 @@
     var body: some View {
       Group {
         #if FLECK_APPLE_DICTATION_ONLY
-        NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+        pinnedNotes
         #else
         switch FleckRootPresentation.pinned(for: onboarding.gateState) {
         case .loading:
@@ -97,14 +110,15 @@
             dictationRuntime: dictationRuntime
           )
         case .notes:
-          NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+          pinnedNotes
         case .blocked:
-          NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+          pinnedNotes
         case .resumeOnboarding:
           EmptyView()
         }
         #endif
       }
+      .modifier(PinnedWindowTitlebar())
       .background(
         OnboardingWindowPresenter(
           gateState: gateState,
@@ -130,12 +144,28 @@
       #endif
     }
 
+    private var pinnedNotes: some View {
+      NotesPanel(dictationRuntime: dictationRuntime, isPinned: true, sizing: .container)
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
     private var gateState: OnboardingGateState {
       #if FLECK_APPLE_DICTATION_ONLY
         .complete
       #else
         onboarding.gateState
       #endif
+    }
+  }
+
+  private struct PinnedWindowTitlebar: ViewModifier {
+    func body(content: Content) -> some View {
+      let content = content.toolbarBackground(.hidden, for: .windowToolbar)
+      if #available(macOS 15, *) {
+        content.toolbar(removing: .title)
+      } else {
+        content
+      }
     }
   }
 
@@ -161,8 +191,8 @@
     nonisolated static let windowIdentifier = "pinned-notes"
     nonisolated static let onboardingTitle = "Welcome to Fleck"
     nonisolated static let completedTitle = "Fleck"
-    nonisolated static let defaultSize = NSSize(width: 1_080, height: 700)
-    nonisolated static let minimumSize = NSSize(width: 760, height: 520)
+    nonisolated static let defaultSize = NSSize(width: 1_280, height: 800)
+    nonisolated static let minimumSize = NSSize(width: 960, height: 600)
     nonisolated static let completedMinimumSize = NSSize(width: 480, height: 320)
 
     let gateState: OnboardingGateState
@@ -221,6 +251,7 @@
       private var appliedState: OnboardingGateState?
       private weak var observedWindow: NSWindow?
       private var onCompletedResize: ((NSSize) -> Void)?
+      private var isTitlebarReconcileScheduled = false
 
       init(
         visibleFrameProvider: @escaping (NSWindow) -> NSRect = { window in
@@ -232,6 +263,7 @@
 
       isolated deinit {
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
       }
 
       func apply(
@@ -242,23 +274,64 @@
       ) {
         guard let window else { return }
         observe(window: window, onCompletedResize: onCompletedResize)
-        guard appliedState != gateState else { return }
+        guard appliedState != gateState else {
+          reconcileTitlebar()
+          return
+        }
         appliedState = gateState
+        if gateState == .complete { window.styleMask.insert(.resizable) }
+        reconcileTitlebar()
         switch gateState {
         case .required:
+          setOnboardingChrome(for: window, enabled: true)
           window.title = OnboardingWindowPresenter.onboardingTitle
-          window.contentMinSize = OnboardingWindowPresenter.minimumSize
-          window.setContentSize(OnboardingWindowPresenter.defaultSize)
+          applyOnboardingBounds(to: window)
           NSApp.activate(ignoringOtherApps: true)
           window.makeKeyAndOrderFront(nil)
         case .complete:
+          setOnboardingChrome(for: window, enabled: false)
           window.title = OnboardingWindowPresenter.completedTitle
           window.contentMinSize = OnboardingWindowPresenter.completedMinimumSize
-          window.styleMask.insert(.resizable)
           applyCompletedBounds(to: window, requestedSize: completedSize)
-        case .loading, .blocked:
+        case .blocked, .loading:
           break
         }
+      }
+
+      private func setOnboardingChrome(for window: NSWindow, enabled: Bool) {
+        window.standardWindowButton(.miniaturizeButton)?.isEnabled = !enabled
+        window.standardWindowButton(.zoomButton)?.isEnabled = !enabled
+      }
+
+      private func applyOnboardingBounds(to window: NSWindow) {
+        let visibleFrame = visibleFrameProvider(window)
+        let available = visibleFrame.size
+        let minimum = OnboardingWindowPresenter.minimumSize
+        window.contentMinSize = NSSize(
+          width: min(minimum.width, available.width), height: min(minimum.height, available.height)
+        )
+        let preferred = OnboardingWindowPresenter.defaultSize
+        let size = NSSize(
+          width: min(preferred.width, available.width), height: min(preferred.height, available.height)
+        )
+        window.setFrame(
+          NSRect(
+            x: visibleFrame.midX - size.width / 2, y: visibleFrame.midY - size.height / 2,
+            width: size.width, height: size.height
+          ),
+          display: true
+        )
+      }
+
+      private func reconcileTitlebar() {
+        guard let appliedState, appliedState != .loading, let window = observedWindow
+        else { return }
+        if !window.styleMask.contains(.fullSizeContentView) {
+          window.styleMask.insert(.fullSizeContentView)
+        }
+        if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+        if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
       }
 
       private func observe(
@@ -268,19 +341,27 @@
         self.onCompletedResize = onCompletedResize
         guard observedWindow !== window else { return }
         if let observedWindow {
-          NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didEndLiveResizeNotification,
-            object: observedWindow
-          )
-          NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didChangeScreenNotification,
-            object: observedWindow
-          )
+          NotificationCenter.default.removeObserver(self, name: nil, object: observedWindow)
         }
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        workspaceNotifications.removeObserver(self)
         observedWindow = window
         appliedState = nil
+        for name in [
+          NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+          NSWindow.didChangeScreenNotification, NSWindow.didDeminiaturizeNotification,
+          NSWindow.didChangeOcclusionStateNotification, NSWindow.didChangeBackingPropertiesNotification,
+          NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+        ] {
+          NotificationCenter.default.addObserver(
+            self, selector: #selector(scheduleTitlebarReconcile(_:)), name: name, object: window
+          )
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+          workspaceNotifications.addObserver(
+            self, selector: #selector(scheduleTitlebarReconcile(_:)), name: name, object: nil
+          )
+        }
         NotificationCenter.default.addObserver(
           self,
           selector: #selector(handleLiveResize(_:)),
@@ -293,6 +374,16 @@
           name: NSWindow.didChangeScreenNotification,
           object: window
         )
+      }
+
+      @objc private func scheduleTitlebarReconcile(_: Notification) {
+        guard !isTitlebarReconcileScheduled else { return }
+        isTitlebarReconcileScheduled = true
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          isTitlebarReconcileScheduled = false
+          reconcileTitlebar()
+        }
       }
 
       @objc private func handleLiveResize(_ notification: Notification) {

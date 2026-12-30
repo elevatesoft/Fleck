@@ -1,7 +1,7 @@
 # Public stable updates
 
-The Apple Speech-only public stable edition checks for updates when someone
-chooses **Check for Updates…** in About or the status menu. Checking does not
+A public stable edition checks for updates when someone chooses
+**Check for Updates…** in About or the status menu. Checking does not
 download the app. Sparkle shows **Install Update** only for an eligible update.
 Choosing it authorizes the verified update to replace Fleck when it quits; use
 **Install and Relaunch** to finish immediately. Choosing **Not now**
@@ -42,9 +42,13 @@ Use this only for an owner-approved public release after the gates in
 canonical public `main` commit with green required CI. Confirm the live
 `origin/main` SHA, reserve a stable `VERSION` and monotonically increasing
 allocator build number and UUID, and create a fresh Release configuration
-Apple Speech-only arm64 stage. It must not contain a development stamp, model
-weights, or private provenance. Keep the established Fleck app identity and
-versioned filename.
+arm64 stage for the approved edition. An Apple Speech-only stage must not
+contain a development stamp, model weights, or private provenance; the 2.0.0
+full edition carries only its pinned filing model source
+(`Contents/Resources/FilingModelSource`: the graphs, vocabulary and
+`recipe.json`, verified by `Scripts/verify-filing-models.sh --app-source`) and
+no filing model weights; the app downloads the two weight files at runtime. Keep the
+established Fleck app identity and versioned filename.
 
 From the approved first-stable release checkout, use the stage-only mode:
 
@@ -57,9 +61,14 @@ Supply an existing output directory outside the repository. The builder
 checks the live canonical `main` and all required jobs for that exact commit
 before allocating a new identity. It builds the Apple Speech-only Release
 graph with the pinned Sparkle framework and licenses, checks the main and
-helper linkage, and stages the app without a feed or public key. Read the
-build number, UUID, and UTC date from `sparkle-stage-receipt.json` in the
-versioned directory and use them for both `stamp` and `package`. The stage-only
+helper linkage, and stages the app without a feed or public key. For the full
+edition, pass `--edition full`: the builder builds the full-edition Release
+graph, stages the app bundle and the pinned filing model source
+(`Contents/Resources/FilingModelSource`, verified with
+`Scripts/verify-filing-models.sh --app-source`), and ships no filing model
+weights. Read the build number, UUID, and UTC date from
+`sparkle-stage-receipt.json` in the versioned directory and use them for both
+`stamp` and `package`. The stage-only
 command does not seal the app, create a ZIP, or authorize distribution.
 Use a toolchain that still supports SwiftPM's native build backend. The
 builder uses its linker-map layout to audit linked objects and refuses an
@@ -101,19 +110,23 @@ download on a clean Mac; a local staging assessment is not that test.
 
 Use `--signing-profile ad-hoc` for both `stamp` and `package` only with
 release-specific owner approval. Use the same stamp and package arguments
-as above, including `--public-key`, but omit `--team-id`. Missing or
-invalid Developer ID input never selects this profile. The unsigned stage
-must already contain the Apple Speech-only Release app, the arm64 helper,
-and pinned Sparkle 2.10.0 with its app-relative linkage and framework
-symlinks. Use the stage-only command above, not the builder's default
-manual-download mode.
+as above, including `--public-key`, but omit `--team-id`; pass `--edition
+full` with a full-edition stage. Missing or invalid Developer ID input never
+selects this profile. The unsigned stage must already contain the approved
+Release app for the edition (the Apple Speech-only app, or the full edition),
+the arm64 helper, and pinned Sparkle 2.10.0 with its app-relative linkage and
+framework symlinks. Use the stage-only command above, not the builder's
+default manual-download mode.
 
 After stamping, sign the Sparkle services, Autoupdate and Updater first,
 preserving their reviewed entitlements, then the framework, the helper
 (`com.harryjin.fleck.agent`) and the app (`com.harryjin.fleck`) with
 `codesign --sign -`. Use the same app identity on every release. Don't
-use `--deep` to sign. Package with the same stamp inputs and a fresh
-versioned `--output` directory. The packager verifies strict ad-hoc signatures
+use `--deep` to sign. `codesign --sign -` alone gives an ad-hoc app a cdhash
+designated requirement, which ties macOS privacy grants to that one build;
+the 2.0.0 exception in [Releases](RELEASES.md) signs the app with an explicit
+requirement instead so 2.0.0 builds share one. Package with the same stamp
+inputs and a fresh versioned `--output` directory. The packager verifies strict ad-hoc signatures
 on every architecture of the required code, the release-size gate, and the
 extracted file bytes and link targets. Keep the JSON receipt alongside
 the ZIP; `appCodeSigning: "ad-hoc"` and `appNotarized: false` describe the

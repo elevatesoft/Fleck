@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import FleckCore
 import ObjectiveC.runtime
+import os
 import SwiftUI
 import Testing
 
@@ -59,6 +60,9 @@ import Testing
   let modelsViewSource = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/ModelsView.swift"),
     encoding: .utf8
+  ) + String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/ModelDetailPage.swift"),
+    encoding: .utf8
   )
 
   #expect(!source.contains("@ObservedObject private var speechViewModel"))
@@ -69,6 +73,9 @@ import Testing
   #expect(!source.contains(#"Section("Speech Engine")"#))
   #expect(!source.contains(#"Text("Active engine:"#))
   #expect(source.contains("private var dictationReadinessButton: some View"))
+  #expect(source.contains(
+    "Button(\"Check readiness…\") {\n          isReadinessPopoverPresented.toggle()\n        }\n        .buttonStyle(DictationPaperButtonStyle(minWidth: 126, labelFont: dictationActionFont))"
+  ))
   #expect(source.contains("private var dictationReadinessPopover: some View"))
   #expect(source.contains(".popover(isPresented: $isReadinessPopoverPresented"))
   #expect(source.contains(".settingsSearchAnchor(.dictationStatus, request: searchRequest)"))
@@ -101,21 +108,21 @@ import Testing
   #expect(runtimeSource.contains(".windowResizability(.contentMinSize)"))
   #expect(source.contains(".accessibilityElement(children: .contain)"))
   #expect(modelsViewSource.contains(".accessibilityLabel(\"Installation state\")"))
-  #expect(modelsViewSource.contains(".accessibilityValue(presentation.compactStatus)"))
-  #expect(modelsViewSource.contains("External results"))
+  #expect(modelsViewSource.contains(".accessibilityValue(statusText)"))
+  #expect(modelsViewSource.contains("sectionHeading(\"Details\")"))
   #expect(modelsViewSource.contains("ModelLibraryExternalEvidenceCatalog.evidence(for: entry.descriptor)"))
   #expect(!modelsViewSource.contains("≈110× RTF"))
   #expect(!modelsViewSource.contains("2.01% WER"))
   #expect(!modelsViewSource.contains("≈212 decode tok/s"))
   #expect(modelsViewSource.contains("Cleanup accuracy"))
-  #expect(!modelsViewSource.contains("Benchmarks"))
+  #expect(!modelsViewSource.contains("Text(\"Benchmarks\")"))
   #expect(!modelsViewSource.contains("ratingSlots"))
   #expect(modelsViewSource.contains("await speechViewModel.refresh()"))
   #expect(modelsViewSource.contains("await cleanupViewModel.refresh()"))
   #expect(modelsViewSource.contains("entry.viewModel.perform(action)"))
   #expect(modelsViewSource.contains("ProgressView(value: progress)"))
-  #expect(modelsViewSource.contains(#".accessibilityLabel("\(entry.title) installation progress")"#))
-  #expect(modelsViewSource.contains(".focused($focusedModelID, equals: entry.id)"))
+  #expect(modelsViewSource.contains(#".accessibilityLabel("\(title) installation progress")"#))
+  #expect(modelsViewSource.contains(".focused($focusedModelID, equals: item.id)"))
   #expect(modelsViewSource.contains(#".accessibilityIdentifier("models-action-\(entry.id)")"#))
   #expect(modelsViewSource.contains("Button(role: action == .remove ? .destructive : nil)"))
   #expect(!runtimeSource.contains("Window(\"Models\", id:"))
@@ -149,8 +156,9 @@ import Testing
   #expect(!runtimeSource.contains("clearModelError"))
 #if CLEAN_DICTATION_ENHANCED_CANDIDATE
   #expect(runtimeSource.contains(
-    "let destinationRouter: any DestinationRouting = cleanupComposition.destinationRouter"
+    "let destinationRouter: any DestinationRouting = TopicAwareDictationRouter(adjudicator: nil)"
   ))
+  #expect(runtimeSource.contains("offersInboxReview: false"))
   #expect(runtimeSource.contains(
     "localRoutingModelReady: localRoutingModelReady(cleanupPresentation)"
   ))
@@ -189,9 +197,15 @@ import Testing
   #expect(sources[0].1.contains(
     "Enhanced local dictation failed:"
   ))
-  #expect(sources[1].1.contains(
-    #".accessibilityLabel("\(entry.title) installation progress")"#
-  ))
+  let models = sources[1].1
+  #expect(models.contains("ModelStatusView(status: status, title: item.title)"))
+  #expect(models.contains("progress: presentation.progress"))
+  let detail = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/ModelDetailPage.swift"),
+    encoding: .utf8
+  )
+  #expect(detail.contains("ModelStatusView(status: status, title: content.title)"))
+  #expect(detail.contains(#".accessibilityLabel("\(title) installation progress")"#))
   #expect(sources[2].1.contains(
     "Repair the experimental enhanced local model candidate in Dictation Settings"
   ))
@@ -1000,6 +1014,7 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
     $0.theme = .dark
     $0.colorTheme = .monochrome
     $0.chromeAppearance = .solid
+    $0.reduceMotionInFleck = true
   }
   let host = NSHostingView(
     rootView: SettingsView(runtime: fixture.runtime)
@@ -1039,9 +1054,11 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   }
 
   func clickDisclosure(_ group: SettingsSidebarGroup) async throws {
+    let outline = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
+    let rowsBefore = outline.numberOfRows
     let view = try #require(probe("settings-sidebar-disclosure-\(group.rawValue.lowercased())"))
     let location = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-    try #require(window.isKeyWindow && view.visibleRect.contains(
+    try #require(window.isKeyWindow && NSApp.keyWindow === window && view.visibleRect.contains(
       NSPoint(x: view.bounds.midX, y: view.bounds.midY)
     ))
     for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -1050,8 +1067,11 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
       ))
-      window.sendEvent(event)
+      NSApp.postEvent(event, atStart: false)
     }
+    try #require(await waitForSettingsAppKitState {
+      outline.numberOfRows != rowsBefore
+    })
     await settleSettingsHost(host)
   }
 
@@ -1181,7 +1201,7 @@ func SettingsPaperWindowKeepsItsTitlebarAndIndependentSidebarDisclosures() async
   #expect(SettingsSection.vocabulary.description !=
     "Teach Fleck the words and spellings that matter to you.")
   #expect(SettingsSection.vocabulary.darkSolidDescription ==
-    "Save spellings and corrections Fleck uses when you dictate.")
+    "Names and terms Fleck should spell your way.")
 }
 
 @Test func SettingsPresentationUsesNativeSwitchesAndConsumerPreferenceRows() throws {
@@ -1418,7 +1438,6 @@ func DictationSettingsModelsPaneKeepsSidebarAndFitsRequestedSizes() async throws
     #expect(!outline.isHidden)
     #expect(!sidebarFrame.isEmpty)
     #expect(!browserFrame.isEmpty)
-    #expect(ModelLibraryLayout.stacksDetails(width: browserFrame.width, dynamicTypeSize: .medium))
     #expect(settingsAccessibilityElements(in: host, identifier: "models-provider-filter").count == 1)
     #expect(settingsAccessibilityElements(in: host, identifier: "models-type-filter").count == 1)
     #expect(
@@ -1440,26 +1459,11 @@ func DictationSettingsModelsPaneKeepsSidebarAndFitsRequestedSizes() async throws
       settingsAccessibilityElements(in: host, identifier: "models-row-\(cleanupID)").first
     )
     let cleanupValue = try #require(settingsAccessibilityValue(cleanupRow))
-    #expect(cleanupValue.contains("Aggregate output throughput: 204.29 output tok/s"))
-    #expect(cleanupValue.contains("Cleanup accuracy: Not measured"))
-    #expect(cleanupValue.contains("External benchmark on M4 Max"))
-    #expect(!cleanupValue.contains("65,536 output tokens"))
-    #expect(!cleanupValue.contains("128 prompts"))
     #expect(
-      settingsAccessibilityElements(in: host, identifier: "models-action-\(speechID)").count == 1
+      settingsAccessibilityElements(in: host, identifier: "models-action-\(speechID)").isEmpty
     )
 
-    var sort = try #require(
-      settingsAccessibilityElements(in: host, identifier: "models-sort-name").first
-    )
-    if settingsAccessibilityValue(sort) != "A to Z" {
-      #expect(performSettingsAccessibilityPress(sort))
-      await settleSettingsHost(host)
-      sort = try #require(
-        settingsAccessibilityElements(in: host, identifier: "models-sort-name").first
-      )
-    }
-    #expect(settingsAccessibilityValue(sort) == "A to Z")
+    #expect(settingsAccessibilityElements(in: host, identifier: "models-sort-name").isEmpty)
 
     if let captureDirectory = ProcessInfo.processInfo.environment[
       "FLECK_SETTINGS_MODELS_CAPTURE_DIR"
@@ -1476,19 +1480,6 @@ func DictationSettingsModelsPaneKeepsSidebarAndFitsRequestedSizes() async throws
       )
     }
 
-    #expect(performSettingsAccessibilityPress(sort))
-    await settleSettingsHost(host)
-    sort = try #require(
-      settingsAccessibilityElements(in: host, identifier: "models-sort-name").first
-    )
-    #expect(settingsAccessibilityValue(sort) == "Z to A")
-
-    #expect(performSettingsAccessibilityPress(sort))
-    await settleSettingsHost(host)
-    let ascendingSort = try #require(
-      settingsAccessibilityElements(in: host, identifier: "models-sort-name").first
-    )
-    #expect(settingsAccessibilityValue(ascendingSort) == "A to Z")
     window.contentView = nil
     window.orderOut(nil)
   }
@@ -1546,7 +1537,7 @@ func DictationSettingsOpenModelsAndSearchNavigateIntoTheSamePane() async throws 
   let searchField = try #require(
     settingsView(withAccessibilityIdentifier: "settings-search-field", in: host) as? NSSearchField
   )
-  searchField.stringValue = "Cleanup model"
+  searchField.stringValue = "Dictation model"
   let searchCoordinator = try #require(searchField.delegate as? SettingsSearchField.Coordinator)
   searchCoordinator.controlTextDidChange(
     Notification(name: NSControl.textDidChangeNotification, object: searchField)
@@ -1554,7 +1545,7 @@ func DictationSettingsOpenModelsAndSearchNavigateIntoTheSamePane() async throws 
   await settleSettingsHost(host)
   #expect(
     SettingsSearchIndex.results(for: searchField.stringValue).first?.target
-      == .dictationCleanupModel
+      == .dictationModel
   )
   #expect(searchCoordinator.control(
     searchField,
@@ -1725,12 +1716,6 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
         #expect(modelsBrowserFrame.maxY <= baselineLayoutRect.maxY + 1)
         #expect(modelsBrowserFrame.width >= 400)
         #expect(
-          ModelLibraryLayout.stacksDetails(
-            width: modelsBrowserFrame.width,
-            dynamicTypeSize: .large
-          )
-        )
-        #expect(
           settingsAccessibilityElements(in: host, identifier: "models-provider-filter").count
             == 1
         )
@@ -1758,7 +1743,7 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
       #expect(detailDocumentFrame.maxY <= baselineLayoutRect.maxY + 1)
       #expect(detailDocumentFrame.intersects(baselineLayoutRect))
       #expect(abs(titlebarFrame.minY - detailDocumentFrame.maxY - 26) <= 1)
-      let pageTitleName = destination == .vocabulary ? "Dictionary" : destination.rawValue
+      let pageTitleName = destination.rawValue
       let pageTitleProbes = settingsSidebarDescendants(of: detailDocument).filter {
         String(reflecting: type(of: $0)).contains("SettingsPageHeaderProbe")
       }
@@ -1771,7 +1756,8 @@ func DictationSettingsHostedWindowKeepsNativeChromeStableAcrossDestinations()
       #expect(detailFrame.contains(pageTitleFrame.center))
       #expect(pageTitleFrame.minX >= detailDocumentFrame.minX - 1)
       #expect(pageTitleFrame.maxX <= detailDocumentFrame.maxX + 1)
-      #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
+      let titleInset: CGFloat = destination == .vocabulary ? 28 : 26
+      #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - titleInset) <= 1)
 
     }
 
@@ -2627,7 +2613,8 @@ func DictationSettingsHostedWindowResetsDetailScrollWhenSwitchingDestinations()
     )
     let pageTitleFrame = pageTitle.convert(pageTitle.bounds, to: nil)
     #expect(!pageTitleFrame.isEmpty)
-    #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - 26) <= 1)
+    let titleInset: CGFloat = destination == .vocabulary ? 28 : 26
+    #expect(abs(titlebarFrame.minY - pageTitleFrame.maxY - titleInset) <= 1)
   }
 
   try await select(.appearance)
@@ -3330,19 +3317,19 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
   #expect(!settings.contains("private var modelLibraryDestination: some View"))
   #expect(settings.contains(".settingsSearchAnchor(.dictationStatus, request: searchRequest)"))
   #expect(settings.contains("isReadinessPopoverPresented = result.target == .dictationStatus"))
-  #expect(settings.contains("proxy.scrollTo(pageScrollAnchor, anchor: isTransferFooter ? .bottom : .center)"))
-  #expect(settings.contains(".id(SettingsSearchTarget.vocabularyTransferFooter)"))
+  #expect(settings.contains("proxy.scrollTo(pageScrollAnchor, anchor: .center)"))
+  let vocabularyPage = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
+    encoding: .utf8
+  )
   #expect(settings.contains("if searchRequest.anchor.usesVocabularyFocusLifecycle"))
   #expect(settings.contains("let request = section == selectedSection ? searchRequest : nil"))
   #expect(settings.contains(".environment(\\.settingsSearchRequest, request)"))
   #expect(appearance.contains(".settingsSearchAnchor(.appearanceTheme, request: searchRequest)"))
   #expect(settings.contains(".settingsSearchAnchor(.dictationPrivacy, request: searchRequest)"))
-  #expect(
-    settings.range(
-      of: #"SettingsPageHeader\(\s*section: \.vocabulary,\s*title: "Dictionary",\s*searchRequest: visibleSearchRequest\s*\)"#,
-      options: .regularExpression
-    ) != nil
-  )
+  #expect(vocabularyPage.contains("text(SettingsSection.vocabulary.title"))
+  #expect(vocabularyPage.contains(".background(SettingsPageHeaderProbe())"))
+  #expect(vocabularyPage.contains(".settingsSearchAnchor(.section(.vocabulary), request: visibleSearchRequest)"))
 
   let sharedHeaderStart = try #require(settings.range(of: "struct SettingsPageHeader: View"))
   let sharedHeaderEnd = try #require(
@@ -3370,9 +3357,8 @@ private func settingsColorDistance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
     ) != nil
   )
   #expect(!settings.contains("vocabularyFilter"))
-  #expect(settings.contains(".settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)"))
-  #expect(settings.contains(".settingsSearchAnchor(.vocabularyReload, request: visibleSearchRequest)"))
-  #expect(settings.contains("settingsSearchAnchor(.vocabularyTransfer, request: optionsSearchRequest)"))
+  #expect(vocabularyPage.contains(".settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)"))
+  #expect(vocabularyPage.contains(".settingsSearchAnchor(transferSearchTarget, request: visibleSearchRequest)"))
   #expect(settings.contains("searchRequest: $searchRequest"))
   #expect(settings.contains("pageScrollReadyRequestID: vocabularyPageScrollRequestID"))
   #expect(settings.contains(".settingsSearchAnchor(.generalAgentUpdateBanners, request: searchRequest)"))
@@ -3592,6 +3578,76 @@ private func waitForSettingsAppKitState(
   #expect(context.pipelineStage == .save)
 }
 
+@MainActor
+private final class RuntimeSystemEventSpy: DictationSystemEventObserving {
+  private var handler: (@MainActor @Sendable (DictationSystemEvent) -> Void)?
+  private(set) var stopCount = 0
+
+  func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void) {
+    self.handler = handler
+  }
+
+  func stop() {
+    stopCount += 1
+    handler = nil
+  }
+
+  func emit(_ event: DictationSystemEvent) {
+    handler?(event)
+  }
+}
+
+@Test(arguments: [DictationSystemEvent.willSleep, .audioInputInterrupted]) @MainActor
+func DictationRuntimeSystemInterruptionFinishesAToolbarStartedCapture(
+  event: DictationSystemEvent
+) async throws {
+  let fixture = try await RuntimeFixture(finalText: "saved")
+  await fixture.runtime.awaitStartupAssessment()
+  let finishGate = DictationTestGate()
+  fixture.engine.finishGate = finishGate
+
+  await fixture.runtime.toggle()
+  #expect(await waitForRuntimeCondition {
+    if case .listening = fixture.runtime.phase { return true }
+    return false
+  })
+  #expect(fixture.runtime.shortcutController.activeOwnership == nil)
+
+  fixture.systemEvents.emit(event)
+
+  #expect(await waitForRuntimeCondition { fixture.engine.finishCount == 1 })
+  #expect(fixture.engine.cancelCount == 0)
+  #expect(fixture.engine.releaseCount == 0)
+  await finishGate.open()
+  #expect(await waitForRuntimeCondition {
+    if case .saved = fixture.runtime.phase { return true }
+    return false
+  })
+  #expect(fixture.engine.finishCount == 1)
+  #expect(fixture.engine.cancelCount == 1)
+  #expect(fixture.engine.releaseCount == 1)
+}
+
+@Test @MainActor func DictationRuntimeSystemInterruptionLeavesShortcutOwnedCapturesToTheShortcut()
+  async throws
+{
+  let fixture = try await RuntimeFixture(finalText: "saved")
+  await fixture.runtime.awaitStartupAssessment()
+
+  #expect(fixture.runtime.shortcutController.startPointerHandsFree())
+  #expect(await waitForRuntimeCondition {
+    if case .listening = fixture.runtime.phase { return true }
+    return false
+  })
+
+  fixture.systemEvents.emit(.audioInputInterrupted)
+  for _ in 0..<50 { await Task.yield() }
+
+  #expect(fixture.engine.finishCount == 0)
+  await fixture.runtime.shortcutController.cancelOwnedSession()
+  await fixture.runtime.shortcutController.waitForTerminalObservation()
+}
+
 @Test @MainActor func DictationRuntimePointerStartPublishesOwnerContextImmediately() async throws {
   let fixture = try await RuntimeFixture(finalText: "saved", capsuleEnabled: true)
   await fixture.runtime.awaitStartupAssessment()
@@ -3637,7 +3693,10 @@ private func waitForSettingsAppKitState(
   #expect(await sleeper.requestedDurations.isEmpty)
   await fixture.runtime.shortcutController.waitForTerminalObservation()
   #expect(fixture.runtime.currentCapsuleStatus == .failed("Unable to save dictation."))
-  #expect(fixture.runtime.capsuleController.presentationModel.action == .openHistory)
+  let error = try #require(fixture.runtime.capsuleController.errorPresentationModel.presentation)
+  #expect(error.kind == .save)
+  #expect(error.actionTitle == "Copy")
+  #expect(fixture.runtime.recoveryCommand.title == "Open Dictation History")
   await fixture.runtime.cancel()
 }
 
@@ -3650,6 +3709,8 @@ private func waitForSettingsAppKitState(
     capsuleEnabled: true,
     capsuleSleeper: { duration in await sleeper.sleep(duration) }
   )
+  let controller = fixture.runtime.capsuleController
+  controller.setReduceMotionOverrideForTesting(false)
   await fixture.runtime.awaitStartupAssessment()
 
   await fixture.runtime.toggle()
@@ -3661,7 +3722,6 @@ private func waitForSettingsAppKitState(
   let returnTask = try #require(fixture.runtime.capsuleReturnTaskForTesting())
   let requestedDurations = await sleeper.requestedDurations
   #expect(requestedDurations == [DictationRuntime.failureCapsuleDuration])
-  let controller = fixture.runtime.capsuleController
   let context = controller.currentContext
   #expect(context.status == .noSpeech)
   #expect(controller.errorPresentationModel.presentation?.kind == .noSpeech)
@@ -3673,10 +3733,53 @@ private func waitForSettingsAppKitState(
   await returnTask.value
   #expect(fixture.runtime.currentCapsuleStatus == .idle)
   #expect(controller.currentContext.status == .idle)
-  #expect(controller.errorPresentationModel.presentation == nil)
+  if let returning = controller.errorPresentationModel.presentation {
+    #expect(returning.target == .standby)
+    #expect(returning.sessionID == nil)
+  }
+  #expect(await waitForRuntimeCondition { controller.errorPresentationModel.presentation == nil })
+  #expect(controller.fleckPillModel.state == .standby)
   #expect(controller.presentationModel.action == nil)
   #expect(controller.panel.isVisible)
   #expect(await sleeper.requestedDurations == requestedDurations)
+  await fixture.runtime.shutdown()
+}
+
+@Test @MainActor func DictationRuntimeRefreshesPaperPermissionActionWhenReturningFromSettings() async throws {
+  func availability(
+    microphone: DictationPermissionStatus,
+    speech: DictationPermissionStatus
+  ) -> DictationAvailability {
+    .evaluate(.init(
+      osMajorVersion: 26,
+      architecture: .appleSilicon,
+      microphonePermission: microphone,
+      speechPermission: speech,
+      appleOnDeviceRecognitionSupported: true,
+      enhancedModelReady: false,
+      foundationModelAvailable: true
+    ))
+  }
+
+  let permissions = RuntimeAvailabilityBox(availability(microphone: .denied, speech: .denied))
+  let fixture = try await RuntimeFixture(
+    finalText: nil, capsuleEnabled: true, availabilityProvider: { permissions.value }
+  )
+  fixture.runtime.capsuleController.setReduceMotionOverrideForTesting(true)
+  await fixture.runtime.awaitStartupAssessment()
+  await fixture.runtime.toggle()
+  let model = fixture.runtime.capsuleController.errorPresentationModel
+  #expect(model.presentation?.kind == .microphone)
+
+  permissions.value = availability(microphone: .authorized, speech: .denied)
+  fixture.runtime.applicationDidBecomeActive()
+  #expect(model.presentation?.kind == .speechRecognition)
+
+  permissions.value = availability(microphone: .authorized, speech: .authorized)
+  fixture.runtime.applicationDidBecomeActive()
+  #expect(fixture.runtime.currentCapsuleStatus == .idle)
+  #expect(model.presentation == nil)
+  #expect(fixture.provider.requestCount == 0)
   await fixture.runtime.shutdown()
 }
 
@@ -4834,9 +4937,7 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
     fixture.admittedModelSettingsViewModel.isRepairOperationActive
   })
   #expect(installer.snapshot.activeOperation == .repair)
-  #expect(await waitForRuntimeCondition {
-    fixture.runtime.currentCapsuleStatus == .repairingModel
-  })
+  #expect(fixture.runtime.currentCapsuleStatus == .idle)
 
   await fixture.runtime.toggle()
   #expect(await waitForRuntimeCondition {
@@ -4906,7 +5007,7 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
   await fixture.runtime.shutdown()
 }
 
-@Test @MainActor func DictationRuntimeReplaysIdleRepairAndReturnsToIdleOnCompletion()
+@Test @MainActor func DictationRuntimeKeepsIdleDuringRepairAndReturnsToIdleOnCompletion()
   async throws
 {
   let installer = RuntimeRepairInstallerProbe()
@@ -4927,7 +5028,7 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
 
   fixture.appState.updatePreferences { $0.dictationCapsuleEnabled = true }
   fixture.runtime.preferencesDidChange()
-  #expect(fixture.runtime.currentCapsuleStatus == .repairingModel)
+  #expect(fixture.runtime.currentCapsuleStatus == .idle)
 
   await installer.finishRepair()
   #expect(await waitForRuntimeCondition { installer.repairCompleted })
@@ -5399,7 +5500,7 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
   #expect(fixture.runtime.coordinator.routingAmbiguity?.captureID == captureID)
   #expect(failure == .failed(
     status: "Projects saved raw · retry",
-    message: "Still saved to Projects without cleanup. Dictation History could not be updated. Retry Projects or choose another note."
+    message: "Still saved to Projects without cleanup. Dictation History could not be updated. Retry Projects in Dictation History."
   ))
   #expect(fixture.runtime.currentCapsuleStatus == .idle)
   #expect(fixture.runtime.capsuleController.currentChooser == nil)
@@ -5421,7 +5522,7 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
   await fixture.runtime.shutdown()
 }
 
-@Test @MainActor func DictationCapsuleRendersKeepInboxWhenNoNoteChoicesRemain() throws {
+@Test @MainActor func DictationCapsuleDoesNotRenderKeepInboxWhenNoNoteChoicesRemain() throws {
   let captureID = UUID()
   let panel = DictationCapsulePanel()
   let controller = DictationCapsuleController(panel: panel)
@@ -5445,287 +5546,277 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
     onChoice: { _, noteID in selectedNoteID = noteID }
   )
 
-  #expect(controller.currentContext.status == .routingFailure(
-    status: "Inbox saved · keep/undo",
-    message: "Still saved to Inbox. No destination remains. Keep this dictation in Inbox or use Undo."
-  ))
-  #expect(controller.currentChooser == chooser)
-  #expect(panel.allowsActions)
+  #expect(controller.currentContext == .init(status: .idle, sessionID: captureID))
+  #expect(controller.currentChooser == nil)
+  #expect(!panel.allowsActions)
   let host = try #require(panel.contentView)
   host.layoutSubtreeIfNeeded()
   func containsChooser(_ view: NSView) -> Bool {
     view.identifier?.rawValue == "fleck-rail-chooser"
       || view.subviews.contains(where: containsChooser)
   }
-  #expect(containsChooser(host))
+  #expect(!containsChooser(host))
   let chooseNoteItem = panel.contentView?.menu?.items.first {
     $0.title == chooser.menuTitle
   }
-  #expect(chooseNoteItem?.submenu?.items.map(\.title) == [chooser.keepInboxTitle])
+  #expect(chooseNoteItem == nil)
   controller.selectRoutingChoice(captureID: captureID, noteID: nil)
-  #expect(selectedNoteID == .some(nil))
+  #expect(selectedNoteID == nil)
 }
 
-@Test @MainActor func DictationCapsuleNativeChooserMenuRejectsStaleCaptureAndSuccessActions() throws {
-  let controller = DictationCapsuleController(automaticallyAdvancesLivePill: false)
-  controller.setPanelVisibilitySuppressedForTesting(true)
-  controller.setReduceMotionOverrideForTesting(true)
-  defer { controller.dismiss() }
-  var selections: [UUID?] = []
-  var selectedCaptures: [UUID] = []
-  let onChoice: @MainActor (UUID, UUID?) -> Void = { captureID, noteID in
-    selectedCaptures.append(captureID)
-    selections.append(noteID)
+@Test @MainActor func DictationCapsuleNativeChooserMenuRejectsStaleCaptureAndSuccessActions()
+  async throws
+{
+  let sleeper = RuntimeCapsuleSleeper()
+  let (fixture, notes, captureID) = try await makeInboxReviewRuntime(sleeper: sleeper)
+  func body(_ title: String) -> String? {
+    fixture.appState.workspace.notes.first { $0.title == title }?.body
   }
-  let captureID = UUID()
-  let noteID = UUID()
-  let chooser = DictationCapsuleChooser(ambiguity: .init(
-    captureID: captureID,
-    choices: [.init(destination: .init(noteID: noteID, title: "Synthetic destination"), contextHint: "Synthetic")]
-  ))
-  let failure = DictationCapsuleStatus.routingFailure(status: "Needs attention", message: "Synthetic routing failure")
-  controller.render(.init(status: failure, sessionID: captureID), chooser: chooser,
-    onChoice: onChoice)
-  let menu = try #require(controller.panel.contentView?.menu)
-  let submenu = try #require(menu.items.first(where: { $0.title == chooser.menuTitle })?.submenu)
-  let destination = try #require(submenu.items.first(where: { $0.title == chooser.choices[0].menuTitle }))
-  let keepInbox = try #require(submenu.items.first(where: { $0.title == chooser.keepInboxTitle }))
-  let target = try #require(destination.target as? NSObject)
-  let destinationAction = try #require(destination.action)
-  let keepAction = try #require(keepInbox.action)
-  #expect(target.responds(to: destinationAction))
-  #expect(keepInbox.target === target)
-  _ = target.perform(destinationAction, with: destination)
-  _ = target.perform(keepAction, with: keepInbox)
-  #expect(selections == [noteID, nil])
-  #expect(selectedCaptures == [captureID, captureID])
+  let firstRecord = try #require(fixture.history.records.first { $0.id == captureID })
+  let firstChooser = try #require(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: firstRecord)
+  )
+  #expect(firstChooser.captureID == captureID)
+  #expect(firstChooser.reviewPresentationID != nil)
+  #expect(fixture.runtime.capsuleController.currentChooser == nil)
+  let pillMenuTitles =
+    fixture.runtime.capsuleController.panel.contentView?.menu?.items.map(\.title) ?? []
+  #expect(!pillMenuTitles.contains(firstChooser.menuTitle))
+  let school = try #require(firstChooser.choices.first { $0.title == "School" })
+  let firstChoice = try #require(historyInboxChoice(for: firstChooser, titled: school.menuTitle))
+  #expect(firstChoice.chooser == firstChooser)
+  #expect(firstChoice.noteID == school.id)
 
-  let replacementID = UUID()
-  let replacement = DictationCapsuleChooser(ambiguity: .init(
-    captureID: replacementID,
-    choices: [.init(destination: .init(noteID: noteID, title: "Synthetic destination"), contextHint: "Synthetic")]
-  ), allowsKeepInInbox: false)
-  controller.render(.init(status: failure, sessionID: replacementID), chooser: replacement,
-    onChoice: onChoice)
-  _ = target.perform(destinationAction, with: destination)
-  _ = target.perform(keepAction, with: keepInbox)
-  #expect(selections == [noteID, nil])
-  #expect(selectedCaptures == [captureID, captureID])
-  let replacementMenu = try #require(controller.panel.contentView?.menu?.items.first(where: {
-    $0.title == replacement.menuTitle
-  })?.submenu)
-  #expect(!replacementMenu.items.contains(where: { $0.title == replacement.keepInboxTitle }))
-  let replacementItem = try #require(replacementMenu.items.first(where: { $0.title == replacement.choices[0].menuTitle }))
-  let replacementTarget = try #require(replacementItem.target as? NSObject)
-  let replacementAction = try #require(replacementItem.action)
-  _ = replacementTarget.perform(replacementAction, with: replacementItem)
-  #expect(selections == [noteID, nil, noteID])
-  #expect(selectedCaptures == [captureID, captureID, replacementID])
+  await fixture.runtime.chooseInboxDestination(firstChoice.chooser, noteID: firstChoice.noteID)
+  #expect(fixture.runtime.inboxChooser == nil)
+  #expect(fixture.history.records.first { $0.id == captureID }?.requiresInboxReview == nil)
+  #expect(body("Inbox") == notes[2].body)
+  #expect(body("School")?.hasPrefix(notes[1].body) == true)
 
-  controller.render(.init(status: .saved(destination: "Inbox"), sessionID: replacementID),
-    chooser: replacement, onChoice: onChoice)
-  let successMenu = try #require(controller.panel.contentView?.menu)
-  #expect(!successMenu.items.contains(where: { $0.title == replacement.menuTitle }))
-  #expect(!successMenu.items.contains(where: { $0.title == replacement.keepInboxTitle }))
-  _ = replacementTarget.perform(replacementAction, with: replacementItem)
-  #expect(selections == [noteID, nil, noteID])
-  #expect(selectedCaptures == [captureID, captureID, replacementID])
-  #expect(controller.currentChooser == nil)
-  #expect(controller.currentContext.status == .idle)
+  await fixture.runtime.toggle()
+  await fixture.runtime.toggle()
+  await fixture.runtime.shortcutController.waitForTerminalObservation()
+  let secondCaptureID = try #require(fixture.runtime.inboxChooser?.captureID)
+  #expect(secondCaptureID != captureID)
+  let schoolAfterFirstReview = try #require(body("School"))
+  let staleBodies = fixture.appState.workspace.notes.map(\.body)
+  let staleRecordCount = fixture.history.records.count
+
+  await fixture.runtime.chooseInboxDestination(firstChoice.chooser, noteID: firstChoice.noteID)
+  #expect(fixture.appState.workspace.notes.map(\.body) == staleBodies)
+  #expect(fixture.history.records.count == staleRecordCount)
+  #expect(fixture.runtime.inboxChooser?.captureID == secondCaptureID)
+  #expect(body("School") == schoolAfterFirstReview)
+
+  let secondRecord = try #require(fixture.history.records.first { $0.id == secondCaptureID })
+  let secondChooser = try #require(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: secondRecord)
+  )
+  let secondSchool = try #require(secondChooser.choices.first { $0.title == "School" })
+  let secondChoice = try #require(
+    historyInboxChoice(for: secondChooser, titled: secondSchool.menuTitle)
+  )
+  #expect(secondChoice.chooser.reviewPresentationID != firstChooser.reviewPresentationID)
+  await fixture.runtime.chooseInboxDestination(secondChoice.chooser, noteID: secondChoice.noteID)
+  #expect(fixture.runtime.inboxChooser == nil)
+  #expect(fixture.history.records.first { $0.id == secondCaptureID }?.requiresInboxReview == nil)
+  let schoolAfterSecondReview = try #require(body("School"))
+  #expect(schoolAfterSecondReview != schoolAfterFirstReview)
+  #expect(schoolAfterSecondReview.hasPrefix(schoolAfterFirstReview))
+
+  let settledBodies = fixture.appState.workspace.notes.map(\.body)
+  let settledRecordCount = fixture.history.records.count
+  await fixture.runtime.chooseInboxDestination(secondChoice.chooser, noteID: secondChoice.noteID)
+  #expect(fixture.appState.workspace.notes.map(\.body) == settledBodies)
+  #expect(fixture.history.records.count == settledRecordCount)
+  #expect(fixture.runtime.inboxChooser == nil)
+  #expect(fixture.runtime.capsuleController.currentChooser == nil)
+  await sleeper.resumeAll()
+  await fixture.runtime.shutdown()
 }
 
-@Test @MainActor func DictationCapsuleNativeChooserMenuRejectsRetiredChoiceInSameCapture() throws {
-  let controller = DictationCapsuleController(automaticallyAdvancesLivePill: false)
-  controller.setPanelVisibilitySuppressedForTesting(true)
-  controller.setReduceMotionOverrideForTesting(true)
-  defer { controller.dismiss() }
-  let captureID = UUID()
-  let retiredID = UUID()
-  let liveID = UUID()
-  let choices: [DictationRoutingChoice] = [retiredID, liveID].map {
-    .init(destination: .init(noteID: $0, title: $0 == retiredID ? "Retired destination" : "Live destination"), contextHint: "Synthetic")
-  }
-  let chooser = DictationCapsuleChooser(ambiguity: .init(captureID: captureID, choices: choices))
-  let context = DictationCapsuleContext(
-    status: .routingFailure(status: "Needs attention", message: "Synthetic routing failure"),
-    sessionID: captureID
+@Test @MainActor func DictationCapsuleNativeChooserMenuRejectsRetiredChoiceInSameCapture()
+  async throws
+{
+  let sleeper = RuntimeCapsuleSleeper()
+  let (fixture, notes, captureID) = try await makeInboxReviewRuntime(
+    sleeper: sleeper,
+    historySaveFailureAttempt: 3
   )
-  var selections: [UUID] = []
-  let onChoice: @MainActor (UUID, UUID?) -> Void = { selectedCaptureID, noteID in
-    #expect(selectedCaptureID == captureID)
-    if let noteID { selections.append(noteID) }
+  func body(_ title: String) -> String? {
+    fixture.appState.workspace.notes.first { $0.title == title }?.body
   }
-  controller.render(context, chooser: chooser, onChoice: onChoice)
-  let oldMenu = try #require(controller.panel.contentView?.menu?.items.first(where: {
-    $0.title == chooser.menuTitle
-  })?.submenu)
-  let retiredItem = try #require(oldMenu.items.first(where: { $0.title == chooser.choices[0].menuTitle }))
-  let target = try #require(retiredItem.target as? NSObject)
-  let retiredAction = try #require(retiredItem.action)
+  let record = try #require(fixture.history.records.first { $0.id == captureID })
+  let chooser = try #require(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: record)
+  )
+  let fleck = try #require(chooser.choices.first { $0.title == "Fleck" })
+  let school = try #require(chooser.choices.first { $0.title == "School" })
+  let move = try #require(historyInboxChoice(for: chooser, titled: school.menuTitle))
+  await fixture.runtime.chooseInboxDestination(move.chooser, noteID: move.noteID)
 
-  let currentChooser = DictationCapsuleChooser(
-    ambiguity: .init(captureID: captureID, choices: [choices[1]]),
-    allowsKeepInInbox: false
+  let retryChooser = try #require(fixture.runtime.inboxChooser)
+  #expect(retryChooser.captureID == captureID)
+  #expect(retryChooser.choices.map(\.id) == [school.id])
+  #expect(!retryChooser.allowsKeepInInbox)
+  #expect(retryChooser.reviewPresentationID != chooser.reviewPresentationID)
+  let movedSchoolBody = try #require(body("School"))
+  #expect(movedSchoolBody.hasPrefix(notes[1].body))
+  #expect(body("Inbox") == notes[2].body)
+
+  await fixture.runtime.chooseInboxDestination(chooser, noteID: fleck.id)
+  #expect(body("School") == movedSchoolBody)
+  #expect(body("Inbox") == notes[2].body)
+  #expect(fixture.runtime.inboxChooser?.captureID == captureID)
+
+  await fixture.runtime.chooseInboxDestination(retryChooser, noteID: fleck.id)
+  #expect(body("School") == movedSchoolBody)
+  #expect(fixture.runtime.inboxChooser?.choices.map(\.id) == [school.id])
+
+  await fixture.runtime.chooseInboxDestination(retryChooser, noteID: nil)
+  #expect(body("School") == movedSchoolBody)
+  #expect(fixture.runtime.inboxChooser?.choices.map(\.id) == [school.id])
+
+  let retryRecord = try #require(fixture.history.records.first { $0.id == captureID })
+  let retryHistoryChooser = try #require(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: retryRecord)
   )
-  controller.render(context, chooser: currentChooser, onChoice: onChoice)
-  _ = target.perform(retiredAction, with: retiredItem)
-  #expect(selections.isEmpty)
-  let liveMenu = try #require(controller.panel.contentView?.menu?.items.first(where: {
-    $0.title == currentChooser.menuTitle
-  })?.submenu)
-  #expect(liveMenu.items.map(\.title) == [currentChooser.choices[0].menuTitle])
-  let liveItem = try #require(liveMenu.items.first)
-  let liveTarget = try #require(liveItem.target as? NSObject)
-  let liveAction = try #require(liveItem.action)
-  _ = liveTarget.perform(liveAction, with: liveItem)
-  #expect(selections == [liveID])
+  let retryItems = DictationHistoryInboxReview.items(for: retryHistoryChooser) { _, _ in }
+  #expect(retryItems.map(\.title) == ["Retry School"])
+  let retryItem = try #require(
+    historyInboxChoice(for: retryHistoryChooser, titled: "Retry School")
+  )
+  #expect(retryItem.noteID == school.id)
+  await fixture.runtime.chooseInboxDestination(retryItem.chooser, noteID: retryItem.noteID)
+  #expect(fixture.runtime.inboxChooser == nil)
+  #expect(body("School") == movedSchoolBody)
+  let cleared = try #require(fixture.history.records.first { $0.id == captureID })
+  #expect(cleared.requiresInboxReview == nil)
+  #expect(cleared.destination?.noteID == school.id)
+  #expect(fixture.history.records.filter { $0.id == captureID }.count == 1)
+  await sleeper.resumeAll()
+  await fixture.runtime.shutdown()
 }
 
-@Test @MainActor func DictationCapsuleNativeChooserMenuRejectsStaleGenerationForUnchangedChooser() throws {
-  let controller = DictationCapsuleController(automaticallyAdvancesLivePill: false)
-  controller.setPanelVisibilitySuppressedForTesting(true)
-  controller.setReduceMotionOverrideForTesting(true)
-  defer { controller.dismiss() }
-
-  let captureID = UUID()
-  let noteID = UUID()
-  let chooser = DictationCapsuleChooser(ambiguity: .init(
-    captureID: captureID,
-    choices: [.init(destination: .init(noteID: noteID, title: "Synthetic destination"), contextHint: "Synthetic")]
-  ), allowsKeepInInbox: false)
-  let context = DictationCapsuleContext(
-    status: .routingFailure(status: "Needs attention", message: "Synthetic routing failure"),
-    sessionID: captureID
-  )
-  var selectedCaptures: [UUID] = []
-  var selections: [UUID?] = []
-  let onChoice: @MainActor (UUID, UUID?) -> Void = { selectedCaptureID, noteID in
-    selectedCaptures.append(selectedCaptureID)
-    selections.append(noteID)
+@Test @MainActor func DictationCapsuleNativeChooserMenuRejectsStaleGenerationForUnchangedChooser()
+  async throws
+{
+  let sleeper = RuntimeCapsuleSleeper()
+  let (fixture, notes, captureID) = try await makeInboxReviewRuntime(sleeper: sleeper)
+  func body(_ title: String) -> String? {
+    fixture.appState.workspace.notes.first { $0.title == title }?.body
   }
+  let record = try #require(fixture.history.records.first { $0.id == captureID })
+  let chooser = try #require(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: record)
+  )
+  let stalePresentationID = try #require(chooser.reviewPresentationID)
+  let school = try #require(chooser.choices.first { $0.title == "School" })
+  let staleChoice = try #require(historyInboxChoice(for: chooser, titled: school.menuTitle))
+  let bodiesBefore = fixture.appState.workspace.notes.map(\.body)
 
-  controller.render(context, chooser: chooser, onChoice: onChoice)
-  #expect(controller.currentContext == context)
-  #expect(controller.currentChooser == chooser)
-  #expect(controller.currentContext.sessionID == captureID)
-  #expect(controller.currentChooser?.captureID == captureID)
-  let firstGeneration = controller.presentationModel.presentationGeneration
-  let firstMenu = try #require(controller.panel.contentView?.menu?.items.first(where: {
-    $0.title == chooser.menuTitle
-  })?.submenu)
-  let staleItem = try #require(firstMenu.items.first(where: { $0.title == chooser.choices[0].menuTitle }))
-  let target = try #require(staleItem.target as? NSObject)
-  let action = try #require(staleItem.action)
-  #expect(target.responds(to: action))
-  _ = target.perform(action, with: staleItem)
-  #expect(selections == [noteID])
-  #expect(selectedCaptures == [captureID])
+  let coordinator = fixture.runtime.coordinator
+  let shortcut = try #require(coordinator.beginShortcut(editor: nil))
+  #expect(fixture.runtime.inboxChooser == nil)
+  await coordinator.cancelShortcut(shortcut)
+  let restored = try #require(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: record)
+  )
+  let livePresentationID = try #require(restored.reviewPresentationID)
+  #expect(restored.captureID == chooser.captureID)
+  #expect(restored.choices == chooser.choices)
+  #expect(restored.allowsKeepInInbox == chooser.allowsKeepInInbox)
+  #expect(livePresentationID != stalePresentationID)
+  let liveChoice = try #require(historyInboxChoice(for: restored, titled: school.menuTitle))
 
-  controller.render(context, chooser: chooser, onChoice: onChoice)
-  let secondGeneration = controller.presentationModel.presentationGeneration
-  #expect(secondGeneration > firstGeneration)
-  #expect(controller.currentContext == context)
-  #expect(controller.currentChooser == chooser)
-  #expect(controller.currentContext.sessionID == captureID)
-  #expect(controller.currentChooser?.captureID == captureID)
+  await fixture.runtime.chooseInboxDestination(staleChoice.chooser, noteID: staleChoice.noteID)
+  #expect(fixture.appState.workspace.notes.map(\.body) == bodiesBefore)
+  #expect(fixture.runtime.inboxChooser?.captureID == captureID)
+  #expect(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: record)?
+      .reviewPresentationID == livePresentationID
+  )
 
-  _ = target.perform(action, with: staleItem)
-  #expect(selections == [noteID])
-  #expect(selectedCaptures == [captureID])
+  await fixture.runtime.chooseInboxDestination(liveChoice.chooser, noteID: liveChoice.noteID)
+  #expect(fixture.runtime.inboxChooser == nil)
+  #expect(body("School")?.hasPrefix(notes[1].body) == true)
+  #expect(body("Inbox") == notes[2].body)
+  let settled = try #require(fixture.history.records.first { $0.id == captureID })
+  #expect(settled.requiresInboxReview == nil)
+  #expect(settled.destination?.noteID == school.id)
 
-  let refreshedMenu = try #require(controller.panel.contentView?.menu?.items.first(where: {
-    $0.title == chooser.menuTitle
-  })?.submenu)
-  #expect(refreshedMenu.items.map(\.title) == [chooser.choices[0].menuTitle])
-  let refreshedItem = try #require(refreshedMenu.items.first)
-  let refreshedTarget = try #require(refreshedItem.target as? NSObject)
-  let refreshedAction = try #require(refreshedItem.action)
-  _ = refreshedTarget.perform(refreshedAction, with: refreshedItem)
-  #expect(selections == [noteID, noteID])
-  #expect(selectedCaptures == [captureID, captureID])
+  let settledBodies = fixture.appState.workspace.notes.map(\.body)
+  await fixture.runtime.chooseInboxDestination(liveChoice.chooser, noteID: liveChoice.noteID)
+  #expect(fixture.appState.workspace.notes.map(\.body) == settledBodies)
+  await sleeper.resumeAll()
+  await fixture.runtime.shutdown()
 }
 
-@Test @MainActor func DictationCapsuleChooserEligibilityMatchesPresentationContext() {
-  let controller = DictationCapsuleController(automaticallyAdvancesLivePill: false)
-  controller.setPanelVisibilitySuppressedForTesting(true)
-  controller.setReduceMotionOverrideForTesting(true)
-  defer { controller.dismiss() }
-
-  let captureID = UUID()
-  let noteID = UUID()
-  let invalidNoteID = UUID()
-  let chooser = DictationCapsuleChooser(
-    ambiguity: .init(
-      captureID: captureID,
-      choices: [
-        .init(
-          destination: .init(noteID: noteID, title: "Synthetic destination"),
-          contextHint: "Synthetic"
-        )
-      ]
-    ),
-    allowsKeepInInbox: true
+@Test @MainActor func DictationCapsuleChooserEligibilityMatchesPresentationContext() async throws {
+  let sleeper = RuntimeCapsuleSleeper()
+  let (fixture, notes, captureID) = try await makeInboxReviewRuntime(sleeper: sleeper)
+  let record = try #require(fixture.history.records.first { $0.id == captureID })
+  let chooser = try #require(
+    DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: record)
   )
+  #expect(chooser.allowsKeepInInbox)
+  #expect(fixture.runtime.capsuleController.currentChooser == nil)
+  #expect(fixture.runtime.capsuleController.presentationModel.chooser == nil)
+  #expect(!fixture.runtime.capsuleController.panel.allowsActions)
+  let bodiesBefore = fixture.appState.workspace.notes.map(\.body)
+
+  await fixture.runtime.chooseInboxDestination(chooser, noteID: UUID())
+  #expect(fixture.appState.workspace.notes.map(\.body) == bodiesBefore)
+  #expect(fixture.runtime.inboxChooser?.captureID == captureID)
+
+  var untokened = chooser
+  untokened.reviewPresentationID = nil
+  await fixture.runtime.chooseInboxDestination(untokened, noteID: nil)
+  #expect(fixture.appState.workspace.notes.map(\.body) == bodiesBefore)
+  #expect(fixture.runtime.inboxChooser?.captureID == captureID)
+
   let routingFailure = DictationCapsuleStatus.routingFailure(
     status: "Needs attention",
     message: "Synthetic routing failure"
   )
   let eligibleContext = DictationCapsuleContext(status: routingFailure, sessionID: captureID)
-  var selectedCaptures: [UUID] = []
-  var selections: [UUID?] = []
-  let onChoice: @MainActor (UUID, UUID?) -> Void = { selectedCaptureID, noteID in
-    selectedCaptures.append(selectedCaptureID)
-    selections.append(noteID)
-  }
-
-  controller.render(eligibleContext, chooser: chooser, onChoice: onChoice)
-  #expect(controller.currentChooser == chooser)
-  #expect(controller.presentationModel.chooser == chooser)
-  controller.selectRoutingChoice(captureID: captureID, noteID: invalidNoteID)
-  #expect(selections.isEmpty)
-  #expect(selectedCaptures.isEmpty)
-  controller.selectRoutingChoice(captureID: captureID, noteID: noteID)
-  controller.selectRoutingChoice(captureID: captureID, noteID: nil)
-  #expect(selections == [noteID, nil])
-  #expect(selectedCaptures == [captureID, captureID])
-
-  let idleWithStaleChooser = DictationCapsuleContext(status: .idle, sessionID: captureID)
-  controller.render(idleWithStaleChooser, chooser: chooser, onChoice: onChoice)
-  #expect(controller.currentChooser == nil)
-  #expect(controller.presentationModel.chooser == nil)
-
-  let wrongStatus = DictationCapsuleContext(
-    status: .failed("Synthetic non-routing failure"),
-    sessionID: captureID
-  )
-  controller.render(wrongStatus, chooser: chooser, onChoice: onChoice)
-  #expect(controller.currentChooser == nil)
-  #expect(controller.presentationModel.chooser == nil)
-
-  let mismatchedSession = DictationCapsuleContext(
-    status: routingFailure,
-    sessionID: UUID()
-  )
-  controller.render(mismatchedSession, chooser: chooser, onChoice: onChoice)
-  #expect(controller.currentChooser == nil)
-  #expect(controller.presentationModel.chooser == nil)
-
   let emptyChooser = DictationCapsuleChooser(
     ambiguity: .init(captureID: captureID, choices: []),
     allowsKeepInInbox: false
   )
-  controller.render(eligibleContext, chooser: emptyChooser, onChoice: onChoice)
-  #expect(controller.currentChooser == nil)
-  #expect(controller.presentationModel.chooser == nil)
-  #expect(selections == [noteID, nil])
-  #expect(selectedCaptures == [captureID, captureID])
+  #expect(!emptyChooser.displaysMenu)
+  #expect(eligibleContext.displayableChooser(chooser) == chooser)
+  #expect(eligibleContext.displayableChooser(emptyChooser) == nil)
+  #expect(DictationHistoryInboxReview.chooser(emptyChooser, for: record) == nil)
+  #expect(
+    DictationCapsuleContext(status: .idle, sessionID: captureID).displayableChooser(chooser) == nil
+  )
+  #expect(
+    DictationCapsuleContext(status: .failed("Synthetic"), sessionID: captureID)
+      .displayableChooser(chooser) == nil
+  )
+  #expect(
+    DictationCapsuleContext(status: routingFailure, sessionID: UUID())
+      .displayableChooser(chooser) == nil
+  )
+  let ambiguity = try #require(fixture.runtime.coordinator.inboxDestinationMenuSnapshot()?.ambiguity)
+  let mismatchedCapture = DictationCapsuleChooser(
+    ambiguity: .init(captureID: UUID(), choices: ambiguity.choices)
+  )
+  #expect(DictationHistoryInboxReview.chooser(mismatchedCapture, for: record) == nil)
 
-  controller.render(eligibleContext, chooser: chooser, onChoice: onChoice)
-  #expect(controller.currentChooser == chooser)
-  #expect(controller.presentationModel.chooser == chooser)
-  controller.selectRoutingChoice(captureID: captureID, noteID: noteID)
-  #expect(selections == [noteID, nil, noteID])
-  #expect(selectedCaptures == [captureID, captureID, captureID])
+  await fixture.runtime.chooseInboxDestination(chooser, noteID: nil)
+  #expect(fixture.runtime.inboxChooser == nil)
+  #expect(fixture.appState.workspace.notes.map(\.body) == bodiesBefore)
+  let kept = try #require(fixture.history.records.first { $0.id == captureID })
+  #expect(kept.requiresInboxReview == nil)
+  #expect(fixture.runtime.capsuleController.currentChooser == nil)
+  let settledPillMenuTitles =
+    fixture.runtime.capsuleController.panel.contentView?.menu?.items.map(\.title) ?? []
+  #expect(!settledPillMenuTitles.contains(chooser.keepInboxTitle))
+  #expect(notes[0].body != fixture.appState.workspace.notes.first { $0.title == "Fleck" }?.body)
+  await sleeper.resumeAll()
+  await fixture.runtime.shutdown()
 }
 
 @Test func DictationCapsuleChooserKeepsEveryManualChoiceAndDisambiguatesFolders() throws {
@@ -5873,12 +5964,12 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
     noteID: project.id
   ) == .failed(
     status: "Projects saved raw · retry",
-    message: "Still saved to Projects without cleanup. Dictation History could not be updated. Retry Projects or choose another note."
+    message: "Still saved to Projects without cleanup. Dictation History could not be updated. Retry Projects in Dictation History."
   ))
-  let alternateMove = Task {
+  let retry = Task {
     await fixture.runtime.coordinator.chooseDestination(
       captureID: captureID,
-      noteID: personal.id
+      noteID: project.id
     )
   }
   await fixture.historySaveGate.waitUntilWaiting()
@@ -5886,10 +5977,11 @@ func DictationRuntimeRoutesStaleEnhancedPreferenceToAppleSpeechWhenAdmittedInsta
   #expect(fixture.runtime.currentCapsuleStatus == .idle)
   #expect(fixture.runtime.capsuleController.currentChooser == nil)
   #expect(fixture.runtime.capsuleController.presentationModel.action == nil)
-  #expect(fixture.runtime.coordinator.recoveryReceipt?.noteID == personal.id)
+  #expect(fixture.runtime.coordinator.recoveryReceipt?.noteID == project.id)
+  #expect(fixture.appState.workspace.notes.first(where: { $0.id == personal.id })?.body == "Weekend")
 
   await fixture.historySaveGate.open()
-  #expect(await alternateMove.value == .completed)
+  #expect(await retry.value == .completed)
   #expect(fixture.runtime.coordinator.routingAmbiguity == nil)
   #expect(fixture.runtime.currentCapsuleStatus == .idle)
   #expect(fixture.runtime.capsuleController.currentChooser == nil)
@@ -6143,6 +6235,30 @@ func DictationRuntimeCaptureFeedbackRendersEarlyLevelAfterListening() async thro
   #expect(fixture.runtime.currentCapsuleStatus == .listening)
   #expect(fixture.runtime.capsuleController.waveformModel.energy > 0)
   await fixture.runtime.cancel()
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func DictationRuntimeKeepsStandbyUntilTheModifierHoldIsAccepted() async throws {
+  let holdGate = DictationTestGate()
+  let providerGate = DictationTestGate()
+  let fixture = try await RuntimeFixture(
+    finalText: "saved", capsuleEnabled: true,
+    holdThreshold: .milliseconds(180), holdSleeper: { _ in await holdGate.wait() }
+  )
+  await fixture.runtime.awaitStartupAssessment()
+  fixture.provider.gate = providerGate
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.runtime.shortcutController.drainEvents()
+  await fixture.provider.waitUntilRequested()
+
+  #expect(fixture.runtime.phase == .arming)
+  #expect(fixture.runtime.currentCapsuleStatus == .idle)
+
+  await holdGate.open()
+  #expect(await waitForRuntimeCondition { fixture.runtime.currentCapsuleStatus == .arming })
+
+  await providerGate.open()
+  await fixture.runtime.shutdown()
 }
 
 @Test @MainActor
@@ -6757,13 +6873,20 @@ func DictationRuntimeCaptureFeedbackCancellationRejectsLateEnergyDuringSuspended
     )
     #expect(presentation.kind == (expectedPane == .microphone ? .microphone : .speechRecognition))
     #expect(presentation.message == (expectedPane == .microphone
-      ? "Microphone access needed" : "Speech access needed"))
+      ? "Microphone blocked" : "Speech access blocked"))
     #expect(presentation.actionTitle == "Settings")
+    let systemPaneURL = DictationSystemSettingsAction(pane: expectedPane).url
+    var openedURL: URL?
+    fixture.runtime.installSystemSettingsURLOpenerForTesting { url in
+      openedURL = url
+      return true
+    }
     var settingsOpened = false
     fixture.runtime.installOpenSettingsBridge { settingsOpened = true }
     try clickRuntimeRetryThroughNativeHitTest(fixture.runtime, eventNumber: 800)
-    #expect(await waitForRuntimeCondition { settingsOpened })
-    #expect(fixture.runtime.consumePendingSettingsSection() == .dictation)
+    #expect(await waitForRuntimeCondition { openedURL == systemPaneURL })
+    #expect(!settingsOpened)
+    #expect(fixture.runtime.consumePendingSettingsSection() == nil)
     #expect(fixture.provider.requestCount == 0)
     await fixture.runtime.shutdown()
   }
@@ -7543,6 +7666,7 @@ private final class RuntimeFixture {
   let appState: AppState
   let monitor = RuntimeModifierMonitor()
   let escapeRegistrar = RuntimeEscapeRegistrar()
+  let systemEvents = RuntimeSystemEventSpy()
   let startupGate = DictationTestGate()
   let startupLog = RuntimeCounter()
   let engine: RuntimeSpeechEngine
@@ -7591,6 +7715,9 @@ private final class RuntimeFixture {
     escapeRegisterError: Error? = nil,
     saving: (any DictationSaving)? = nil,
     processing: (any DictationProcessing)? = nil,
+    router: (any DestinationRouting)? = nil,
+    holdThreshold: Duration = .zero,
+    holdSleeper: @escaping @Sendable (Duration) async -> Void = { _ in },
     capsuleSleeper: @escaping @MainActor (Duration) async -> Void = { duration in
       try? await Task.sleep(for: duration)
     },
@@ -7598,7 +7725,8 @@ private final class RuntimeFixture {
       @escaping @MainActor () async -> Void
     ) -> Void = { operation in
       _ = Task { @MainActor in await operation() }
-    }
+    },
+    pendingDictations: PendingDictationQueue? = nil
   ) async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("runtime-\(UUID().uuidString)", isDirectory: true)
@@ -7683,7 +7811,7 @@ private final class RuntimeFixture {
         )
       },
       cleaner: RuntimeCleaner(fails: cleanupFails),
-      router: RuntimeRouter(
+      router: router ?? RuntimeRouter(
         returnsAmbiguity: ambiguousRouting,
         resolvedDestinationID: resolvedDestinationID
       ),
@@ -7692,8 +7820,8 @@ private final class RuntimeFixture {
       historyEnabled: { true },
       processing: processing,
       captureContextProvider: captureContextProvider,
-      holdThreshold: .zero,
-      holdSleeper: { _ in }
+      holdThreshold: holdThreshold,
+      holdSleeper: holdSleeper
     )
     let shortcut = GlobalHoldShortcut(
       handler: coordinator,
@@ -7745,7 +7873,9 @@ private final class RuntimeFixture {
       },
       forceEnhancedInferenceCold: {
         resourceLifecycle?.append(.forceCold)
-      }
+      },
+      systemEvents: systemEvents,
+      pendingDictations: pendingDictations
     )
   }
 
@@ -8450,7 +8580,7 @@ private func clickRuntimeRetryThroughNativeHitTest(_ runtime: DictationRuntime, 
   fixture.engine.emitFailure(DictationSettingsTestError.failed)
   await release.waitUntilWaiting()
   #expect(fixture.provider.requestedKinds.count == 1)
-  #expect(controller.errorPresentationModel.presentation?.kind == .dictation)
+  #expect(controller.errorPresentationModel.presentation?.kind == .transcription)
   let failedSession = controller.currentContext.sessionID
   var trace: [[String: Any]] = []
   func record(_ step: String) {
@@ -8465,7 +8595,7 @@ private func clickRuntimeRetryThroughNativeHitTest(_ runtime: DictationRuntime, 
   try clickRuntimeRetryThroughNativeHitTest(fixture.runtime, eventNumber: 800)
   try clickRuntimeRetryThroughNativeHitTest(fixture.runtime, eventNumber: 802)
   for _ in 0..<20 { await Task.yield() }
-  #expect(controller.errorPresentationModel.presentation?.phase == .pending)
+  #expect(!controller.errorPresentationModel.canBeginAction)
   #expect(fixture.provider.requestedKinds.count == 1)
   record("native-click-accepted-once-waiting-for-drain")
   fixture.engine.releaseGate = nil
@@ -8482,7 +8612,7 @@ private func clickRuntimeRetryThroughNativeHitTest(_ runtime: DictationRuntime, 
   #expect(controller.currentContext.sessionID == retriedSession)
   fixture.engine.emitFailure(DictationSettingsTestError.failed)
   await fixture.runtime.coordinator.waitForTerminal()
-  #expect(controller.errorPresentationModel.presentation?.kind == .dictation)
+  #expect(controller.errorPresentationModel.presentation?.kind == .transcription)
   try clickRuntimeRetryThroughNativeHitTest(fixture.runtime, eventNumber: 804)
   try clickRuntimeRetryThroughNativeHitTest(fixture.runtime, eventNumber: 806)
   #expect(await waitForRuntimeCondition { fixture.runtime.currentCapsuleStatus == .listening })
@@ -8519,7 +8649,7 @@ private func clickRuntimeRetryThroughNativeHitTest(_ runtime: DictationRuntime, 
   fixture.engine.emitFailure(DictationSettingsTestError.failed)
   await release.waitUntilWaiting()
   try clickRuntimeRetryThroughNativeHitTest(fixture.runtime, eventNumber: 810)
-  #expect(await waitForRuntimeCondition { controller.errorPresentationModel.presentation?.phase == .pending })
+  #expect(await waitForRuntimeCondition { !controller.errorPresentationModel.canBeginAction })
   controller.presentationModel.dismissHandler()
   fixture.engine.releaseGate = nil
   await release.open()
@@ -9166,7 +9296,7 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
 
     try await press("Manage Claude Code")
     try #require(!elements("Hide Claude Code", attribute: "accessibilityLabel").isEmpty)
-    try await press("Copy setup again")
+    try await press("Show setup steps")
     try #require(elements("Create Claude Code profile", attribute: "accessibilityLabel").isEmpty)
     try capture(name, "claude-expanded")
 
@@ -9176,7 +9306,7 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
 
     try await press("Hide OpenCode")
     try await press("Manage Cursor")
-    try await press("Copy setup again")
+    try await press("Show setup steps")
     try capture(name, "cursor-expanded")
 
     try await press("Hide Cursor")
@@ -9209,7 +9339,7 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
         await settleSettingsHost(host)
 
         try await press("Manage Claude Code")
-        try await press("Copy setup again")
+        try await press("Show setup steps")
         try settingsCapture(
           host.superview ?? host,
           named: "\(choice.identifier)-\(name).png",
@@ -9447,15 +9577,15 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
       noteID: project.id
     ) == .failed(
       status: "Projects saved raw · retry",
-      message: "Still saved to Projects without cleanup. Dictation History could not be updated. Retry Projects or choose another note."
+      message: "Still saved to Projects without cleanup. Dictation History could not be updated. Retry Projects in Dictation History."
     )
   )
   #expect(fixture.history.errorMessage != nil)
   #expect(fixture.runtime.coordinator.routingAmbiguity?.captureID == captureID)
-  let alternateMove = Task {
+  let retry = Task {
     await fixture.runtime.coordinator.chooseDestination(
       captureID: captureID,
-      noteID: personal.id
+      noteID: project.id
     )
   }
   await fixture.historySaveGate.waitUntilWaiting()
@@ -9468,19 +9598,19 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
   #expect(fixture.runtime.coordinator.routingAmbiguity?.captureID == captureID)
 
   await fixture.historySaveGate.open()
-  #expect(await alternateMove.value == .completed)
+  #expect(await retry.value == .completed)
   #expect(fixture.runtime.coordinator.routingAmbiguity == nil)
   #expect(fixture.runtime.currentCapsuleStatus == .idle)
   #expect(fixture.runtime.capsuleController.currentChooser == nil)
   #expect(fixture.appState.workspace.notes.first(where: { $0.id == personal.id })?
-    .body.contains("Move after retry failure") == true)
-  #expect(fixture.appState.workspace.notes.first(where: { $0.id == project.id })?
     .body.contains("Move after retry failure") == false)
+  #expect(fixture.appState.workspace.notes.first(where: { $0.id == project.id })?
+    .body.contains("Move after retry failure") == true)
   #expect(fixture.appState.workspace.notes.first(where: {
     $0.title.caseInsensitiveCompare("Inbox") == .orderedSame
   })?.body.contains("Move after retry failure") == false)
   let record = try #require(fixture.history.records.first)
-  #expect(record.destination?.noteID == personal.id)
+  #expect(record.destination?.noteID == project.id)
   #expect(record.cleanupOutcome == .usedRaw)
 }
 
@@ -9542,4 +9672,580 @@ func AgentsSettingsPaperParityRendersMonochromeStates() async throws {
   let record = try #require(fixture.history.records.first)
   #expect(record.destination?.noteID == project.id)
   #expect(record.insertionOutcome == .saved)
+}
+
+private func inboxReviewRoutingNotes() -> [Note] {
+  [
+    Note(title: "Fleck", body: "Fleck development and audio recording fixes"),
+    Note(title: "School", body: "Class schedules and study plans"),
+    Note(title: "Inbox", body: "Existing Inbox thought"),
+  ]
+}
+
+@MainActor
+private func makeInboxReviewRuntime(
+  sleeper: RuntimeCapsuleSleeper,
+  historySaveFailureAttempt: Int? = nil
+) async throws -> (RuntimeFixture, notes: [Note], captureID: UUID) {
+  let notes = inboxReviewRoutingNotes()
+  let fixture = try await RuntimeFixture(
+    finalText: "For Fleck, fix recording and for botany, press leaves",
+    capsuleEnabled: true,
+    routingNotes: notes,
+    historySaveFailureAttempt: historySaveFailureAttempt,
+    router: TopicAwareDictationRouter(),
+    capsuleSleeper: { duration in await sleeper.sleep(duration) }
+  )
+  await fixture.runtime.awaitStartupAssessment()
+  await fixture.runtime.toggle()
+  await fixture.runtime.toggle()
+  await fixture.runtime.shortcutController.waitForTerminalObservation()
+  let captureID = try #require(
+    fixture.runtime.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.captureID
+  )
+  return (fixture, notes, captureID)
+}
+
+@MainActor
+private func historyInboxChoice(
+  for chooser: DictationCapsuleChooser,
+  titled title: String
+) -> (chooser: DictationCapsuleChooser, noteID: UUID?)? {
+  var presented: (chooser: DictationCapsuleChooser, noteID: UUID?)?
+  let items = DictationHistoryInboxReview.items(for: chooser) { presentedChooser, noteID in
+    presented = (presentedChooser, noteID)
+  }
+  guard let item = items.first(where: { $0.title == title }) else { return nil }
+  item.action()
+  return presented
+}
+
+@Suite(.serialized) @MainActor struct DictationRuntimePartialFilingHistoryChooserTests {
+  enum Completion: CaseIterable {
+    case move, keep, metadataRetry
+  }
+
+  @Test(arguments: Completion.allCases)
+  func DictationRuntimeInboxReviewDoesNotHoldDeferredReplay(
+    _ completion: Completion
+  ) async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("review-wake-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    let replayer = InboxChoiceReplayProbe()
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { replayer.canReplay() },
+      canRequestModelLoad: { false },
+      publish: { _ in }
+    )
+    queue.replayer = replayer
+    let notes = inboxReviewRoutingNotes()
+    let fixture = try await RuntimeFixture(
+      finalText: "For Fleck, fix recording and for botany, press leaves",
+      capsuleEnabled: false,
+      routingNotes: notes,
+      historySaveFailureAttempt: completion == .metadataRetry ? 3 : nil,
+      router: TopicAwareDictationRouter(),
+      pendingDictations: queue
+    )
+    defer { fixture.releaseRuntime() }
+    let runtime = try #require(fixture.runtime)
+    let coordinator = runtime.coordinator
+    coordinator.setPendingDictationQueue(queue)
+    replayer.canReplay = { [weak coordinator] in
+      coordinator?.canConfigureShortcut ?? false
+    }
+
+    await runtime.awaitStartupAssessment()
+    await runtime.toggle()
+    await runtime.toggle()
+    await runtime.shortcutController.waitForTerminalObservation()
+    let choice = try #require(runtime.inboxChooser)
+    let school = try #require(notes.first { $0.title == "School" })
+    let secondCapture = UUID()
+    try store.persist(id: secondCapture, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+    await queue.refresh()
+    await queue.drain()
+    #expect(replayer.captures == [secondCapture])
+    #expect(!queue.hasPending)
+    #expect(store.pending().isEmpty)
+    #expect(runtime.inboxChooser?.captureID == choice.captureID)
+
+    var presented = try #require(runtime.inboxChooser)
+    if completion == .metadataRetry {
+      await runtime.chooseInboxDestination(presented, noteID: school.id)
+      let retry = try #require(runtime.inboxChooser)
+      #expect(retry.choices.map(\.id) == [school.id])
+      #expect(!retry.allowsKeepInInbox)
+      presented = retry
+    }
+
+    await runtime.chooseInboxDestination(
+      presented, noteID: completion == .keep ? nil : school.id
+    )
+    #expect(runtime.inboxChooser == nil)
+    #expect(replayer.captures == [secondCapture])
+    #expect(store.pending().isEmpty)
+    await runtime.shutdown()
+  }
+
+  @Test
+  func DictationRuntimeInboxChoiceCompletingAfterShutdownDoesNotWakeReplay() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("review-quit-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let enumerations = OSAllocatedUnfairLock(initialState: 0)
+    let store = PendingDictationStore(rootURL: root, now: {
+      enumerations.withLock { $0 += 1 }
+      return Date()
+    })
+    weak var appState: AppState?
+    var publishes = 0
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { id in
+        appState?.workspace.dictationFilingLedger.commits.contains {
+          $0.captureID == id
+        } ?? false
+      },
+      canReplay: { false },
+      canRequestModelLoad: { false },
+      publish: { _ in publishes += 1 }
+    )
+    let fixture = try await RuntimeFixture(
+      finalText: "For Fleck, fix recording and for botany, press leaves",
+      routingNotes: inboxReviewRoutingNotes(),
+      historySaveBlockingAttempt: 3,
+      router: TopicAwareDictationRouter(),
+      pendingDictations: queue
+    )
+    defer { fixture.releaseRuntime() }
+    appState = fixture.appState
+    let runtime = try #require(fixture.runtime)
+    let coordinator = runtime.coordinator
+    coordinator.setPendingDictationQueue(queue)
+    queue.replayer = coordinator
+    await runtime.awaitStartupAssessment()
+    await runtime.toggle()
+    await runtime.toggle()
+    await runtime.shortcutController.waitForTerminalObservation()
+    let choice = try #require(runtime.inboxChooser)
+    try #require(choice.allowsKeepInInbox)
+    try #require(fixture.appState.workspace.dictationFilingLedger.commits.contains {
+      $0.captureID == choice.captureID
+    })
+
+    try store.persist(id: choice.captureID, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+    let raw = try store.rawAudio(for: choice.captureID)
+    await queue.refresh()
+    try #require(queue.hasPending)
+
+    let keep = Task { @MainActor in
+      await runtime.chooseInboxDestination(choice, noteID: nil)
+    }
+    await fixture.historySaveGate.waitUntilWaiting()
+    #expect(coordinator.recoveryOperationInFlight)
+    await runtime.shutdown()
+    #expect(queue.replayer == nil)
+    let priorEnumerations = enumerations.withLock { $0 }
+    let priorPublishes = publishes
+    await fixture.historySaveGate.open()
+    await keep.value
+
+    #expect(runtime.inboxChooser == nil)
+    #expect(!coordinator.recoveryOperationInFlight)
+    let record = try #require(fixture.history.records.first { $0.id == choice.captureID })
+    #expect(record.requiresInboxReview == nil)
+    let unexpectedDrain = await waitForRuntimeCondition(timeout: .milliseconds(100)) {
+      enumerations.withLock { $0 } != priorEnumerations || publishes != priorPublishes
+    }
+    #expect(!unexpectedDrain)
+    if unexpectedDrain {
+      _ = await waitForRuntimeCondition { !queue.hasPending }
+    }
+    #expect(publishes == priorPublishes)
+    #expect(queue.hasPending)
+    #expect((try? store.rawAudio(for: choice.captureID)) == raw)
+    #expect(store.pending().map(\.id) == [choice.captureID])
+  }
+
+  @Test @MainActor func DictationRuntimePartialFilingReturnsToStandbyAndKeepsChooserForHistory()
+    async throws
+  {
+    let sleeper = RuntimeCapsuleSleeper()
+    let (fixture, _, captureID) = try await makeInboxReviewRuntime(sleeper: sleeper)
+    let controller = fixture.runtime.capsuleController
+    #expect(fixture.runtime.currentCapsuleStatus == .idle)
+    #expect(controller.currentContext.status == .idle)
+    #expect(controller.currentChooser == nil)
+    #expect(controller.errorPresentationModel.presentation == nil)
+    #expect(await sleeper.requestedDurations.isEmpty)
+    let chooser = try #require(fixture.runtime.inboxChooser)
+    #expect(chooser.captureID == captureID)
+    #expect(Set(chooser.choices.map(\.title)).isSuperset(of: ["School"]))
+    let record = try #require(fixture.history.records.first { $0.id == captureID })
+    #expect(record.requiresInboxReview == true)
+    #expect(DictationHistoryInboxReview.chooser(fixture.runtime.inboxChooser, for: record) == chooser)
+    await fixture.runtime.shutdown()
+  }
+
+  @Test @MainActor func DictationRuntimeInboxReviewMovesOnlyTheInboxPortionAndOneUndoRestoresNotes()
+    async throws
+  {
+    let sleeper = RuntimeCapsuleSleeper()
+    let (fixture, notes, captureID) = try await makeInboxReviewRuntime(sleeper: sleeper)
+    func body(_ title: String) -> String? {
+      fixture.appState.workspace.notes.first { $0.title == title }?.body
+    }
+    let fleckAfterSave = try #require(body("Fleck"))
+    let inboxAfterSave = try #require(body("Inbox"))
+    #expect(fleckAfterSave != notes[0].body)
+    #expect(inboxAfterSave.hasPrefix(notes[2].body))
+    #expect(inboxAfterSave != notes[2].body)
+    #expect(body("School") == notes[1].body)
+
+    let chooser = try #require(fixture.runtime.inboxChooser)
+    #expect(chooser.captureID == captureID)
+    let school = try #require(chooser.choices.first { $0.title == "School" })
+    await fixture.runtime.chooseInboxDestination(chooser, noteID: school.id)
+    #expect(fixture.runtime.currentCapsuleStatus == .idle)
+    #expect(body("Fleck") == fleckAfterSave)
+    #expect(body("Inbox") == notes[2].body)
+    #expect(body("School") != notes[1].body)
+    #expect(body("School")?.hasPrefix(notes[1].body) == true)
+    #expect(fixture.runtime.coordinator.inboxDestinationMenuSnapshot() == nil)
+    #expect(fixture.runtime.coordinator.recoveryAction == .undo)
+
+    await fixture.runtime.performRecoveryAction()
+    #expect(body("Fleck") == notes[0].body)
+    #expect(body("School") == notes[1].body)
+    #expect(body("Inbox") == notes[2].body)
+    #expect(fixture.runtime.coordinator.recoveryReceipt == nil)
+    await sleeper.resumeAll()
+    await fixture.runtime.shutdown()
+  }
+
+  @Test @MainActor func DictationRuntimeInboxReviewKeepLeavesNotesAndReturnsToStandby() async throws {
+    let sleeper = RuntimeCapsuleSleeper()
+    let (fixture, notes, captureID) = try await makeInboxReviewRuntime(sleeper: sleeper)
+    let bodies = fixture.appState.workspace.notes.map(\.body)
+    let chooser = try #require(fixture.runtime.inboxChooser)
+    #expect(chooser.captureID == captureID)
+    await fixture.runtime.chooseInboxDestination(chooser, noteID: nil)
+    #expect(fixture.runtime.currentCapsuleStatus == .idle)
+    #expect(fixture.appState.workspace.notes.map(\.body) == bodies)
+    #expect(fixture.runtime.coordinator.inboxDestinationMenuSnapshot() == nil)
+    await fixture.runtime.performRecoveryAction()
+    #expect(fixture.appState.workspace.notes.first { $0.title == "Inbox" }?.body == notes[2].body)
+    #expect(fixture.appState.workspace.notes.first { $0.title == "Fleck" }?.body == notes[0].body)
+    await sleeper.resumeAll()
+    await fixture.runtime.shutdown()
+  }
+
+  @Test @MainActor func DictationRuntimeInboxReviewMovesIntoTheMatchedNoteAndOneUndoRestoresNotes()
+    async throws
+  {
+    let sleeper = RuntimeCapsuleSleeper()
+    let (fixture, notes, captureID) = try await makeInboxReviewRuntime(sleeper: sleeper)
+    func body(_ title: String) -> String? {
+      fixture.appState.workspace.notes.first { $0.title == title }?.body
+    }
+    let fleckAfterSave = try #require(body("Fleck"))
+    let chooser = try #require(fixture.runtime.inboxChooser)
+    #expect(chooser.captureID == captureID)
+    let fleck = try #require(chooser.choices.first { $0.title == "Fleck" })
+    await fixture.runtime.chooseInboxDestination(chooser, noteID: fleck.id)
+    #expect(fixture.runtime.currentCapsuleStatus == .idle)
+    #expect(body("Inbox") == notes[2].body)
+    #expect(body("School") == notes[1].body)
+    let fleckAfterMove = try #require(body("Fleck"))
+    #expect(fleckAfterMove.hasPrefix(fleckAfterSave))
+    #expect(fleckAfterMove != fleckAfterSave)
+
+    await fixture.runtime.performRecoveryAction()
+    #expect(body("Fleck") == notes[0].body)
+    #expect(body("School") == notes[1].body)
+    #expect(body("Inbox") == notes[2].body)
+    await sleeper.resumeAll()
+    await fixture.runtime.shutdown()
+  }
+}
+
+@MainActor
+private final class InboxChoiceReplayProbe: PendingDictationReplaying {
+  var canReplay: () -> Bool = { false }
+  var onReplay: () -> Void = {}
+  private(set) var captures: [UUID] = []
+
+  func replayPendingDictation(id: UUID, audioDuration: Duration) async -> PendingDictationReplayResult {
+    captures.append(id)
+    onReplay()
+    return .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+  }
+}
+
+@MainActor
+private final class ParkedPillFixture {
+  let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent("parked-pill-\(UUID().uuidString)", isDirectory: true)
+  let store: PendingDictationStore
+  let replayer = ParkedPillReplayProbe()
+  let queue: PendingDictationQueue
+  let fixture: RuntimeFixture
+
+  init(replayable: Bool, carriedOverID: UUID? = nil, finalText: String? = "Parked pill capture") async throws {
+    store = PendingDictationStore(rootURL: root)
+    if let carriedOverID {
+      try store.persist(id: carriedOverID, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+    }
+    let replayer = replayer
+    queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { replayer.canReplay },
+      canRequestModelLoad: { true },
+      waitForResources: { try await Task.sleep(for: .seconds(3_600)) },
+      publish: { _ in }
+    )
+    queue.replayer = replayer
+    replayer.canReplay = replayable
+    fixture = try await RuntimeFixture(
+      finalText: finalText,
+      capsuleEnabled: true,
+      pendingDictations: queue
+    )
+    fixture.runtime.coordinator.setPendingDictationQueue(queue)
+    await fixture.runtime.awaitStartupAssessment()
+  }
+
+  var status: DictationCapsuleStatus? { fixture.runtime.currentCapsuleStatus }
+
+  func park() async throws -> UUID {
+    let id = UUID()
+    try #require(await queue.persist(
+      UntranscribedDictationRecording(samples: [0.25], sampleRate: 16_000),
+      id: id, capturedAt: Date(), automaticallyFiles: true
+    ))
+    return id
+  }
+
+  func tearDown() async {
+    queue.stop()
+    await fixture.runtime.shutdown()
+    fixture.releaseRuntime()
+    try? FileManager.default.removeItem(at: root)
+  }
+}
+
+@MainActor
+private final class ParkedPillReplayProbe: PendingDictationReplaying {
+  var canReplay = false
+  var result: PendingDictationReplayResult = .finished(
+    .saved(mode: .smartCapture, cleanup: .cleaned, destination: nil)
+  )
+  private(set) var replayed: [UUID] = []
+
+  func replayPendingDictation(id: UUID, audioDuration: Duration) async -> PendingDictationReplayResult {
+    replayed.append(id)
+    return result
+  }
+}
+
+@Suite(.serialized) @MainActor struct DictationParkedPillTests {
+  @Test func aCarriedOverRecordingDoesNotRaiseAPillOnStartupOrAtReplayCompletion() async throws {
+    let id = UUID()
+    let pill = try await ParkedPillFixture(replayable: false, carriedOverID: id, finalText: nil)
+    await pill.queue.refresh()
+    #expect(pill.queue.hasPending)
+    #expect(pill.status == .idle)
+
+    let outcome = await pill.fixture.runtime.coordinator.replayPendingDictation(
+      id: id, audioDuration: .seconds(1)
+    )
+    if case .finished(.noSpeech) = outcome {} else {
+      Issue.record("Expected the replay to reach a no-speech terminal")
+    }
+    #expect(pill.status == .idle)
+    await pill.tearDown()
+  }
+
+  @Test func aParkedCaptureHoldsTheProcessingPill() async throws {
+    let pill = try await ParkedPillFixture(replayable: false)
+    #expect(pill.status != .finalizing)
+    _ = try await pill.park()
+    #expect(pill.status == .finalizing)
+    await pill.tearDown()
+  }
+
+  @Test func aPressDuringParkedWorkListensAndReturnsToProcessing() async throws {
+    let pill = try await ParkedPillFixture(replayable: false)
+    _ = try await pill.park()
+    #expect(pill.status == .finalizing)
+
+    await pill.fixture.runtime.toggle()
+    #expect(pill.status == .arming || pill.status == .listening)
+
+    await pill.fixture.runtime.toggle()
+    await pill.fixture.runtime.shortcutController.waitForTerminalObservation()
+    #expect(pill.status == .finalizing)
+    await pill.tearDown()
+  }
+
+  @Test func theLastFiledParkedCaptureReturnsThePillToIdle() async throws {
+    let pill = try await ParkedPillFixture(replayable: true)
+    _ = try await pill.park()
+    #expect(pill.status == .finalizing)
+    await pill.queue.drain()
+    #expect(pill.replayer.replayed.count == 1)
+    #expect(pill.store.pending().isEmpty)
+    #expect(pill.status == .idle)
+    await pill.tearDown()
+  }
+
+  @Test func aCaptureThatKeepsFailingStopsHoldingTheProcessingPill() async throws {
+    let pill = try await ParkedPillFixture(replayable: true)
+    pill.replayer.result = .finished(.failed("engine"))
+    let id = try await pill.park()
+    for _ in 0..<2 {
+      await pill.queue.drain()
+      #expect(pill.status == .finalizing)
+    }
+    await pill.queue.drain()
+    #expect(pill.replayer.replayed.filter { $0 == id }.count == 3)
+    #expect(pill.status == .idle)
+    #expect(pill.store.pending().map(\.id) == [id])
+    await pill.tearDown()
+  }
+}
+
+@Test @MainActor
+func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+    let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false)
+    defer { fixture.releaseRuntime() }
+    fixture.appState.updatePreferences {
+      $0.theme = appearance == .darkAqua ? .dark : .light
+      $0.chromeAppearance = .solid
+    }
+    let snapshot = FleckThemeSnapshot.resolve(
+      colorTheme: .monochrome,
+      mode: appearance == .darkAqua ? .dark : .light,
+      systemAppearance: appearance == .darkAqua ? .dark : .light,
+      reduceTransparency: false,
+      increasedContrast: false
+    )
+    let host = NSHostingView(
+      rootView: SettingsView(runtime: fixture.runtime)
+        .environmentObject(fixture.appState)
+        .fleckTheme(fixture.appState, snapshot: snapshot)
+    )
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 840, height: 600),
+      styleMask: [.titled, .resizable, .closable],
+      backing: .buffered,
+      defer: false
+    )
+    window.title = "Settings"
+    window.appearance = NSAppearance(named: appearance)
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    await settleSettingsHost(host)
+    let sidebar = try #require(settingsSidebarTableView(of: host) as? NSOutlineView)
+    let row = try #require(settingsSidebarRow(.dictation, in: sidebar))
+    sidebar.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+    NotificationCenter.default.post(name: NSTableView.selectionDidChangeNotification, object: sidebar)
+    await settleSettingsHost(host)
+
+    let clearProbe = try #require(
+      settingsSearchProbe(SettingsSearchTarget.dictationClearHistory.accessibilityIdentifier, in: host)
+    )
+    _ = clearProbe.scrollToVisible(clearProbe.bounds.insetBy(dx: 0, dy: -90))
+    await settleSettingsHost(host)
+    func findOpen() -> NSObject? {
+      settingsAccessibilityElements(in: host, identifier: "fleck-settings-open-dictation-history").first
+    }
+    let deadline = ContinuousClock.now + .seconds(3)
+    while findOpen() == nil, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(50))
+      await settleSettingsHost(host)
+    }
+    let open = try #require(findOpen())
+    #expect(settingsAccessibilityAttribute(open, "accessibilityLabel") as? String == "Open Dictation History")
+    let openFrame = try #require(settingsAccessibilityFrame(open))
+    let clearFrame = window.convertToScreen(clearProbe.convert(clearProbe.bounds, to: nil))
+    #expect(openFrame.minY > clearFrame.midY)
+    #expect(openFrame.minY - clearFrame.maxY < 80)
+
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let background = try #require(
+      bitmap.colorAt(x: bitmap.pixelsWide * 98 / 100, y: bitmap.pixelsHigh / 2)?
+        .usingColorSpace(.sRGB)
+    )
+    #expect((background.redComponent > 0.5) == (appearance == .aqua))
+    if let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      try #require(bitmap.representation(using: .png, properties: [:])).write(
+        to: URL(fileURLWithPath: directory).appendingPathComponent("dictation-open-history-\(name).png")
+      )
+    }
+
+    let existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+    #expect(performSettingsAccessibilityPress(open))
+    await settleSettingsHost(host)
+    let history = try #require(NSApp.windows.first {
+      $0.isVisible && $0.title == "Dictation History" && !existingWindows.contains(ObjectIdentifier($0))
+    })
+    defer { history.close() }
+    let historyContent = try #require(history.contentView)
+    #expect(await waitForSettingsAppKitState {
+      !settingsAccessibilityElements(in: historyContent, identifier: "fleck-history-retention").isEmpty
+    })
+  }
+}
+
+@Test @MainActor
+func DictationHistoryDisablesOpenWhenTheOnlyNoteIsReplacedBeforeTrashPersists() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let note = Note(title: "School", body: "Synthetic contents")
+  let fixture = try await RuntimeFixture(finalText: nil, capsuleEnabled: false, routingNotes: [note])
+  defer { fixture.releaseRuntime() }
+  fixture.appState.updatePreferences { $0.chromeAppearance = .solid }
+
+  let existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+  fixture.runtime.openDictationHistory()
+  let history = try #require(NSApp.windows.first {
+    $0.isVisible && $0.title == "Dictation History" && !existingWindows.contains(ObjectIdentifier($0))
+  })
+  defer { history.close() }
+  let content = try #require(history.contentView)
+  await settleSettingsHost(content)
+  let record = DictationHistoryRecord(
+    id: UUID(), mode: .smartCapture, engine: .standard,
+    startedAt: Date(), completedAt: Date(), rawTranscript: "Synthetic dictation",
+    cleanupOutcome: .usedRaw, destination: .init(noteID: note.id, title: note.title),
+    insertionOutcome: .saved
+  )
+  try #require(await fixture.history.save(record))
+
+  func openDestination() -> NSObject? {
+    settingsAccessibilityElements(in: content, identifier: "Open Destination", attribute: "accessibilityLabel").first
+  }
+  try #require(await waitForSettingsAppKitState { settingsAccessibilityEnabled(openDestination()) == true })
+
+  fixture.appState.workspace.deleteNote(id: note.id)
+  #expect(fixture.appState.workspace.notes.count == 1)
+  #expect(fixture.appState.workspace.notes.first?.id != note.id)
+  #expect(fixture.appState.trashedNotes.isEmpty)
+  #expect(await waitForSettingsAppKitState { settingsAccessibilityEnabled(openDestination()) == false })
 }

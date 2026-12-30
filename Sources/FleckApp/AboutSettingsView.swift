@@ -169,9 +169,7 @@
         buildRowSeparator
         preferenceRow(
           "Source",
-          detail: darkSolid
-            ? "Exact revision captured before packaging."
-            : "Exact source revision captured before packaging."
+          detail: "The code revision this build was made from."
         ) {
           AboutSelectableText(text: identity.shortSourceCommit ?? "Unavailable", label: "Source")
             .font(uiFont.font(size: titleSize))
@@ -180,7 +178,7 @@
         buildRowSeparator
         preferenceRow(
           "Candidate status",
-          detail: "Packaging identity is separate from acceptance."
+          detail: "Whether this build is a public release."
         ) {
           let value = AboutSelectableText(
             text: identity.candidateStatus ?? "Unavailable", label: "Candidate status"

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import FleckCore
 import Testing
@@ -19,9 +20,10 @@ import Testing
   var state = ModifierKeyEventTap.KeyState(modifier: .rightOption)
   state.synchronize(isDown: true)
 
-  #expect(state.receiveFlagChange() == nil)
-  #expect(state.receiveFlagChange() == .pressed(.rightOption))
-  #expect(state.receiveFlagChange() == .released(.rightOption))
+  #expect(state.receiveFlagChange(observedDown: true) == nil)
+  #expect(state.receiveFlagChange(observedDown: false) == nil)
+  #expect(state.receiveFlagChange(observedDown: true) == .pressed(.rightOption))
+  #expect(state.receiveFlagChange(observedDown: false) == .released(.rightOption))
 }
 
 @Test @MainActor func onlySelectedPhysicalSideStartsASession() async throws {
@@ -747,19 +749,23 @@ private final class ShortcutFixture {
   let monitor = ModifierMonitorSpy()
   let escape = EscapeRegistrarSpy()
   let clock = TestGestureClock()
+  let system = SystemEventSpy()
   let shortcut: GlobalHoldShortcut
 
   init(
+    capturePreference: @escaping @MainActor () -> DictationCapturePreference = { .automatic },
     editorProvider: @escaping @MainActor () -> (any FocusedDictationEditing)? = { nil },
     destinationProvider: @escaping @MainActor () -> DictationDestination? = { nil }
   ) {
     shortcut = GlobalHoldShortcut(
       handler: handler,
+      capturePreference: capturePreference,
       editorProvider: editorProvider,
       destinationProvider: destinationProvider,
       monitor: monitor,
       clock: clock,
-      escapeRegistrar: escape
+      escapeRegistrar: escape,
+      systemEvents: system
     )
   }
 
@@ -772,6 +778,179 @@ private final class ShortcutFixture {
     monitor.emit(.released(.rightOption))
     await shortcut.drainEvents()
   }
+}
+
+@MainActor
+private final class SystemEventSpy: DictationSystemEventObserving {
+  private var handler: (@MainActor @Sendable (DictationSystemEvent) -> Void)?
+  private(set) var stopCount = 0
+
+  func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void) {
+    self.handler = handler
+  }
+
+  func stop() {
+    stopCount += 1
+    handler = nil
+  }
+
+  func emit(_ event: DictationSystemEvent) {
+    handler?(event)
+  }
+}
+
+@Test @MainActor func sleepDuringAHoldEndsItThroughTheNormalReleasePath() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  let press = try #require(fixture.handler.beginGestures.last?.pressedAt)
+
+  fixture.clock.advance(by: .seconds(4))
+  let sleepAt = fixture.clock.now
+  fixture.system.emit(.willSleep)
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.events == [.begin, .releaseReceipt, .end])
+  #expect(fixture.handler.endGestures == [.init(pressedAt: press, releasedAt: sleepAt)])
+  #expect(fixture.handler.cancelCount == 0)
+
+  await fixture.shortcut.waitForTerminalObservation()
+  fixture.clock.advance(by: .seconds(60))
+  fixture.monitor.emit(.released(.rightOption))
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.endCount == 1)
+}
+
+@Test @MainActor func audioInputInterruptionFinishesHandsFreeInsteadOfCancelling() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  await fixture.startHandsFree()
+
+  fixture.clock.advance(by: .seconds(3))
+  let interruptedAt = fixture.clock.now
+  fixture.system.emit(.audioInputInterrupted)
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.handsFreeStopOrigins == [.toolbarAction(interruptedAt)])
+  #expect(fixture.handler.cancelCount == 0)
+}
+
+@Test @MainActor func nextPressAfterWakeStartsANewSessionWhenTheKeyUpWasLost() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  fixture.clock.advance(by: .seconds(2))
+  await fixture.shortcut.drainEvents()
+
+  fixture.system.emit(.didWake)
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+  #expect(fixture.handler.endCount == 1)
+
+  fixture.clock.advance(by: .seconds(1))
+  fixture.monitor.emit(.pressed(.rightOption))
+  fixture.clock.advance(by: .milliseconds(200))
+  fixture.monitor.emit(.released(.rightOption))
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.beginCount == 2)
+  #expect(fixture.handler.endCount == 2)
+  #expect(fixture.handler.handsFreeBeginCount == 0)
+}
+
+@Test @MainActor func wakeAfterAnArmedPressReleasesItSoTheNextPressIsAccepted() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  fixture.clock.advance(by: .milliseconds(50))
+  await fixture.shortcut.drainEvents()
+
+  fixture.system.emit(.didWake)
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+
+  fixture.clock.advance(by: .milliseconds(100))
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.beginCount == 2)
+  #expect(fixture.handler.handsFreeBeginCount == 0)
+}
+
+@Test @MainActor func aQueuedSleepResynchronizesTheEventTapBeforeDelivery() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.beginCount == 1)
+
+  fixture.system.emit(.willSleep)
+  #expect(fixture.monitor.resynchronizeCount == 1)
+  #expect(fixture.handler.endCount == 0)
+
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.endCount == 1)
+}
+
+@Test @MainActor func wakeResynchronizationRestoresTheNextRealPressAtTheEventTapDecoder()
+  throws
+{
+  var states = DictationModifierKey.allCases.map(ModifierKeyEventTap.KeyState.init)
+  let index = try #require(states.firstIndex { $0.modifier == .rightOption })
+  #expect(states[index].receiveFlagChange(observedDown: true) == .pressed(.rightOption))
+
+  ModifierKeyEventTap.synchronize(&states, isDown: { _ in false })
+
+  #expect(states[index].receiveFlagChange(observedDown: true) == .pressed(.rightOption))
+  #expect(states[index].receiveFlagChange(observedDown: false) == .released(.rightOption))
+}
+
+@Test @MainActor func uninstallAfterAQueuedSleepCancelsAnOwnedHandsFreeCaptureWithoutFinishingIt()
+  async throws
+{
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  await fixture.startHandsFree()
+
+  fixture.system.emit(.willSleep)
+  await fixture.shortcut.uninstall()
+
+  #expect(fixture.handler.handsFreeStopOrigins.isEmpty)
+  #expect(fixture.handler.cancelCount == 1)
+}
+
+@Test @MainActor func quittingDuringAHandsFreeCaptureFinishesIt() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  #expect(!fixture.shortcut.finishActiveDictation())
+  await fixture.startHandsFree()
+
+  #expect(fixture.shortcut.finishActiveDictation())
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.handsFreeStopOrigins.count == 1)
+  #expect(fixture.handler.cancelCount == 0)
+}
+
+@Test @MainActor func quittingWhileTheKeyIsHeldEndsTheCapture() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.shortcut.finishActiveDictation())
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.endCount == 1)
+  #expect(fixture.handler.cancelCount == 0)
+}
+
+@Test @MainActor func uninstallStopsSystemEventObservation() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  await fixture.shortcut.uninstall()
+  #expect(fixture.system.stopCount == 1)
 }
 
 @MainActor
@@ -917,6 +1096,7 @@ private final class ModifierMonitorSpy: ModifierKeyMonitoring {
   var startError: Error?
   private(set) var startCount = 0
   private(set) var stopCount = 0
+  private(set) var resynchronizeCount = 0
   private let disabledTapRecovery = ModifierKeyEventTap.DisabledTapRecovery()
 
   func start() throws {
@@ -932,6 +1112,10 @@ private final class ModifierMonitorSpy: ModifierKeyMonitoring {
 
   func requestAccess() -> Bool {
     accessGranted
+  }
+
+  func resynchronizePhysicalState() {
+    resynchronizeCount += 1
   }
 
   func emit(_ transition: ModifierKeyTransition) {
@@ -1022,4 +1206,57 @@ private final class TerminalGate: @unchecked Sendable {
     }
     pending.forEach { $0.resume() }
   }
+}
+
+@Test(arguments: [DictationCapturePreference.automatic, .smartCapture])
+@MainActor func dictationReplayShortcutBehaviorRespectsFocusedEditor(
+  _ preference: DictationCapturePreference
+) async throws {
+  let editor = ShortcutEditorSpy(canBeginFocusedDictation: true)
+  let fixture = ShortcutFixture(capturePreference: { preference }, editorProvider: { editor })
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.shortcut.activeOwnership?.mode == (preference == .automatic ? .focused : .smartCapture))
+  #expect((fixture.handler.lastEditor != nil) == (preference == .automatic))
+  await fixture.shortcut.cancelOwnedSession()
+}
+
+@Test func modifierDecoderReadsTheKeysOwnFlagBitsSoALostEventCannotInvertPressAndRelease() {
+  var state = ModifierKeyEventTap.KeyState(modifier: .rightOption)
+  let rightOptionDown = CGEventFlags(rawValue: 0x40 | CGEventFlags.maskAlternate.rawValue)
+  let neutral: CGEventFlags = []
+
+  #expect(
+    state.receiveFlagChange(
+      observedDown: ModifierKeyEventTap.isDown(.rightOption, flags: rightOptionDown))
+      == .pressed(.rightOption))
+  #expect(
+    state.receiveFlagChange(
+      observedDown: ModifierKeyEventTap.isDown(.rightOption, flags: rightOptionDown)) == nil)
+  #expect(
+    state.receiveFlagChange(
+      observedDown: ModifierKeyEventTap.isDown(.rightOption, flags: neutral))
+      == .released(.rightOption))
+  #expect(
+    state.receiveFlagChange(
+      observedDown: ModifierKeyEventTap.isDown(.rightOption, flags: neutral)) == nil)
+  #expect(
+    state.receiveFlagChange(
+      observedDown: ModifierKeyEventTap.isDown(.rightOption, flags: rightOptionDown))
+      == .pressed(.rightOption))
+}
+
+@Test func modifierDecoderTellsTheSelectedSideApartFromTheOtherSideAndSyntheticFlags() {
+  let leftAndRightOption = CGEventFlags(rawValue: 0x60 | CGEventFlags.maskAlternate.rawValue)
+  let onlyLeftOption = CGEventFlags(rawValue: 0x20 | CGEventFlags.maskAlternate.rawValue)
+  let rightControl = CGEventFlags(rawValue: 0x2000 | CGEventFlags.maskControl.rawValue)
+  #expect(ModifierKeyEventTap.isDown(.rightOption, flags: leftAndRightOption))
+  #expect(ModifierKeyEventTap.isDown(.leftOption, flags: leftAndRightOption))
+  #expect(!ModifierKeyEventTap.isDown(.rightOption, flags: onlyLeftOption))
+  #expect(!ModifierKeyEventTap.isDown(.rightCommand, flags: .maskCommand))
+  #expect(ModifierKeyEventTap.isDown(.rightCommand, flags: .maskCommand, physicalKeyIsDown: { true }))
+  #expect(ModifierKeyEventTap.isDown(.rightControl, flags: rightControl))
+  #expect(ModifierKeyEventTap.isDown(.function, flags: .maskSecondaryFn))
+  #expect(!ModifierKeyEventTap.isDown(.function, flags: .maskAlternate))
 }

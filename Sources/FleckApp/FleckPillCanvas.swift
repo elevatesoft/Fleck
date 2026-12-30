@@ -1,11 +1,40 @@
 #if os(macOS)
 import SwiftUI
+import QuartzCore
 
 struct FleckPillCanvasLayers: Equatable {
   var rim = true
-  var shoulders = true
+  var shoulders = false
   var signal = true
   var halo = true
+}
+
+enum FleckPillMaterial {
+  static func usesLiquidGlass(reduceTransparency: Bool) -> Bool {
+    if #available(macOS 26.0, *) { return !reduceTransparency }
+    return false
+  }
+}
+
+struct DictationPillShape: Shape, Equatable {
+  let fill: FleckPillVectorPath
+  let transform: CGAffineTransform
+
+  static func live(expansion: Double) -> DictationPillShape {
+    let shell = FleckPillGeometry.shell(expansion: expansion)
+    return DictationPillShape(
+      fill: shell.fill,
+      transform: FleckPillPainter.glassViewMatrix(shell: shell.shellTransform)
+    )
+  }
+
+  static func error(_ geometry: FleckErrorShellGeometry) -> DictationPillShape {
+    DictationPillShape(fill: geometry.fill, transform: .identity)
+  }
+
+  func path(in rect: CGRect) -> Path {
+    FleckPillPainter.glassPath(fill).applying(transform)
+  }
 }
 
 #if DEBUG
@@ -27,6 +56,87 @@ enum FleckPillCanvasBackdrop: CaseIterable, Hashable {
 }
 #endif
 
+private struct FleckProcessingSweep: NSViewRepresentable {
+  let start: TimeInterval
+  let color: Color
+  let halo: Bool
+  let glintY: CGFloat
+  let yOffset: CGFloat
+
+  final class Host: NSView {
+    let beam = CAGradientLayer()
+    var start: TimeInterval?
+    var ink: NSColor?
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  func makeNSView(context: Context) -> Host {
+    let host = Host()
+    host.wantsLayer = true
+    let beam = host.beam
+    beam.type = .radial
+    beam.startPoint = CGPoint(x: 0.5, y: 0.5)
+    beam.endPoint = CGPoint(x: 1, y: 1)
+    beam.locations = [0, 1.0 / 3, 2.0 / 3, 1].map { NSNumber(value: $0) }
+    let scale = FleckPillGeometry.artworkScale
+    let sigma = FleckPillMotion.processingGlintRailGeometry(progress: 0).sigma
+    let rail = Self.railSpan
+    beam.bounds.size = CGSize(width: 6 * sigma * scale, height: 4.8 * scale)
+    beam.position = CGPoint(
+      x: (rail.start + rail.end) / 2, y: (12 + glintY) * scale + yOffset
+    )
+    beam.shadowRadius = 1.2 * scale
+    beam.shadowOffset = .zero
+    host.layer?.addSublayer(beam)
+    return host
+  }
+
+  private static var railSpan: (start: CGFloat, end: CGFloat) {
+    let scale = FleckPillGeometry.artworkScale
+    let start = FleckPillMotion.processingGlintRailGeometry(progress: 0).centerX
+    let end = FleckPillMotion.processingGlintRailGeometry(progress: 1).centerX
+    return (CGFloat(scale * (8 + start)), CGFloat(scale * (8 + end)))
+  }
+
+  func updateNSView(_ host: Host, context: Context) {
+    let beam = host.beam
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    let ink = NSColor(color)
+    beam.position.y = (12 + glintY) * FleckPillGeometry.artworkScale + yOffset
+    if host.ink != ink {
+      host.ink = ink
+      beam.colors = [0.98, 0.58, 0.13, 0].map { ink.withAlphaComponent($0).cgColor }
+      beam.shadowColor = ink.cgColor
+    }
+    beam.shadowOpacity = halo ? 0.4 : 0
+    guard host.start != start else { return }
+    host.start = start
+    let travel = CABasicAnimation(keyPath: "transform.translation.x")
+    let rail = Self.railSpan
+    let halfWidth = (rail.end - rail.start) / 2
+    travel.fromValue = -halfWidth
+    travel.toValue = halfWidth
+    travel.fillMode = .forwards
+    let fade = CAKeyframeAnimation(keyPath: "opacity")
+    let sweep = FleckPillMotion.liveGlintPeriod / FleckPillMotion.liveGlintCycle
+    let edge = FleckPillMotion.liveGlintFade * sweep
+    fade.keyTimes = [0, edge, sweep - edge, sweep, 1].map { NSNumber(value: $0) }
+    fade.values = [0, 1, 1, 0, 0]
+    fade.timingFunctions = Array(repeating: CAMediaTimingFunction(controlPoints: 1 / 3, 0, 2 / 3, 1), count: 4)
+    let cycle = CAAnimationGroup()
+    cycle.duration = FleckPillMotion.liveGlintCycle
+    travel.duration = FleckPillMotion.liveGlintPeriod
+    fade.duration = cycle.duration
+    cycle.animations = [travel, fade]
+    cycle.repeatCount = .infinity
+    cycle.beginTime = beam.convertTime(CACurrentMediaTime(), from: nil) - max(0, ProcessInfo.processInfo.systemUptime - start)
+    beam.add(cycle, forKey: "sweep")
+  }
+}
+
 struct FleckPillCanvas: View {
   var frame: FleckPillArtworkFrame
   var layers = FleckPillCanvasLayers()
@@ -34,6 +144,8 @@ struct FleckPillCanvas: View {
   var renderGeneration: UInt64 = 0
   var renderSessionID: UUID?
   var receipt: FleckPillRenderReceipt?
+  var sweepStart: TimeInterval?
+  var scale: CGFloat = 1
 
   #if DEBUG
   var backdrop: FleckPillCanvasBackdrop = .clear
@@ -45,6 +157,8 @@ struct FleckPillCanvas: View {
     renderGeneration: UInt64 = 0,
     renderSessionID: UUID? = nil,
     receipt: FleckPillRenderReceipt? = nil,
+    sweepStart: TimeInterval? = nil,
+    scale: CGFloat = 1,
     colors: FleckRailColors = FleckRailColors()
   ) {
     self.frame = frame
@@ -52,6 +166,8 @@ struct FleckPillCanvas: View {
     self.renderGeneration = renderGeneration
     self.renderSessionID = renderSessionID
     self.receipt = receipt
+    self.sweepStart = sweepStart
+    self.scale = scale
     self.colors = colors
   }
 
@@ -59,7 +175,8 @@ struct FleckPillCanvas: View {
   init(
     frame: FleckPillMotionFrame,
     layers: FleckPillCanvasLayers = FleckPillCanvasLayers(),
-    backdrop: FleckPillCanvasBackdrop = .clear
+    backdrop: FleckPillCanvasBackdrop = .clear,
+    colors: FleckRailColors = FleckRailColors()
   ) {
     self.frame = frame.artworkFrame
     self.layers = layers
@@ -67,6 +184,7 @@ struct FleckPillCanvas: View {
     self.renderSessionID = nil
     self.receipt = nil
     self.backdrop = backdrop
+    self.colors = colors
   }
 
   init(
@@ -88,14 +206,38 @@ struct FleckPillCanvas: View {
   #endif
 
   var body: some View {
-    Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, size in
-      if let color = backdropColor {
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(color))
+    ZStack {
+      Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, size in
+        if let color = backdropColor {
+          context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(color))
+        }
+        var artwork = frame
+        if sweepStart != nil { artwork.glintOpacity = 0 }
+        #if DEBUG
+        let drawStart = CACurrentMediaTime()
+        #endif
+        var scaled = context
+        scaled.scaleBy(x: scale, y: scale)
+        FleckPillPainter.draw(artwork, layers: layers, colors: colors, in: scaled)
+        receipt?.record(artwork, generation: renderGeneration, sessionID: renderSessionID)
+        #if DEBUG
+        FleckPillFrameLog.shared?.draw(start: drawStart, end: CACurrentMediaTime(), generation: renderGeneration)
+        #endif
       }
-      FleckPillPainter.draw(frame, layers: layers, colors: colors, in: context)
-      receipt?.record(frame, generation: renderGeneration, sessionID: renderSessionID)
+      if let sweepStart {
+        FleckProcessingSweep(
+          start: sweepStart, color: colors.pillSignalColor, halo: layers.halo,
+          glintY: colors.paperProcessingGlintY, yOffset: colors.paperPillYOffset
+        )
+          .frame(width: FleckPillGeometry.canvasSize.width, height: FleckPillGeometry.canvasSize.height)
+          .scaleEffect(scale)
+          .allowsHitTesting(false)
+      }
     }
-    .frame(width: FleckPillGeometry.canvasSize.width, height: FleckPillGeometry.canvasSize.height)
+    .frame(
+      width: FleckPillGeometry.canvasSize.width * scale,
+      height: FleckPillGeometry.canvasSize.height * scale
+    )
     .accessibilityHidden(true)
   }
 }
@@ -108,26 +250,24 @@ struct FleckErrorCanvas: View {
   let reduceTransparency: Bool
   let colors: FleckRailColors
 
-  private var statusColor: Color {
-    switch presentation.kind {
-    case .noSpeech, .usedOriginal:
-      colors.warningColor
-    case .repairing:
-      colors.liveColor
-    default:
-      colors.failureColor
-    }
-  }
-
-  private var layout: FleckErrorLayout { .approved }
+  private var layout: FleckErrorLayout { presentation.layout }
 
   var body: some View {
-    Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
-      let geometry = FleckErrorGeometry.shell(
-        dismissal: presentation.dismissal,
-        target: presentation.target,
-        layout: layout
+    ZStack {
+      shellCanvas
+    }
+    .frame(width: presentation.canvasSize.width, height: presentation.canvasSize.height)
+    .accessibilityHidden(true)
+  }
+
+  private var shellCanvas: some View {
+    Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { canvasContext, _ in
+      var context = canvasContext
+      context.translateBy(
+        x: (presentation.canvasSize.width - layout.canvasWidth) / 2,
+        y: presentation.canvasSize.height - layout.canvasHeight
       )
+      let geometry = presentation.shell
       let errorOpacity = 1 - presentation.dismissal * presentation.dismissal
       if errorOpacity != 0 {
         context.drawLayer { error in
@@ -138,7 +278,7 @@ struct FleckErrorCanvas: View {
             shoulders: !reduceTransparency,
             increaseContrast: increaseContrast,
             colors: colors,
-            signalColor: statusColor,
+            isMorphing: presentation.origin != nil,
             in: error
           )
         }
@@ -156,7 +296,6 @@ struct FleckErrorCanvas: View {
           normalFrame,
           layers: FleckPillCanvasLayers(
             rim: true,
-            shoulders: !reduceTransparency,
             signal: true,
             halo: !reduceTransparency && !increaseContrast
           ),
@@ -165,7 +304,7 @@ struct FleckErrorCanvas: View {
         )
       }
     }
-    .frame(width: layout.canvasWidth, height: layout.canvasHeight)
+    .frame(width: presentation.canvasSize.width, height: presentation.canvasSize.height)
     .accessibilityHidden(true)
   }
 }
@@ -177,7 +316,10 @@ struct FleckErrorButtonCanvas: View {
 
   var body: some View {
     ZStack {
-      FleckErrorButtonStopsCanvas(stops: feedback.stops, increaseContrast: increaseContrast)
+      FleckErrorButtonStopsCanvas(
+        stops: feedback.stops,
+        increaseContrast: increaseContrast
+      )
         .animation(animation(duration: FleckErrorGeometry.buttonFillRimDuration), value: feedback.stops)
       if !increaseContrast {
         FleckErrorButtonReflectionCanvas(opacity: feedback.reflection)
@@ -227,7 +369,11 @@ private struct FleckErrorButtonStopsCanvas: View, Animatable {
 
   var body: some View {
     Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
-      FleckPillPainter.drawErrorButtonStops(stops, increaseContrast: increaseContrast, in: context)
+      FleckPillPainter.drawErrorButtonStops(
+        stops,
+        increaseContrast: increaseContrast,
+        in: context
+      )
     }
     .frame(
       width: FleckErrorLayout.approved.buttonFaceWidth,
@@ -258,30 +404,6 @@ private struct FleckErrorButtonReflectionCanvas: View, Animatable {
 }
 
 private enum FleckPillPainter {
-  private static let activeBody = [
-    (0.0, color(0x17191D)),
-    (0.32, color(0x090A0D)),
-    (0.75, color(0x111216)),
-    (1.0, color(0x000000)),
-  ]
-  private static let activeRim = [
-    (0.0, color(0xFFFFFF, alpha: 0)),
-    (0.14, color(0xBCC0C8, alpha: 0.19)),
-    (0.23, color(0xFFFFFF, alpha: 0.9)),
-    (0.34, color(0xDDDFE5, alpha: 0.44)),
-    (0.52, color(0xDDDFE5, alpha: 0.31)),
-    (0.66, color(0xDDDFE5, alpha: 0.35)),
-    (0.78, color(0xFFFFFF, alpha: 0.77)),
-    (0.88, color(0xBCC0C8, alpha: 0.17)),
-    (1.0, color(0xFFFFFF, alpha: 0)),
-  ]
-  private static let idleRim = [
-    (0.0, color(0xFFFFFF, alpha: 0)),
-    (0.34, color(0xCCCFD7, alpha: 0.35)),
-    (0.5, color(0xFFFFFF, alpha: 0.7)),
-    (0.64, color(0xCCCFD7, alpha: 0.26)),
-    (1.0, color(0xFFFFFF, alpha: 0)),
-  ]
   private static let insideRim = [
     (0.0, color(0xAFB3BD, alpha: 0.24)),
     (0.22, color(0xA0A5B0, alpha: 0.14)),
@@ -317,51 +439,30 @@ private enum FleckPillPainter {
     in context: GraphicsContext
   ) {
     let shell = FleckPillGeometry.shell(expansion: frame.expansion)
-    let shellMatrix = viewMatrix(shell: shell.shellTransform)
-    let activeMatrix = viewMatrix(shell: shell.shellTransform, light: shell.lightTransform)
+    let yOffset = colors.paperPillYOffset
+    let shellMatrix = viewMatrix(shell: shell.shellTransform, yOffset: yOffset)
     let shellFill = path(shell.fill).applying(shellMatrix)
-    context.drawLayer { body in
-      body.opacity = colors.effectiveShellOpacity
-      body.fill(
-        shellFill,
-        with: linear(
-          activeBody,
-          start: point(0, shell.bodyTop, transform: shellMatrix),
-          end: point(0, 40, transform: shellMatrix)
-        )
-      )
-      body.clip(to: shellFill)
-      body.drawLayer { active in
-        active.opacity = shell.expansion
-        drawActiveLight(
-          in: active,
-          matrix: activeMatrix,
-          visible: layers.shoulders
-        )
-      }
-      body.drawLayer { idle in
-        idle.opacity = 1 - shell.expansion
-        let idlePath = path("M 95 39 C 103 26 119 26 129 39")
-        drawBlurred(in: idle, transform: shellMatrix, radius: 1.6, opacity: 0.14) { glow in
-          glow.fill(stroked(idlePath, width: 2), with: .color(color(0x9399A5)))
-        }
-      }
-      body.fill(
-        shellFill,
-        with: linear(
-          [(0.0, color(0x000000, alpha: 0)), (1.0, color(0x000000))],
-          start: point(0, 36, transform: shellMatrix),
-          end: point(0, 40, transform: shellMatrix)
-        )
+    context.fill(shellFill, with: .color(colors.pillBezelColor))
+    #if DEBUG
+    if layers.shoulders {
+      var reference = context
+      reference.clip(to: shellFill)
+      reference.opacity = shell.expansion
+      drawActiveLight(
+        in: reference,
+        matrix: viewMatrix(shell: shell.shellTransform, light: shell.lightTransform, yOffset: yOffset)
       )
     }
+    #endif
     if layers.rim {
-      drawRim(
-        in: context,
-        shell: shell,
-        matrix: shellMatrix,
-        expansion: shell.expansion,
-        colors: colors
+      drawBezelEdge(
+        path(shell.contour).applying(shellMatrix),
+        top: point(0, shell.bodyTop, transform: shellMatrix).y,
+        baseline: point(0, FleckPillGeometry.baseline, transform: shellMatrix).y,
+        light: colors.pillBezelIsLight,
+        increaseContrast: colors.increasedContrast,
+        paperEdge: true,
+        in: context
       )
     }
     if layers.signal, frame.signalOpacity > 0, shell.expansion > 0 {
@@ -369,10 +470,11 @@ private enum FleckPillPainter {
         frame,
         geometry: FleckPillMotion.signalGeometry(frame),
         in: context,
-        clip: path(shell.fill).applying(viewMatrix()),
-        matrix: viewMatrix(light: shell.lightTransform),
+        clip: path(shell.fill).applying(viewMatrix(yOffset: yOffset)),
+        matrix: viewMatrix(light: shell.lightTransform, yOffset: yOffset),
         haloVisible: layers.halo,
-        colors: colors
+        colors: colors,
+        ink: colors.pillSignalColor
       )
     }
   }
@@ -383,92 +485,61 @@ private enum FleckPillPainter {
     shoulders: Bool,
     increaseContrast: Bool,
     colors: FleckRailColors,
-    signalColor: Color,
+    isMorphing: Bool,
     in context: GraphicsContext
   ) {
-    let extra = layout.centerExtension
     let transform = CGAffineTransform(
       a: layout.scale,
       b: 0,
       c: 0,
-      d: layout.scale * 0.925,
+      d: layout.scale * layout.verticalFactor,
       tx: layout.artworkPadding,
-      ty: layout.scale * 15
+      ty: layout.topInset
     )
     let fill = path(geometry.artworkFill)
-    let contour = path(geometry.artworkContour)
-    context.drawLayer { body in
-      body.opacity = colors.effectiveShellOpacity
-      body.fill(
-        fill.applying(transform),
-        with: linear(
-          [
-            (0.0, color(0x131519)),
-            (0.32, color(0x090A0D)),
-            (0.75, color(0x090A0D)),
-            (1.0, color(0x000000)),
-          ],
-          start: point(0, 0, transform: transform),
-          end: point(0, 40, transform: transform)
-        )
+    let contour = path(geometry.artworkContour).applying(transform)
+    context.fill(fill.applying(transform), with: .color(colors.errorBezelColor))
+    if layout.usesPaperV6 {
+      drawBezelEdge(
+        contour,
+        top: CGFloat(geometry.baseline - geometry.height),
+        baseline: CGFloat(geometry.baseline),
+        light: colors.errorShellIsLight,
+        increaseContrast: increaseContrast,
+        paperEdge: true,
+        midStop: 41.0 / 75.0,
+        in: context
       )
-      body.clip(to: fill.applying(transform))
-      body.drawLayer { reflection in
-        reflection.opacity = FleckErrorGeometry.reflectionOpacity(
-          dismissal: geometry.dismissal
-        )
-        drawErrorActiveLight(
-          in: reflection,
-          transform: FleckErrorGeometry.reflectionTransform(for: geometry, layout: layout),
-          extra: extra,
-          visible: shoulders
+    } else if !colors.errorShellIsLight, !colors.usesLiquidGlass, !increaseContrast {
+      let fullRim = 1 - geometry.dismissal
+      let left = (layout.isRouting ? 38.928 : 29.716) * fullRim
+      let right = (layout.isRouting ? 41.942 : 29.716) * fullRim
+      var rim = context
+      var clip = CGRect(
+        x: left - 0.5, y: 0, width: layout.canvasWidth - left - right + 1, height: layout.canvasHeight
+      )
+      if isMorphing {
+        let overhang = max(0, (geometry.width - layout.visibleWidth) / 2)
+        let rise = max(0, geometry.height + 1 - geometry.baseline)
+        clip = CGRect(
+          x: clip.minX - overhang, y: -rise,
+          width: clip.width + 2 * overhang, height: clip.height + rise
         )
       }
-      body.fill(
-        fill.applying(transform),
-        with: linear(
-          [(0.0, color(0x000000, alpha: 0)), (1.0, color(0x000000))],
-          start: point(0, 36, transform: transform),
-          end: point(0, 40, transform: transform)
-        )
+      rim.clip(to: Path(clip))
+      rim.stroke(
+        contour,
+        with: .color(color(0x29292B)),
+        style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
       )
-    }
-    let rimStops = widenedRimStops(extra: extra, artworkWidth: layout.artworkWidth)
-    drawBlurred(in: context, transform: transform, radius: 0.7, opacity: 0.24) { glow in
-      fillLinearStroke(
-        glow,
-        path: contour,
-        width: 1.25,
-        transform: .identity,
-        stops: rimStops,
-        start: point(0, 0),
-        end: point(layout.artworkWidth, 0)
-      )
-    }
-    fillLinearStroke(
-      context,
-      path: contour,
-      width: 0.48,
-      transform: transform,
-      stops: rimStops,
-      start: point(0, 0, transform: transform),
-      end: point(layout.artworkWidth, 0, transform: transform)
-    )
-    context.stroke(
-      contour.applying(transform),
-      with: .color(colors.borderColor),
-      lineWidth: 0.48
-    )
-    context.stroke(
-      contour.applying(transform),
-      with: .color(signalColor.opacity(increaseContrast ? 0.65 : 0.35)),
-      lineWidth: increaseContrast ? 0.75 : 0.45
-    )
-    if increaseContrast {
-      context.stroke(
-        contour.applying(transform),
-        with: .color(colors.primaryTextColor),
-        lineWidth: 1
+    } else {
+      drawBezelEdge(
+        contour,
+        top: CGFloat(layout.topInset),
+        baseline: CGFloat(layout.baseline),
+        light: colors.errorShellIsLight,
+        increaseContrast: increaseContrast,
+        in: context
       )
     }
   }
@@ -479,6 +550,7 @@ private enum FleckPillPainter {
     reduceTransparency: Bool,
     colors: FleckRailColors,
     layout: FleckErrorLayout,
+    centerX: Double? = nil,
     in context: GraphicsContext
   ) {
     let frame = FleckPillArtworkFrame(
@@ -496,18 +568,20 @@ private enum FleckPillPainter {
       a: layout.scale,
       b: 0,
       c: 0,
-      d: layout.scale * 0.925,
+      d: layout.scale * layout.verticalFactor,
       tx: layout.artworkPadding,
-      ty: layout.scale * 15
+      ty: layout.topInset
     )
     drawSignal(
       frame,
       geometry: FleckPillMotion.signalGeometry(frame),
       in: context,
       clip: path(shell.artworkFill).applying(shellTransform),
-      matrix: FleckErrorGeometry.repairProgressTransform(layout: layout),
+      matrix: FleckErrorGeometry.repairProgressTransform(layout: layout, centerX: centerX),
       haloVisible: !reduceTransparency && !increaseContrast,
-      colors: colors
+      colors: colors,
+      ink: colors.errorSignalColor,
+      usesPaperGlint: false
     )
   }
 
@@ -518,39 +592,21 @@ private enum FleckPillPainter {
   ) {
     let width = FleckErrorLayout.approved.buttonFaceWidth
     let height = FleckErrorLayout.approved.buttonFaceHeight
-    let rect = CGRect(x: 0.3, y: 0.3, width: width - 0.6, height: height - 0.6)
-    let face = Path(roundedRect: rect, cornerSize: CGSize(width: 10.7, height: 10.7))
+    let rect = CGRect(x: 0.5, y: 0.5, width: width - 1, height: height - 1)
+    let face = Path(roundedRect: rect, cornerSize: CGSize(width: rect.height / 2, height: rect.height / 2))
     if increaseContrast {
       context.fill(face, with: .color(Color(nsColor: .controlBackgroundColor)))
       context.stroke(face, with: .color(Color(nsColor: .controlTextColor)), lineWidth: 1)
       return
     }
-    let fillColors = stops.fill
     context.fill(
       face,
-      with: linear(
-        [
-          (0.0, color(0xFFFFFF, alpha: fillColors[0])),
-          (0.48, color(0xFFFFFF, alpha: fillColors[1])),
-          (1.0, color(0xD0D0D1, alpha: fillColors[2])),
-        ],
-        start: point(0, 0),
-        end: point(0, height)
-      )
+      with: .color(Color(.sRGB, red: stops.fill[0], green: stops.fill[1], blue: stops.fill[2]))
     )
-    let rimColors = stops.rim
     context.stroke(
       face,
-      with: linear(
-        [
-          (0.0, color(0xE3E3E4, alpha: rimColors[0])),
-          (0.48, color(0x8E8E90, alpha: rimColors[1])),
-          (1.0, color(0xD1D1D3, alpha: rimColors[2])),
-        ],
-        start: point(width * 0.15, 0),
-        end: point(width * 0.72, height)
-      ),
-      lineWidth: 0.5
+      with: .color(Color(.sRGB, red: stops.rim[0], green: stops.rim[1], blue: stops.rim[2])),
+      lineWidth: 1
     )
   }
 
@@ -716,17 +772,6 @@ private enum FleckPillPainter {
     (1.0, color(0x797D87, alpha: 0)),
   ]
 
-  private static func widenedRimStops(
-    extra: Double,
-    artworkWidth: Double
-  ) -> [(Double, Color)] {
-    activeRim.map { location, color in
-      let x = location * 224
-      let widened = x > 112 ? x + extra : x
-      return (widened / artworkWidth, color)
-    }
-  }
-
   private static func widenedPath(_ path: Path, extra: Double) -> Path {
     func adjust(_ point: CGPoint) -> CGPoint {
       CGPoint(x: point.x > 112 ? point.x + extra : point.x, y: point.y)
@@ -759,10 +804,10 @@ private enum FleckPillPainter {
     return Path(result)
   }
 
+  #if DEBUG
   private static func drawActiveLight(
     in context: GraphicsContext,
-    matrix: CGAffineTransform,
-    visible: Bool
+    matrix: CGAffineTransform
   ) {
     let pool = ellipse(112, 24, 73, 20).applying(matrix)
     fillRadial(
@@ -774,7 +819,6 @@ private enum FleckPillPainter {
         (1.0, color(0xAAAEBA, alpha: 0)),
       ]
     )
-    guard visible else { return }
     let shoulderL = path("M 29 39 C 41 36 43.3 24 51 14 C 57.8 5.2 65 4.4 82 3.8")
     let shoulderR = path("M 195 39 C 183 36 180.7 24 173 14 C 166.2 5.2 159 4.4 142 3.8")
     let shoulderPairs = [(shoulderL, shoulderLeft, 53.0, -41.0, 0.82), (shoulderR, shoulderRight, 171.0, 41.0, 0.66)]
@@ -847,47 +891,43 @@ private enum FleckPillPainter {
       }
     }
   }
+  #endif
 
-  private static func drawRim(
-    in context: GraphicsContext,
-    shell: FleckPillShellGeometry,
-    matrix: CGAffineTransform,
-    expansion: Double,
-    colors: FleckRailColors
+  private static func clippedAboveBaseline(
+    _ context: GraphicsContext,
+    baseline: Double,
+    inset: Double
+  ) -> GraphicsContext {
+    var clipped = context
+    clipped.clip(
+      to: Path(CGRect(x: -2048, y: -2048, width: 4096, height: 2048 + baseline - inset))
+    )
+    return clipped
+  }
+
+  private static func drawBezelEdge(
+    _ contour: Path,
+    top: CGFloat,
+    baseline: CGFloat,
+    light: Bool,
+    increaseContrast: Bool,
+    paperEdge: Bool = false,
+    midStop: Double = 0.55,
+    in context: GraphicsContext
   ) {
-    let contour = path(shell.contour)
-    for (opacity, stops, width, startX, endX) in [
-      (expansion, activeRim, 0.48, 0.0, 224.0),
-      (1 - expansion, idleRim, 0.43, 83.0, 141.0),
-    ] {
-      context.drawLayer { rim in
-        rim.opacity = opacity
-        drawBlurred(in: rim, transform: matrix, radius: 0.7, opacity: 0.24) { glow in
-          fillLinearStroke(
-            glow,
-            path: contour,
-            width: 1.25,
-            transform: .identity,
-            stops: stops,
-            start: point(startX, 0),
-            end: point(endX, 0)
-          )
-        }
-        fillLinearStroke(
-          rim,
-          path: contour,
-          width: width,
-          transform: matrix,
-          stops: stops,
-          start: point(startX, 0, transform: matrix),
-          end: point(endX, 0, transform: matrix)
-        )
-      }
-    }
-    context.stroke(
-      contour.applying(matrix),
-      with: .color(colors.borderColor),
-      lineWidth: expansion > 0.5 ? 0.48 : 0.43
+    let ink = light ? 0x000000 : 0xFFFFFF
+    let alpha = increaseContrast ? 0.5 : (light ? 0.11 : 0.13)
+    let middle = paperEdge ? (increaseContrast ? 0.3 : (light ? 0.067 : 0.08)) : alpha * 0.6
+    let width: CGFloat = increaseContrast ? 1 : 0.5
+    let clipped = clippedAboveBaseline(context, baseline: baseline, inset: 0.2)
+    clipped.stroke(
+      contour,
+      with: linear(
+        [(0, color(UInt32(ink), alpha: alpha)), (midStop, color(UInt32(ink), alpha: middle)), (1, color(UInt32(ink), alpha: 0))],
+        start: CGPoint(x: 0, y: top),
+        end: CGPoint(x: 0, y: baseline)
+      ),
+      style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
     )
   }
 
@@ -898,78 +938,57 @@ private enum FleckPillPainter {
     clip: Path,
     matrix: CGAffineTransform,
     haloVisible: Bool,
-    colors: FleckRailColors
+    colors: FleckRailColors,
+    ink signalColor: Color,
+    usesPaperGlint: Bool = true
   ) {
-    let signalColor = colors.liveColor
-    let coreLight = [
-      (0.0, signalColor.opacity(0)),
-      (0.08, signalColor.opacity(0.4)),
-      (0.27, signalColor.opacity(0.93)),
-      (0.5, signalColor),
-      (0.73, signalColor.opacity(0.93)),
-      (0.92, signalColor.opacity(0.4)),
-      (1.0, signalColor.opacity(0)),
-    ]
-    let lineLight = [
-      (0.0, signalColor.opacity(0.4)),
-      (0.12, signalColor.opacity(0.64)),
-      (0.88, signalColor.opacity(0.64)),
-      (1.0, signalColor.opacity(0.4)),
-    ]
-    let glintLight = [
-      (0.0, signalColor),
-      (0.17, signalColor.opacity(0.95)),
-      (0.45, signalColor.opacity(0.36)),
-      (1.0, signalColor.opacity(0)),
-    ]
     context.drawLayer { signal in
       signal.opacity = frame.signalOpacity
       signal.clip(to: clip)
       if geometry.waveOpacity > 0 {
         signal.drawLayer { wave in
-          wave.opacity = geometry.waveOpacity
-          let core = path(geometry.core)
+          let quietInk = 1 - 0.06 * (1 - FleckPillGeometry.clamp(frame.energy / 0.12))
+          wave.opacity = geometry.waveOpacity * quietInk
+          let waveStart = 112 - 56 * FleckPillMotion.liveWaveFootprint
+          let waveEnd = 112 + 56 * FleckPillMotion.liveWaveFootprint
+          let core = path(geometry.core).applying(matrix)
+          let lighting = linear(
+            [
+              (0.0, signalColor.opacity(0)), (0.08, signalColor.opacity(0.4)),
+              (0.27, signalColor.opacity(0.93)), (0.5, signalColor),
+              (0.73, signalColor.opacity(0.93)), (0.92, signalColor.opacity(0.4)),
+              (1.0, signalColor.opacity(0)),
+            ],
+            start: point(waveStart, 25, transform: matrix),
+            end: point(waveEnd, 25, transform: matrix)
+          )
           if haloVisible {
-            let scatter = path(geometry.scatter).applying(CGAffineTransform(translationX: 0, y: 0.8))
-            drawBlurred(in: wave, transform: matrix, radius: 3.8, opacity: 0.34) { glow in
-              glow.fill(
-                scatter,
-                with: linear(coreLight, start: point(56, 25), end: point(168, 25))
-              )
-            }
-            drawBlurred(in: wave, transform: matrix, radius: 2.8, opacity: 0.68) { glow in
-              glow.fill(
-                core,
-                with: linear(coreLight, start: point(56, 25), end: point(168, 25))
-              )
-            }
-            drawBlurred(in: wave, transform: matrix, radius: 0.7, opacity: 0.75) { glow in
-              glow.fill(
-                core,
-                with: linear(coreLight, start: point(56, 25), end: point(168, 25))
-              )
+            wave.drawLayer { glow in
+              glow.opacity = colors.pillBezelIsLight ? 0.16 : 0.26
+              glow.addFilter(.blur(radius: 1.05))
+              glow.fill(core, with: lighting)
             }
           }
-          wave.fill(
-            core.applying(matrix),
-            with: linear(
-              coreLight,
-              start: point(56, 25, transform: matrix),
-              end: point(168, 25, transform: matrix)
-            )
-          )
+          wave.fill(core, with: lighting)
         }
       }
       if geometry.lineOpacity > 0 {
         signal.drawLayer { line in
           line.opacity = geometry.lineOpacity
           let stroke = path(geometry.line)
+          let closureInk = usesPaperGlint ? 1 + 0.5 * (1 - frame.expansion) * frame.processingMix : 1
           if haloVisible {
-            drawBlurred(in: line, transform: matrix, radius: 2.8, opacity: 0.19) { glow in
-              glow.fill(
-                stroked(stroke, width: 0.9, lineCap: .butt),
-                with: .color(signalColor)
-              )
+            let glow = stroked(stroke, width: 0.9, lineCap: .butt)
+            if usesPaperGlint {
+              line.drawLayer { layer in
+                layer.opacity = 0.1
+                layer.addFilter(.blur(radius: 1.05))
+                layer.fill(glow.applying(matrix), with: .color(signalColor))
+              }
+            } else {
+              drawBlurred(in: line, transform: matrix, radius: 1.4, opacity: 0.1) { layer in
+                layer.fill(glow, with: .color(signalColor))
+              }
             }
           }
           fillLinearStroke(
@@ -978,21 +997,44 @@ private enum FleckPillPainter {
             width: 0.72,
             transform: matrix,
             lineCap: .round,
-            stops: lineLight,
+            stops: [
+              (0, signalColor.opacity(0.4 * closureInk)),
+              (0.12, signalColor.opacity(0.64 * closureInk)),
+              (0.88, signalColor.opacity(0.64 * closureInk)),
+              (1, signalColor.opacity(0.4 * closureInk)),
+            ],
             start: point(76, 0, transform: matrix),
             end: point(148, 0, transform: matrix)
           )
+          guard frame.glintOpacity > 0 else { return }
           line.drawLayer { glint in
             glint.opacity = frame.glintOpacity
-            let x = 76 + 72 * frame.glint
-            let gradientMatrix = radialMatrix(center: point(x, 26.4), radiusX: 7, radiusY: 2.4, angle: 0, outer: matrix)
+            let paper = FleckPillMotion.processingGlintRailGeometry(progress: frame.glint)
+            let x = usesPaperGlint ? paper.centerX : 76 + 72 * frame.glint
+            let y = usesPaperGlint ? colors.paperProcessingGlintY : 26.4
+            let radius = usesPaperGlint ? 3 * paper.sigma : 7
+            let stops: [(Double, Color)]
+            if usesPaperGlint {
+              let oneThird: Double = 1.0 / 3
+              let twoThirds: Double = 2.0 / 3
+              stops = [
+                (0.0, signalColor.opacity(0.96)), (oneThird, signalColor.opacity(0.58)),
+                (twoThirds, signalColor.opacity(0.13)), (1.0, signalColor.opacity(0.01)),
+              ]
+            } else {
+              stops = [
+                (0.0, signalColor), (0.17, signalColor.opacity(0.95)),
+                (0.45, signalColor.opacity(0.36)), (1.0, signalColor.opacity(0)),
+              ]
+            }
+            let gradientMatrix = radialMatrix(center: point(x, y), radiusX: radius, radiusY: 2.4, angle: 0, outer: matrix)
             if haloVisible {
-              drawBlurred(in: glint, transform: matrix, radius: 2, opacity: 0.8) { bloom in
+              drawBlurred(in: glint, transform: matrix, radius: 1.2, opacity: 0.4) { bloom in
                 fillRadial(
                   in: bloom,
-                  shape: ellipse(x, 26.4, 14, 3),
-                  transform: radialMatrix(center: point(x, 26.4), radiusX: 7, radiusY: 2.4, angle: 0, outer: .identity),
-                  stops: glintLight
+                  shape: ellipse(x, y, 2 * radius, 3),
+                  transform: radialMatrix(center: point(x, y), radiusX: radius, radiusY: 2.4, angle: 0, outer: .identity),
+                  stops: stops
                 )
               }
             }
@@ -1000,9 +1042,9 @@ private enum FleckPillPainter {
               core.opacity = 0.84
               fillRadial(
                 in: core,
-                shape: ellipse(x, 26.4, 13, 2.1).applying(matrix),
+                shape: ellipse(x, y, 2 * radius, 2.1).applying(matrix),
                 transform: gradientMatrix,
-                stops: glintLight
+                stops: stops
               )
             }
             fillRadialStroke(
@@ -1011,7 +1053,7 @@ private enum FleckPillPainter {
               width: 0.9,
               transform: matrix,
               gradientTransform: gradientMatrix,
-              stops: glintLight
+              stops: stops
             )
           }
         }
@@ -1108,7 +1150,7 @@ private enum FleckPillPainter {
   }
 
   private static func path(_ vector: FleckPillVectorPath) -> Path {
-    var result = Path()
+    let result = CGMutablePath()
     for command in vector.commands {
       switch command {
       case .move(let point):
@@ -1121,12 +1163,12 @@ private enum FleckPillPainter {
         result.closeSubpath()
       }
     }
-    return result
+    return Path(result)
   }
 
   private static func path(_ data: String) -> Path {
     var tokens = data.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-    var result = Path()
+    let result = CGMutablePath()
     while !tokens.isEmpty {
       let command = tokens.removeFirst()
       switch command {
@@ -1142,10 +1184,10 @@ private enum FleckPillPainter {
       case "Z":
         result.closeSubpath()
       default:
-        return result
+        return Path(result)
       }
     }
-    return result
+    return Path(result)
   }
 
   private static func ellipse(_ x: Double, _ y: Double, _ radiusX: Double, _ radiusY: Double) -> Path {
@@ -1179,7 +1221,8 @@ private enum FleckPillPainter {
 
   private static func viewMatrix(
     shell: FleckPillTransform = FleckPillTransform(translateX: 0, translateY: 0, scaleX: 1, scaleY: 1),
-    light: FleckPillTransform? = nil
+    light: FleckPillTransform? = nil,
+    yOffset: CGFloat = 0
   ) -> CGAffineTransform {
     let inner = light ?? FleckPillTransform(translateX: 0, translateY: 0, scaleX: 1, scaleY: 1)
     let scale = FleckPillGeometry.artworkScale
@@ -1189,7 +1232,7 @@ private enum FleckPillPainter {
       c: 0,
       d: scale * shell.scaleY * inner.scaleY,
       tx: scale * (8 + shell.translateX + shell.scaleX * inner.translateX),
-      ty: scale * (12 + shell.translateY + shell.scaleY * inner.translateY)
+      ty: yOffset + scale * (12 + shell.translateY + shell.scaleY * inner.translateY)
     )
   }
 
@@ -1216,8 +1259,8 @@ private enum FleckPillPainter {
 
   private static func cgPoint(_ point: FleckPillPoint) -> CGPoint {
     CGPoint(
-      x: number(FleckPillVectorPath.number(point.x)),
-      y: number(FleckPillVectorPath.number(point.y))
+      x: FleckPillVectorPath.canonical(point.x),
+      y: FleckPillVectorPath.canonical(point.y)
     )
   }
 
@@ -1232,6 +1275,7 @@ func drawFleckErrorRepairProgress(
   reduceTransparency: Bool,
   colors: FleckRailColors,
   layout: FleckErrorLayout,
+  centerX: Double? = nil,
   in context: GraphicsContext
 ) {
   FleckPillPainter.drawErrorRepairProgress(
@@ -1240,7 +1284,18 @@ func drawFleckErrorRepairProgress(
     reduceTransparency: reduceTransparency,
     colors: colors,
     layout: layout,
+    centerX: centerX,
     in: context
   )
+}
+
+extension FleckPillPainter {
+  fileprivate static func glassPath(_ fill: FleckPillVectorPath) -> Path {
+    path(fill)
+  }
+
+  fileprivate static func glassViewMatrix(shell: FleckPillTransform) -> CGAffineTransform {
+    viewMatrix(shell: shell)
+  }
 }
 #endif

@@ -201,3 +201,18 @@ func resolverDoesNotTurnCorruptStoreDataIntoAnEmptyDictionary() async throws {
     try await resolver.resolve("raw")
   }
 }
+
+@Test
+func resolverAppliesTheAudioDecisionForExactlyThatText() async throws {
+  let entry = PersonalDictionaryEntry(preferredForm: "FleckApp", aliases: [])
+  let pinned = try resolverCaptureContext(revision: 4, entry: entry)
+  let resolver = PersonalDictionaryTranscriptResolver().withAudioDecision { text in
+    text == "open fleckapp" ? .init(terms: ["FleckApp"], heard: text) : nil
+  }
+
+  let decided = try await resolver.resolve("open fleckapp", context: pinned)
+  let other = try await resolver.resolve("then open fleckapp", context: pinned)
+
+  #expect(decided.baseline == "open fleckapp")
+  #expect(other.baseline == "then open FleckApp")
+}

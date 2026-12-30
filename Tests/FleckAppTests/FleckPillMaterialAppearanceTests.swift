@@ -10,8 +10,8 @@ import Testing
 @testable import FleckApp
 
 @Test @MainActor
-func FleckPillMaterialRemainsDarkAcrossEveryPoseAndAccessibilityMode() throws {
-  func darkShellCoverage(
+func FleckPillMaterialMatchesTheAppearanceBezelAcrossEveryPoseAndAccessibilityMode() throws {
+  func bezelShellCoverage(
     frame: FleckPillArtworkFrame,
     layers: FleckPillCanvasLayers,
     colors: FleckRailColors
@@ -46,8 +46,9 @@ func FleckPillMaterialRemainsDarkAcrossEveryPoseAndAccessibilityMode() throws {
     let transformedShellPath = shellPath.applying(transform)
     let center = shell.shellTransform.applying(to: FleckPillPoint(x: 112, y: 20))
     let centerX = scale * CGFloat(8 + center.x)
+    let light = colors.pillBezelIsLight
     let renderer = ImageRenderer(content: ZStack {
-      Color.white
+      light ? Color.black : Color.white
       FleckPillCanvas(frame: frame, layers: layers, colors: colors)
     }.frame(width: 180, height: 39))
     renderer.scale = 1
@@ -68,7 +69,8 @@ func FleckPillMaterialRemainsDarkAcrossEveryPoseAndAccessibilityMode() throws {
         ) else { continue }
         guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
         interiorPixels += 1
-        if color.redComponent < 0.25 && color.greenComponent < 0.25 && color.blueComponent < 0.25 {
+        let channels = [color.redComponent, color.greenComponent, color.blueComponent]
+        if light ? channels.allSatisfy({ $0 > 0.75 }) : channels.allSatisfy({ $0 < 0.25 }) {
           darkPixels += 1
         }
       }
@@ -97,7 +99,8 @@ func FleckPillMaterialRemainsDarkAcrossEveryPoseAndAccessibilityMode() throws {
           )
           for pose in FleckPillPose.allCases {
             let motionFrame = try FleckPillGeometry.pose(named: pose.rawValue)
-            let coverage = try darkShellCoverage(
+            #expect(colors.pillBezelIsLight == (appearance == .light))
+            let coverage = try bezelShellCoverage(
               frame: motionFrame.artworkFrame,
               layers: layers,
               colors: colors
@@ -374,7 +377,12 @@ private func captureFleckCapsuleErrorTerminalBitmap(
   destination: URL
 ) throws -> FleckCapsuleCaptureGeometry {
   try #require(!controller.panel.isVisible)
-  let expectedContext = fixture.context.presentationContext()
+  let expectedContext: DictationCapsuleContext = switch fixture.context.status {
+  case .routingFailure, .repairingModel:
+    .init(status: .idle, sessionID: fixture.context.sessionID)
+  default:
+    fixture.context.presentationContext()
+  }
   let expectedAction = expectedContext.status == .idle ? nil : fixture.action
   try #require(controller.currentContext == expectedContext)
   try #require(controller.presentationModel.action == expectedAction)
@@ -1110,7 +1118,7 @@ func FleckCapsuleErrorAndTerminalThemesRenderWithInjectedAccessibility() async t
         failureKind: .generic
       ),
       action: nil,
-      expectedErrorKind: .dictation
+      expectedErrorKind: .transcription
     ),
     FleckCapsuleErrorTerminalFixture(
       name: "routing-failure",
@@ -1129,7 +1137,7 @@ func FleckCapsuleErrorAndTerminalThemesRenderWithInjectedAccessibility() async t
         failureKind: .generic
       ),
       action: .openDestination,
-      expectedErrorKind: .attention
+      expectedErrorKind: nil
     ),
     FleckCapsuleErrorTerminalFixture(
       name: "save-failure",
@@ -1146,7 +1154,7 @@ func FleckCapsuleErrorAndTerminalThemesRenderWithInjectedAccessibility() async t
         failureKind: .save
       ),
       action: .copy,
-      expectedErrorKind: .attention
+      expectedErrorKind: .save
     ),
     FleckCapsuleErrorTerminalFixture(
       name: "insertion-failure",
@@ -1191,7 +1199,27 @@ func FleckCapsuleErrorAndTerminalThemesRenderWithInjectedAccessibility() async t
         pipelineStage: .capture
       ),
       action: nil,
-      expectedErrorKind: .repairing
+      expectedErrorKind: nil
+    ),
+    FleckCapsuleErrorTerminalFixture(
+      name: "speech-unavailable",
+      context: DictationCapsuleContext(
+        status: .failed("Synthetic speech service unavailability"),
+        failureStage: .capture,
+        failureKind: .speechUnavailable
+      ),
+      action: nil,
+      expectedErrorKind: .speechUnavailable
+    ),
+    FleckCapsuleErrorTerminalFixture(
+      name: "dictation-interrupted",
+      context: DictationCapsuleContext(
+        status: .failed("Synthetic capture interruption"),
+        failureStage: .capture,
+        failureKind: .interrupted
+      ),
+      action: nil,
+      expectedErrorKind: .interrupted
     ),
   ]
   let families = FleckColorTheme.allCases
@@ -1200,10 +1228,8 @@ func FleckCapsuleErrorAndTerminalThemesRenderWithInjectedAccessibility() async t
     (.dark, .dark, .darkAqua, "dark"),
   ]
   #expect(families.count == 8)
-  #expect(fixtures.count == 10)
-  #expect(FleckErrorKind.allCases.filter { $0 != .usedOriginal }.allSatisfy { kind in
-    fixtures.contains { $0.expectedErrorKind == kind }
-  })
+  #expect(fixtures.count == 12)
+  #expect(Set(fixtures.compactMap(\.expectedErrorKind)) == Set(FleckErrorKind.paperCases))
 
   let frozenNow = ProcessInfo.processInfo.systemUptime
   var captures: [FleckCapsuleCaptureRecord] = []
@@ -1316,8 +1342,9 @@ func FleckCapsuleErrorAndTerminalThemesRenderWithInjectedAccessibility() async t
                 context: displayedContext
               )
               let captureSize: CGSize
-              if fixture.expectedErrorKind != nil {
-                captureSize = DictationCapsuleController.errorSurfaceSize
+              if let kind = fixture.expectedErrorKind {
+                let layout = try #require(kind.paperLayout)
+                captureSize = CGSize(width: layout.canvasWidth, height: layout.canvasHeight)
               } else if controller.fleckPillModel.usesFixedHost {
                 captureSize = DictationCapsuleController.livePillHostSize
               } else {

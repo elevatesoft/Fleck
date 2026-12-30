@@ -4,36 +4,20 @@ import Testing
 @Suite
 struct UnappliedContainsReferenceSourceTests {
   @Test
-  func listedSourceFilesOnlyCallContainsThroughAClosure() throws {
-    let packageRoot = URL(fileURLWithPath: #filePath)
+  func noSourceFilePassesAnUnappliedContainsReference() throws {
+    let sources = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
-    let listedPaths = [
-      "Sources/FleckApp/AppState.swift",
-      "Sources/FleckApp/EditorNoteDataTarget.swift",
-      "Sources/FleckApp/NativeRichTextEditor.swift",
-      "Sources/FleckApp/NoteDataPanel.swift",
-      "Sources/FleckApp/SettingsNumericValue.swift",
-      "Sources/FleckApp/SettingsSearch.swift",
-      "Sources/FleckApp/ShellArgument.swift",
-      "Sources/FleckApp/FaithfulCleanupValidator.swift",
-      "Sources/FleckApp/DictationSectionInsertion.swift",
-      "Sources/FleckCore/LocalWritingCorpus.swift",
-    ]
+      .appendingPathComponent("Sources")
+      .resolvingSymlinksInPath()
+    var isDirectory: ObjCBool = false
+    #expect(FileManager.default.fileExists(atPath: sources.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+    let enumerator = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
     let reference = try NSRegularExpression(pattern: #"\.contains\b(?!\s*[(<{])"#)
     var scanned = 0
-    var missing: [String] = []
     var offenders: [String] = []
-    for path in listedPaths {
-      let file = packageRoot.appendingPathComponent(path)
-      var isDirectory: ObjCBool = false
-      guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory),
-        !isDirectory.boolValue
-      else {
-        missing.append(path)
-        continue
-      }
+    for case let file as URL in enumerator where file.pathExtension == "swift" {
       scanned += 1
       let text = try String(contentsOf: file, encoding: .utf8)
       var lineNumber = 0
@@ -42,15 +26,14 @@ struct UnappliedContainsReferenceSourceTests {
         guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") else { return }
         let range = NSRange(line.startIndex..., in: line)
         if reference.firstMatch(in: line, range: range) != nil {
-          offenders.append("\(path):\(lineNumber)")
+          offenders.append("\(file.lastPathComponent):\(lineNumber)")
         }
       }
     }
-    #expect(listedPaths.count == 10)
-    #expect(scanned == listedPaths.count, "Unscanned source files: \(missing)")
+    #expect(scanned > 100)
     #expect(
       offenders.isEmpty,
-      "Unapplied .contains reference: Release builds can miscompile unapplied CharacterSet and Set method references. Call it in a closure instead: \(offenders)"
+      "Unapplied .contains reference: Release builds return the inverse for CharacterSet. Call it in a closure instead: \(offenders)"
     )
   }
 }

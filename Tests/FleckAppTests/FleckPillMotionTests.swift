@@ -96,3 +96,15 @@
     #expect(clock.snapshot().playing)
   }
 #endif
+
+
+@Test func FleckPillProcessingGlintUsesThePaperRailFractions() {
+  let start = FleckPillMotion.processingGlintRailGeometry(progress: 0)
+  let middle = FleckPillMotion.processingGlintRailGeometry(progress: 0.5)
+  let end = FleckPillMotion.processingGlintRailGeometry(progress: 1)
+  #expect(abs(start.centerX - 91.975) < 0.0001)
+  #expect(abs(end.centerX - 137.2) < 0.0001)
+  #expect(abs(middle.centerX - (start.centerX + end.centerX) / 2) < 0.0001)
+  #expect(abs(start.sigma - 2.07) < 0.0001)
+  #expect(end.sigma == start.sigma)
+}

@@ -17,52 +17,58 @@ func WorkspaceSearchSourceAuditUsesTheProductionPanelAndNativeOverlay() throws {
     contentsOf: root.appendingPathComponent("Sources/FleckApp/WorkspaceSearchView.swift"),
     encoding: .utf8
   )
+  let panelView = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesSearchPanel.swift"),
+    encoding: .utf8
+  )
 
   for required in [
     "WorkspaceSearchView(",
-    "searchController.present(for: appState.workspace.selectedNoteID)",
-    "accent: theme.color(.accent)",
+    "for: appState.workspace.selectedNoteID,",
+    "presentPanel(.search, activation: .keyboard)",
     ".keyboardShortcut(\"f\", modifiers: .command)",
     ".accessibilityLabel(\"Search notes\")",
     ".help(\"Search notes",
     ".overlay",
-    ".allowsHitTesting(!searchController.isPresented)",
-    ".disabled(searchController.isPresented)",
-    ".accessibilityHidden(searchController.isPresented)",
+    ".allowsHitTesting(!isBlockingOverlayPresented)",
+    ".disabled(isBlockingOverlayPresented)",
+    ".accessibilityHidden(isBlockingOverlayPresented)",
   ] {
     #expect(notesPanel.contains(required), Comment(rawValue: required))
   }
+  #expect(notesPanel.contains(
+    "noteLinkPickerController.isPresented || isNonPickerBlockingOverlayPresented"
+  ))
+  let blockingOverlay = try #require(
+    notesPanel.components(separatedBy: "private var isNonPickerBlockingOverlayPresented: Bool {")
+      .dropFirst().first?.components(separatedBy: "}").first
+  )
+  #expect(blockingOverlay.contains("searchController.isPresented"))
+  #expect(searchView.contains("return NotesSearchPanel("))
+  #expect(searchView.contains("Set<UUID>"))
   for required in [
-    "TextField(",
-    ".onKeyPress(.upArrow)",
-    ".onKeyPress(.downArrow)",
-    ".onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in",
-    "isInitialPress: press.phase == .down",
-    ".onKeyPress(.escape)",
+    "NotesPanelQueryField(",
+    "#selector(NSResponder.moveUp(_:))",
+    "#selector(NSResponder.moveDown(_:))",
+    "#selector(NSResponder.insertNewline(_:))",
+    "isInitialPress: !(event?.type == .keyDown && event?.isARepeat == true)",
+    "#selector(NSResponder.cancelOperation(_:))",
+    "guard !textView.hasMarkedText() else { return false }",
     "accessibilityValue",
     "Selected",
     "Not selected",
-    "Set<UUID>",
     "ScrollView",
     "LazyVStack",
-    ".onMoveCommand",
     ".onExitCommand",
   ] {
-    #expect(searchView.contains(required), Comment(rawValue: required))
+    #expect(panelView.contains(required), Comment(rawValue: required))
   }
-  #expect(
-    searchView.components(
-      separatedBy: "WorkspaceSearchHighlightedText("
-    ).count - 1 == 2
-  )
-  #expect(searchView.contains("Text(workspaceSearchHighlightedAttributedString("))
-  #expect(searchView.components(separatedBy: ".equatable()").count - 1 == 2)
-  #expect(searchView.components(separatedBy: "underlineMatches: isSelected").count - 1 == 2)
-  #expect(searchView.contains("accent: isSelected ? theme.color(.selectionText) : matchInk"))
-  #expect(searchView.contains("accent: compact || paint != nil ? theme.color(.caption)"))
-  #expect(searchView.contains(": isSelected ? theme.color(.selectionText) : accent"))
+  #expect(panelView.components(separatedBy: "NotesPanelHighlightedText(").count - 1 == 2)
+  #expect(panelView.contains("Text(workspaceSearchHighlightedAttributedString("))
+  #expect(panelView.components(separatedBy: ".equatable()").count - 1 == 2)
+  #expect(panelView.components(separatedBy: "underlines: theme.increasedContrast").count - 1 == 2)
   #expect(searchView.contains(
-    #".accessibilityLabel(snippet.isEmpty ? result.displayTitle : "\(result.displayTitle), \(snippet)")"#
+    #"accessibilityLabel: snippet.isEmpty ? result.displayTitle : "\(result.displayTitle), \(snippet)""#
   ))
   #expect(!searchView.contains(".sheet("))
   #expect(!searchView.contains("NativeRichTextEditor("))
@@ -73,9 +79,15 @@ func WorkspaceSearchSourceAuditUsesTheProductionPanelAndNativeOverlay() throws {
   #expect(!searchView.contains("matchedGeometryEffect"))
   #expect(notesPanel.contains("workspaceSearchPresentationTransition"))
   #expect(notesPanel.contains("scale(scale: 0.98, anchor: .topTrailing)"))
-  #expect(searchView.contains(".frame(maxWidth: 360"))
-  #expect(searchView.contains(".padding(.horizontal, 10)"))
-  #expect(searchView.contains(".padding(.top, 8)"))
+  #expect(panelView.contains("static let width: CGFloat = 560"))
+  #expect(panelView.contains("static let compactWidth: CGFloat = 400"))
+  #expect(panelView.contains("static let activityWidth: CGFloat = 440"))
+  #expect(panelView.contains("controller.kind == .backlinks || controller.kind == .activity"))
+  #expect(panelView.contains("case .activity: Self.activityWidth"))
+  #expect(panelView.contains("case .backlinks: Self.compactWidth"))
+  #expect(panelView.contains("case .search, .trash: Self.width"))
+  #expect(panelView.contains("min(width, geometry.size.width - 32)"))
+  #expect(panelView.contains(".padding(.top, Self.topInset)"))
 
   let formattingBar = try #require(notesPanel.components(separatedBy: "private struct FormattingBar: View").last)
   let formattingBarSurface = try #require(
@@ -95,7 +107,7 @@ func WorkspaceSearchSourceAuditUsesTheProductionPanelAndNativeOverlay() throws {
 }
 
 @Test
-func WorkspaceSearchSourceAuditKeepsTheFieldOutlineLimitedToDarkSolidHighContrastFocus() throws {
+func WorkspaceSearchSourceAuditKeepsTheQueryFieldUnringedAndTheLinkPickerSurface() throws {
   let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
@@ -104,35 +116,32 @@ func WorkspaceSearchSourceAuditKeepsTheFieldOutlineLimitedToDarkSolidHighContras
     contentsOf: root.appendingPathComponent("Sources/FleckApp/WorkspaceSearchView.swift"),
     encoding: .utf8
   )
+  let panelView = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesSearchPanel.swift"),
+    encoding: .utf8
+  )
   let queryField = try #require(
-    searchView
-      .components(separatedBy: "TextField(\"Search notes\"")
+    panelView
+      .components(separatedBy: "struct NotesPanelQueryField: NSViewRepresentable {")
       .dropFirst()
       .first?
-      .components(separatedBy: ".onKeyPress(.upArrow)")
+      .components(separatedBy: "final class Coordinator")
       .first
   )
 
-  #expect(queryField.contains(".textFieldStyle(.plain)"))
-  #expect(queryField.contains(".focused($isQueryFocused)"))
-  #expect(queryField.contains(".accessibilityLabel(\"Search notes\")"))
-  #expect(queryField.contains(".accessibilityHint(\"Search note titles and bodies\")"))
-  #expect(!queryField.contains(".fleckNeutralControlOutline("))
-  let queryRowChrome = try #require(
-    searchView.components(separatedBy: ".padding(.horizontal, 6)\n            .frame(minHeight: 26)")
-      .dropFirst().first?.components(separatedBy: "Button(action: onDismiss)").first
-  )
-  #expect(queryRowChrome.contains(".fleckNeutralControlOutline("))
-  #expect(queryRowChrome.contains("isFocused: compact && solid.increasedContrast && isQueryFocused"))
-  #expect(searchView.contains("let compact = solid.isActive"))
-  #expect(searchView.contains("solid: solid, cornerRadius: 10, idleOutline: paint?.searchOutline"))
+  #expect(queryField.contains("view.focusRingType = .none"))
+  #expect(queryField.contains("view.isBordered = false"))
+  #expect(queryField.contains("view.setAccessibilityLabel(field.label)"))
+  #expect(queryField.contains("view.setAccessibilityHelp(field.hint)"))
+  #expect(searchView.contains("label: \"Search notes\""))
+  #expect(searchView.contains("hint: \"Search note titles and bodies\""))
+  #expect(!panelView.contains(".fleckNeutralControlOutline("))
   let surface = try #require(searchView.components(separatedBy: "struct NotesQueryPanelChrome: ViewModifier")
     .last?.components(separatedBy: "static func snippet(").first)
-  #expect(surface.contains("@Environment(\\.fleckThemeSnapshot) private var theme"))
-  #expect(surface.contains(".background(solid.isActive && solid.paint == nil ? Self.surface : theme.color(.card), in: shape)"))
-  #expect(surface.contains("RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)"))
-  #expect(surface.contains("shape.strokeBorder(solid.increasedContrast ? solid.outline : solid.paint?.outline ?? Self.outline)"))
-  #expect(surface.contains("shape.strokeBorder(.quaternary)"))
+  #expect(surface.contains("let palette: NotesPanelPalette"))
+  #expect(surface.contains("shape.fill(palette.surface).shadow(color: palette.shadow"))
+  #expect(surface.contains("RoundedRectangle(cornerRadius: 10, style: .continuous)"))
+  #expect(surface.contains("shape.strokeBorder(palette.outline)"))
   #expect(surface.contains(".allowsHitTesting(false)"))
 }
 
@@ -149,8 +158,16 @@ func WorkspaceSearchSourceAuditRetainsFolderAwareUnderlayAndNewNoteRouting() thr
 
   #expect(source.contains("folderNavigator"))
   #expect(source.contains("scopedEditor"))
-  #expect(source.contains(".allowsHitTesting(!searchController.isPresented)"))
-  #expect(source.contains(".accessibilityHidden(searchController.isPresented)"))
+  #expect(source.contains(".allowsHitTesting(!isBlockingOverlayPresented)"))
+  #expect(source.contains(".accessibilityHidden(isBlockingOverlayPresented)"))
+  #expect(source.contains(
+    "noteLinkPickerController.isPresented || isNonPickerBlockingOverlayPresented"
+  ))
+  let blockingOverlay = try #require(
+    source.components(separatedBy: "private var isNonPickerBlockingOverlayPresented: Bool {")
+      .dropFirst().first?.components(separatedBy: "}").first
+  )
+  #expect(blockingOverlay.contains("searchController.isPresented"))
   #expect(source.contains("appState.addNote(inFolderID: activeFolderID)"))
   #expect(source.contains("currentNoteIDs:"))
   #expect(source.contains("activateNoteAndScope"))

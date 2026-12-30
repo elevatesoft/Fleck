@@ -783,6 +783,46 @@
     }
   }
 
+  struct AgentSettingsSetupStep<Content: View>: View {
+    let number: Int
+    let title: String
+    let content: Content
+    @Environment(\.agentsConnectPalette) private var inheritedPalette
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckUIFont) private var font
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(_ number: Int, title: String, @ViewBuilder content: () -> Content) {
+      self.number = number
+      self.title = title
+      self.content = content()
+    }
+
+    var body: some View {
+      let palette = inheritedPalette ?? AgentsConnectPalette.resolve(theme: theme)
+      HStack(alignment: .top, spacing: 12) {
+        Text("\(number)")
+          .font(font.font(size: scaled(11), weight: .semibold))
+          .foregroundStyle(palette.primaryText)
+          .frame(minWidth: 20, minHeight: 20)
+          .background(Capsule().fill(palette.stepBadgeFill))
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+          Text(title)
+            .font(font.font(size: scaled(12), weight: .semibold))
+            .foregroundStyle(palette.primaryText)
+            .accessibilityAddTraits(.isHeader)
+          content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+
+    private func scaled(_ size: CGFloat) -> CGFloat {
+      SettingsPaperStyle.scaled(size, for: dynamicTypeSize)
+    }
+  }
+
   struct AgentSettingsPaperButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.fleckThemeSnapshot) private var theme
@@ -980,6 +1020,11 @@
   }
 
   extension View {
+    func agentDisclosureInsets(_ typeSize: DynamicTypeSize) -> some View {
+      frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, typeSize.isAccessibilitySize ? 16 : 28)
+    }
+
     @ViewBuilder
     func agentPaperDisclosure(_ enabled: Bool, useDefaultStyle: Bool = false) -> some View {
       if enabled {

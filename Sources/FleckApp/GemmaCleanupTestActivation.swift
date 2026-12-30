@@ -30,6 +30,30 @@ enum GemmaCleanupTestActivation {
   private static let runtimeFailureMessage =
     "Fleck could not verify the local cleanup model. Repair the Gemma cleanup model in Settings and try again."
 
+  @MainActor static var speechIsBusy: (@MainActor () -> Bool)?
+  @MainActor static var yieldsToSpeech: @MainActor () -> Bool = {
+    !GemmaCleanupCandidateComposition.canCoexistWithSpeech
+  }
+
+  @MainActor static var retryQuietPeriod: Duration = .seconds(60)
+
+  @MainActor
+  static func waitUntilSpeechIsIdle(quietFor quietPeriod: Duration = .zero) async {
+    guard yieldsToSpeech(), let isBusy = speechIsBusy else { return }
+    let clock = ContinuousClock()
+    var idleSince: ContinuousClock.Instant?
+    while !Task.isCancelled {
+      if isBusy() {
+        idleSince = nil
+      } else {
+        let since = idleSince ?? clock.now
+        idleSince = since
+        if clock.now - since >= quietPeriod { return }
+      }
+      try? await Task.sleep(for: .milliseconds(min(500, max(100, Int(quietPeriod.components.seconds) * 10))))
+    }
+  }
+
   private static let probeBaseline = "Hello world."
   private static let probeTimeout: Duration = .seconds(90)
 
@@ -56,31 +80,68 @@ enum GemmaCleanupTestActivation {
 
     func startup() async throws {
       proofRepositoryURL = nil
-      guard
-        let manager,
-        case .ready(let repositoryURL) = manager.verifiedLoadState
-      else {
-        throw RuntimeError.repositoryUnavailable
-      }
-
-      do {
-        try await probe(helperExecutableURL, repositoryURL)
+      var quietPeriod = Duration.zero
+      while true {
+        await GemmaCleanupTestActivation.waitUntilSpeechIsIdle(quietFor: quietPeriod)
         try Task.checkCancellation()
         guard
-          case .ready(let currentRepositoryURL) = manager.verifiedLoadState,
-          currentRepositoryURL == repositoryURL
+          let manager,
+          case .ready(let repositoryURL) = manager.verifiedLoadState
         else {
-          throw RuntimeError.repositoryChanged
+          throw RuntimeError.repositoryUnavailable
         }
-        proofRepositoryURL = repositoryURL
-      } catch {
-        proofRepositoryURL = nil
-        markRepairIfNeeded(
-          manager: manager,
-          failedRepositoryURL: repositoryURL,
-          error: error
-        )
-        throw error
+
+        do {
+          guard try await probeYieldingToSpeech(repositoryURL) else {
+            quietPeriod = GemmaCleanupTestActivation.retryQuietPeriod
+            continue
+          }
+          try Task.checkCancellation()
+          guard
+            case .ready(let currentRepositoryURL) = manager.verifiedLoadState,
+            currentRepositoryURL == repositoryURL
+          else {
+            throw RuntimeError.repositoryChanged
+          }
+          proofRepositoryURL = repositoryURL
+          return
+        } catch {
+          proofRepositoryURL = nil
+          markRepairIfNeeded(
+            manager: manager,
+            failedRepositoryURL: repositoryURL,
+            error: error
+          )
+          throw error
+        }
+      }
+    }
+
+    private func probeYieldingToSpeech(_ repositoryURL: URL) async throws -> Bool {
+      let helper = helperExecutableURL
+      let probe = probe
+      guard GemmaCleanupTestActivation.yieldsToSpeech(),
+        let isBusy = GemmaCleanupTestActivation.speechIsBusy
+      else {
+        try await probe(helper, repositoryURL)
+        return true
+      }
+      return try await withThrowingTaskGroup(of: Bool.self) { group in
+        group.addTask {
+          try await probe(helper, repositoryURL)
+          return true
+        }
+        group.addTask {
+          while true {
+            try Task.checkCancellation()
+            if await isBusy() { return false }
+            try await Task.sleep(for: .milliseconds(250))
+          }
+        }
+        let completed = try await group.next() ?? false
+        group.cancelAll()
+        while let _ = try? await group.next() {}
+        return completed
       }
     }
 
@@ -229,11 +290,11 @@ enum GemmaCleanupTestActivation {
         _ = try await session.result()
         try Task.checkCancellation()
       }, onCancel: {
-        session.requestCancellation()
+        session.forceTerminate()
       })
       await session.acknowledgement()
     } catch {
-      session.requestCancellation()
+      session.forceTerminate()
       await session.acknowledgement()
       throw error
     }

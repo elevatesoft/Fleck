@@ -56,6 +56,36 @@ import Testing
   }
 }
 
+@Test func dynamicCleanupGeneratorLeavesGemmaToNoteCleanupButStillUsesFoundation() async throws {
+  let foundation = DynamicCleanupGeneratorProbe(result: "foundation")
+  let gemma = DynamicCleanupGeneratorProbe(result: "gemma")
+  let gate = GemmaCleanupLeaseGate()
+  gate.enable(gemma)
+  let withoutFoundation = DynamicCleanupGenerator(
+    foundationIsAvailable: { false },
+    foundationGenerator: foundation,
+    gemmaGate: gate,
+    leavesGemmaToNoteCleanup: true
+  )
+
+  #expect(withoutFoundation.readiness == .unavailable)
+  #expect(throws: DynamicCleanupGeneratorError.gemmaUnavailable) {
+    _ = try withoutFoundation.start(dynamicCleanupRequest(), maximumOutputTokens: 24)
+  }
+  #expect(gemma.startCount == 0)
+
+  let withFoundation = DynamicCleanupGenerator(
+    foundationIsAvailable: { true },
+    foundationGenerator: foundation,
+    gemmaGate: gate,
+    leavesGemmaToNoteCleanup: true
+  )
+  let candidate = try await withFoundation.start(dynamicCleanupRequest(), maximumOutputTokens: 24).result()
+  #expect(candidate.cleaned == "foundation")
+  #expect(gemma.startCount == 0)
+  await gate.disableAndWait()
+}
+
 @Test func dynamicCleanupDisablePreventsNewLeasesImmediately() throws {
   let gate = GemmaCleanupLeaseGate()
   gate.enable(DynamicCleanupGeneratorProbe(result: "gemma"))

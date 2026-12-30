@@ -130,7 +130,9 @@ enum ParakeetTDTTestActivation {
     makeInference: @escaping InferenceFactory = {
       FluidEnhancedSpeechInference()
     },
-    pendingDictationModelID: String? = nil
+    pendingDictationModelID: String? = nil,
+    refreshRunsStartupAndCalibration: Bool = true,
+    companion: (any AdmittedModelCompanion)? = nil
   ) -> Result {
     let admittedBaseRoot = applicationSupportURL
       .appendingPathComponent("DictationModels", isDirectory: true)
@@ -159,7 +161,9 @@ enum ParakeetTDTTestActivation {
       return Result(
         manager: configuration.manager,
         installer: makeAdmittedModelInstaller(
-          signedConfiguration: configuration
+          signedConfiguration: configuration,
+          refreshRunsStartupAndCalibration: refreshRunsStartupAndCalibration,
+          companion: companion
         )
       )
     } catch {

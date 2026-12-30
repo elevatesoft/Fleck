@@ -9,9 +9,10 @@
   @testable import FleckApp
 
   @MainActor
-  private final class ModelLibraryTestInstaller: AdmittedModelInstalling {
-    let snapshot: AdmittedModelInstallationSnapshot
+  final class ModelLibraryTestInstaller: AdmittedModelInstalling {
+    private(set) var snapshot: AdmittedModelInstallationSnapshot
     let updates: AsyncStream<AdmittedModelInstallationSnapshot>
+    private let continuation: AsyncStream<AdmittedModelInstallationSnapshot>.Continuation
     private(set) var actions: [AdmittedModelSettingsAction] = []
 
     init(
@@ -33,10 +34,15 @@
         lastError: errorMessage
       )
       snapshot = initial
-      updates = AsyncStream { continuation in
-        continuation.yield(initial)
-        continuation.finish()
-      }
+      (updates, continuation) = AsyncStream.makeStream()
+      continuation.yield(initial)
+    }
+
+    deinit { continuation.finish() }
+
+    func send(_ phase: AdmittedModelInstallPhase) {
+      snapshot = .init(recommendation: snapshot.recommendation, phase: phase, lastError: nil)
+      continuation.yield(snapshot)
     }
 
     func refresh() async {}
@@ -53,7 +59,7 @@ private func modelLibraryDescriptor(
   revision: String = "fixture-revision",
   license: String = "CC-BY-4.0"
 ) throws -> AdmittedModelDescriptor {
-  let downloadBytes: Int64 = role == .asr ? 464_413_247 : 771_863_021
+  let downloadBytes: Int64 = role == .asr ? 464_413_247 : 3_034_685_868
   return try AdmittedModelDescriptor(validating: RawAdmittedModelDescriptor(
       role: role,
       modelID: modelID,
@@ -113,7 +119,19 @@ private func modelLibraryDescriptor(
   }
 
   @MainActor
-  func fixtureModelViewModels() throws -> (
+  func fixtureVoiceModel() throws -> (
+    viewModel: AdmittedModelSettingsViewModel, installer: ModelLibraryTestInstaller
+  ) {
+    makeModelLibraryViewModel(
+      try modelLibraryDescriptor(role: .asr, modelID: ModelLibraryCatalog.parakeetModelID),
+      role: .asr
+    )
+  }
+
+  @MainActor
+  func fixtureModelViewModels(
+    speechPhase: AdmittedModelInstallPhase = .notInstalled
+  ) throws -> (
     speech: AdmittedModelSettingsViewModel,
     cleanup: AdmittedModelSettingsViewModel
   ) {
@@ -125,13 +143,35 @@ private func modelLibraryDescriptor(
     let cleanup = try modelLibraryDescriptor(
       role: .cleanup,
       modelID: ModelLibraryCatalog.gemmaModelID,
-      revision: "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+      revision: "3d9ef289111449933c22761961f16a5df237ce2a",
       license: "Gemma Terms of Use"
     )
     return (
-      modelLibraryViewModel(speech, role: .asr),
+      modelLibraryViewModel(speech, role: .asr, phase: speechPhase),
       modelLibraryViewModel(cleanup, role: .cleanup)
     )
+  }
+
+  @Test @MainActor
+  func pausedDownloadStaysResumableAfterARefresh() async throws {
+    let voice = try fixtureVoiceModel()
+    func deliver(_ phase: AdmittedModelInstallPhase) async {
+      voice.installer.send(phase)
+      for _ in 0..<100 where voice.viewModel.presentation.phase != phase { await Task.yield() }
+      #expect(voice.viewModel.presentation.phase == phase)
+    }
+
+    await deliver(.downloading(receivedBytes: 200_000_000, totalBytes: 464_413_247))
+    await deliver(.cancelled)
+    await deliver(.notInstalled)
+    #expect(voice.viewModel.pausedBytes == 200_000_000)
+
+    voice.viewModel.perform(.install)
+    for _ in 0..<100 where voice.installer.actions.isEmpty { await Task.yield() }
+    #expect(voice.installer.actions == [.install])
+
+    await deliver(.removing)
+    #expect(voice.viewModel.pausedBytes == nil)
   }
 
   @MainActor
@@ -529,6 +569,27 @@ private func modelLibraryDescriptor(
   }
 
   @MainActor
+  private func modelAccessibilityActionNames(_ element: NSObject) -> [String] {
+    modelAccessibilityCustomActions(element).map(\.name)
+  }
+
+  @MainActor
+  private func modelAccessibilityCustomActions(_ element: NSObject) -> [NSAccessibilityCustomAction] {
+    let selector = NSSelectorFromString("accessibilityCustomActions")
+    guard element.responds(to: selector) else { return [] }
+    return element.perform(selector)?.takeUnretainedValue() as? [NSAccessibilityCustomAction] ?? []
+  }
+
+  @MainActor
+  private func performModelAccessibilityAction(named name: String, on element: NSObject) -> Bool {
+    guard let action = modelAccessibilityCustomActions(element).first(where: { $0.name == name })
+    else { return false }
+    if let handler = action.handler { return handler() }
+    guard let selector = action.selector else { return false }
+    return NSApp.sendAction(selector, to: action.target, from: action)
+  }
+
+  @MainActor
   private func modelAccessibilityText(_ element: NSObject) -> String? {
     modelAccessibilityValue(element) ?? modelAccessibilityLabel(element)
   }
@@ -673,7 +734,7 @@ private func modelLibraryDescriptor(
     guard let view else { return nil }
     if let textField = view as? NSTextField,
       textField.accessibilityIdentifier() == "models-search-field"
-        || textField.placeholderString == "Search models"
+        || (textField.placeholderString ?? textField.placeholderAttributedString?.string) == "Search models"
     {
       return textField
     }
@@ -686,23 +747,33 @@ private func modelLibraryDescriptor(
   }
 
   @MainActor
-  private func modelTypeFilterControl(in view: NSView?) -> NSSegmentedControl? {
-    guard let view else { return nil }
-    if let control = view as? NSSegmentedControl,
-      control.segmentCount == 3,
-      control.label(forSegment: 0) == "All",
-      control.label(forSegment: 1) == "Voice",
-      control.label(forSegment: 2) == "Cleanup"
-    {
-      return control
-    }
-    for subview in view.subviews {
-      if let control = modelTypeFilterControl(in: subview) {
-        return control
+  private func modelTypeFilterControl(in view: NSView?) -> NSObject? {
+    modelAccessibilityElements(in: view, identifier: "models-type-filter").first
+  }
+
+  @MainActor
+  private func modelTypeFilterSegmentIsSelected(_ title: String, in control: NSObject) -> Bool {
+    guard let segment = modelTypeFilterSegment(title, in: control) else { return false }
+    return (segment.value(forKey: "accessibilitySelected") as? Bool) == true
+  }
+
+  @MainActor
+  private func modelTypeFilterSegment(_ title: String, in control: NSObject) -> NSObject? {
+    let childrenSelector = NSSelectorFromString("accessibilityChildren")
+    var pending: [Any] = [control]
+    while !pending.isEmpty {
+      let candidate = pending.removeFirst()
+      guard let element = candidate as? NSObject else { continue }
+      if element !== control, modelAccessibilityLabel(element) == title {
+        return element
       }
+      let rawChildren = element.responds(to: childrenSelector)
+        ? element.perform(childrenSelector)?.takeUnretainedValue() as? [Any] : nil
+      pending.append(contentsOf: NSAccessibility.unignoredChildren(from: rawChildren ?? []))
     }
     return nil
   }
+
 
   @MainActor
   private func sendModelKey(
@@ -1040,11 +1111,11 @@ private func modelLibraryDescriptor(
     #expect(ModelLibraryCatalog.providers(in: matchingEntries) == [.google, .nvidia])
     #expect(matchingEntries.map(\.modelCardURL.absoluteString) == [
       "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
-      "https://huggingface.co/google/gemma-3-1b-it",
+      "https://huggingface.co/google/gemma-3-4b-it",
     ])
     #expect(matchingEntries.map(\.revisionURL.absoluteString) == [
       "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml/tree/fixture-revision",
-      "https://huggingface.co/mlx-community/gemma-3-1b-it-qat-4bit/tree/fixture-revision",
+      "https://huggingface.co/mlx-community/gemma-3-4b-it-qat-4bit/tree/fixture-revision",
     ])
   }
 
@@ -1141,15 +1212,6 @@ private func modelLibraryDescriptor(
     ))
   }
 
-  @Test @MainActor
-  func modelDetailsStackAtSettingsPaneWidthsAndAccessibilityTextSize() {
-    #expect(ModelLibraryLayout.stacksDetails(width: 470, dynamicTypeSize: .medium))
-    #expect(ModelLibraryLayout.stacksDetails(width: 840, dynamicTypeSize: .medium))
-    #expect(ModelLibraryLayout.stacksDetails(width: 1_019, dynamicTypeSize: .medium))
-    #expect(!ModelLibraryLayout.stacksDetails(width: 1_020, dynamicTypeSize: .medium))
-    #expect(ModelLibraryLayout.stacksDetails(width: 1_100, dynamicTypeSize: .accessibility1))
-  }
-
   @Test
   func modelsPageAndDetailReuseDefaultCompatibleSettingsHeaders() throws {
     let repositoryRoot = URL(fileURLWithPath: #filePath)
@@ -1172,9 +1234,13 @@ private func modelLibraryDescriptor(
       modelsSource.components(separatedBy: "private var header: some View").last?
         .components(separatedBy: "private var searchField").first
     )
-    let modelDetail = try #require(
+    let modelDetail = try String(
+      contentsOf: repositoryRoot.appendingPathComponent("Sources/FleckApp/ModelDetailPage.swift"),
+      encoding: .utf8
+    )
+    let modelDetailCall = try #require(
       modelsSource.components(separatedBy: "private func detailView(").last?
-        .components(separatedBy: "private func detailSpecifications(").first
+        .components(separatedBy: "\n    }\n").first
     )
 
     #expect(settingsHeader.contains("description: String? = nil"))
@@ -1184,14 +1250,18 @@ private func modelLibraryDescriptor(
     #expect(modelPageHeader.contains("SettingsPageHeader("))
     #expect(modelPageHeader.contains("section: .models"))
     #expect(modelPageHeader.contains("title: \"Models\""))
-    #expect(modelDetail.contains("SettingsPageHeader("))
+    #expect(!modelDetail.contains("SettingsPageHeader("))
     #expect(modelDetail.contains("entry.provider.rawValue"))
-    #expect(modelDetail.contains("entry.typeTitle"))
-    #expect(modelDetail.contains("Text(entry.purpose)"))
-    #expect(modelDetail.contains("titleAccessibilityIdentifier: \"models-detail-title\""))
-    #expect(modelDetail.contains("Label(\"Back to Models\", systemImage: \"chevron.left\")"))
+    #expect(modelDetail.contains("Text(content.subtitle)"))
+    #expect(modelDetail.contains("Text(content.purpose)"))
+    #expect(modelsSource.contains("entry.category.rawValue"))
+    #expect(modelsSource.contains("purpose: entry.purpose"))
+    #expect(modelDetail.contains(".accessibilityIdentifier(\"models-detail-title\")"))
+    #expect(modelDetail.contains("Text(\"Models\")"))
     #expect(modelDetail.contains(".accessibilityLabel(\"Back to Models\")"))
-    #expect(modelDetail.components(separatedBy: "Button(action: closeDetails)").count - 1 == 1)
+    #expect(modelDetail.components(separatedBy: "Button(action: onBack)").count - 1 == 1)
+    #expect(modelDetailCall.contains("ModelDetailPage("))
+    #expect(modelDetailCall.contains("onBack: closeDetails"))
   }
 
   @Test(arguments: [FleckChromeAppearance.glass, .solid]) @MainActor
@@ -1266,18 +1336,7 @@ private func modelLibraryDescriptor(
       revision: ModelLibraryExternalEvidenceCatalog.gemmaRevision,
       license: "Gemma Terms of Use"
     )
-    let gemmaEvidence = try #require(
-      ModelLibraryExternalEvidenceCatalog.evidence(for: gemma)
-    )
-    #expect(gemmaEvidence.metrics.map(\.value) == ["204.29 output tokens/s"])
-    #expect(gemmaEvidence.context.contains("Concurrency 1"))
-    #expect(gemmaEvidence.context.contains("128 prompts capped at 512 output tokens each"))
-    #expect(gemmaEvidence.unmeasuredCleanupAccuracyContext != nil)
-    #expect(Set(gemmaEvidence.sources.map(\.id)) == ["abstractcore-mlx-docs", "abstractcore-mlx-csv"])
-    #expect(
-      gemmaEvidence.sources.first { $0.id == "abstractcore-mlx-csv" }?.url.absoluteString
-        == "https://raw.githubusercontent.com/lpalbou/AbstractCore/cf2fc6c85f3db31df480811d594fc50699049379/docs/assets/mlx_concurrency/mlx_concurrency_summary_20260128_210057.csv"
-    )
+    #expect(ModelLibraryExternalEvidenceCatalog.evidence(for: gemma) == nil)
 
     let wrongRole = try modelLibraryDescriptor(
       role: .cleanup,
@@ -1342,15 +1401,11 @@ private func modelLibraryDescriptor(
     #expect(speechRows.count == 1)
     let speechRow = try #require(speechRows.first)
     #expect(modelAccessibilityLabel(speechRow)?.contains("Parakeet") == true)
-    #expect(modelAccessibilityElements(in: tableHost, identifier: "models-sort-name").count == 1)
-    #expect(modelAccessibilityElements(in: tableHost, identifier: "models-pin-\(speechID)").count == 1)
-    let downloadActions = modelAccessibilityElements(
-      in: tableHost,
-      identifier: "models-action-\(speechID)"
+    #expect(modelAccessibilityElements(in: tableHost, identifier: "models-sort-name").isEmpty)
+    #expect(modelAccessibilityActionNames(speechRow).contains("Pin to Top"))
+    #expect(
+      modelAccessibilityElements(in: tableHost, identifier: "models-action-\(speechID)").isEmpty
     )
-    #expect(downloadActions.count == 1)
-    let downloadAction = try #require(downloadActions.first)
-    #expect(modelAccessibilityLabel(downloadAction) == "Download")
 
     #expect(performModelAccessibilityPress(speechRow))
     try await Task.sleep(for: .milliseconds(150))
@@ -1371,10 +1426,6 @@ private func modelLibraryDescriptor(
         in: tableHost,
         identifier: "models-external-source-\(speechID)-fluidaudio-benchmark"
       ).count == 1
-    )
-    #expect(
-      modelAccessibilityElements(in: tableHost, identifier: "models-license-link-\(speechID)")
-        .count == 1
     )
     let installActions = modelAccessibilityElements(
       in: tableHost,
@@ -1401,6 +1452,17 @@ private func modelLibraryDescriptor(
     #expect(modelAccessibilityElements(in: tableHost, identifier: "models-detail-title").isEmpty)
     #expect(modelAccessibilityElements(in: tableHost, identifier: "models-row-\(speechID)").count == 1)
 
+    let credits = try #require(
+      modelAccessibilityElements(in: tableHost, identifier: "models-credits-link").first
+    )
+    #expect(performModelAccessibilityPress(credits))
+    try await settleModelBrowser(tableHost)
+    #expect(
+      modelAccessibilityElements(in: tableHost, identifier: "models-license-link-\(speechID)")
+        .count == 1
+    )
+    try writeModelFixture("models-credits-fixture", in: tableHost)
+
     let compactPaneHost = try captureModelFixture(
       browser(width: 900, height: 620),
       name: "models-compact-900-fixture",
@@ -1413,14 +1475,13 @@ private func modelLibraryDescriptor(
     }
     for _ in 0..<5 { await Task.yield() }
     compactPaneHost.layoutSubtreeIfNeeded()
-    #expect(ModelLibraryLayout.stacksDetails(width: compactPaneHost.bounds.width, dynamicTypeSize: .medium))
     #expect(
       modelAccessibilityElements(
         in: compactPaneHost,
         identifier: "models-row-\(speechID)"
       ).count == 1
     )
-    #expect(modelAccessibilityElements(in: compactPaneHost, identifier: "models-sort-name").count == 1)
+    #expect(modelAccessibilityElements(in: compactPaneHost, identifier: "models-sort-name").isEmpty)
     try writeModelFixture("models-compact-900-fixture", in: compactPaneHost)
 
     let narrowHost = try captureModelFixture(
@@ -1451,7 +1512,6 @@ private func modelLibraryDescriptor(
     #expect(modelAccessibilityElements(in: narrowHost, identifier: "models-back").count == 1)
     #expect(modelAccessibilityElements(in: narrowHost, identifier: "models-detail-title").count == 1)
     try writeModelFixture("models-detail-narrow-fixture", in: narrowHost)
-    #expect(ModelLibraryLayout.stacksDetails(width: narrowHost.bounds.width, dynamicTypeSize: .medium))
 
     let accessibilitySizeHost = try captureModelFixture(
       ModelBrowserFixture(
@@ -1541,7 +1601,7 @@ private func modelLibraryDescriptor(
   func modelSearchBlursWithoutSwallowingActionsAcrossThemesAndSizes() async throws {
     enum OutsideAction {
       case blankPane
-      case pin
+      case openCredits
       case openDetails
       case clearFilters
     }
@@ -1577,10 +1637,10 @@ private func modelLibraryDescriptor(
         action: .blankPane
       ),
       Scenario(
-        name: "760x520-light-pin",
+        name: "760x520-light-credits",
         size: CGSize(width: 760, height: 520),
         theme: lightTheme,
-        action: .pin
+        action: .openCredits
       ),
       Scenario(
         name: "840x600-dark-details",
@@ -1636,7 +1696,10 @@ private func modelLibraryDescriptor(
         )
         #expect(searchElements.count == 1)
         #expect(modelAccessibilityLabel(try #require(searchElements.first)) == "Search models")
-        #expect(searchField.placeholderString == "Search models")
+        #expect(
+          (searchField.placeholderString ?? searchField.placeholderAttributedString?.string)
+            == "Search models"
+        )
         let searchFrame = searchField.convert(searchField.bounds, to: nil)
         #expect(searchFrame.width > 100)
         #expect(searchFrame.height > 14)
@@ -1687,17 +1750,16 @@ private func modelLibraryDescriptor(
           try sendModelKey(7, characters: "x", to: window)
           try await settleModelBrowser(host)
           #expect(searchField.stringValue == query)
-        case .pin:
-          let pin = try #require(
-            modelAccessibilityElements(in: host, identifier: "models-pin-\(speechID)").first
+        case .openCredits:
+          let credits = try #require(
+            modelAccessibilityElements(in: host, identifier: "models-credits-link").first
           )
-          #expect(modelAccessibilityValue(pin) == "Not pinned")
-          try clickModelElement(pin, in: window)
+          try clickModelElement(credits, in: window)
           try await settleModelBrowser(host)
-          let updatedPin = try #require(
-            modelAccessibilityElements(in: host, identifier: "models-pin-\(speechID)").first
+          #expect(
+            modelAccessibilityElements(in: host, identifier: "models-license-link-\(speechID)")
+              .count == 1
           )
-          #expect(modelAccessibilityValue(updatedPin) == "Pinned")
           #expect(window.firstResponder !== fieldEditor)
           #expect(searchField.stringValue == query)
         case .openDetails:
@@ -1710,6 +1772,9 @@ private func modelLibraryDescriptor(
           #expect(selection.selectedModelID == speechID)
           #expect(window.firstResponder !== fieldEditor)
           #expect(searchField.stringValue == query)
+
+          #expect(modelSearchField(in: host) == nil)
+          #expect(modelAccessibilityElements(in: host, identifier: "models-type-filter").isEmpty)
 
           let settingsSearchField = NSTextField()
           settingsSearchField.placeholderString = "Settings search"
@@ -1729,63 +1794,40 @@ private func modelLibraryDescriptor(
           #expect(try modelEscapePassesNextLocalMonitor(in: window))
           try await settleModelBrowser(host)
           try #require(selection.selectedModelID == speechID)
-          #expect(searchField.stringValue == query)
 
-          window.recalculateKeyViewLoop()
-          try await clickModelView(
-            searchField,
-            in: window,
-            probe: ModelsClickProbeContext(
-              scenario: scenario.name,
-              ordinal: 3,
-              targetKind: "search-NSTextField"
-            )
-          )
-          let focusedEditor = try #require(searchField.currentEditor())
-          #expect(window.firstResponder === focusedEditor)
-          try sendModelKey(48, characters: "\t", to: window)
-          try await settleModelBrowser(host)
-          #expect(window.firstResponder != nil)
-          #expect(searchField.currentEditor() == nil)
-          try sendModelKey(48, characters: "\u{19}", modifierFlags: [.shift], to: window)
-          try await settleModelBrowser(host)
-          let returnedEditor = try #require(searchField.currentEditor())
-          #expect(window.firstResponder === returnedEditor)
-          #expect((returnedEditor as? NSTextView)?.delegate === searchField)
-          try sendModelKey(53, characters: "\u{1b}", to: window)
-          try await settleModelBrowser(host)
-          #expect(window.firstResponder !== returnedEditor)
-          #expect(searchField.stringValue == query)
-          #expect(selection.selectedModelID == speechID)
+          #expect(window.makeFirstResponder(nil))
+          settingsSearchField.removeFromSuperview()
           try sendModelKey(53, characters: "\u{1b}", to: window)
           try await settleModelBrowser(host)
           #expect(selection.selectedModelID == nil)
-          #expect(searchField.stringValue == query)
+          let restoredSearchField = try #require(modelSearchField(in: host))
+          #expect(restoredSearchField.stringValue == query)
+          #expect(window.firstResponder !== restoredSearchField.currentEditor())
         case .clearFilters:
           #expect(
             modelAccessibilityElements(in: host, identifier: "models-type-filter").count == 1
           )
           let typeFilterControl = try #require(modelTypeFilterControl(in: host))
-          #expect(typeFilterControl.selectedSegment == 0)
-          let voiceSegmentPoint = typeFilterControl.convert(
-            NSPoint(
-              x: typeFilterControl.bounds.midX,
-              y: typeFilterControl.bounds.midY
-            ),
-            to: nil
+          #expect(modelTypeFilterSegmentIsSelected("All", in: typeFilterControl))
+          let voiceSegment = try #require(modelTypeFilterSegment("Dictation", in: typeFilterControl))
+          let voiceSegmentFrame = try #require(modelAccessibilityFrame(voiceSegment))
+          let voiceSegmentScreenPoint = NSPoint(
+            x: voiceSegmentFrame.midX,
+            y: voiceSegmentFrame.midY
           )
           try await sendModelTrackedMouseClick(
-            at: window.convertPoint(toScreen: voiceSegmentPoint),
+            at: voiceSegmentScreenPoint,
             to: window,
             probe: ModelsClickProbeContext(
               scenario: scenario.name,
               ordinal: 2,
-              targetKind: "NSSegmentedControl"
+              targetKind: "type-filter-segment"
             )
           )
           try await settleModelBrowser(host)
           let filteredTypeFilterControl = try #require(modelTypeFilterControl(in: host))
-          #expect(filteredTypeFilterControl.selectedSegment == 1)
+          #expect(modelTypeFilterSegmentIsSelected("Dictation", in: filteredTypeFilterControl))
+          #expect(!modelTypeFilterSegmentIsSelected("All", in: filteredTypeFilterControl))
           #expect(window.firstResponder !== fieldEditor)
           #expect(searchField.stringValue == query)
           #expect(
@@ -1925,7 +1967,7 @@ private func modelLibraryDescriptor(
     #expect(!rowValue.contains("asr-benchmark"))
     #expect(!rowValue.contains("not measured by Fleck"))
     #expect(!rowValue.localizedCaseInsensitiveContains("not rated"))
-    #expect(modelAccessibilityElements(in: host, identifier: "models-sort-name").count == 1)
+    #expect(modelAccessibilityElements(in: host, identifier: "models-sort-name").isEmpty)
 
     let cleanupID = ModelLibraryEntry.pinKey(
       for: .cleanup,
@@ -1935,21 +1977,12 @@ private func modelLibraryDescriptor(
       modelAccessibilityElements(in: host, identifier: "models-row-\(cleanupID)").first
     )
     let cleanupValue = try #require(modelAccessibilityValue(cleanupRow))
-    #expect(cleanupValue.contains("Aggregate output throughput: 204.29 output tok/s"))
-    #expect(cleanupValue.contains("External benchmark on M4 Max"))
-    #expect(cleanupValue.contains("Cleanup accuracy: Not measured"))
     #expect(!cleanupValue.contains("65,536 output tokens"))
     #expect(!cleanupValue.contains("128 prompts"))
     #expect(!cleanupValue.contains("conversion SHA"))
 
-    let pin = try #require(
-      modelAccessibilityElements(in: host, identifier: "models-pin-\(speechID)").first
-    )
-    #expect(modelAccessibilityLabel(pin)?.hasPrefix("Pin Parakeet") == true)
-    let action = try #require(
-      modelAccessibilityElements(in: host, identifier: "models-action-\(speechID)").first
-    )
-    #expect(modelAccessibilityLabel(action) == "Download")
+    #expect(modelAccessibilityActionNames(speechRow).contains("Pin to Top"))
+    #expect(modelAccessibilityElements(in: host, identifier: "models-action-\(speechID)").isEmpty)
     #expect(performModelAccessibilityPress(speechRow))
     try await Task.sleep(for: .milliseconds(150))
     for _ in 0..<5 {
@@ -1992,40 +2025,11 @@ private func modelLibraryDescriptor(
       host.layoutSubtreeIfNeeded()
       await Task.yield()
     }
-    let cleanupContext = try #require(
+    #expect(
       modelAccessibilityElements(
         in: host,
         identifier: "models-external-context-\(cleanupID)"
-      ).first
-    )
-    let cleanupContextLabel = try #require(modelAccessibilityText(cleanupContext))
-    #expect(cleanupContextLabel.contains("Concurrency 1"))
-    #expect(cleanupContextLabel.contains("128 prompts capped at 512 output tokens each"))
-    #expect(cleanupContextLabel.contains("MacBook Pro M4 Max, 128 GB"))
-    let cleanupAccuracyContext = try #require(
-      modelAccessibilityElements(
-        in: host,
-        identifier: "models-external-accuracy-context-\(cleanupID)"
-      ).first
-    )
-    #expect(
-      modelAccessibilityText(cleanupAccuracyContext)
-        == "The throughput benchmark did not measure cleanup accuracy."
-    )
-    let conversionCaveat = try #require(
-      modelAccessibilityElements(
-        in: host,
-        identifier: "models-external-conversion-caveat-\(cleanupID)"
-      ).first
-    )
-    let conversionCaveatLabel = try #require(modelAccessibilityText(conversionCaveat))
-    #expect(conversionCaveatLabel.contains("MLX model ID, not a conversion SHA"))
-    #expect(conversionCaveatLabel.contains("does not verify this pinned converted revision"))
-    #expect(
-      modelAccessibilityElements(
-        in: host,
-        identifier: "models-external-source-\(cleanupID)-abstractcore-mlx-csv"
-      ).count == 1
+      ).isEmpty
     )
   }
 
@@ -2109,7 +2113,7 @@ private func modelLibraryDescriptor(
   }
 
   @Test @MainActor
-  func compactSortChangesUnpinnedOrderAndKeepsPinnedModelFirst() async throws {
+  func modelSectionsKeepVoiceBeforeCleanupWhenPinning() async throws {
     let previousAccessibility = enableModelBrowserAccessibility()
     defer { restoreModelBrowserAccessibility(previousAccessibility) }
     let viewModels = try fixtureModelViewModels()
@@ -2147,47 +2151,24 @@ private func modelLibraryDescriptor(
       for: .cleanup,
       modelID: ModelLibraryCatalog.gemmaModelID
     )
-    let sort = try #require(
-      modelAccessibilityElements(in: host, identifier: "models-sort-name").first
-    )
-    let valueBefore = try #require(modelAccessibilityValue(sort))
-    #expect(valueBefore == "A to Z" || valueBefore == "Z to A")
-    let orderBefore = modelLibraryRowOrder(in: host)
-    #expect(orderBefore.count == 2)
-    #expect(performModelAccessibilityPress(sort))
-    try await Task.sleep(for: .milliseconds(150))
-    for _ in 0..<5 {
-      host.layoutSubtreeIfNeeded()
-      await Task.yield()
-    }
-    let sortAfterToggle = try #require(
-      modelAccessibilityElements(in: host, identifier: "models-sort-name").first
-    )
-    let valueAfter = try #require(modelAccessibilityValue(sortAfterToggle))
-    #expect(valueAfter != valueBefore)
-    #expect(modelLibraryRowOrder(in: host) == Array(orderBefore.reversed()))
-
-    if valueAfter != "A to Z" {
-      #expect(performModelAccessibilityPress(sortAfterToggle))
-      try await Task.sleep(for: .milliseconds(150))
-      for _ in 0..<5 {
-        host.layoutSubtreeIfNeeded()
-        await Task.yield()
-      }
-    }
-    let speechPin = try #require(
-      modelAccessibilityElements(in: host, identifier: "models-pin-\(speechID)").first
-    )
-    #expect(performModelAccessibilityPress(speechPin))
-    try await Task.sleep(for: .milliseconds(150))
-    for _ in 0..<5 {
-      host.layoutSubtreeIfNeeded()
-      await Task.yield()
-    }
-    #expect(modelAccessibilityValue(try #require(
-      modelAccessibilityElements(in: host, identifier: "models-sort-name").first
-    )) == "A to Z")
+    #expect(modelAccessibilityElements(in: host, identifier: "models-sort-name").isEmpty)
     #expect(modelLibraryRowOrder(in: host) == [speechID, cleanupID])
+
+    let cleanupRow = try #require(
+      modelAccessibilityElements(in: host, identifier: "models-row-\(cleanupID)").first
+    )
+    #expect(modelAccessibilityActionNames(cleanupRow).contains("Pin to Top"))
+    #expect(performModelAccessibilityAction(named: "Pin to Top", on: cleanupRow))
+    try await Task.sleep(for: .milliseconds(150))
+    for _ in 0..<5 {
+      host.layoutSubtreeIfNeeded()
+      await Task.yield()
+    }
+    let pinnedCleanup = try #require(
+      modelAccessibilityElements(in: host, identifier: "models-row-\(cleanupID)").first
+    )
+    #expect(modelAccessibilityActionNames(pinnedCleanup).contains("Unpin"))
+    #expect(modelLibraryRowOrder(in: host) == [cleanupID, speechID])
     try writeModelFixture("models-compact-sort-pinned-fixture", in: host)
   }
 
@@ -2477,7 +2458,8 @@ private func modelLibraryDescriptor(
         speechViewModel: speech.viewModel,
         cleanupViewModel: cleanup,
         theme: theme,
-        size: CGSize(width: 1_100, height: 760)
+        size: CGSize(width: 1_100, height: 760),
+        selectedModelID: selectedID
       )
     )
     host.frame = CGRect(origin: .zero, size: CGSize(width: 1_100, height: 760))
@@ -2498,7 +2480,7 @@ private func modelLibraryDescriptor(
     let downloadAction = try #require(
       modelAccessibilityElements(in: host, identifier: "models-action-\(selectedID)").first
     )
-    #expect(modelAccessibilityLabel(downloadAction) == "Download")
+    #expect(modelAccessibilityLabel(downloadAction) == "Install")
     #expect(performModelAccessibilityPress(downloadAction))
     try await Task.sleep(for: .milliseconds(150))
     #expect(!modelAccessibilityElements(

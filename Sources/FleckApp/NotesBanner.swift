@@ -75,7 +75,7 @@
         .padding(.horizontal, 10)
         .padding(.vertical, 3)
         .frame(minHeight: 34)
-        .foregroundStyle(paint?.bannerInk ?? ink(isError ? "#FFA9A5" : "#F2F2F0"))
+        .foregroundStyle(paint.map { isError ? $0.saveErrorInk : $0.bannerInk } ?? ink(isError ? "#FFA9A5" : "#F2F2F0"))
         .background(fill, in: shape)
         .overlay { shape.strokeBorder(border).allowsHitTesting(false) }
     }
@@ -85,7 +85,7 @@
         return ink("#FF969B").opacity(theme.increasedContrast ? 0.65 : 37.0 / 255)
       }
       if theme.increasedContrast {
-        return Color.white.opacity(0.3)
+        return (paint?.bannerInk ?? Color.white).opacity(0.3)
       }
       return paint?.bannerOutline ?? Color.white.opacity(18.0 / 255)
     }
@@ -95,17 +95,75 @@
     }
   }
 
+  struct UsageReportsDefaultOnNotice: View {
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @ObservedObject var usageAnalytics: UsageAnalytics
+    let isSolid: Bool
+    let edgePadding: EdgeInsets
+    let openSettings: () -> Void
+
+    private static let message = "Fleck now shares anonymous usage counts and speed."
+    private static let detail = "No notes, search text, or fixed ID. You can turn this off in Settings."
+
+    var body: some View {
+      if usageAnalytics.showsDefaultOnNotice {
+        Group {
+          if isSolid {
+            NotesBannerNotice(
+              icon: .system("chart.bar"),
+              message: Self.message,
+              detail: Self.detail,
+              actions: [.init(title: "Settings…", identifier: "usage-reports-notice-settings") { showSettings() }],
+              onDismiss: .init(title: "Dismiss usage reports notice") {
+                usageAnalytics.acknowledgeDefaultOnNotice()
+              }
+            )
+            .padding(edgePadding)
+            .padding(.vertical, 7)
+          } else {
+            HStack(spacing: 8) {
+              Label(Self.message, systemImage: "chart.bar")
+                .fleckUIFont(.caption)
+                .help(Self.detail)
+              Spacer()
+              Button("Settings…") { showSettings() }
+                .accessibilityIdentifier("usage-reports-notice-settings")
+              NotesPanelBannerCloseButton(
+                label: "usage reports notice",
+                action: { usageAnalytics.acknowledgeDefaultOnNotice() }
+              )
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .foregroundStyle(theme.color(.textPrimary))
+            .background(theme.color(.raised))
+          }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Usage reports are on")
+      }
+    }
+
+    private func showSettings() {
+      usageAnalytics.acknowledgeDefaultOnNotice()
+      openSettings()
+    }
+  }
+
   struct NotesBannerButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
+    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var appearance
     var outlined = false
 
     func makeBody(configuration: Configuration) -> some View {
       let shape = RoundedRectangle(cornerRadius: 5)
+      let ink = NotesSolidChrome(theme: theme, appearance: appearance).paint?.bannerInk ?? .white
       configuration.label
         .contentShape(Rectangle())
         .fleckHoverFill(in: shape, opacity: 25.0 / 255)
         .overlay {
-          shape.strokeBorder(.white.opacity(isFocused ? 0.75 : outlined ? 0.13 : 0), lineWidth: 1)
+          shape.strokeBorder(ink.opacity(isFocused ? 0.75 : outlined ? 0.13 : 0), lineWidth: 1)
             .allowsHitTesting(false)
         }
         .opacity(configuration.isPressed ? 0.82 : 1)
@@ -115,6 +173,7 @@
   struct NotesDictationPermissionsBanner: View {
     @Environment(\.font) private var notesFont
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var appearance
 
     let openMicrophone: () -> Void
     let openSpeechRecognition: () -> Void
@@ -127,7 +186,7 @@
             Image(systemName: "exclamationmark.triangle")
               .font(.system(size: 12))
               .frame(width: NotesPaperIcon.Glyph.folder.size)
-              .foregroundStyle(.white.opacity(theme.increasedContrast ? 1 : 0.7))
+              .foregroundStyle(bannerInk.opacity(theme.increasedContrast ? 1 : 0.7))
               .accessibilityHidden(true)
             Text("Dictation needs permission")
               .font(notesFont ?? .body)
@@ -152,19 +211,25 @@
           VStack(spacing: 0) {
             settingsButton("Microphone Settings", open: openMicrophone, fillsRow: true)
             Rectangle()
-              .fill(.white.opacity(theme.increasedContrast ? 0.3 : 0.1))
+              .fill(bannerInk.opacity(theme.increasedContrast ? 0.3 : 0.1))
               .frame(height: 1)
               .accessibilityHidden(true)
             settingsButton("Speech Recognition Settings", open: openSpeechRecognition, fillsRow: true)
           }
         }
       }
-      .modifier(NotesBannerSurface())
+      .modifier(NotesBannerSurface(paint: paint))
       .fixedSize(horizontal: false, vertical: true)
       .layoutPriority(2)
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("notes-dual-dictation-permission")
     }
+
+    private var paint: NotesSolidPaint? {
+      NotesSolidChrome(theme: theme, appearance: appearance).paint
+    }
+
+    private var bannerInk: Color { paint?.bannerInk ?? .white }
 
     private func settingsButton(_ title: String, open: @escaping () -> Void, fillsRow: Bool) -> some View {
       Button(action: open) {
@@ -196,6 +261,7 @@
     }
 
     @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckChromeAppearance) private var appearance
     let icon: Icon
     let message: String
     var detail: String? = nil
@@ -230,7 +296,7 @@
           .padding(.top, detail == nil ? 0 : 3)
         }
       }
-      .modifier(NotesBannerSurface(isError: isError))
+      .modifier(NotesBannerSurface(isError: isError, paint: paint))
       .fixedSize(horizontal: false, vertical: true)
       .layoutPriority(2)
       .accessibilityElement(children: .contain)
@@ -280,7 +346,7 @@
       Button(action: action.perform) {
         Text(action.title)
           .font(.system(size: 12, weight: .medium))
-          .foregroundStyle(Color(nsColor: NSColor(hex: "#F2F2F0")!))
+          .foregroundStyle(paint?.bannerInk ?? Color(nsColor: NSColor(hex: "#F2F2F0")!))
           .padding(.horizontal, 8)
           .frame(minWidth: 28, minHeight: 28)
           .fixedSize(horizontal: true, vertical: false)
@@ -290,13 +356,17 @@
       .help(action.help ?? action.title)
     }
 
+    private var paint: NotesSolidPaint? {
+      NotesSolidChrome(theme: theme, appearance: appearance).paint
+    }
+
     private var mutedInk: Color {
-      Color(nsColor: NSColor(hex: "#B6B9BD")!)
+      paint?.bannerMute ?? Color(nsColor: NSColor(hex: "#B6B9BD")!)
     }
 
     private var iconInk: Color {
-      if isError { return Color(nsColor: NSColor(hex: "#FF969B")!) }
-      return theme.increasedContrast ? .white : mutedInk
+      if isError { return paint?.saveErrorInk ?? Color(nsColor: NSColor(hex: "#FF969B")!) }
+      return theme.increasedContrast ? paint?.bannerInk ?? .white : mutedInk
     }
 
     private var saveGlyph: Path {

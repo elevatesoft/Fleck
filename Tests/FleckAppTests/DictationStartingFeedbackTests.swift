@@ -40,12 +40,20 @@
       ) == 0
     )
 
+    let solidFallback = FleckThemeSnapshot.resolve(
+      colorTheme: .monochrome, mode: .system, systemAppearance: .light,
+      reduceTransparency: true, increasedContrast: false
+    )
     for dock in DictationCapsuleDock.allCases {
       let panel = DictationCapsulePanel()
-      let controller = DictationCapsuleController(panel: panel, markLoader: { nil })
+      let controller = DictationCapsuleController(
+        panel: panel, theme: solidFallback, markLoader: { nil }
+      )
+      defer { controller.dismiss() }
       controller.presentIdle(dock: dock, onOpenFleck: {}, onDockChanged: { _ in })
       controller.render(.arming)
       #expect(controller.presentationModel.voiceOverLabel == "Starting dictation")
+      #expect(!controller.presentationModel.colors.usesLiquidGlass)
       #expect(!controller.fleckPillModel.usesFixedHost)
       #expect(panel.frame.size == DictationCapsuleController.startingSize)
       let host = try #require(panel.contentView)
@@ -61,15 +69,14 @@
       )
       if let startingText {
         #expect(
-          try hasBrightPixel(in: startingText, hostedBy: host),
-          "Expected painted Starting text at the bottom dock"
+          try hasContrastingText(in: startingText, hostedBy: host),
+          "Expected painted Starting text to contrast with the pill at \(dock)"
         )
       }
       #expect(
         !descendants.contains { $0.identifier?.rawValue == "fleck-rail-waveform" },
         "Starting must not show a waveform at the bottom dock"
       )
-      controller.dismiss()
     }
   }
 
@@ -79,7 +86,7 @@
   }
 
   @MainActor
-  private func hasBrightPixel(
+  private func hasContrastingText(
     in startingText: NSView,
     hostedBy host: NSView
   ) throws -> Bool {
@@ -88,17 +95,26 @@
     host.cacheDisplay(in: host.bounds, to: imageRep)
     let scaleX = CGFloat(imageRep.pixelsWide) / host.bounds.width
     let scaleY = CGFloat(imageRep.pixelsHigh) / host.bounds.height
-    let minimumX = max(0, Int(floor(frame.minX * scaleX)))
-    let maximumX = min(imageRep.pixelsWide, Int(ceil(frame.maxX * scaleX)))
-    let minimumY = max(0, Int(floor(frame.minY * scaleY)))
-    let maximumY = min(imageRep.pixelsHigh, Int(ceil(frame.maxY * scaleY)))
+    let x = frame.minX - host.bounds.minX
+    let y = host.isFlipped ? frame.minY - host.bounds.minY : host.bounds.maxY - frame.maxY
+    let minimumX = max(0, Int(floor(x * scaleX)))
+    let maximumX = min(imageRep.pixelsWide, Int(ceil((x + frame.width) * scaleX)))
+    let minimumY = max(0, Int(floor(y * scaleY)))
+    let maximumY = min(imageRep.pixelsHigh, Int(ceil((y + frame.height) * scaleY)))
 
-    for y in minimumY..<maximumY {
-      for x in minimumX..<maximumX {
-        guard let color = imageRep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+    guard minimumX < maximumX, minimumY + 2 < maximumY else { return false }
+    for x in minimumX..<maximumX {
+      guard let top = imageRep.colorAt(x: x, y: minimumY),
+        let bottom = imageRep.colorAt(x: x, y: maximumY - 1),
+        top.alphaComponent > 0, bottom.alphaComponent > 0
+      else { continue }
+      for y in (minimumY + 1)..<(maximumY - 1) {
+        guard let color = imageRep.colorAt(x: x, y: y), color.alphaComponent > 0 else {
           continue
         }
-        if min(color.redComponent, color.greenComponent, color.blueComponent) > 0.6 {
+        if FleckColorContrast.contrastRatio(color, against: top) >= 4.5,
+          FleckColorContrast.contrastRatio(color, against: bottom) >= 4.5
+        {
           return true
         }
       }

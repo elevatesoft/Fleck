@@ -254,7 +254,8 @@ private func awaitWindowServerFrame(of panel: NSPanel) async throws {
   let token = try #require(acceptedTokens.first)
   #expect(acceptedSessions == [sessionID])
   #expect(controller.errorPresentationModel.presentation(forActionToken: token)?.sessionID == sessionID)
-  #expect(controller.errorPresentationModel.presentation?.phase == .pending)
+  #expect(controller.errorPresentationModel.presentation?.actionTitle == "Try again")
+  #expect(!controller.errorPresentationModel.canBeginAction)
   #expect(!controller.errorPresentationModel.isActionPressed)
 
   let (_, repeatedDown, repeatedUp) = try retryNativeEvents(controller, number: 20_902)
@@ -262,9 +263,11 @@ private func awaitWindowServerFrame(of panel: NSPanel) async throws {
   try await post(repeatedUp)
   #expect(acceptedTokens == [token])
   #expect(controller.errorPresentationModel.presentation?.actionToken == token)
-  #expect(controller.errorPresentationModel.presentation?.phase == .pending)
+  #expect(controller.errorPresentationModel.presentation?.actionTitle == "Try again")
+  #expect(!controller.errorPresentationModel.canBeginAction)
 
   controller.errorPresentationModel.finishTransientAction(token)
+  #expect(controller.errorPresentationModel.canBeginAction)
   let (_, staleDown, staleUp) = try retryNativeEvents(controller, number: 20_904)
   try await post(staleDown)
   try #require(controller.errorPresentationModel.isActionPressed)
@@ -289,7 +292,8 @@ private func awaitWindowServerFrame(of panel: NSPanel) async throws {
   #expect(replacementToken != token)
   #expect(acceptedSessions == [sessionID, replacement])
   #expect(controller.errorPresentationModel.presentation(forActionToken: replacementToken)?.sessionID == replacement)
-  #expect(controller.errorPresentationModel.presentation?.phase == .pending)
+  #expect(controller.errorPresentationModel.presentation?.actionTitle == "Try again")
+  #expect(!controller.errorPresentationModel.canBeginAction)
 }
 
 @Test @MainActor func DictationCapsuleTransitionResponsivenessWhenRequested() async throws {

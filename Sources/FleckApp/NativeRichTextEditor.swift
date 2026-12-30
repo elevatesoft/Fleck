@@ -130,6 +130,35 @@
     lhs.utf16.elementsEqual(rhs.utf16)
   }
 
+  fileprivate enum DictationMarkerActionName {
+    static let prefix = "Fleck.DictationMarker."
+
+    static func name(for id: UUID) -> String {
+      prefix + id.uuidString
+    }
+
+    static func isMarker(_ name: String) -> Bool {
+      guard name.hasPrefix(prefix) else { return false }
+      return UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+    }
+  }
+
+  fileprivate final class DictationMarkerTarget {}
+
+  fileprivate final class NoteUndoManager: UndoManager {
+    override func undoMenuTitle(forUndoActionName actionName: String) -> String {
+      DictationMarkerActionName.isMarker(actionName)
+        ? "Undo Dictation"
+        : super.undoMenuTitle(forUndoActionName: actionName)
+    }
+
+    override func redoMenuTitle(forUndoActionName actionName: String) -> String {
+      DictationMarkerActionName.isMarker(actionName)
+        ? "Redo Dictation"
+        : super.redoMenuTitle(forUndoActionName: actionName)
+    }
+  }
+
   /// The small command surface shared by the SwiftUI toolbar and the AppKit editor.
   /// It deliberately keeps the text system inside AppKit instead of mirroring selection
   /// state through SwiftUI on every keystroke.
@@ -194,6 +223,7 @@
           hideFindInterface(in: oldValue)
           copiedFormatting = nil
           if canPasteFormatting { canPasteFormatting = false }
+          onTextViewReplacement?(oldValue)
         }
         guard focusedDictation != nil else { return }
         guard let origin = focusedDictationTextView else {
@@ -251,6 +281,13 @@
     private(set) var editorSessionGeneration: UInt64 = 0
 
     var isFocusedDictationActive: Bool { focusedDictation != nil }
+
+    /// Set by the dictation runtime when receipt-backed history owns Undo for
+    /// focused dictation, so a commit does not install its own native text edit.
+    var usesDictationReceiptHistory = false
+
+    /// Tells the dictation runtime that the editor moved to another text view.
+    var onTextViewReplacement: ((NSTextView?) -> Void)?
 
     private func hideFindInterface(in textView: NSTextView?) {
       guard textView?.usesFindBar == true else { return }
@@ -338,23 +375,32 @@
       (textView as? ListAwareTextView)?.toggleAutomaticList(family)
     }
 
-    var activeUndoManager: UndoManager? {
-      if let firstResponder = textView?.window?.firstResponder,
-        let undoManager = firstResponder.undoManager
-      {
-        return undoManager
+    var activeUndoManager: UndoManager? { activeUndoManager(forRedo: false) }
+
+    private func activeUndoManager(forRedo: Bool) -> UndoManager? {
+      let responder = textView?.window?.firstResponder
+      guard let document = textView?.superview as? NativeEditorDocumentView else {
+        return responder?.undoManager ?? textView?.undoManager ?? textView?.window?.undoManager
       }
-      return textView?.undoManager ?? textView?.window?.undoManager
+      let noteUndoManager = textView?.undoManager
+      if let view = responder as? NSView, view.isDescendant(of: document),
+        let focused = view.undoManager,
+        focused !== noteUndoManager, focused !== document.window?.undoManager,
+        noteUndoManager == nil || (forRedo ? focused.canRedo : focused.canUndo)
+      {
+        return focused
+      }
+      return noteUndoManager
     }
 
     func undo() {
       guard canPerformEditorHistoryCommand else { return }
-      activeUndoManager?.undo()
+      activeUndoManager(forRedo: false)?.undo()
     }
 
     func redo() {
       guard canPerformEditorHistoryCommand else { return }
-      activeUndoManager?.redo()
+      activeUndoManager(forRedo: true)?.redo()
     }
 
     @discardableResult
@@ -847,6 +893,9 @@
       if let editor = textView as? ListAwareTextView,
         !editor.chartMetadataSurvives(selection, replacement: chartLineBreak + " ")
       { return false }
+      if usesDictationReceiptHistory {
+        (textView as? ListAwareTextView)?.cancelPasteOptions()
+      }
 
       focusedDictation = FocusedDictationTransaction(
         originalSelection: selection,
@@ -900,6 +949,12 @@
     }
 
     func commitFocusedDictation(text: String) -> FocusedDictationCommitReceipt? {
+      commitFocusedDictation(text: text, registerNativeUndo: !usesDictationReceiptHistory)
+    }
+
+    func commitFocusedDictation(
+      text: String, registerNativeUndo: Bool
+    ) -> FocusedDictationCommitReceipt? {
       guard var transaction = focusedDictation else { return nil }
       guard let (textView, storage) = focusedDictationOrigin(), self.textView === textView,
         NSMaxRange(transaction.provisionalRange) <= storage.length
@@ -917,12 +972,21 @@
       )
       let finalRange = NSRange(location: transaction.provisionalRange.location, length: finalText.length)
 
+      if usesDictationReceiptHistory {
+        (textView as? ListAwareTextView)?.cancelPasteOptions()
+        textView.breakUndoCoalescing()
+      }
       isApplyingFocusedDictationEdit = true
       withoutUndoRegistration(textView) {
         storage.replaceCharacters(in: transaction.provisionalRange, with: finalText)
       }
       isApplyingFocusedDictationEdit = false
-      let receipt = FocusedDictationCommitReceipt()
+      if usesDictationReceiptHistory {
+        textView.breakUndoCoalescing()
+      }
+      let receipt = FocusedDictationCommitReceipt(
+        replacedSelection: transaction.originalSelection.length > 0
+      )
       committedFocusedDictation = CommittedFocusedDictation(
         receipt: receipt,
         originalSelection: transaction.originalSelection,
@@ -930,11 +994,13 @@
         finalRange: finalRange,
         finalAttributedText: finalText
       )
-      activeFocusedUndoReceipts.insert(receipt)
+      if registerNativeUndo {
+        activeFocusedUndoReceipts.insert(receipt)
+      }
       clearFocusedDictation(keepingOrigin: true)
       (textView.superview as? NativeEditorDocumentView)?.inlineTables.focusedDictationStateChanged()
 
-      if let undoManager = textView.undoManager {
+      if registerNativeUndo, let undoManager = textView.undoManager {
         undoManager.beginUndoGrouping()
         transaction.undoGroupOpen = true
         let originalRange = NSRange(
@@ -976,6 +1042,9 @@
         document?.inlineTables.focusedDictationStateChanged()
         return
       }
+      if usesDictationReceiptHistory {
+        textView.breakUndoCoalescing()
+      }
       isApplyingFocusedDictationEdit = true
       replaceFocusedDictationRange(
         in: textView,
@@ -985,6 +1054,9 @@
         selection: transaction.originalSelection
       )
       isApplyingFocusedDictationEdit = false
+      if usesDictationReceiptHistory {
+        textView.breakUndoCoalescing()
+      }
       clearFocusedDictation()
       document?.inlineCharts.focusedDictationStateChanged()
       document?.inlineTables.focusedDictationStateChanged()
@@ -1001,6 +1073,9 @@
           .isEqual(to: committed.finalAttributedText)
       else { return false }
       activeFocusedUndoReceipts.remove(receipt)
+      if usesDictationReceiptHistory {
+        textView.breakUndoCoalescing()
+      }
       replaceFocusedDictationRange(
         in: textView,
         storage: storage,
@@ -1008,6 +1083,9 @@
         with: committed.originalAttributedSelection,
         selection: committed.originalSelection
       )
+      if usesDictationReceiptHistory {
+        textView.breakUndoCoalescing()
+      }
       textView.didChangeText()
       clearFocusedDictation()
       return true
@@ -1037,6 +1115,9 @@
         super.draw(dirtyRect)
       }
     }
+
+    var history: UndoManager?
+    override var undoManager: UndoManager? { history ?? super.undoManager }
 
     override func insertNewlineIgnoringFieldEditor(_ sender: Any?) {}
 
@@ -1168,23 +1249,6 @@
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { drawsCanvasBackground }
 
-    override func beginDocument() {
-      inlineCharts.materializePlotsForOutput()
-      revealInlineHostsForOutput()
-      super.beginDocument()
-    }
-
-    override func dataWithPDF(inside rect: NSRect) -> Data {
-      inlineCharts.materializePlotsForOutput()
-      revealInlineHostsForOutput()
-      return super.dataWithPDF(inside: rect)
-    }
-
-    private func revealInlineHostsForOutput() {
-      inlineCharts.revealHostsForOutput()
-      inlineTables.revealHostsForOutput()
-    }
-
     init(
       titleField: NSTextField,
       textView: ListAwareTextView,
@@ -1210,6 +1274,18 @@
 
     override func updateLayer() {
       updateCanvasColor()
+    }
+
+    override func beginDocument() {
+      inlineTables.revealHostsForOutput()
+      inlineCharts.materializePlotsForOutput()
+      super.beginDocument()
+    }
+
+    override func dataWithPDF(inside rect: NSRect) -> Data {
+      inlineTables.revealHostsForOutput()
+      inlineCharts.materializePlotsForOutput()
+      return super.dataWithPDF(inside: rect)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1382,6 +1458,7 @@
     }
 
     private var isLayingOutDocument = false
+    private var isAnimatingReveal = false
     private var scrollEdgeBlurViews: [EditorScrollEdgeBlurView] = []
     var scrollMemory: EditorScrollMemory?
     var noteID: UUID?
@@ -1490,7 +1567,15 @@
       return contentView.bounds.contains(caret)
     }
 
-    func revealCaret(at location: Int, in textView: NSTextView) -> Bool {
+    func revealCaret(at location: Int, in textView: NSTextView, animated: Bool = false) -> Bool {
+      if isAnimatingReveal {
+        // A later reveal wins: stop the animation where it stands.
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0
+          contentView.animator().setBoundsOrigin(contentView.bounds.origin)
+        }
+        isAnimatingReveal = false
+      }
       guard let caret = caretRect(at: location, in: textView) else { return false }
       let visible = contentView.bounds
       var origin = visible.origin
@@ -1510,8 +1595,22 @@
         let proposed = NSRect(origin: origin, size: visible.size)
         let constrained = contentView.constrainBoundsRect(proposed).origin
         if constrained != visible.origin {
-          contentView.scroll(to: constrained)
-          reflectScrolledClipView(contentView)
+          if animated {
+            isAnimatingReveal = true
+            NSAnimationContext.runAnimationGroup { context in
+              context.duration = AppMotion.revealDuration
+              contentView.animator().setBoundsOrigin(constrained)
+            } completionHandler: { [weak self] in
+              MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isAnimatingReveal = false
+                self.reflectScrolledClipView(self.contentView)
+              }
+            }
+          } else {
+            contentView.scroll(to: constrained)
+            reflectScrolledClipView(contentView)
+          }
         }
       }
       return true
@@ -1963,6 +2062,7 @@
       titleField.setAccessibilityLabel("Note title")
       titleField.setAccessibilityElement(isEnabled)
       titleField.delegate = context.coordinator
+      titleCell.titleFieldEditor.history = context.coordinator.history
 
       let textView = ListAwareTextView(frame: .zero)
       textView.delegate = context.coordinator
@@ -2022,9 +2122,6 @@
       scrollView.noteID = noteID
       context.coordinator.scrollView = scrollView
       context.coordinator.attachedCommands = commands
-      if let undoManager = textView.undoManager {
-        context.coordinator.undoManager = undoManager
-      }
       if isVisible {
         commands.configureBodyDefaults(family: fontFamily, size: fontSize)
         commands.textView = textView
@@ -2049,16 +2146,18 @@
       textView.onOpenNoteLink = nil
       textView.onUnavailableNoteLink = nil
       textView.cancelDeferredHistoryPresentation()
+      textView.clearExpectedDictationBodies()
+      textView.clearDictationMarkerTargets()
       textView.delegate = nil
       if textView.layoutManager?.delegate === textView {
         textView.layoutManager?.delegate = nil
       }
-      let undoManager = textView.undoManager ?? coordinator.undoManager
+      coordinator.history.removeAllActions()
+      let undoManager = textView.undoManager
       undoManager?.removeAllActions(withTarget: textView)
       if let storage = textView.textStorage {
         undoManager?.removeAllActions(withTarget: storage)
       }
-      coordinator.undoManager = nil
       coordinator.scrollView = nil
       if commands.textView === textView {
         commands.textView = nil
@@ -2080,13 +2179,13 @@
       if coordinator.parent.noteID != noteID || coordinator.parent.commands !== commands {
         textView.cancelDeferredHistoryPresentation()
       }
+      if coordinator.parent.noteID != noteID {
+        textView.clearExpectedDictationBodies()
+      }
       coordinator.parent = self
       coordinator.scrollView = scrollView
       let currentInputs = presentationInputs(for: scrollView.contentView.bounds.size)
       let commandsChanged = coordinator.attachedCommands !== commands
-      if let undoManager = textView.undoManager {
-        coordinator.undoManager = undoManager
-      }
       let reloadedContent = applyExternalContentIfNeeded(
         to: textView,
         coordinator: coordinator
@@ -2177,6 +2276,8 @@
       guard let noteDataContext else { return false }
       var source = source
       if document.inlineCharts.hasHiddenCharacters || document.inlineTables.hasHiddenCharacters {
+        source = inlineNativeSource(source)
+      } else {
         source.makeContiguousUTF8()
       }
       let chartsChanged = document.inlineCharts.update(
@@ -2211,6 +2312,8 @@
       to textView: NSTextView,
       coordinator: Coordinator
     ) -> Bool {
+      let editor = textView as? ListAwareTextView
+      let isDictationReceiptPublication = editor?.consumeExpectedDictationPublication(text) == true
       if editorTextExactlyMatches(coordinator.text, text),
         coordinator.richTextRTF == richTextRTF
       {
@@ -2218,7 +2321,7 @@
         coordinator.lastModelRichTextRTF = richTextRTF
         return false
       }
-      if coordinator.hasPendingLocalEdit,
+      if !isDictationReceiptPublication, coordinator.hasPendingLocalEdit,
         editorTextExactlyMatches(coordinator.lastModelText, text),
         coordinator.lastModelRichTextRTF == richTextRTF
       {
@@ -2231,16 +2334,14 @@
         commands.cancelFocusedDictation()
       }
       guard !commands.isFocusedDictationActive,
-        modelChanged || !editorTextExactlyMatches(textView.string, text)
-      else {
-        return false
-      }
-      (textView as? ListAwareTextView)?.imagePasteTask?.cancel()
+        isDictationReceiptPublication || modelChanged || !editorTextExactlyMatches(textView.string, text)
+      else { return false }
+      editor?.imagePasteTask?.cancel()
       let scrollView = textView.enclosingScrollView as? NativeEditorScrollView
       let scrollOffset = scrollView?.contentView.bounds.origin.y
       let caretWasVisible = scrollView?.isCaretVisible(in: textView) ?? false
       coordinator.isApplyingExternalContent = true
-      (textView as? ListAwareTextView)?.setApplyingExternalContent(true)
+      editor?.setApplyingExternalContent(true)
       defer {
         coordinator.isApplyingExternalContent = false
         coordinator.text = text
@@ -2253,10 +2354,20 @@
             revealingCaretIfNeeded: caretWasVisible
           )
         }
-        (textView as? ListAwareTextView)?.setApplyingExternalContent(false)
+        editor?.setApplyingExternalContent(false)
       }
       let content = resolvedContent()
-      if let editor = textView as? ListAwareTextView,
+      // A dictation's new wording takes the place of its insertion's undo step, so one Undo removes it. With no
+      // step to take over, it is loaded without one.
+      let rewords = editor?.rewordsNextExternalEdit == true
+      editor?.rewordsNextExternalEdit = false
+      let cursor = textView.selectedRange()
+      let afterCursor = (textView.string as NSString).substring(from: cursor.location)
+      let takesOver =
+        !isDictationReceiptPublication && rewords && editor?.undoLastProgrammaticEdit() == true
+      if let editor,
+        !isDictationReceiptPublication,
+        !rewords || takesOver,
         scrollView == nil || scrollView?.noteID == noteID,
         let edit = contiguousProgrammaticEdit(for: editor, content: content),
         editor.applyProgrammaticEdit(
@@ -2265,10 +2376,19 @@
           actionName: "Agent Edit"
         )
       {
+        if takesOver {
+          // A selection below the rewording stays with its words.
+          let updated = editor.string as NSString
+          let location =
+            afterCursor.isEmpty || updated.hasSuffix(afterCursor)
+            ? updated.length - afterCursor.utf16.count : min(cursor.location, updated.length)
+          editor.setSelectedRange(
+            NSRange(location: location, length: min(cursor.length, updated.length - location)))
+        }
         return true
       }
-      (textView as? ListAwareTextView)?.clearNoteLinkPresentation()
-      (textView as? ListAwareTextView)?.cancelPasteOptions()
+      editor?.clearNoteLinkPresentation()
+      editor?.cancelPasteOptions()
       let current = NSAttributedString(attributedString: textView.textStorage ?? NSTextStorage())
       let currentSource = InlineNoteImageProjection.expanded(current)
       let sourceSelection = InlineNoteImageProjection.sourceRange(
@@ -2279,7 +2399,12 @@
         from: currentSource.string,
         to: text
       ).map { canonicalSelection(sourceSelection, applying: $0) } ?? sourceSelection
+      if isDictationReceiptPublication {
+        editor?.breakUndoCoalescing()
+      }
       loadContent(content, into: textView)
+      // A reload leaves no step to take over, and the insertion's old one no longer fits the text.
+      if rewords && !isDictationReceiptPublication { textView.undoManager?.removeAllActions() }
       let reloaded = NSAttributedString(attributedString: textView.textStorage ?? NSTextStorage())
       let sourceLocation = min(remappedSourceSelection.location, text.utf16.count)
       let clampedSourceSelection = NSRange(
@@ -2292,6 +2417,9 @@
           in: reloaded
         )
       )
+      if isDictationReceiptPublication {
+        editor?.breakUndoCoalescing()
+      }
       return true
     }
 
@@ -2657,7 +2785,7 @@
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
       var parent: NativeRichTextEditor
-      weak var undoManager: UndoManager?
+      let history: UndoManager = NoteUndoManager()
       fileprivate weak var scrollView: NativeEditorScrollView?
       var presentationInputs: NativeRichTextEditor.PresentationInputs?
       weak var attachedCommands: EditorCommands?
@@ -2708,6 +2836,8 @@
         )
       }
 
+      func undoManager(for view: NSTextView) -> UndoManager? { history }
+
       func textDidChange(_ notification: Notification) {
         guard !isApplyingExternalContent, let textView = notification.object as? NSTextView else {
           return
@@ -2722,9 +2852,6 @@
           )
         }
 
-        if let undoManager = textView.undoManager {
-          self.undoManager = undoManager
-        }
         if let linkTextView = textView as? ListAwareTextView,
           linkTextView.deferHistoryPublication(for: self)
         {
@@ -2843,6 +2970,10 @@
     var trackedInlineChartHeights: [Int: CGFloat]?
     private var afterExternalContentWork: [() -> Void] = []
     private(set) var isApplyingExternalContent = false
+    private var expectedDictationBodies: [String] = []
+    private static let maximumExpectedDictationBodies = 8
+    private var dictationMarkerTargets: [UUID: DictationMarkerTarget] = [:]
+    private var isRestoringDictationMarker = false
 
     func performAfterExternalContent(_ work: @escaping () -> Void) {
       guard isApplyingExternalContent else { return work() }
@@ -8369,6 +8500,20 @@
       return EditorNumberStyle(markerFormat: format)
     }
 
+    /// Set just before the model rewrites a saved dictation.
+    var rewordsNextExternalEdit = false
+    private var lastProgrammaticText: String?
+
+    /// Undoes the last programmatic edit, if nothing has changed the text since.
+    fileprivate func undoLastProgrammaticEdit() -> Bool {
+      guard let undoManager, undoManager.canUndo, undoManager.undoActionName == "Agent Edit",
+        let last = lastProgrammaticText, string.utf8.elementsEqual(last.utf8)
+      else { return false }
+      lastProgrammaticText = nil
+      undoManager.undo()
+      return true
+    }
+
     /// Applies one programmatic edit — a dictation commit or an agent rewrite —
     /// as a single undo step named after its author, over the exact range it
     /// replaces. A caller that cannot express a change as one edit must keep
@@ -8393,6 +8538,7 @@
         applied = replaceAttributedText(in: range, with: replacement, selecting: selection)
         if applied { undoManager?.setActionName(actionName) }
       }
+      lastProgrammaticText = applied ? string : nil
       return applied
     }
 
@@ -8426,6 +8572,162 @@
       undoManager.groupsByEvent = false
       defer { undoManager.groupsByEvent = true }
       performUndoGroup(action)
+    }
+
+    func expectDictationBody(_ body: String) {
+      if let index = expectedDictationBodies.firstIndex(where: {
+        editorTextExactlyMatches($0, body)
+      }) {
+        expectedDictationBodies.remove(at: index)
+      }
+      expectedDictationBodies.append(body)
+      if expectedDictationBodies.count > Self.maximumExpectedDictationBodies {
+        expectedDictationBodies.removeFirst(
+          expectedDictationBodies.count - Self.maximumExpectedDictationBodies
+        )
+      }
+    }
+
+    func installDictationMarker(
+      id: UUID,
+      perform: @escaping @MainActor (UUID, Bool) -> Void
+    ) {
+      guard let undoManager,
+        !hasDictationMarker(id: id, undo: true),
+        !hasDictationMarker(id: id, undo: false)
+      else { return }
+      let target = dictationMarkerTargets[id] ?? DictationMarkerTarget()
+      dictationMarkerTargets[id] = target
+      breakUndoCoalescing()
+      defer { breakUndoCoalescing() }
+      performStandaloneUndoGroup {
+        registerDictationMarkerUndo(id: id, target: target, undo: true, perform: perform)
+        undoManager.setActionName(DictationMarkerActionName.name(for: id))
+      }
+    }
+
+    func discardDictationMarker(id: UUID) {
+      guard !isRestoringDictationMarker, let undoManager,
+        let target = dictationMarkerTargets.removeValue(forKey: id)
+      else { return }
+      if undoManager.isUndoing || undoManager.isRedoing {
+        DispatchQueue.main.async { [weak self, weak undoManager] in
+          MainActor.assumeIsolated {
+            guard let self, let undoManager else { return }
+            self.breakUndoCoalescing()
+            undoManager.removeAllActions(withTarget: target)
+            self.breakUndoCoalescing()
+          }
+        }
+        return
+      }
+      breakUndoCoalescing()
+      defer { breakUndoCoalescing() }
+      undoManager.removeAllActions(withTarget: target)
+    }
+
+    /// Drops everything this note could redo, as a new edit would, and keeps its undo stack.
+    func discardDictationRedoBranch() {
+      guard let undoManager, undoManager.canRedo,
+        !undoManager.isUndoing, !undoManager.isRedoing
+      else { return }
+      let target = DictationMarkerTarget()
+      breakUndoCoalescing()
+      defer { breakUndoCoalescing() }
+      performStandaloneUndoGroup {
+        undoManager.registerUndo(withTarget: target) { _ in }
+      }
+      undoManager.removeAllActions(withTarget: target)
+    }
+
+    func restoreDictationMarker(id: UUID, undo: Bool) {
+      guard let undoManager else { return }
+      if undoManager.isUndoing || undoManager.isRedoing {
+        DispatchQueue.main.async { [weak self] in
+          MainActor.assumeIsolated {
+            self?.performDictationMarkerRestore(id: id, undo: undo)
+          }
+        }
+        return
+      }
+      performDictationMarkerRestore(id: id, undo: undo)
+    }
+
+    func hasDictationMarker(id: UUID, undo: Bool) -> Bool {
+      guard let undoManager, dictationMarkerTargets[id] != nil else { return false }
+      let actionName = DictationMarkerActionName.name(for: id)
+      return undo
+        ? undoManager.undoActionName == actionName
+        : undoManager.redoActionName == actionName
+    }
+
+    @discardableResult
+    fileprivate func consumeExpectedDictationPublication(_ body: String) -> Bool {
+      guard consumeExpectedDictationBody(body) else { return false }
+      rewordsNextExternalEdit = false
+      clearProgrammaticEditTracking()
+      return true
+    }
+
+    fileprivate func clearExpectedDictationBodies() {
+      expectedDictationBodies.removeAll()
+    }
+
+    fileprivate func clearDictationMarkerTargets() {
+      dictationMarkerTargets.removeAll()
+    }
+
+    fileprivate func clearProgrammaticEditTracking() {
+      lastProgrammaticText = nil
+    }
+
+    private func consumeExpectedDictationBody(_ body: String) -> Bool {
+      guard !expectedDictationBodies.isEmpty,
+        let index = expectedDictationBodies.firstIndex(where: {
+          editorTextExactlyMatches($0, body)
+        })
+      else { return false }
+      expectedDictationBodies.removeFirst(index + 1)
+      return true
+    }
+
+    private func registerDictationMarkerUndo(
+      id: UUID,
+      target: DictationMarkerTarget,
+      undo: Bool,
+      perform: @escaping @MainActor (UUID, Bool) -> Void
+    ) {
+      undoManager?.registerUndo(withTarget: target) { [weak self] _ in
+        self?.invokeDictationMarker(id: id, target: target, undo: undo, perform: perform)
+      }
+    }
+
+    private func invokeDictationMarker(
+      id: UUID,
+      target: DictationMarkerTarget,
+      undo: Bool,
+      perform: @escaping @MainActor (UUID, Bool) -> Void
+    ) {
+      guard let undoManager else { return }
+      registerDictationMarkerUndo(id: id, target: target, undo: !undo, perform: perform)
+      undoManager.setActionName(DictationMarkerActionName.name(for: id))
+      guard !isRestoringDictationMarker else { return }
+      perform(id, undo)
+    }
+
+    private func performDictationMarkerRestore(id: UUID, undo: Bool) {
+      guard let undoManager, !isRestoringDictationMarker else { return }
+      let markerIsOnUndoStack = !undo
+      guard hasDictationMarker(id: id, undo: markerIsOnUndoStack) else { return }
+      breakUndoCoalescing()
+      defer { breakUndoCoalescing() }
+      isRestoringDictationMarker = true
+      defer { isRestoringDictationMarker = false }
+      if markerIsOnUndoStack {
+        undoManager.undo()
+      } else {
+        undoManager.redo()
+      }
     }
 
     private func maskingChartMetadata(_ text: NSMutableString, from offset: Int) {

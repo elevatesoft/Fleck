@@ -54,13 +54,89 @@ import Testing
     "hello, um , world",
     "hello, um; world",
     "hello um, world",
-    "Hello. um, next"
+    "Ask Dr. um, next",
+    "hello,\num, world"
   ] {
     #expect(
       validator.deterministicFillerFallback(
         against: .init(baseline: baseline, protectedForms: [], replacements: 0)
       ) == nil
     )
+  }
+}
+
+@Test(arguments: [
+  ("Hello. um, next", "Hello. next"),
+  ("We paused, um, uhh, then continued", "We paused, then continued"),
+  ("Um, erm, the update is ready", "the update is ready"),
+  ("The shelf is empty, er, and the drawer is open", "The shelf is empty, and the drawer is open"),
+  ("The light blinked. Um, the device reset.", "The light blinked. the device reset."),
+  ("We noted -17 from cache_key, erm, during setup.", "We noted -17 from cache_key, during setup.")
+])
+func deterministicFillerFallbackRemovesBoundedHesitationRuns(_ pair: (baseline: String, expected: String)) {
+  let validator = FaithfulCleanupValidator()
+  let resolution = PersonalDictionaryResolution(baseline: pair.baseline, protectedForms: [], replacements: 0)
+
+  #expect(validator.deterministicFillerFallback(against: resolution) == pair.expected)
+  guard case .accepted = validator.validate(candidate: pair.expected, against: resolution) else {
+    Issue.record("Expected the hesitation-only edit to validate")
+    return
+  }
+}
+
+@Test(arguments: [
+  "I like the old version so you know what changed",
+  "I said umm on the call",
+  #"They wrote "umm here" on the sign."#,
+  #"They wrote "first umm next"#,
+  "The token `umm_key` is correct",
+  "We should keep, UHH, the acronym",
+  "UM is the acronym",
+  "Um called this morning",
+  "The literal is umm",
+  "The door is umm still locked",
+  "We keep umm\nin the first paragraph",
+  "Select the first, umm, no, the second",
+  "Sorry, umm, the file is gone"
+])
+func deterministicFillerFallbackLeavesContentAndAmbiguityAlone(_ baseline: String) {
+  #expect(
+    FaithfulCleanupValidator().deterministicFillerFallback(
+      against: .init(baseline: baseline, protectedForms: [], replacements: 0)
+    ) == nil
+  )
+}
+
+@Test(arguments: [
+  ("replace umm with blue", "replace with blue"),
+  ("I meant umm not uhh", "I meant not uhh"),
+  ("replace, umm, with blue", "replace, with blue"),
+  ("I meant, umm, not uhh", "I meant, not uhh")
+])
+func faithfulValidatorRejectsDeletingAnExplicitHesitationLikeOperand(
+  _ pair: (baseline: String, candidate: String)
+) {
+  let validator = FaithfulCleanupValidator()
+  let resolution = PersonalDictionaryResolution(baseline: pair.baseline, protectedForms: [], replacements: 0)
+
+  #expect(validator.deterministicFillerFallback(against: resolution) == nil)
+  guard case .rejected = validator.validate(candidate: pair.candidate, against: resolution) else {
+    Issue.record("Expected the literal operand to be protected")
+    return
+  }
+}
+
+@Test func validationDoesNotAuthorizeAContextlessSpellingVariantDeletion() {
+  let baseline = "The literal is umm"
+  let validator = FaithfulCleanupValidator()
+  let result = validator.validate(
+    candidate: "The literal is",
+    against: .init(baseline: baseline, protectedForms: [], replacements: 0)
+  )
+
+  guard case .rejected = result else {
+    Issue.record("A spelling variant is only removable at a deterministic hesitation site")
+    return
   }
 }
 
@@ -1320,30 +1396,41 @@ import Testing
   }
 }
 
-@Test func faithfulValidatorClassifiesDigitsAsNumbersAndPlainWordsAsText() {
+@Test(arguments: [
+  ("I'm late, sorry, traffic was bad.", "Traffic was bad."),
+  ("I missed the deadline, sorry, the report is attached.", "The report is attached."),
+  ("Can you come, no, I can't.", "I can't."),
+  ("We booked the large east conference room, actually, room five.", "Room five."),
+  ("The color is red, sorry, blue.", "The color is blue.")
+])
+func cleanupRegressionNeverDeletesAnApologyAnAnswerOrALongClauseAsACorrection(
+  _ pair: (baseline: String, candidate: String)
+) {
+  let decision = FaithfulCleanupValidator().validate(
+    candidate: pair.candidate,
+    against: .init(baseline: pair.baseline, protectedForms: [], replacements: 0)
+  )
+  if case .accepted = decision {
+    Issue.record("Accepted a destructive correction of \(pair.baseline)")
+  }
+}
+
+@Test func cleanupRegressionStillAcceptsAShortSameSentenceCorrection() {
   let validator = FaithfulCleanupValidator()
   #expect(
     validator.validate(
-      candidate: "deploy build6 to production",
-      against: .init(baseline: "deploy build5 to production", protectedForms: [], replacements: 0)
-    ) == .rejected(.numberMeaningChanged)
-  )
-  #expect(
-    validator.validate(
-      candidate: "set foo_2 now",
-      against: .init(baseline: "set foo_1 now", protectedForms: [], replacements: 0)
-    ) == .rejected(.numberMeaningChanged)
-  )
-  #expect(
-    validator.validate(
-      candidate: "version 1.2.4 ships",
-      against: .init(baseline: "version 1.2.3 ships", protectedForms: [], replacements: 0)
-    ) == .rejected(.numberMeaningChanged)
-  )
-  #expect(
-    validator.validate(
-      candidate: "please, send the report.",
-      against: .init(baseline: "please, um, send the report.", protectedForms: [], replacements: 0)
-    ) == .accepted(text: "please, send the report.", operations: [.deleteFiller("um")])
+      candidate: "Please email the final report to Priya.",
+      against: .init(
+        baseline: "Please email the draft, no, the final report to Priya.",
+        protectedForms: ["Priya"],
+        replacements: 0
+      )
+    ) == .accepted(
+      text: "Please email the final report to Priya.",
+      operations: [.selectExplicitCorrection(
+        removed: ["the", "draft"],
+        kept: ["the", "final", "report", "to", "priya"]
+      )]
+    )
   )
 }

@@ -110,7 +110,7 @@ jobs:
     env:
       FLECK_BUILD_IDENTITY_MODE: ci-unverified
       PYTHONDONTWRITEBYTECODE: "1"
-      FLECK_TEST_APPKIT_WATCHDOG_SECONDS: "4800"
+      FLECK_TEST_APPKIT_WATCHDOG_SECONDS: "1800"
     steps:
       - name: Keep the runner display awake for AppKit tests
         run: |
@@ -216,6 +216,10 @@ jobs:
         run: Scripts/check-release-size.sh "$FLECK_APP"
       - name: Test release model-asset exclusion
         run: Scripts/test-release-model-asset-exclusion.sh
+      - name: Test release edition gates
+        run: |
+          python3 -B -m unittest discover -s Tests/Scripts -p test_release_editions.py
+          Scripts/test-release-edition-gates.sh
       - name: Verify ordinary source remained pinned
         run: |
           set -euo pipefail
@@ -237,7 +241,7 @@ jobs:
     env:
       FLECK_BUILD_IDENTITY_MODE: ci-unverified
       PYTHONDONTWRITEBYTECODE: "1"
-      FLECK_TEST_APPKIT_WATCHDOG_SECONDS: "4800"
+      FLECK_TEST_APPKIT_WATCHDOG_SECONDS: "1800"
       FLECK_NATIVE_CAPTURE_QA: "0"
     steps:
       - name: Keep the runner display awake for AppKit tests
@@ -468,9 +472,18 @@ jobs:
         env:
           FLECK_NATIVE_CAPTURE_QA: "0"
           FLECK_TEST_APPKIT_PREFLIGHT_SELECTOR: ${{ env.FLECK_EDITOR_PREFLIGHT_SELECTOR }}
+          FLECK_DICTIONARY_SETTINGS_FAILURE_DIR: ${{ runner.temp }}/fleck-vocabulary-failures
         run: |
           Scripts/run-nonempty-enhanced-tests.sh '^.+$'
           git diff --exit-code -- Package.resolved
+      - name: Upload synthetic Vocabulary test failures
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vocabulary-enhanced-test-failures
+          path: ${{ runner.temp }}/fleck-vocabulary-failures/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Declare native capture boundary (candidate graph)
         if: always()
         run: |

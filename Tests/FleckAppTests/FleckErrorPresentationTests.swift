@@ -26,6 +26,16 @@
       #expect(abs(actual - expected) <= tolerance, "\(actual) differs from \(expected)", sourceLocation: sourceLocation)
     }
 
+    static func paperTextWidth(
+      _ text: String,
+      font: NSFont,
+      tracking: Double
+    ) -> Double {
+      Double(NSAttributedString(
+        string: text, attributes: [.font: font, .kern: tracking]
+      ).size().width)
+    }
+
     static func expectPath(
       _ actual: String,
       _ expected: String,
@@ -132,66 +142,69 @@
     }
   }
 
-  @Test
-  func FleckErrorNativeGeometryMatchesFrozenReference() throws {
-    let fixture = try FleckErrorReferenceSupport.load()
+  @Test @MainActor
+  func FleckErrorNativeGeometryMatchesPaperReadableBoard() {
     let layout = FleckErrorLayout.approved
-    let expected = try #require(fixture.layouts["microphone"])
-    FleckErrorReferenceSupport.expectClose(layout.canvasWidth, expected.width)
-    FleckErrorReferenceSupport.expectClose(layout.canvasHeight, expected.height)
-    FleckErrorReferenceSupport.expectClose(layout.visibleWidth, expected.visibleWidth)
-    FleckErrorReferenceSupport.expectClose(layout.visibleHeight, expected.visibleHeight)
-    FleckErrorReferenceSupport.expectClose(layout.baseline, expected.baseline)
-    FleckErrorReferenceSupport.expectClose(layout.scale, expected.k)
-    FleckErrorReferenceSupport.expectClose(layout.artworkWidth, expected.artWidth)
-    FleckErrorReferenceSupport.expectClose(layout.centerExtension, expected.extra)
-    FleckErrorReferenceSupport.expectClose(layout.artworkPadding, expected.pad)
-    FleckErrorReferenceSupport.expectClose(layout.messageCenterX, expected.message.x)
-    FleckErrorReferenceSupport.expectClose(layout.contentCenterY, expected.message.y)
-    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.messageSize, fixture.style.messageSize)
-    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.actionSize, fixture.style.actionSize)
-    FleckErrorReferenceSupport.expectClose(
-      FleckErrorGeometry.svgMessageBaselineShift,
-      fixture.style.messageBaselineShift
-    )
-    FleckErrorReferenceSupport.expectClose(
-      FleckErrorGeometry.svgActionBaselineShift,
-      fixture.style.actionBaselineShift
-    )
-    #expect(FleckErrorGeometry.messageColorHex.lowercased() == fixture.style.messageColor.lowercased())
-    #expect(FleckErrorGeometry.defaultActionColorHex.lowercased() == fixture.style.actionColor.lowercased())
-    FleckErrorReferenceSupport.expectClose(layout.messageTextCenterY, expected.message.y)
-    FleckErrorReferenceSupport.expectClose(layout.buttonX, expected.button.x)
-    FleckErrorReferenceSupport.expectClose(layout.buttonY, expected.button.y)
-    FleckErrorReferenceSupport.expectClose(layout.buttonWidth, expected.button.width)
-    FleckErrorReferenceSupport.expectClose(layout.buttonHeight, expected.button.height)
-    FleckErrorReferenceSupport.expectClose(layout.buttonFaceX, expected.button.visual.x)
-    FleckErrorReferenceSupport.expectClose(layout.buttonFaceY, expected.button.visual.y)
-    FleckErrorReferenceSupport.expectClose(layout.buttonFaceWidth, expected.button.visual.width)
-    FleckErrorReferenceSupport.expectClose(layout.buttonFaceHeight, expected.button.visual.height)
-    FleckErrorReferenceSupport.expectClose(layout.actionLabelCenterY, expected.button.visual.height / 2)
+    FleckErrorReferenceSupport.expectClose(layout.canvasWidth, 404)
+    FleckErrorReferenceSupport.expectClose(layout.canvasHeight, 62)
+    FleckErrorReferenceSupport.expectClose(layout.visibleWidth, 406.446)
+    FleckErrorReferenceSupport.expectClose(layout.visibleHeight, 54)
+    FleckErrorReferenceSupport.expectClose(layout.baseline, 61.5)
+    FleckErrorReferenceSupport.expectClose(layout.topInset, 7.5)
+    FleckErrorReferenceSupport.expectClose(layout.contentGap, 14)
+    FleckErrorReferenceSupport.expectClose(layout.buttonWidth, 78)
+    FleckErrorReferenceSupport.expectClose(layout.buttonHeight, 26)
+    FleckErrorReferenceSupport.expectClose(layout.buttonFaceWidth, 78)
+    FleckErrorReferenceSupport.expectClose(layout.buttonFaceHeight, 26)
+    FleckErrorReferenceSupport.expectClose(layout.chooserWidth, 116)
+    FleckErrorReferenceSupport.expectClose(layout.chooserHeight, 28)
+    FleckErrorReferenceSupport.expectClose(layout.buttonY + layout.buttonHeight / 2, layout.messageTextCenterY)
+    FleckErrorReferenceSupport.expectClose(layout.actionLabelCenterY, layout.buttonFaceHeight / 2)
+    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.messageSize, 13)
+    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.actionSize, 12)
 
-    for sample in fixture.shellFrames {
-      let target = try #require(FleckErrorShellTarget(rawValue: sample.target))
-      let actual = FleckErrorGeometry.shell(dismissal: sample.dismissal, target: target)
-      FleckErrorReferenceSupport.expectClose(actual.width, sample.width)
-      FleckErrorReferenceSupport.expectClose(actual.height, sample.height)
-      FleckErrorReferenceSupport.expectClose(actual.baseline, sample.baseline)
-      FleckErrorReferenceSupport.expectPath(actual.contour.data, sample.contour)
+    let shell = FleckErrorGeometry.shell(dismissal: 0, target: .standby)
+    FleckErrorReferenceSupport.expectClose(shell.width, layout.visibleWidth)
+    FleckErrorReferenceSupport.expectClose(shell.height, layout.visibleHeight)
+    FleckErrorReferenceSupport.expectClose(shell.baseline, layout.baseline)
+    var points: [FleckPillPoint] = []
+    for command in shell.contour.commands {
+      switch command {
+      case .move(let point), .line(let point): points.append(point)
+      case .cubic(_, _, let end): points.append(end)
+      case .close: break
+      }
     }
+    FleckErrorReferenceSupport.expectClose(points.first?.x ?? 0, -1.223)
+    FleckErrorReferenceSupport.expectClose(points.last?.x ?? 0, layout.canvasWidth + 1.223)
+    FleckErrorReferenceSupport.expectClose(points[2].y, layout.topInset)
+    FleckErrorReferenceSupport.expectClose(points[2].x, 128.263)
+    FleckErrorReferenceSupport.expectClose(points[3].x, layout.canvasWidth - 128.263)
+    FleckErrorReferenceSupport.expectClose(points.map(\.y).min() ?? 0, layout.topInset)
   }
 
   @Test @MainActor
-  func FleckErrorButtonFeedbackMatchesFrozenReference() throws {
-    let fixture = try FleckErrorReferenceSupport.load()
+  func FleckErrorButtonFeedbackMatchesPaperReadableBoard() throws {
+    func channels(_ hex: UInt32) -> [Double] {
+      [Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255]
+    }
+    let paper: [FleckErrorButtonPhase: (fill: UInt32, rim: UInt32, scale: Double, color: String)] = [
+      .default: (0x141416, 0x242426, 1, "#ced0d1"),
+      .copyFailed: (0x141416, 0x242426, 1, "#ced0d1"),
+      .hover: (0x19191C, 0x313134, 1, "#ededee"),
+      .focus: (0x19191C, 0x313134, 1, "#ededee"),
+      .pressed: (0x1D1D20, 0x38383C, 76.0 / 78, "#e4e5e7"),
+      .pending: (0x141416, 0x242426, 1, "#b6b7b9"),
+      .copied: (0x171719, 0x2D2D30, 1, "#d8dadb"),
+    ]
     for phase in FleckErrorButtonPhase.allCases {
-      let expected = try #require(fixture.buttonFeedback[phase.rawValue])
+      let expected = try #require(paper[phase])
       let actual = FleckErrorGeometry.buttonFeedback(for: phase)
-      #expect(actual.fill == expected.fill)
-      #expect(actual.rim == expected.rim)
-      FleckErrorReferenceSupport.expectClose(actual.reflection, expected.reflection)
+      #expect(actual.fill == channels(expected.fill))
+      #expect(actual.rim == channels(expected.rim))
+      FleckErrorReferenceSupport.expectClose(actual.reflection, 0)
       FleckErrorReferenceSupport.expectClose(actual.scale, expected.scale)
-      #expect(actual.colorHex.lowercased() == expected.color.lowercased())
+      #expect(actual.colorHex.lowercased() == expected.color)
     }
     FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.pressDuration, 0.07)
     #expect(FleckErrorActionStyle.pressAnimationDuration(reduceMotion: false) == 0.07)
@@ -209,7 +222,7 @@
       #expect(FleckErrorActionStyle.animationDuration(duration, reduceMotion: true) == nil)
     }
     FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.copiedHoldDuration, 0.7)
-    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.dismissalDuration, 0.24)
+    FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.dismissalDuration, 0.33)
     FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.retryMorphDuration, 0.32)
     FleckErrorReferenceSupport.expectClose(FleckErrorGeometry.contentExitDuration, 0.11)
   }
@@ -234,13 +247,13 @@
       to: .hover,
       progress: 1
     ) == end)
-    for (actual, expected) in zip(halfway.fill, [0.037, 0.015, 0.0075]) {
+    for (actual, expected) in zip(halfway.fill, [22.5 / 255, 22.5 / 255, 25.0 / 255]) {
       FleckErrorReferenceSupport.expectClose(actual, expected)
     }
-    for (actual, expected) in zip(halfway.rim, [0.335, 0.075, 0.18]) {
+    for (actual, expected) in zip(halfway.rim, [42.5 / 255, 42.5 / 255, 45.0 / 255]) {
       FleckErrorReferenceSupport.expectClose(actual, expected)
     }
-    FleckErrorReferenceSupport.expectClose(halfway.reflection, 0.045)
+    FleckErrorReferenceSupport.expectClose(halfway.reflection, 0)
     FleckErrorReferenceSupport.expectClose(halfway.scale, 1)
     FleckErrorReferenceSupport.expectClose(halfway.color.red, 221.5 / 255)
     FleckErrorReferenceSupport.expectClose(halfway.color.green, 222.5 / 255)
@@ -279,17 +292,15 @@
 
   @Test func FleckErrorActionsPreserveFailureSemantics() throws {
     let fixture = try FleckErrorReferenceSupport.load()
-    #expect(FleckErrorKind.allCases == [
-      .microphone, .speechRecognition, .dictation, .insertion,
-      .noSpeech, .usedOriginal, .repairing, .attention,
-    ])
 
-    let microphoneReference = try #require(fixture.errors["microphone"])
-    #expect(FleckErrorKind.microphone.message == microphoneReference.message)
-    #expect(FleckErrorKind.microphone.actionTitle == microphoneReference.action)
-    let dictationReference = try #require(fixture.errors["dictation"])
-    #expect(FleckErrorKind.dictation.message == dictationReference.message)
-    #expect(FleckErrorKind.dictation.actionTitle == dictationReference.action)
+    #expect(FleckErrorKind.microphone.actionTitle == "Settings")
+    #expect(FleckErrorKind.speechRecognition.actionTitle == "Settings")
+    #expect(FleckErrorKind.speechUnavailable.actionTitle == "Try again")
+    #expect(FleckErrorKind.noSpeech.actionTitle == "Try again")
+    #expect(FleckErrorKind.transcription.actionTitle == "Try again")
+    #expect(FleckErrorKind.interrupted.actionTitle == "Try again")
+    #expect(FleckErrorKind.insertion.actionTitle == "Copy text")
+    #expect(FleckErrorKind.save.actionTitle == "Copy")
     let insertionReference = try #require(fixture.errors["insertion"])
     #expect(FleckErrorKind.insertion.message == insertionReference.message)
     #expect(FleckErrorKind.insertion.actionTitle == insertionReference.action)
@@ -300,18 +311,33 @@
       failureKind: .microphoneAccess
     )
     #expect(FleckErrorKind.resolve(context: microphone, action: nil) == .microphone)
+    #expect(FleckErrorKind.resolve(context: microphone, action: nil)?.message == "Microphone blocked")
+
+    let unavailable = DictationCapsuleContext(
+      status: .failed("On-device speech recognition is unavailable."),
+      failureStage: .capture,
+      failureKind: .speechUnavailable
+    )
+    let unavailableKind = FleckErrorKind.resolve(context: unavailable, action: nil)
+    #expect(unavailableKind == .speechUnavailable)
+    #expect(unavailableKind?.message == "Speech unavailable")
+    #expect(unavailableKind?.actionTitle == "Try again")
 
     let capture = DictationCapsuleContext(status: .failed("Audio capture ended."), failureStage: .capture)
-    #expect(FleckErrorKind.resolve(context: capture, action: nil) == .dictation)
-    #expect(FleckErrorKind.resolve(context: capture, action: .copy)?.message == "Dictation failed")
+    #expect(FleckErrorKind.resolve(context: capture, action: nil) == .transcription)
+    #expect(FleckErrorKind.resolve(context: capture, action: .copy)?.message == "Couldn’t transcribe")
     #expect(FleckErrorKind.resolve(
       context: DictationCapsuleContext(status: .noSpeech),
       action: nil
     )?.message == "No speech heard")
     #expect(FleckErrorKind.resolve(
-      context: DictationCapsuleContext(status: .failed("Unattributed failure.")),
+      context: DictationCapsuleContext(
+        status: .failed("Dictation was interrupted."),
+        failureStage: .capture,
+        failureKind: .interrupted
+      ),
       action: nil
-    )?.message == "Dictation failed")
+    )?.message == "Dictation interrupted")
 
     let insertion = DictationCapsuleContext(
       status: .failed("Unable to save dictation."),
@@ -321,15 +347,26 @@
     )
     #expect(FleckErrorKind.resolve(context: insertion, action: .copy) == .insertion)
     #expect(FleckErrorKind.resolve(context: insertion, action: .copy)?.message == "Couldn’t insert text")
-    #expect(FleckErrorKind.resolve(context: insertion, action: .openHistory) == .attention)
-    #expect(FleckErrorKind.resolve(context: insertion, action: nil) == .attention)
+    #expect(FleckErrorKind.resolve(context: insertion, action: .openHistory) == .insertion)
+    #expect(FleckErrorKind.resolve(context: insertion, action: nil) == .insertion)
+
+    let persistence = DictationCapsuleContext(
+      status: .failed("Unable to save dictation."),
+      failureStage: .save,
+      failureProvenance: .persistence,
+      failureKind: .save
+    )
+    let save = FleckErrorKind.resolve(context: persistence, action: .copy)
+    #expect(save == .save)
+    #expect(save?.message == "Couldn’t save")
+    #expect(save?.actionTitle == "Copy")
 
     let routing = DictationCapsuleContext(
       status: .failed("A routing result is not an insertion failure."),
       failureStage: .organize,
       failureKind: .generic
     )
-    #expect(FleckErrorKind.resolve(context: routing, action: .copy)?.message == "Dictation failed")
+    #expect(FleckErrorKind.resolve(context: routing, action: .copy)?.message == "Couldn’t save")
     let speechRecognitionContext = DictationCapsuleContext(
       status: .failed("Speech Recognition access is unavailable."),
       failureStage: .capture,
@@ -337,12 +374,33 @@
     )
     let speechRecognition = FleckErrorKind.resolve(context: speechRecognitionContext, action: nil)
     #expect(speechRecognition == .speechRecognition)
-    #expect(speechRecognition?.message == "Speech access needed")
+    #expect(speechRecognition?.message == "Speech access blocked")
     #expect(speechRecognition?.actionTitle == "Settings")
+    let modelRepair = DictationCapsuleContext(
+      status: .failed("The model could not be repaired."),
+      failureStage: .polish,
+      failureKind: .modelRepair
+    )
+    #expect(FleckErrorKind.resolve(context: modelRepair, action: nil) == nil)
+
+    let routingFailure = DictationCapsuleContext(
+      status: .routingFailure(status: "Needs attention", message: "Routing failed.")
+    )
+    #expect(FleckErrorKind.resolve(context: routingFailure, action: .copy) == nil)
+    #expect(FleckErrorKind.resolve(context: routingFailure, action: .openDestination) == nil)
+    #expect(FleckErrorKind.resolve(context: routingFailure, action: nil) == nil)
+
     #expect(FleckErrorKind.resolve(
-      context: DictationCapsuleContext(status: .routingFailure(status: "Needs attention", message: "Routing failed.")),
-      action: .copy
-    ) == .attention)
+      context: DictationCapsuleContext(status: .repairingModel),
+      action: nil
+    ) == nil)
+
+    let usedOriginalFallback = DictationCapsuleContext(
+      status: .savedWithoutCleanup(destination: "Inbox"),
+      cleanupOutcome: .usedRaw,
+      cleanupFallbackProvenance: .serviceFallback
+    )
+    #expect(FleckErrorKind.resolve(context: usedOriginalFallback, action: .copy) == nil)
   }
 
   @Test @MainActor func FleckErrorSaveRecoveryRequiresTypedFailureProvenance() {
@@ -351,7 +409,7 @@
       failureStage: .save,
       failureKind: .save
     )
-    #expect(FleckErrorKind.resolve(context: saving, action: .copy) == .attention)
+    #expect(FleckErrorKind.resolve(context: saving, action: .copy) == .save)
 
     let persistence = DictationCapsuleContext(
       status: .failed("Unable to save dictation."),
@@ -359,17 +417,17 @@
       failureProvenance: .persistence,
       failureKind: .save
     )
-    #expect(FleckErrorKind.resolve(context: persistence, action: .copy) == .attention)
+    #expect(FleckErrorKind.resolve(context: persistence, action: .copy) == .save)
 
     let panel = DictationCapsulePanel()
     let controller = DictationCapsuleController(panel: panel)
     controller.render(persistence, action: .copy)
-    #expect(controller.errorPresentationModel.presentation?.message == "Couldn't save")
+    #expect(controller.errorPresentationModel.presentation?.message == "Couldn’t save")
     #expect(controller.errorPresentationModel.presentation?.actionTitle == "Copy")
     #expect(controller.presentationModel.action == .copy)
     controller.render(persistence, action: .openHistory)
-    #expect(controller.errorPresentationModel.presentation?.message == "Couldn't save")
-    #expect(controller.errorPresentationModel.presentation?.actionTitle == "History")
+    #expect(controller.errorPresentationModel.presentation?.message == "Couldn’t save")
+    #expect(controller.errorPresentationModel.presentation?.actionTitle == "Copy")
     #expect(controller.presentationModel.action == .openHistory)
     controller.dismiss()
 
@@ -383,6 +441,9 @@
     #expect(error?.message == "Couldn’t insert text")
     #expect(error?.actionTitle == "Copy text")
     #expect(error?.accessibilityHint.contains("does not retry insertion") == true)
+    #expect(
+      FleckErrorKind.save.accessibilityHint.contains("does not retry saving") == true
+    )
   }
 
   @Test @MainActor
@@ -396,8 +457,8 @@
     let controller = DictationCapsuleController(panel: DictationCapsulePanel())
     controller.render(persistence, action: .openHistory)
 
-    #expect(controller.errorPresentationModel.presentation?.message == "Couldn't save")
-    #expect(controller.errorPresentationModel.presentation?.actionTitle == "History")
+    #expect(controller.errorPresentationModel.presentation?.message == "Couldn’t save")
+    #expect(controller.errorPresentationModel.presentation?.actionTitle == "Copy")
     #expect(controller.presentationModel.action == .openHistory)
     controller.dismiss()
   }
@@ -405,14 +466,15 @@
   @Test @MainActor
   func FleckErrorTerminalStatesUseFixedShellCopyAndRealActions() {
     let noSpeech = DictationCapsuleContext(status: .noSpeech)
-    let repair = DictationCapsuleContext(status: .repairingModel)
-    let modelRepairFailure = DictationCapsuleContext(
-      status: .failed("The model could not be repaired."),
-      failureStage: .polish,
-      failureKind: .modelRepair
+    let transcription = DictationCapsuleContext(
+      status: .failed("The recording timed out."),
+      failureStage: .capture,
+      failureKind: .transcription
     )
-    let routingFailure = DictationCapsuleContext(
-      status: .routingFailure(status: "Needs attention", message: "The destination did not save.")
+    let interrupted = DictationCapsuleContext(
+      status: .failed("Dictation was interrupted."),
+      failureStage: .capture,
+      failureKind: .interrupted
     )
     let cases: [(
       DictationCapsuleContext,
@@ -421,9 +483,8 @@
       String?
     )] = [
       (noSpeech, nil, "No speech heard", "Try again"),
-      (repair, nil, "Repairing model", nil),
-      (modelRepairFailure, .openHistory, "Model repair failed", "History"),
-      (routingFailure, .openDestination, "Needs attention", "Destination"),
+      (transcription, nil, "Couldn’t transcribe", "Try again"),
+      (interrupted, nil, "Dictation interrupted", "Try again"),
     ]
 
     for (context, action, message, actionTitle) in cases {
@@ -435,6 +496,13 @@
       #expect(controller.presentationModel.action == action)
       controller.dismiss()
     }
+
+    let modelRepairFailure = DictationCapsuleContext(
+      status: .failed("The model could not be repaired."),
+      failureStage: .polish,
+      failureKind: .modelRepair
+    )
+    #expect(FleckErrorKind.resolve(context: modelRepairFailure, action: .openHistory) == nil)
   }
 
   @Test @MainActor
@@ -511,7 +579,7 @@
   }
 
   @Test @MainActor
-  func FleckErrorFixedShellPreservesRouteContextWithoutPillChooser() throws {
+  func FleckErrorRoutingFailureClosesToIdleWithoutPillChooser() throws {
     let captureID = UUID()
     let chooser = DictationCapsuleChooser(
       ambiguity: .init(
@@ -530,22 +598,44 @@
       chooser: chooser
     )
 
-    #expect(controller.errorPresentationModel.presentation?.kind == .attention)
-    #expect(controller.errorPresentationModel.presentation?.actionTitle == "Destination")
+    #expect(controller.errorPresentationModel.presentation == nil)
     #expect(!chooser.displaysMenu)
     #expect(controller.currentChooser == nil)
     #expect(controller.presentationModel.chooser == nil)
     #expect(controller.currentContext.sessionID == captureID)
-    #expect(controller.currentContext.status == .routingFailure(
-      status: "Needs attention", message: "The destination did not save."
-    ))
-    #expect(controller.presentationModel.action == .openDestination)
+    #expect(controller.currentContext.status == .idle)
+    #expect(controller.presentationModel.action == nil)
+    #expect(!controller.panel.allowsActions)
+    #expect(controller.panel.frame.size != DictationCapsuleController.errorSurfaceSize)
     let host = try #require(controller.panel.contentView)
     host.layoutSubtreeIfNeeded()
     #expect(fleckErrorDescendants(of: host).allSatisfy {
       $0.identifier?.rawValue != "fleck-rail-chooser"
+        && $0.identifier?.rawValue != "fleck-error-surface"
     })
     controller.dismiss()
+  }
+
+  @Test @MainActor
+  func FleckErrorRepairAndRoutingFailuresCloseToIdle() {
+    let captureID = UUID()
+    let statuses: [DictationCapsuleStatus] = [
+      .repairingModel,
+      .routingFailure(status: "Needs attention", message: "The destination did not save."),
+    ]
+    for status in statuses {
+      let context = DictationCapsuleContext(status: status, sessionID: captureID)
+      #expect(FleckErrorKind.resolve(context: context, action: nil) == nil)
+      #expect(FleckErrorKind.resolve(context: context, action: .openHistory) == nil)
+      let controller = DictationCapsuleController(panel: DictationCapsulePanel())
+      controller.render(context, action: .openHistory)
+      #expect(controller.errorPresentationModel.presentation == nil)
+      #expect(controller.currentContext.status == .idle)
+      #expect(controller.currentContext.sessionID == captureID)
+      #expect(controller.presentationModel.action == nil)
+      #expect(!controller.panel.allowsActions)
+      controller.dismiss()
+    }
   }
 
   @Test @MainActor
@@ -631,15 +721,36 @@
 
   @Test @MainActor
   func FleckErrorTerminalGeometryPreservesTheFixedShellAndCentersContent() throws {
-    let layout = FleckErrorLayout.approved
-    FleckErrorReferenceSupport.expectClose(layout.canvasWidth, 403.02702702702703)
-    FleckErrorReferenceSupport.expectClose(layout.canvasHeight, 61.83783783783784)
-    FleckErrorReferenceSupport.expectClose(layout.visibleWidth, 384)
-    FleckErrorReferenceSupport.expectClose(layout.visibleHeight, 44)
+    let layout = try #require(FleckErrorKind.microphone.paperLayout)
+    #expect(layout.usesPaperV6)
+    FleckErrorReferenceSupport.expectClose(layout.canvasHeight, 56)
+    FleckErrorReferenceSupport.expectClose(layout.visibleHeight, 42)
+    FleckErrorReferenceSupport.expectClose(layout.baseline, 56)
+    FleckErrorReferenceSupport.expectClose(layout.topInset, 14)
     FleckErrorReferenceSupport.expectClose(
       layout.buttonY + layout.buttonHeight / 2,
       layout.messageTextCenterY
     )
+
+    let shell = FleckErrorGeometry.shell(dismissal: 0, target: .standby, layout: layout)
+    FleckErrorReferenceSupport.expectClose(shell.width, layout.visibleWidth)
+    FleckErrorReferenceSupport.expectClose(shell.height, layout.visibleHeight)
+    FleckErrorReferenceSupport.expectClose(shell.baseline, layout.baseline)
+    var points: [FleckPillPoint] = []
+    for command in shell.contour.commands {
+      switch command {
+      case .move(let point), .line(let point): points.append(point)
+      case .cubic(_, _, let end): points.append(end)
+      case .close: break
+      }
+    }
+    FleckErrorReferenceSupport.expectClose(points.first?.x ?? 0, 6)
+    FleckErrorReferenceSupport.expectClose(points.first?.y ?? 0, layout.baseline)
+    FleckErrorReferenceSupport.expectClose(points.last?.x ?? 0, layout.canvasWidth - 6)
+    let shoulderTops = points.filter { abs($0.y - layout.topInset) <= 0.000001 }
+    #expect(shoulderTops.count == 2)
+    FleckErrorReferenceSupport.expectClose(shoulderTops.first?.x ?? 0, 93.41)
+    FleckErrorReferenceSupport.expectClose(shoulderTops.last?.x ?? 0, layout.canvasWidth - 93.41)
 
     let microphone = FleckErrorPresentationModel(monotonicNow: { 1 })
     microphone.reconcile(
@@ -654,33 +765,102 @@
       reduceMotion: false
     )
     let microphonePresentation = try #require(microphone.presentation)
-    let messageWidth = FleckErrorGeometry.microphoneMessageWidth()
-    let expectedOffset = FleckErrorGeometry.microphoneContentOffset(messageWidth: messageWidth)
-    FleckErrorReferenceSupport.expectClose(microphonePresentation.contentCenterOffset, expectedOffset)
-    let messageLeft = microphonePresentation.messageCenterX(in: layout) - messageWidth / 2
-    let buttonFaceRight = layout.buttonX + expectedOffset + layout.buttonFaceX + layout.buttonFaceWidth
+    #expect(microphonePresentation.layout == layout)
+    let messageWidth = FleckErrorReferenceSupport.paperTextWidth(
+      microphonePresentation.message,
+      font: FleckErrorGeometry.paperMessageFont,
+      tracking: -0.14
+    )
+    let placement = layout.placement(
+      messageWidth: messageWidth,
+      trailingWidth: layout.buttonWidth
+    )
+    let trailingCenterX = try #require(placement.trailingCenterX)
+    let messageLeft = placement.messageCenterX - messageWidth / 2
+    let buttonRight = trailingCenterX + layout.buttonWidth / 2
     FleckErrorReferenceSupport.expectClose(
-      (messageLeft + buttonFaceRight) / 2,
+      (messageLeft + buttonRight) / 2,
       layout.canvasWidth / 2
+    )
+    FleckErrorReferenceSupport.expectClose(
+      trailingCenterX - layout.buttonWidth / 2 - (messageLeft + messageWidth),
+      layout.contentGap
     )
 
-    let usedOriginal = FleckErrorPresentationModel(monotonicNow: { 2 })
-    usedOriginal.reconcile(
-      context: DictationCapsuleContext(
-        status: .savedWithoutCleanup(destination: "Inbox"),
-        cleanupOutcome: .usedRaw,
-        cleanupFallbackProvenance: .serviceFallback
-      ),
-      action: nil,
-      entryFrame: nil,
-      animated: false,
-      reduceMotion: false
-    )
-    let singleLine = try #require(usedOriginal.presentation)
+    let singleLine = layout.placement(messageWidth: messageWidth, trailingWidth: nil)
     FleckErrorReferenceSupport.expectClose(
-      singleLine.messageCenterX(in: layout),
+      singleLine.messageCenterX,
       layout.canvasWidth / 2
     )
+    #expect(singleLine.trailingCenterX == nil)
+  }
+
+  @Test @MainActor
+  func FleckErrorPaperLayoutsMeasureTheirOwnMessageAndChip() throws {
+    #expect(FleckErrorKind.paperCases.count == 8)
+    let expectedPaperCases: Set<FleckErrorKind> = [
+      .microphone, .speechRecognition, .speechUnavailable, .transcription,
+      .noSpeech, .interrupted, .insertion, .save,
+    ]
+    #expect(Set(FleckErrorKind.paperCases) == expectedPaperCases)
+
+    for kind in FleckErrorKind.paperCases {
+      let layout = try #require(kind.paperLayout)
+      let action = try #require(kind.actionTitle)
+      #expect(layout.usesPaperV6)
+      #expect(!layout.isRouting)
+      let darkMessageWidth = FleckErrorReferenceSupport.paperTextWidth(
+        kind.message,
+        font: FleckErrorGeometry.paperMessageFont,
+        tracking: -0.14
+      )
+      let lightMessageWidth = FleckErrorReferenceSupport.paperTextWidth(
+        kind.message,
+        font: FleckErrorGeometry.paperLightMessageFont,
+        tracking: -0.14
+      )
+      let darkChipWidth = FleckErrorReferenceSupport.paperTextWidth(
+        action,
+        font: FleckErrorGeometry.paperActionFont,
+        tracking: -0.13
+      ) + 24.5
+      let lightChipWidth = FleckErrorReferenceSupport.paperTextWidth(
+        action,
+        font: FleckErrorGeometry.paperLightActionFont,
+        tracking: -0.13
+      ) + 24
+      FleckErrorReferenceSupport.expectClose(
+        layout.canvasWidth,
+        219 + max(darkMessageWidth, lightMessageWidth) + 12 + max(darkChipWidth, lightChipWidth)
+      )
+      FleckErrorReferenceSupport.expectClose(layout.buttonWidth, max(darkChipWidth, lightChipWidth))
+      FleckErrorReferenceSupport.expectClose(layout.canvasHeight, 56)
+      FleckErrorReferenceSupport.expectClose(layout.visibleWidth, layout.canvasWidth - 12)
+      FleckErrorReferenceSupport.expectClose(layout.visibleHeight, 42)
+      FleckErrorReferenceSupport.expectClose(layout.baseline, 56)
+      FleckErrorReferenceSupport.expectClose(layout.topInset, 14)
+      FleckErrorReferenceSupport.expectClose(layout.contentGap, 12)
+      FleckErrorReferenceSupport.expectClose(layout.contentCenterY, 37)
+      FleckErrorReferenceSupport.expectClose(layout.buttonY + layout.buttonHeight / 2, 37)
+      FleckErrorReferenceSupport.expectClose(layout.buttonHeight, 24)
+
+      let presentation = FleckErrorPresentation(
+        kind: kind,
+        sessionID: nil,
+        phase: .default,
+        dismissal: 0,
+        target: .standby,
+        sourceFrame: nil,
+        messageOverride: nil,
+        actionToken: nil
+      )
+      #expect(presentation.layout == layout)
+      #expect(presentation.message == kind.message)
+      #expect(presentation.actionTitle == kind.actionTitle)
+    }
+
+    let widths = Set(FleckErrorKind.paperCases.compactMap { $0.paperLayout?.canvasWidth })
+    #expect(widths.count > 1)
   }
 
   @Test
@@ -716,12 +896,7 @@
   }
 
   @Test func FleckErrorPendingLabelsNameTheirActualRecovery() {
-    for (kind, label) in [
-      (FleckErrorKind.microphone, "Opening…"),
-      (FleckErrorKind.dictation, "Opening…"),
-      (FleckErrorKind.noSpeech, "Opening…"),
-      (FleckErrorKind.insertion, "Copying…"),
-    ] {
+    for kind in FleckErrorKind.paperCases {
       let presentation = FleckErrorPresentation(
         kind: kind,
         sessionID: nil,
@@ -732,8 +907,20 @@
         messageOverride: nil,
         actionToken: 1
       )
-      #expect(presentation.actionTitle == label)
+      #expect(presentation.actionTitle == kind.actionTitle)
     }
+    let legacyDictation = FleckErrorPresentation(
+      kind: .dictation,
+      sessionID: nil,
+      phase: .pending,
+      dismissal: 0,
+      target: .standby,
+      sourceFrame: nil,
+      messageOverride: nil,
+      actionToken: 1
+    )
+    #expect(legacyDictation.actionTitle == "Opening…")
+    #expect(!FleckErrorKind.paperCases.contains(.dictation))
   }
 
   @Test @MainActor func FleckErrorPresentationInvalidatesActionsWhenSessionChanges() {
@@ -750,10 +937,10 @@
       animated: false,
       reduceMotion: false
     )
-    #expect(model.presentation?.kind == .dictation)
+    #expect(model.presentation?.kind == .transcription)
     let token = model.beginAction()
-    #expect(model.presentation?.phase == .pending)
     #expect(model.presentation?.actionToken == token)
+    #expect(!model.canBeginAction)
 
     let nextSession = UUID()
     model.reconcile(
@@ -795,31 +982,19 @@
 
     let failedToken = try #require(model.beginAction())
     model.finishCopy(failedToken, succeeded: false)
-    #expect(model.presentation?.phase == .copyFailed)
-    #expect(model.presentation?.message == "Couldn’t copy text")
-    #expect(model.presentation?.actionTitle == "Try again")
-    for (interaction, expected) in [
-      (FleckErrorButtonInteraction.idle, FleckErrorButtonPhase.copyFailed),
-      (.hover, .hover),
-      (.focus, .focus),
-      (.pressed, .pressed),
-    ] {
-      let feedbackPhase = FleckErrorActionStyle.feedbackPhase(
-        for: try #require(model.presentation?.phase),
-        interaction: interaction
-      )
-      #expect(feedbackPhase == expected)
-      #expect(model.presentation?.phase == .copyFailed)
-      #expect(model.presentation?.message == "Couldn’t copy text")
-      #expect(model.presentation?.actionTitle == "Try again")
-    }
+    #expect(model.presentation?.phase == .default)
+    #expect(model.presentation?.message == "Couldn’t insert text")
+    #expect(model.presentation?.actionTitle == "Copy text")
+    #expect(model.canBeginAction)
+    #expect(model.presentation?.actionToken == nil)
 
     let copiedToken = try #require(model.beginAction())
+    #expect(!model.canBeginAction)
     model.finishCopy(copiedToken, succeeded: true)
-    #expect(model.presentation?.phase == .copied)
-    #expect(model.presentation?.actionTitle == "Copied")
-    #expect(model.presentation?.actionToken == copiedToken)
-    #expect(model.beginAction() == nil)
+    #expect(model.presentation?.target == .standby)
+    #expect(!model.canBeginAction)
+    #expect(model.presentation(forActionToken: copiedToken) == nil)
+    #expect(model.presentation?.actionTitle == "Copy text")
 
     let nextSession = UUID()
     model.reconcile(
@@ -834,11 +1009,14 @@
   }
 
   @Test @MainActor
-  func FleckErrorAttentionCopyAcknowledgesBothPasteboardOutcomes() throws {
+  func FleckErrorSaveCopyAcknowledgesBothPasteboardOutcomes() throws {
     let model = FleckErrorPresentationModel(monotonicNow: { 0 })
     let context = DictationCapsuleContext(
-      status: .routingFailure(status: "Needs attention", message: "The destination did not save."),
-      sessionID: UUID()
+      status: .failed("Unable to save dictation."),
+      sessionID: UUID(),
+      failureStage: .save,
+      failureProvenance: .persistence,
+      failureKind: .save
     )
     model.reconcile(
       context: context,
@@ -847,21 +1025,22 @@
       animated: false,
       reduceMotion: false
     )
-    #expect(model.presentation?.kind == .attention)
+    #expect(model.presentation?.kind == .save)
     #expect(model.presentation?.actionTitle == "Copy")
 
     let failedToken = try #require(model.beginAction())
-    #expect(model.presentation?.actionTitle == "Copying…")
+    #expect(model.presentation?.actionTitle == "Copy")
     model.finishCopy(failedToken, succeeded: false)
-    #expect(model.presentation?.phase == .copyFailed)
-    #expect(model.presentation?.message == "Couldn’t copy text")
-    #expect(model.presentation?.actionTitle == "Try again")
+    #expect(model.presentation?.phase == .default)
+    #expect(model.presentation?.message == "Couldn’t save")
+    #expect(model.presentation?.actionTitle == "Copy")
+    #expect(model.canBeginAction)
 
     let copiedToken = try #require(model.beginAction())
     model.finishCopy(copiedToken, succeeded: true)
-    #expect(model.presentation?.phase == .copied)
-    #expect(model.presentation?.actionTitle == "Copied")
+    #expect(model.presentation?.target == .standby)
     model.clear()
+    #expect(model.presentation == nil)
   }
 
   @Test @MainActor
@@ -909,14 +1088,14 @@
         1 - dismissal
       )
       FleckErrorReferenceSupport.expectClose(transform.a, layout.scale * scaleX)
-      FleckErrorReferenceSupport.expectClose(transform.d, layout.scale * 0.925 * scaleY)
+      FleckErrorReferenceSupport.expectClose(transform.d, layout.scale * layout.verticalFactor * scaleY)
       FleckErrorReferenceSupport.expectClose(
         transform.tx,
         layout.artworkPadding + layout.scale * translateX
       )
       FleckErrorReferenceSupport.expectClose(
         transform.ty,
-        layout.scale * 15 + layout.scale * 0.925 * translateY
+        layout.topInset + layout.scale * layout.verticalFactor * translateY
       )
     }
   }
@@ -955,9 +1134,220 @@
     #expect(model.presentation(forActionToken: staleToken) == nil)
     #expect(model.presentation(forActionToken: currentToken) != nil)
     #expect(model.presentation?.sessionID == nextSession)
-    #expect(model.presentation?.phase == .pending)
+    #expect(!model.canBeginAction)
     #expect(model.presentation?.actionToken == currentToken)
     #expect(model.presentation?.message == "Couldn’t insert text")
+  }
+
+  @Test @MainActor
+  func FleckErrorTimeoutMorphsToStandbyAndRetargetsWithoutReopeningActions() async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    model.reconcile(
+      context: .init(status: .failed("Capture failed."), sessionID: UUID(), failureStage: .capture),
+      action: nil, entryFrame: nil, animated: false, reduceMotion: false
+    )
+    model.returnToIdle(animated: true)
+    #expect(model.presentation?.target == .standby)
+    #expect(!model.canBeginAction)
+    clock.now = FleckErrorGeometry.dismissalDuration / 2
+    for _ in 0..<8 {
+      if model.presentation?.dismissal != 0 { break }
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    let progress = try #require(model.presentation?.dismissal)
+    #expect(abs(progress - 0.5) < 1e-6)
+    model.reconcile(
+      context: .init(status: .arming, sessionID: UUID(), pipelineStage: .capture),
+      action: nil, entryFrame: nil, animated: true, reduceMotion: false
+    )
+    #expect(model.presentation?.target == .activating)
+    #expect(model.presentation?.dismissal == progress)
+    #expect(!model.canBeginAction)
+    model.returnToIdle(animated: false)
+    #expect(model.presentation == nil)
+  }
+
+  @Test @MainActor
+  func FleckErrorCollapseSurvivesIdleRenderAndInterruptionsKeepItsProgress() async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    func failed(_ sessionID: UUID) -> DictationCapsuleContext {
+      .init(status: .failed("Capture failed."), sessionID: sessionID, failureStage: .capture)
+    }
+    func reconcile(_ context: DictationCapsuleContext) {
+      model.reconcile(
+        context: context, action: nil, entryFrame: nil, animated: true, reduceMotion: false
+      )
+    }
+    func advanceHalfway() async throws -> Double {
+      clock.now += FleckPillLivePresentationModel.closeDuration / 2
+      for _ in 0..<8 {
+        if model.presentation?.dismissal != 0 { break }
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      return try #require(model.presentation?.dismissal)
+    }
+
+    reconcile(failed(UUID()))
+    reconcile(.init(status: .idle))
+    let progress = try await advanceHalfway()
+    #expect(abs(progress - 0.5) < 1e-6)
+    reconcile(.init(status: .idle))
+    #expect(model.presentation?.dismissal == progress)
+    #expect(!model.canBeginAction)
+
+    let replacement = UUID()
+    reconcile(failed(replacement))
+    #expect(model.presentation?.sessionID == replacement)
+    #expect(model.presentation?.dismissal == progress)
+    #expect(model.presentation?.sourceFrame == nil)
+
+    model.clear()
+    reconcile(failed(UUID()))
+    model.returnToIdle(animated: true)
+    _ = try await advanceHalfway()
+    let before = try #require(model.presentation)
+    reconcile(.init(status: .arming, sessionID: UUID(), pipelineStage: .capture))
+    let after = try #require(model.presentation)
+    #expect(after.target == .activating)
+    #expect(after.dismissal == before.dismissal)
+    #expect(abs(after.shell.width - before.shell.width) < 1e-6)
+    #expect(abs(after.shell.height - before.shell.height) < 1e-6)
+    #expect(after.contentOpacity == before.contentOpacity)
+    #expect(!model.canBeginAction)
+
+    let pillFrame = FleckPillArtworkFrame(
+      expansion: 0.3, energy: 0, phase: 0, activationMix: 0,
+      processingMix: 0, signalOpacity: 0.1, glint: 0, glintOpacity: 0
+    )
+    model.reconcile(
+      context: .init(status: .noSpeech, sessionID: UUID(), failureStage: .capture),
+      action: nil, entryFrame: pillFrame, animated: true, reduceMotion: false
+    )
+    let failedRetry = try #require(model.presentation)
+    #expect(failedRetry.kind == .noSpeech)
+    #expect(failedRetry.sourceFrame == pillFrame)
+    #expect(abs(failedRetry.shell.width - after.shell.width) < 1e-6)
+    #expect(failedRetry.contentOpacity == 0)
+  }
+
+  @Test(arguments: [false, true], [false, true]) @MainActor
+  func FleckErrorCrossKindReplacementStartsFromTheFrozenContour(
+    wideFirst: Bool, sameTurn: Bool
+  ) async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    var settledCount = 0
+    model.onReplacementSettled = { settledCount += 1 }
+    defer { model.clear() }
+    func reconcile(_ status: DictationCapsuleStatus) {
+      model.reconcile(
+        context: .init(status: status, sessionID: UUID(), failureStage: .capture),
+        action: nil, entryFrame: nil, animated: true, reduceMotion: false
+      )
+    }
+    func anchoredPoints(_ presentation: FleckErrorPresentation) -> [Double] {
+      presentation.shell.contour.commands.flatMap { command -> [FleckPillPoint] in
+        switch command {
+        case .move(let point), .line(let point): [point]
+        case .cubic(let first, let second, let end): [first, second, end]
+        case .close: []
+        }
+      }.flatMap {
+        [$0.x - presentation.layout.canvasWidth / 2, $0.y - presentation.layout.baseline]
+      }
+    }
+    func wait(until condition: () -> Bool) async throws {
+      for _ in 0..<32 where !condition() {
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      #expect(condition())
+    }
+
+    let statuses: [DictationCapsuleStatus] = [.noSpeech, .failed("Capture failed.")]
+    reconcile(statuses[0])
+    let firstWidth = try #require(model.presentation).layout.canvasWidth
+    reconcile(statuses[1])
+    let secondWidth = try #require(model.presentation).layout.canvasWidth
+    try #require(firstWidth != secondWidth)
+    let narrowIndex = firstWidth < secondWidth ? 0 : 1
+    let old = statuses[wideFirst ? 1 - narrowIndex : narrowIndex]
+    let new = statuses[wideFirst ? narrowIndex : 1 - narrowIndex]
+
+    model.clear()
+    reconcile(old)
+    model.returnToIdle(animated: true)
+    if !sameTurn {
+      clock.now += FleckPillLivePresentationModel.closeDuration / 2
+      try await wait { (model.presentation?.dismissal ?? 0) > 0 }
+    }
+    let before = try #require(model.presentation)
+    reconcile(new)
+    let after = try #require(model.presentation)
+    #expect((before.dismissal == 0) == sameTurn)
+    #expect(after.dismissal == before.dismissal)
+    #expect(after.kind != before.kind)
+    #expect(after.contentOpacity == 0)
+    #expect(abs(after.shell.width - before.shell.width) < 1e-6)
+    #expect(abs(after.shell.height - before.shell.height) < 1e-6)
+    let oldPoints = anchoredPoints(before)
+    let newPoints = anchoredPoints(after)
+    #expect(oldPoints.count == newPoints.count)
+    #expect(zip(oldPoints, newPoints).allSatisfy { abs($0 - $1) < 1e-6 })
+    let containingCanvas = CGSize(
+      width: max(before.layout.canvasWidth, after.layout.canvasWidth),
+      height: max(before.layout.canvasHeight, after.layout.canvasHeight)
+    )
+    #expect(after.canvasSize == containingCanvas)
+
+    clock.now += 0.12
+    try await wait { (model.presentation?.origin?.progress ?? 0) > 0 }
+    let midway = try #require(model.presentation)
+    #expect(abs(midway.shell.width - (before.shell.width + after.layout.visibleWidth) / 2) < 1e-6)
+    #expect(abs(midway.dismissal - before.dismissal / 2) < 1e-6)
+
+    clock.now += 0.13
+    try await wait { model.presentation?.origin == nil }
+    let settled = try #require(model.presentation)
+    #expect(settled.dismissal == 0)
+    #expect(settled.canvasSize == settled.layout.canvasSize)
+    #expect(settled.shell.width == settled.layout.visibleWidth)
+    #expect(settled.shell.height == settled.layout.visibleHeight)
+    #expect(settledCount == 1)
+  }
+
+  @Test @MainActor
+  func FleckErrorReducedMotionReplacesAndCollapsesWithoutInterpolation() async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    func reconcile(_ status: DictationCapsuleStatus) {
+      model.reconcile(
+        context: .init(status: status, sessionID: UUID(), failureStage: .capture),
+        action: nil, entryFrame: nil, animated: true, reduceMotion: true
+      )
+    }
+
+    reconcile(.noSpeech)
+    reconcile(.idle)
+    #expect(model.presentation == nil)
+
+    reconcile(.noSpeech)
+    model.returnToIdle(animated: true)
+    clock.now += FleckPillLivePresentationModel.closeDuration / 2
+    for _ in 0..<32 where model.presentation?.dismissal == 0 {
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    reconcile(.failed("Capture failed."))
+    let replacement = try #require(model.presentation)
+    #expect(replacement.dismissal == 0)
+    #expect(replacement.origin == nil)
+    #expect(replacement.canvasSize == replacement.layout.canvasSize)
+    reconcile(.idle)
+    #expect(model.presentation == nil)
   }
 
   @Test @MainActor
@@ -1107,7 +1497,7 @@
       animated: true,
       reduceMotion: false
     )
-    #expect(model.presentation?.phase == .pending)
+    #expect(model.presentation?.phase == .default)
     #expect(model.presentation?.actionToken == nil)
     #expect(model.presentation?.sourceFrame == nil)
 
@@ -1208,7 +1598,7 @@
         context: coordinatorContext(firstSessionID, failureStage: .capture)
       )
     )
-    #expect(controller.errorPresentationModel.presentation?.kind == .dictation)
+    #expect(controller.errorPresentationModel.presentation?.kind == .transcription)
     #expect(controller.errorPresentationModel.presentation?.sessionID == firstSessionID)
     #expect(controller.errorPresentationModel.presentation?.dismissal == 0)
     #expect(panel.isVisible)
@@ -1249,7 +1639,7 @@
         context: coordinatorContext(retrySessionID, failureStage: .capture)
       )
     )
-    #expect(controller.errorPresentationModel.presentation?.kind == .dictation)
+    #expect(controller.errorPresentationModel.presentation?.kind == .transcription)
     #expect(controller.errorPresentationModel.presentation?.sessionID == retrySessionID)
     #expect(controller.errorPresentationModel.presentation?.target == .standby)
     #expect(controller.errorPresentationModel.presentation?.phase == .default)
@@ -1260,7 +1650,7 @@
     try await Task.sleep(for: .milliseconds(128))
     let replacement = try #require(controller.errorPresentationModel.presentation)
     #expect(replacement.sessionID == retrySessionID)
-    #expect(replacement.kind == .dictation)
+    #expect(replacement.kind == .transcription)
     #expect(replacement.contentOpacity == 1)
     #expect(replacement.actionTitle == "Try again")
     #expect(panel.isVisible)
@@ -1295,9 +1685,11 @@
       failureKind: .save
     )
     controller.render(context, action: .copy)
+    let layout = try #require(FleckErrorKind.insertion.paperLayout)
     let copyAttempt = try #require(controller.errorPresentationModel.beginAction())
     controller.errorPresentationModel.finishCopy(copyAttempt, succeeded: false)
-    #expect(controller.errorPresentationModel.presentation?.phase == .copyFailed)
+    #expect(controller.errorPresentationModel.presentation?.phase == .default)
+    #expect(controller.errorPresentationModel.canBeginAction)
     panel.orderOut(nil)
     let host = try #require(panel.contentView)
     host.layoutSubtreeIfNeeded()
@@ -1308,7 +1700,8 @@
       return
     }
     let probeFrame = probe.convert(probe.bounds, to: host)
-    #expect(probeFrame.size == CGSize(width: 72, height: 28))
+    FleckErrorReferenceSupport.expectClose(Double(probeFrame.width), layout.buttonWidth, tolerance: 1)
+    FleckErrorReferenceSupport.expectClose(Double(probeFrame.height), layout.buttonHeight, tolerance: 1)
 
     func hitTestHost(_ point: NSPoint) -> NSView? {
       host.hitTest(host.convert(point, to: host.superview))
@@ -1360,10 +1753,10 @@
     let (_, _, releaseOutside) = try events(at: shellOutsideButton, eventNumber: 124)
     target.mouseDown(with: down)
     #expect(controller.errorPresentationModel.isActionPressed)
-    #expect(controller.errorPresentationModel.presentation?.phase == .copyFailed)
+    #expect(controller.errorPresentationModel.presentation?.phase == .default)
     target.mouseUp(with: releaseOutside)
     #expect(!controller.errorPresentationModel.isActionPressed)
-    #expect(controller.errorPresentationModel.presentation?.phase == .copyFailed)
+    #expect(controller.errorPresentationModel.presentation?.phase == .default)
     #expect(recoveryTokens.isEmpty)
 
     let (retryTarget, retryDown, retryUp) = try events(at: buttonCenter, eventNumber: 126)

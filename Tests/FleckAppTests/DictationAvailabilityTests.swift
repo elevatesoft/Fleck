@@ -1782,3 +1782,45 @@ private actor AssetReadinessContinuationProbe {
     return calls <= 2
   }
 }
+
+@Test func DictationCompatibilityExplainsTheEightGigabyteCleanupLimit() {
+  func presentation(
+    memoryLimited: Bool,
+    foundation: DictationFoundationModelAvailability = .unknown,
+    gemmaReady: Bool = true
+  ) -> DictationCompatibilityRow {
+    DictationCompatibilityPresentation(
+      availability: DictationAvailability.evaluate(.init(
+        osMajorVersion: 26,
+        architecture: .appleSilicon,
+        microphonePermission: .authorized,
+        speechPermission: .authorized,
+        appleOnDeviceRecognitionSupported: true,
+        enhancedModelReady: false,
+        foundationModelAvailability: foundation,
+        cleanupModelReady: gemmaReady,
+        cleanupMemoryLimited: memoryLimited
+      ))
+    ).cleanup
+  }
+
+  let limited = presentation(memoryLimited: true)
+  #expect(!limited.available)
+  #expect(limited.detail == "Needs more than 8 GB of memory. Fleck uses faithful local cleanup instead.")
+
+  let roomy = presentation(memoryLimited: false)
+  #expect(roomy.available)
+  #expect(roomy.detail == "Available")
+
+  let notInstalled = presentation(
+    memoryLimited: true,
+    foundation: .appleIntelligenceNotEnabled,
+    gemmaReady: false
+  )
+  #expect(!notInstalled.available)
+  #expect(notInstalled.detail == "Turn on Apple Intelligence in System Settings")
+
+  let withAppleModel = presentation(memoryLimited: true, foundation: .available)
+  #expect(withAppleModel.available)
+  #expect(withAppleModel.detail == "Available")
+}

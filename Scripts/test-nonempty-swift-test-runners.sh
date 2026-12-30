@@ -3021,6 +3021,43 @@ boundary_names = (
     "Declare native capture boundary (candidate graph)",
 )
 normalized_workflow = current_workflow
+for job_id in ("macos-build", "macos-validation"):
+    start, end, block = job_block(normalized_workflow, job_id)
+    watchdog = '      FLECK_TEST_APPKIT_WATCHDOG_SECONDS: "1800"\n'
+    if block.count(watchdog) != 1:
+        raise SystemExit(f"CI {job_id} AppKit watchdog changed")
+    block = block.replace(watchdog, watchdog.replace("1800", "4800"), 1)
+    normalized_workflow = normalized_workflow[:start] + block + normalized_workflow[end:]
+enhanced = job_block(current_workflow, "macos-enhanced")[2]
+failure_directory = '          FLECK_DICTIONARY_SETTINGS_FAILURE_DIR: ${{ runner.temp }}/fleck-vocabulary-failures\n'
+failure_upload = (
+    '      - name: Upload synthetic Vocabulary test failures\n'
+    '        if: failure()\n'
+    '        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n'
+    '        with:\n'
+    '          name: vocabulary-enhanced-test-failures\n'
+    '          path: ${{ runner.temp }}/fleck-vocabulary-failures/\n'
+    '          if-no-files-found: ignore\n'
+    '          retention-days: 7\n'
+)
+if failure_directory not in candidate.split("        run:", 1)[0] or candidate + failure_upload not in enhanced:
+    raise SystemExit("CI Enhanced failure evidence changed")
+normalized_workflow = normalized_workflow.replace(failure_directory, "", 1).replace(failure_upload, "", 1)
+
+edition_tests = (root / "Tests/Scripts/test_release_editions.py", root / "Scripts/test-release-edition-gates.sh")
+if any(path.is_file() for path in edition_tests):
+    edition_step = (
+        "      - name: Test release edition gates\n"
+        "        run: |\n"
+        "          python3 -B -m unittest discover -s Tests/Scripts -p test_release_editions.py\n"
+        "          Scripts/test-release-edition-gates.sh\n"
+    )
+    if not all(path.is_file() for path in edition_tests) or (
+        edition_step + "      - name: Verify ordinary source remained pinned\n" not in build
+    ):
+        raise SystemExit("CI release edition gates are incomplete")
+    normalized_workflow = normalized_workflow.replace(edition_step, "", 1)
+
 # Assert the exact additive merge-queue contract before restoring the immutable baseline.
 queue_workflow_additions = (
     (

@@ -653,6 +653,134 @@ struct NoteFileReferenceUITests {
       throw caughtError
     }
   }
+
+  @Test(arguments: [false, true])
+  func switchingNotesKeepsUndoAndRedoWithTheActiveNote(editsTitle: Bool) async throws {
+    let fixture = try NoteFileReferenceUIFixture()
+    defer { fixture.remove() }
+    let first = Note(title: "First note", body: "First body")
+    let second = Note(title: "Second note", body: "Second body")
+    let state = await fixture.state(
+      workspace: Workspace(notes: [first, second], selectedNoteID: first.id, folders: [])
+    )
+    let commands = EditorCommands()
+    let runtime = DictationRuntime(appState: state, applicationSupportURL: fixture.rootURL)
+    let host = NSHostingView(
+      rootView: NotesPanel(dictationRuntime: runtime, editorCommands: commands)
+        .environmentObject(state)
+    )
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+      styleMask: [.titled], backing: .buffered, defer: false
+    )
+    window.contentView = host
+    window.makeKeyAndOrderFront(nil)
+    await settleReferenceHost(host)
+    func focusedEditor(of note: Note) throws -> NSTextView {
+      let editor: NSTextView
+      if editsTitle {
+        let title = try #require(referenceTitleField(in: host, value: note.title))
+        #expect(window.makeFirstResponder(title))
+        editor = try #require(title.currentEditor() as? NSTextView)
+      } else {
+        editor = try #require(referenceDescendant(in: host, as: ListAwareTextView.self))
+        #expect(window.makeFirstResponder(editor))
+      }
+      editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+      return editor
+    }
+    var caughtError: Error?
+    do {
+      let firstEditor = try focusedEditor(of: first)
+      firstEditor.insertText("!", replacementRange: firstEditor.selectedRange())
+      await settleReferenceHost(host)
+      state.workspace.selectedNoteID = second.id
+      await settleReferenceHost(host)
+
+      let windowHistory = try #require(window.undoManager)
+      try #require(windowHistory.groupingLevel == 0)
+      let groupsByEvent = windowHistory.groupsByEvent
+      windowHistory.groupsByEvent = false
+      let stray = StrayHistoryStep()
+      for _ in 0..<2 {
+        windowHistory.beginUndoGrouping()
+        stray.register(on: windowHistory)
+        windowHistory.endUndoGrouping()
+      }
+      windowHistory.undo()
+      windowHistory.groupsByEvent = groupsByEvent
+      try #require(windowHistory.canUndo && windowHistory.canRedo)
+      let strayBaseline = stray.invocations
+
+      let generic = FocusableView(frame: .zero)
+      host.addSubview(generic)
+      let secondEditor = try focusedEditor(of: second)
+      let firstBefore = try #require(state.workspace.notes.first { $0.id == first.id })
+      let secondBefore = try #require(state.workspace.notes.first { $0.id == second.id })
+      let visibleBefore = secondEditor.string
+      func expectUnchangedNotes() {
+        let firstAfter = state.workspace.notes.first { $0.id == first.id }
+        let secondAfter = state.workspace.notes.first { $0.id == second.id }
+        #expect(firstAfter?.title == firstBefore.title)
+        #expect(firstAfter?.body == firstBefore.body)
+        #expect(secondAfter?.title == secondBefore.title)
+        #expect(secondAfter?.body == secondBefore.body)
+        #expect(secondEditor.string == visibleBefore)
+        #expect(stray.invocations == strayBaseline)
+      }
+      commands.undo()
+      await settleReferenceHost(host)
+      expectUnchangedNotes()
+      commands.redo()
+      await settleReferenceHost(host)
+      expectUnchangedNotes()
+      for responder in [nil, generic] as [NSResponder?] {
+        #expect(window.makeFirstResponder(responder))
+        commands.undo()
+        commands.redo()
+        #expect(stray.invocations == strayBaseline)
+      }
+      generic.removeFromSuperview()
+
+      let editor = try focusedEditor(of: second)
+      let original = editor.string
+      editor.insertText("?", replacementRange: editor.selectedRange())
+      await settleReferenceHost(host)
+      commands.undo()
+      await settleReferenceHost(host)
+      #expect(editor.string == original)
+      commands.redo()
+      await settleReferenceHost(host)
+      #expect(editor.string == original + "?")
+      #expect(stray.invocations == strayBaseline)
+      windowHistory.removeAllActions(withTarget: stray)
+    } catch {
+      caughtError = error
+    }
+    window.contentView = nil
+    host.removeFromSuperview()
+    window.orderOut(nil)
+    await runtime.shutdown()
+    if let caughtError {
+      throw caughtError
+    }
+  }
+}
+
+private final class FocusableView: NSView {
+  override var acceptsFirstResponder: Bool { true }
+}
+
+@MainActor
+private final class StrayHistoryStep: NSObject {
+  private(set) var invocations = 0
+
+  func register(on manager: UndoManager) {
+    manager.registerUndo(withTarget: self) { [weak manager] step in
+      step.invocations += 1
+      if let manager { step.register(on: manager) }
+    }
+  }
 }
 
 @MainActor

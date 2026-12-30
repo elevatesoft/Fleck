@@ -289,6 +289,23 @@ func folderValidationErrorSurvivesQueuedPersistenceSave(
   #expect(state.saveError == message)
 }
 
+@Test @MainActor func dictationHistoryRetrySuccessClearsOnlyItsOwnSaveError() async {
+  let state = await folderedState(workspace: Workspace())
+  let captureID = UUID()
+  let message = "Could not update dictation history"
+
+  state.dictationHistoryRetryFailed(message, captureID: captureID)
+  state.dictationHistoryRetrySucceeded(captureID: UUID())
+  #expect(state.saveError == message)
+  state.dictationHistoryRetrySucceeded(captureID: captureID)
+  #expect(state.saveError == nil)
+
+  state.dictationHistoryRetryFailed(message, captureID: captureID)
+  state.inlineNoteImageImportFailed(message)
+  state.dictationHistoryRetrySucceeded(captureID: captureID)
+  #expect(state.saveError == message)
+}
+
 @Test @MainActor func editingReportsSavingThenSaved() async throws {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -447,6 +464,7 @@ func folderValidationErrorSurvivesQueuedPersistenceSave(
     recorder: recorder
   )
 
+  await state.waitForAgentActivityRefresh()
   let startupDeadline = ContinuousClock.now + .seconds(5)
   while state.isUpdatingNotesGlassBackground, ContinuousClock.now < startupDeadline {
     try await Task.sleep(for: .milliseconds(10))
@@ -801,11 +819,31 @@ func appStateDefaultsAgentStoresToInjectedStoreRoot() async throws {
     )
   )
   await state.waitForAgentActivityRefresh()
-  #expect(
-    FileManager.default.fileExists(
-      atPath: root.appendingPathComponent("AgentActivity/Records", isDirectory: true).path
-    )
+  let activityDirectory = root.appendingPathComponent("AgentActivity", isDirectory: true)
+  #expect(!FileManager.default.fileExists(atPath: activityDirectory.path))
+  let transaction = PreparedAgentTransaction(
+    changeID: UUID(),
+    noteID: UUID(),
+    noteTitle: "Injected root",
+    actor: .localUser,
+    operationID: UUID(),
+    createdAt: Date(),
+    operation: .replaceLines,
+    patch: AgentTextPatch(
+      beforeText: "Before",
+      afterText: "After",
+      range: NSRange(location: 0, length: 6),
+      prefixContext: "",
+      suffixContext: ""
+    ),
+    previousRevision: 0,
+    resultingRevision: 1,
+    resultingBodySHA256: String(repeating: "0", count: 64)
   )
+  try state.agentActivityStore.prepare(transaction)
+  let preparedName = "\(transaction.changeID.uuidString.lowercased()).json"
+  let preparedURL = activityDirectory.appendingPathComponent("Prepared/\(preparedName)")
+  #expect(FileManager.default.fileExists(atPath: preparedURL.path))
   let canonicalProfilesAfter = try? Data(contentsOf: canonicalProfilesURL)
   let canonicalCapabilitiesAfter = try? Data(contentsOf: canonicalCapabilitiesURL)
   #expect(canonicalProfilesAfter == canonicalProfilesBefore)
@@ -1162,7 +1200,6 @@ private func appStateProfileStore(root: URL) -> AgentProfileStore {
     continuation.yield(events)
   })
   defer { analytics.setEnabled(false) }
-  var iterator = batches.makeAsyncIterator()
   let work = try folder(named: "Work")
   let first = Note(title: "First", folderID: work.id)
   let second = Note(title: "Second", folderID: work.id)
@@ -1174,9 +1211,7 @@ private func appStateProfileStore(root: URL) -> AgentProfileStore {
   state.select(second.id, countsAsOpen: true)
   #expect(analytics.flush() == nil)
 
-  analytics.setEnabled(true, on: Date(timeIntervalSince1970: 0))
-  await (try #require(analytics.flush())).value
-  #expect(await iterator.next() == [.newOptInInstall(date: "1970-01-01")])
+  analytics.setEnabled(true)
   state.select(first.id)
   state.select(first.id, countsAsOpen: true)
   state.select(UUID(), countsAsOpen: true)
@@ -1187,6 +1222,7 @@ private func appStateProfileStore(root: URL) -> AgentProfileStore {
   #expect(state.workspace.selectedNoteID == second.id)
   await (try #require(analytics.flush())).value
   continuation.finish()
+  var iterator = batches.makeAsyncIterator()
   #expect(await iterator.next() == [.feature(.noteOpened, count: 2)])
 }
 

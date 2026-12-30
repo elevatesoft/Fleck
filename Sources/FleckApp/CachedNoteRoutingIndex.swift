@@ -1,11 +1,26 @@
 import Foundation
 import NaturalLanguage
 
+struct CompetingNoteRoutingEvidence: Equatable, Sendable {
+  static let minimumExactTerms = 2
+
+  let exactTitleQualifier: Bool
+  let exclusiveBodyTermCount: Int
+}
+
 struct CachedNoteRoutingMatch: Equatable, Sendable {
   let candidate: DictationRoutingCandidate
   let excerpt: String
   let score: Int
   let exactTermMatches: Int
+  var competingNoteEvidence: CompetingNoteRoutingEvidence? = nil
+  var hasUnrepresentedTopicSwitch = false
+  var coverage: TopicLexicalCoverage?
+}
+
+struct TopicLexicalCoverage: Equatable, Sendable {
+  let hasUnsupportedContent: Bool
+  let proposal: TopicBoundaryProposal?
 }
 
 struct CachedNoteRoutingResourceUsage: Equatable, Sendable {
@@ -63,6 +78,17 @@ actor CachedNoteRoutingIndex {
   private struct ScoredPassage {
     let match: CachedNoteRoutingMatch
     let ordinal: Int
+    let exactTerms: Set<String>
+  }
+
+  private struct QueryTerm {
+    let term: String
+    let word: String
+    let start: Int
+    let end: Int
+    let followsConjunction: Bool
+    let startsAction: Bool
+    let startsDetail: Bool
   }
 
   private struct BoundedFeatureSet {
@@ -81,6 +107,8 @@ actor CachedNoteRoutingIndex {
   private var exactPostings: [String: Set<PassageID>] = [:]
   private var trigramPostings: [String: Set<PassageID>] = [:]
   private var lastCompletenessScanUTF8Count = 0
+  private let language = NLLanguageRecognizer()
+  private let lexicalTagger = NLTagger(tagSchemes: [.lexicalClass])
 
   func retrieve(
     transcript: String,
@@ -89,7 +117,10 @@ actor CachedNoteRoutingIndex {
   ) -> [CachedNoteRoutingMatch] {
     lastCompletenessScanUTF8Count = 0
     guard !Task.isCancelled, limit > 0 else { return [] }
-    let queryTerms = Self.meaningfulTerms(in: transcript)
+    let lexemes = CleanupLexeme.scan(transcript)
+    let querySequence = Self.meaningfulTermSequence(in: lexemes)
+    let hasUnindexedPayload = lexemes.contains { $0.isLexical && $0.kind != .word && $0.kind != .number }
+    let queryTerms = Set(querySequence.map(\.term))
     guard !queryTerms.isEmpty else { return [] }
 
     let candidateIDs = candidates.map(\.destination.noteID)
@@ -123,7 +154,7 @@ actor CachedNoteRoutingIndex {
       }
       let titleExact = queryTerms.intersection(note.titleTerms)
       let bodyExact = queryTerms.intersection(passage.terms).subtracting(titleExact)
-      let exactMatches = titleExact.union(bodyExact).count
+      let exactTerms = titleExact.union(bodyExact)
       var score = 0
       for term in titleExact {
         score += 120 * rarity(of: term, in: exactPostings)
@@ -141,9 +172,10 @@ actor CachedNoteRoutingIndex {
           candidate: candidate,
           excerpt: passage.excerpt,
           score: score,
-          exactTermMatches: exactMatches
+          exactTermMatches: exactTerms.count
         ),
-        ordinal: passageID.ordinal
+        ordinal: passageID.ordinal,
+        exactTerms: exactTerms
       )
       if let current = bestByNote[passageID.noteID] {
         if Self.precedes(scored, current) { bestByNote[passageID.noteID] = scored }
@@ -171,6 +203,11 @@ actor CachedNoteRoutingIndex {
       }
     }
     guard !Task.isCancelled else { return [] }
+    let topicSwitch = unrepresentedTopicSwitch(
+      querySequence: querySequence, bestByNote: bestByNote, transcript: transcript
+    )
+    let words = TopicSegmenter.words(in: transcript)
+    let tags = hasUnindexedPayload ? nil : englishTags(in: transcript, words: words)
     return bestByNote.values
       .sorted { lhs, rhs in
         if lhs.match.score != rhs.match.score { return lhs.match.score > rhs.match.score }
@@ -184,7 +221,102 @@ actor CachedNoteRoutingIndex {
           < rhs.match.candidate.destination.noteID.uuidString.lowercased()
       }
       .prefix(limit)
-      .map(\.match)
+      .map { result in
+        var match = result.match
+        let noteID = match.candidate.destination.noteID
+        if let note = notes[noteID],
+          let passage = passages[PassageID(noteID: noteID, ordinal: result.ordinal)]
+        {
+          match.competingNoteEvidence = competingNoteEvidence(
+            for: note, passage: passage, exactTerms: result.exactTerms,
+            queryTerms: queryTerms, bestByNote: bestByNote
+          )
+        }
+        match.hasUnrepresentedTopicSwitch = topicSwitch.detected
+        let covered = tags.map {
+          hasContentAuthority(querySequence, tags: $0, result: result, words: words, transcript: transcript)
+        } ?? false
+        match.coverage = TopicLexicalCoverage(
+          hasUnsupportedContent: !covered,
+          proposal: topicSwitch.proposal
+        )
+        return match
+      }
+  }
+
+  private func competingNoteEvidence(
+    for note: Note, passage: Passage, exactTerms: Set<String>,
+    queryTerms: Set<String>, bestByNote: [UUID: ScoredPassage]
+  ) -> CompetingNoteRoutingEvidence? {
+    let matchedTitleTerms = note.titleTerms.intersection(queryTerms)
+    let peers = notes.values.filter {
+      guard $0.noteID != note.noteID else { return false }
+      if !$0.titleTerms.isDisjoint(with: matchedTitleTerms) { return true }
+      guard let alternative = bestByNote[$0.noteID] else { return false }
+      return exactTerms.intersection(alternative.exactTerms).count
+        >= CompetingNoteRoutingEvidence.minimumExactTerms
+    }
+    guard !peers.isEmpty else { return nil }
+    guard !peers.contains(where: \.requiresCompletenessGuard) else {
+      return CompetingNoteRoutingEvidence(exactTitleQualifier: false, exclusiveBodyTermCount: 0)
+    }
+    let peerIDs = Set(peers.map(\.noteID))
+    let bodyTerms = queryTerms.intersection(passage.terms).subtracting(note.titleTerms)
+    func isExclusive(_ term: String) -> Bool {
+      !(exactPostings[term] ?? []).contains { peerIDs.contains($0.noteID) }
+    }
+    return CompetingNoteRoutingEvidence(
+      exactTitleQualifier: matchedTitleTerms.contains(where: isExclusive),
+      exclusiveBodyTermCount: bodyTerms.filter(isExclusive).count
+    )
+  }
+
+  private func unrepresentedTopicSwitch(
+    querySequence: [QueryTerm], bestByNote: [UUID: ScoredPassage], transcript: String
+  ) -> (detected: Bool, proposal: TopicBoundaryProposal?) {
+    let minimum = CompetingNoteRoutingEvidence.minimumExactTerms
+    let distinctMatches = bestByNote.filter { $0.value.exactTerms.count >= minimum }
+    guard distinctMatches.count >= 2 else { return (false, nil) }
+    var exclusives: [String: UUID] = [:]
+    for term in Set(querySequence.map(\.term)) {
+      let candidateIDs = Set((exactPostings[term] ?? []).compactMap { posting in
+        distinctMatches[posting.noteID] != nil ? posting.noteID : nil
+      })
+      if candidateIDs.count == 1, let id = candidateIDs.first,
+        distinctMatches[id]?.exactTerms.contains(term) == true
+      {
+        exclusives[term] = id
+      }
+    }
+    var owner: UUID?
+    var terms = Set<String>()
+    var firstSupported: UUID?
+    var runStart = 0
+    for (index, token) in querySequence.enumerated() {
+      guard let id = exclusives[token.term] else { continue }
+      if id != owner {
+        terms.removeAll(keepingCapacity: true)
+        owner = id
+        runStart = index
+      }
+      terms.insert(token.term)
+      if terms.count >= minimum {
+        if let firstSupported, firstSupported != id {
+          let previous = querySequence[runStart - 1]
+          let next = querySequence[runStart]
+          guard exclusives[previous.term] == firstSupported,
+            next.startsAction
+          else { return (true, nil) }
+          let gap = (transcript as NSString).substring(
+            with: NSRange(location: previous.end, length: next.start - previous.end)
+          ).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          guard gap.isEmpty || gap == "and" || gap == "please" else { return (true, nil) }
+          return (true, TopicBoundaryProposal(cut: previous.end, left: firstSupported, right: id))
+        }
+        firstSupported = id
+      }
+    }
+    return (false, nil)
   }
 
   func resourceUsage() -> CachedNoteRoutingResourceUsage {
@@ -432,8 +564,182 @@ actor CachedNoteRoutingIndex {
     return (result, requiresCompletenessGuard)
   }
 
-  private static func meaningfulTerms(in input: String) -> Set<String> {
-    boundedMeaningfulTerms(in: input, limit: .max).values
+  private func englishTags(in text: String, words: [TopicWord]) -> [Int: NLTag]? {
+    guard !Task.isCancelled, !text.contains(where: { $0.isLetter && !$0.isASCII }) else { return nil }
+    defer {
+      language.reset()
+      lexicalTagger.string = nil
+    }
+    language.processString(text)
+    guard language.dominantLanguage == .english,
+      (language.languageHypotheses(withMaximum: 2)[.english] ?? 0) > 0.5
+    else { return nil }
+    let separators = words.indices.filter { Self.conjunctions.contains(words[$0].lowered) }
+    if !separators.isEmpty {
+      var start = 0
+      var checked: Set<String> = []
+      let source = text as NSString
+      for end in separators + [words.count] {
+        defer { start = end + 1 }
+        guard end - start >= 2 else { continue }
+        let location = words[start].start
+        let clause = source.substring(with: NSRange(location: location, length: words[end - 1].end - location))
+        guard checked.insert(clause).inserted else { continue }
+        guard !Task.isCancelled, checked.count <= 24 else { return nil }
+        language.reset()
+        language.processString(clause)
+        guard language.dominantLanguage == .english else { return nil }
+      }
+    }
+    lexicalTagger.string = text
+    let range = text.startIndex..<text.endIndex
+    lexicalTagger.setLanguage(.english, range: range)
+    var tags: [Int: NLTag] = [:]
+    lexicalTagger.enumerateTags(in: range, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace, .omitPunctuation]) {
+      tag, tokenRange in
+      if let tag { tags[tokenRange.lowerBound.utf16Offset(in: text)] = tag }
+      return !Task.isCancelled
+    }
+    return !Task.isCancelled && !tags.isEmpty ? tags : nil
+  }
+
+  private func hasContentAuthority(
+    _ sequence: [QueryTerm], tags: [Int: NLTag], result: ScoredPassage, words: [TopicWord], transcript: String
+  ) -> Bool {
+    let id = result.match.candidate.destination.noteID
+    guard let note = notes[id], !result.exactTerms.isEmpty else { return false }
+    let title = TopicSegmenter.words(in: note.destinationTitle).map(\.lowered)
+    let startsWithTitle = !title.isEmpty && words.prefix(title.count).map(\.lowered) == title
+    let titleEnd = startsWithTitle ? words[title.count - 1].end : 0
+    let needsTo = words.prefix(3).map(\.lowered) == ["i", "need", "to"]
+    func hasNamedDestinationSuffix() -> Bool {
+      guard title.count >= 2, words.dropLast(title.count).last?.lowered == "in",
+        let first = words.suffix(title.count).first, let last = words.last else { return false }
+      let suffix = (transcript as NSString).substring(
+        with: NSRange(location: first.start, length: last.end - first.start)
+      )
+      return Self.normalizedWhitespace(suffix).lowercased() == Self.normalizedWhitespace(note.destinationTitle).lowercased()
+    }
+    var clause: [QueryTerm] = []
+    var inDetail = false
+    var atStart = true
+    var opener: QueryTerm?
+    var noteTerms: [QueryTerm]?
+
+    func hasSpecificHead(_ core: [QueryTerm], final: Bool) -> Bool {
+      guard let head = core.lastIndex(where: {
+        $0.start != opener?.start && tags[$0.start] == .noun && result.exactTerms.contains($0.term)
+          && !TopicSegmenter.deadlines.contains($0.term)
+      }) else { return false }
+      if let opener, result.exactTerms.contains(opener.term) {
+        if noteTerms == nil {
+          noteTerms = Self.meaningfulTermSequence(in: CleanupLexeme.scan(result.match.excerpt))
+        }
+        let terms = noteTerms ?? []
+        let starts = terms.indices.filter { terms[$0].term == opener.term }
+        let spoken = Set(core.map(\.term))
+        if !starts.isEmpty && !starts.contains(where: { start in
+          let object = terms[(start + 1)...].prefix {
+            !$0.followsConjunction && !$0.startsDetail && !TopicSegmenter.deadlines.contains($0.word)
+          }
+          return object.allSatisfy { spoken.contains($0.term) }
+        }) { return false }
+      }
+      if core[head...].allSatisfy({ term in
+        exactPostings[term.term]?.allSatisfy { $0.noteID == id } == true
+      }) { return true }
+      return final && hasNamedDestinationSuffix() && note.titleTerms.contains(where: { term in
+        exactPostings[term]?.allSatisfy { $0.noteID == id } == true
+      })
+    }
+
+    for (index, token) in sequence.enumerated() {
+      guard let tag = tags[token.start], tag != .otherWord else { return false }
+      if token.end <= titleEnd { continue }
+      if needsTo && index == 0 && token.word == "need" { continue }
+      let beginsClause = token.followsConjunction
+        || (token.startsAction && tag == .verb && index + 1 < sequence.count && clause.count >= 2)
+      if beginsClause && !atStart {
+        guard hasSpecificHead(clause, final: false) else { return false }
+        clause.removeAll(keepingCapacity: true)
+        inDetail = false
+        atStart = true
+        opener = nil
+      }
+      let lead = atStart
+      atStart = false
+      if token.startsDetail { inDetail = true }
+      if TopicSegmenter.deadlines.contains(token.word) {
+        inDetail = true
+        continue
+      }
+      if (tag == .number && Self.isNumber(token.word)) || token.word == "everything" || token.word == "because" {
+        continue
+      }
+      if lead && index + 1 < sequence.count && !sequence[index + 1].followsConjunction {
+        opener = token
+      }
+      if lead && token.startsAction { continue }
+      guard result.exactTerms.contains(token.term) else {
+        if lead, startsWithTitle, index > 0, sequence[index - 1].end <= titleEnd,
+          index + 2 < sequence.count,
+          sequence[(index + 1)...(index + 2)].allSatisfy({
+            !$0.startsDetail && !$0.followsConjunction && result.exactTerms.contains($0.term)
+          }), Self.isImperative(token.word) { continue }
+        return false
+      }
+      if !inDetail { clause.append(token) }
+    }
+    return hasSpecificHead(clause, final: true)
+  }
+
+  private static func isNumber(_ word: String) -> Bool {
+    let parser = NumberFormatter()
+    parser.locale = Locale(identifier: "en_US")
+    parser.numberStyle = .spellOut
+    guard let number = parser.number(from: word) else { return false }
+    return parser.string(from: number) == word
+  }
+
+  private static func isImperative(_ word: String) -> Bool {
+    let tagger = NLTagger(tagSchemes: [.lexicalClass])
+    tagger.string = word
+    tagger.setLanguage(.english, range: word.startIndex..<word.endIndex)
+    return tagger.tag(at: word.startIndex, unit: .word, scheme: .lexicalClass).0 == .verb
+  }
+
+  private static let conjunctions: Set<String> = ["and", "but", "or"]
+
+  private static func meaningfulTermSequence(in lexemes: [CleanupLexeme]) -> [QueryTerm] {
+    let tagger = NLTagger(tagSchemes: [.lemma])
+    var offset = 0
+    var conjunction = false
+    var sequence: [QueryTerm] = []
+    var detail = false
+    for lexeme in lexemes {
+      let start = offset
+      offset += lexeme.original.utf16.count
+      guard lexeme.kind == .word else { continue }
+      if conjunctions.contains(lexeme.canonical) { conjunction = true }
+      if ["at", "by", "for", "in", "on", "with", "near", "before", "after", "next", "until"].contains(lexeme.canonical) {
+        detail = true
+      }
+      guard let term = meaningfulTerm(lexeme, using: tagger) else { continue }
+      sequence.append(QueryTerm(
+        term: term, word: lexeme.canonical, start: start, end: offset, followsConjunction: conjunction,
+        startsAction: TopicSegmenter.clauseVerbs.contains(lexeme.canonical),
+        startsDetail: detail
+      ))
+      conjunction = false
+      detail = false
+    }
+    return sequence
+  }
+
+  private static func meaningfulTerm(_ lexeme: CleanupLexeme, using tagger: NLTagger) -> String? {
+    guard lexeme.kind == .word else { return nil }
+    let term = englishLemma(for: lexeme.canonical, using: tagger)
+    return term.count > 1 && !ignoredTerms.contains(term) ? term : nil
   }
 
   private static func boundedMeaningfulTerms(
@@ -454,9 +760,7 @@ actor CachedNoteRoutingIndex {
   ) -> BoundedFeatureSet {
     var result = Set<String>()
     for lexeme in CleanupLexeme.scan(input) {
-      guard lexeme.kind == .word else { continue }
-      let term = englishLemma(for: lexeme.canonical, using: tagger)
-      guard term.count > 1, !ignoredTerms.contains(term), !result.contains(term) else { continue }
+      guard let term = meaningfulTerm(lexeme, using: tagger), !result.contains(term) else { continue }
       guard result.count < limit else { return BoundedFeatureSet(values: result, wasTruncated: true) }
       result.insert(term)
     }
@@ -496,9 +800,7 @@ actor CachedNoteRoutingIndex {
     let tagger = NLTagger(tagSchemes: [.lemma])
     for lexeme in CleanupLexeme.scan(input) {
       guard !Task.isCancelled else { return false }
-      guard lexeme.kind == .word else { continue }
-      let term = englishLemma(for: lexeme.canonical, using: tagger)
-      guard term.count > 1, !ignoredTerms.contains(term) else { continue }
+      guard let term = meaningfulTerm(lexeme, using: tagger) else { continue }
       if queryTerms.contains(term) { return true }
 
       let bytes = Array(term.utf8)

@@ -9,7 +9,7 @@ struct DictationFilingPlanTests {
   func routesLosslessChunksToDistinctDestinations() async throws {
     let text = "Plan alpha.  Buy 🧭!\nFinish."
     let chunks = try #require(DictationFilingPlan.hostChunks(in: text))
-    #expect(chunks == ["Plan alpha.  ", "Buy 🧭!\n", "Finish."])
+    #expect(chunks == ["Plan alpha.", "  Buy 🧭!", "\nFinish."])
 
     let firstID = UUID()
     let secondID = UUID()
@@ -34,7 +34,7 @@ struct DictationFilingPlanTests {
       return
     }
     #expect(plan.text == text)
-    #expect(plan.outputs.map(\.text) == ["Plan alpha.  Finish.", "Buy 🧭!\n"])
+    #expect(plan.outputs.map(\.text) == ["Plan alpha.\nFinish.", "  Buy 🧭!"])
     #expect(plan.outputs.map(\.destinationID) == [firstID, secondID])
     #expect(plan.isValid(against: candidates))
   }
@@ -51,7 +51,7 @@ struct DictationFilingPlanTests {
   func planRejectsCanonicallyEquivalentButByteDifferentFragments() throws {
     let text = "Café. Next."
     let chunks = try #require(DictationFilingPlan.hostChunks(in: text))
-    let decomposed = "Cafe\u{301}. "
+    let decomposed = "Cafe\u{301}."
     #expect(chunks[0] == decomposed)
     let firstID = UUID()
     let secondID = UUID()
@@ -412,7 +412,7 @@ struct DictationFilingPlanTests {
   func oneNotePlanAllowsAppendFragmentsBesideUniqueHeading() throws {
     let text = "Roadmap\n\nAdditional details"
     let chunks = try #require(DictationFilingPlan.hostChunks(in: text))
-    #expect(chunks == ["Roadmap\n\n", "Additional details"])
+    #expect(chunks == ["Roadmap", "\n\nAdditional details"])
     #expect(chunks.allSatisfy { !$0.allSatisfy(\.isWhitespace) })
 
     let body = "# Roadmap\nExisting notes."
@@ -552,4 +552,16 @@ private struct DeterministicRouter: DestinationRouting {
   ) async -> DictationRoutingDecision {
     decisions[transcript] ?? .inbox
   }
+}
+
+@Test(arguments: [
+  ("For BAT I wanna start working upon more sanding and sealing", [Int]()),
+  ("For BAT I wanna start working upon more sanding and sealing.", []),
+  ("First sentence. Second sentence here", [15]),
+  ("One line\nSecond line", [8]),
+  ("One line\u{2028}Second line", [8]),
+  ("Done؟ Next one", [5]),
+])
+func sentenceCutsOnlyFollowTerminatorsAndLineBreaks(text: String, expected: [Int]) {
+  #expect(DictationFilingPlan.sentenceCuts(in: text) == expected)
 }

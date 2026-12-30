@@ -1,0 +1,91 @@
+{
+  "sources": [
+    {
+      "url": "https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/3b1b1768f8f8cf8351c712464f906e86c2b8269e/model.safetensors",
+      "bytes": 968080210,
+      "sha256": "0e86d9677e519323849eac1bc272caae88567a481ff188c431f70be543d9995f"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/3b1b1768f8f8cf8351c712464f906e86c2b8269e/tokenizer.json",
+      "bytes": 11422654,
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/3b1b1768f8f8cf8351c712464f906e86c2b8269e/model.safetensors.index.json",
+      "bytes": 49731,
+      "sha256": "1e3058d4ba4b04e4de35b74467725cbef90ff022198404218e48f21adc9cfa15"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/3b1b1768f8f8cf8351c712464f906e86c2b8269e/tokenizer_config.json",
+      "bytes": 9706,
+      "sha256": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/3b1b1768f8f8cf8351c712464f906e86c2b8269e/config.json",
+      "bytes": 937,
+      "sha256": "507a6701220524eb8b283425bf0856a9ae4f21f4052e563896ddd668994b1dc7"
+    }
+  ],
+  "files": [
+    {
+      "path": "model.safetensors",
+      "bytes": 968080210,
+      "sha256": "0e86d9677e519323849eac1bc272caae88567a481ff188c431f70be543d9995f",
+      "source": 0,
+      "segments": [
+        [
+          0,
+          968080210
+        ]
+      ]
+    },
+    {
+      "path": "tokenizer.json",
+      "bytes": 11422654,
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+      "source": 1,
+      "segments": [
+        [
+          0,
+          11422654
+        ]
+      ]
+    },
+    {
+      "path": "model.safetensors.index.json",
+      "bytes": 49731,
+      "sha256": "1e3058d4ba4b04e4de35b74467725cbef90ff022198404218e48f21adc9cfa15",
+      "source": 2,
+      "segments": [
+        [
+          0,
+          49731
+        ]
+      ]
+    },
+    {
+      "path": "tokenizer_config.json",
+      "bytes": 9706,
+      "sha256": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0",
+      "source": 3,
+      "segments": [
+        [
+          0,
+          9706
+        ]
+      ]
+    },
+    {
+      "path": "config.json",
+      "bytes": 937,
+      "sha256": "507a6701220524eb8b283425bf0856a9ae4f21f4052e563896ddd668994b1dc7",
+      "source": 4,
+      "segments": [
+        [
+          0,
+          937
+        ]
+      ]
+    }
+  ]
+}

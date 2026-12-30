@@ -18,7 +18,7 @@ if [[ ! -f "$resolved" ]]; then
   printf 'error: ordinary Package.resolved is missing: %s\n' "$resolved" >&2
   exit 1
 fi
-if [[ -e "$scratch" ]]; then
+if [[ -e "$scratch" && ! "$scratch" -ef "${FLECK_CANDIDATE_SCRATCH:-/nonexistent}" ]]; then
   printf 'error: candidate scratch path must not already exist: %s\n' "$scratch" >&2
   exit 1
 fi
@@ -35,7 +35,7 @@ trap cleanup EXIT
 
 cd "$repo_root"
 FLECK_ENHANCED_CANDIDATE=1 \
-  swift package --skip-update --scratch-path "$scratch" resolve
+  swift package ${FLECK_DISABLE_KEYCHAIN:+--disable-keychain} --skip-update --scratch-path "$scratch" resolve
 "$script_dir/verify-enhanced-candidate-pin.swift" "$resolved"
 
 if (( $# > 0 )); then

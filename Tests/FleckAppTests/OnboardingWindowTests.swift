@@ -18,8 +18,113 @@ import Testing
 }
 
 @Test func OnboardingWindowDeclaresDefaultAndMinimumResponsiveSizes() {
-  #expect(OnboardingWindowPresenter.defaultSize == NSSize(width: 1_080, height: 700))
-  #expect(OnboardingWindowPresenter.minimumSize == NSSize(width: 760, height: 520))
+  #expect(OnboardingWindowPresenter.defaultSize == NSSize(width: 1_280, height: 800))
+  #expect(OnboardingWindowPresenter.minimumSize == NSSize(width: 960, height: 600))
+}
+
+@Test @MainActor func onboardingWindowFitsTheScreenAndRestoresItsChrome() throws {
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+    styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+  )
+  let screen = try #require(window.screen ?? NSScreen.main)
+  let screenFrame = screen.visibleFrame
+  let width = min(1_100, screenFrame.width)
+  let height = min(700, screenFrame.height)
+  let visibleFrame = NSRect(
+    x: screenFrame.midX - width / 2, y: screenFrame.midY - height / 2,
+    width: width, height: height
+  )
+  let coordinator = OnboardingWindowPresenter.Coordinator(visibleFrameProvider: { _ in visibleFrame })
+  coordinator.apply(
+    gateState: .required, completedSize: NSSize(width: 640, height: 430),
+    onCompletedResize: { _ in }, to: window
+  )
+  defer { window.orderOut(nil) }
+  #expect(visibleFrame.contains(window.frame))
+  #expect(screenFrame.contains(window.frame))
+  #expect(window.styleMask.contains(.fullSizeContentView))
+  #expect(window.standardWindowButton(.miniaturizeButton)?.isEnabled == false)
+  #expect(window.standardWindowButton(.zoomButton)?.isEnabled == false)
+
+  coordinator.apply(
+    gateState: .complete, completedSize: NSSize(width: 640, height: 430),
+    onCompletedResize: { _ in }, to: window
+  )
+  #expect(window.toolbar == nil)
+  #expect(window.standardWindowButton(.miniaturizeButton)?.isEnabled == true)
+  #expect(window.standardWindowButton(.zoomButton)?.isEnabled == true)
+}
+
+@Test @MainActor func pinnedTitlebarIsRestoredForTheSameStateAndWindowLifecycle() async {
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+    styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+  )
+  var visibleFrameRequests = 0
+  var persisted: [NSSize] = []
+  let coordinator = OnboardingWindowPresenter.Coordinator(visibleFrameProvider: { _ in
+    visibleFrameRequests += 1
+    return NSRect(x: 0, y: 0, width: 900, height: 700)
+  })
+  func apply() {
+    coordinator.apply(
+      gateState: .complete, completedSize: NSSize(width: 640, height: 430),
+      onCompletedResize: { persisted.append($0) }, to: window
+    )
+  }
+  func resetTitlebar() {
+    window.styleMask.remove(.fullSizeContentView)
+    window.titleVisibility = .visible
+    window.titlebarAppearsTransparent = false
+    window.titlebarSeparatorStyle = .line
+  }
+  func expectPinnedTitlebar() {
+    #expect(window.styleMask.contains(.fullSizeContentView))
+    #expect(window.titleVisibility == .hidden)
+    #expect(window.titlebarAppearsTransparent)
+    #expect(window.titlebarSeparatorStyle == .none)
+  }
+  func drainMainQueue() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+  }
+  apply()
+  expectPinnedTitlebar()
+  let frame = window.frame
+
+  resetTitlebar()
+  window.title = "Unchanged by repair"
+  window.standardWindowButton(.zoomButton)?.isEnabled = false
+  let requests = visibleFrameRequests
+  apply()
+  expectPinnedTitlebar()
+
+  for name in [
+    NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+    NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification,
+    NSWindow.didChangeBackingPropertiesNotification,
+    NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+  ] {
+    resetTitlebar()
+    NotificationCenter.default.post(name: name, object: window)
+    await drainMainQueue()
+    expectPinnedTitlebar()
+  }
+
+  for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+    resetTitlebar()
+    NSWorkspace.shared.notificationCenter.post(name: name, object: NSWorkspace.shared)
+    await drainMainQueue()
+    expectPinnedTitlebar()
+  }
+
+  #expect(window.frame == frame)
+  #expect(window.title == "Unchanged by repair")
+  #expect(window.standardWindowButton(.zoomButton)?.isEnabled == false)
+  #expect(visibleFrameRequests == requests)
+  #expect(persisted.isEmpty)
 }
 
 @Test @MainActor func completedLiveResizeClampsAndPersistsTheContentMinimum() {

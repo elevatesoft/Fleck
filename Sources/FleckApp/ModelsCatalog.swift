@@ -4,20 +4,33 @@ import SwiftUI
 enum ModelLibraryProvider: String, CaseIterable, Identifiable {
   case nvidia = "NVIDIA"
   case google = "Google"
+  case fleck = "Fleck"
+  case microsoft = "Microsoft"
+  case sentenceTransformers = "Sentence Transformers"
 
   var id: Self { self }
 }
 
 enum ModelLibraryTypeFilter: String, CaseIterable, Identifiable {
   case all = "All"
-  case voice = "Voice"
+  case voice = "Dictation"
   case cleanup = "Cleanup"
+  case filing = "Filing"
 
   var id: Self { self }
 }
 
 @MainActor
-struct ModelLibraryEntry: Identifiable {
+protocol ModelLibraryListing {
+  var id: String { get }
+  var title: String { get }
+  var provider: ModelLibraryProvider { get }
+  var category: ModelLibraryTypeFilter { get }
+  var searchTerms: [String] { get }
+}
+
+@MainActor
+struct ModelLibraryEntry: Identifiable, ModelLibraryListing {
   nonisolated let id: String
   let descriptor: AdmittedModelDescriptor
   let presentation: AdmittedModelSettingsPresentation
@@ -53,6 +66,38 @@ struct ModelLibraryEntry: Identifiable {
     }
   }
 
+  var category: ModelLibraryTypeFilter {
+    switch descriptor.role {
+    case .asr: .voice
+    case .cleanup: .cleanup
+    }
+  }
+
+  var searchTerms: [String] {
+    [title, provider.rawValue, distributor, typeTitle, category.rawValue]
+  }
+
+  var isFleckCleanup: Bool {
+    descriptor.modelID == ModelLibraryCatalog.fleckCleanupModelID
+  }
+
+  var downloadSizeTitle: String {
+    isFleckCleanup ? "About 1 GB" : ModelLibraryFormatting.downloadSize(descriptor.presentedDownloadBytes)
+  }
+
+  var cardMetadata: String {
+    let size = isFleckCleanup ? "about 1 GB" : downloadSizeTitle
+    return "\(category.rawValue) · \(provider.rawValue) · \(size)"
+  }
+
+  var licenseTitle: String {
+    ModelLibraryFormatting.license(descriptor.license)
+  }
+
+  var languageTitle: String {
+    languageNames.count == 1 ? languageNames[0] : "\(languageNames.count) languages"
+  }
+
   var shortTypeTitle: String {
     switch descriptor.role {
     case .asr: "Voice"
@@ -63,9 +108,9 @@ struct ModelLibraryEntry: Identifiable {
   var purpose: String {
     switch descriptor.role {
     case .asr:
-      "Transcribes your speech locally. Fleck uses this model automatically while it is installed and healthy; otherwise recognition falls back to Apple Speech."
+      "Turns your speech into text on this Mac. If you remove it, Fleck uses Apple Speech instead."
     case .cleanup:
-      "Cleans up captured text locally. Fleck uses this model automatically while it is installed and healthy; otherwise cleanup uses Faithful Local Fallback."
+      "Tidies up what you dictate on this Mac: punctuation, filler words and false starts. If you remove it, Fleck uses basic cleanup instead."
     }
   }
 
@@ -87,7 +132,9 @@ struct ModelLibraryEntry: Identifiable {
     case .nvidia:
       URL(string: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2")!
     case .google:
-      URL(string: "https://huggingface.co/google/gemma-3-1b-it")!
+      URL(string: "https://huggingface.co/google/gemma-3-4b-it")!
+    case .fleck, .microsoft, .sentenceTransformers:
+      descriptor.source
     }
   }
 
@@ -95,6 +142,8 @@ struct ModelLibraryEntry: Identifiable {
     switch descriptor.license {
     case "CC-BY-4.0":
       URL(string: "https://creativecommons.org/licenses/by/4.0/")
+    case "Apache-2.0":
+      URL(string: "https://www.apache.org/licenses/LICENSE-2.0")
     case "Gemma Terms of Use":
       URL(string: "https://ai.google.dev/gemma/terms")
     default:
@@ -138,7 +187,7 @@ struct ModelLibraryExternalEvidence: Equatable {
 @MainActor
 enum ModelLibraryExternalEvidenceCatalog {
   static let parakeetRevision = "ee09c569f73759e6d44c9bd16766f477b2b36d39"
-  static let gemmaRevision = "15fed4eafb456c6fcb2a1165f19ac609670ed14b"
+  static let gemmaRevision = "3d9ef289111449933c22761961f16a5df237ce2a"
 
   private static let records = [
     ModelLibraryExternalEvidence(
@@ -175,40 +224,6 @@ enum ModelLibraryExternalEvidenceCatalog {
       ],
       unmeasuredCleanupAccuracyContext: nil
     ),
-    ModelLibraryExternalEvidence(
-      role: .cleanup,
-      modelID: ModelLibraryCatalog.gemmaModelID,
-      admittedRevision: gemmaRevision,
-      metrics: [
-        ModelLibraryExternalMetric(
-          id: "gemma-mlx-concurrency-one-aggregate-throughput",
-          label: "Aggregate output throughput",
-          value: "204.29 output tokens/s"
-        )
-      ],
-      context: [
-        "AbstractCore Python MLX continuous-batching benchmark",
-        "65,536 output tokens / 320.802923 seconds",
-        "Concurrency 1",
-        "128 prompts capped at 512 output tokens each",
-        "MacBook Pro M4 Max, 128 GB",
-        "Aggregate total output throughput, not per-query or decode speed",
-        "External result; not measured by Fleck's Swift cleanup pipeline.",
-      ].joined(separator: " · "),
-      sources: [
-        ModelLibraryExternalSource(
-          id: "abstractcore-mlx-docs",
-          label: "AbstractCore benchmark context",
-          url: URL(string: "https://github.com/lpalbou/AbstractCore/blob/cf2fc6c85f3db31df480811d594fc50699049379/docs/concurrency.md#realistic-mlx-concurrency-results-mbp-m4-max-128gb")!
-        ),
-        ModelLibraryExternalSource(
-          id: "abstractcore-mlx-csv",
-          label: "Raw MLX concurrency results (CSV)",
-          url: URL(string: "https://raw.githubusercontent.com/lpalbou/AbstractCore/cf2fc6c85f3db31df480811d594fc50699049379/docs/assets/mlx_concurrency/mlx_concurrency_summary_20260128_210057.csv")!
-        ),
-      ],
-      unmeasuredCleanupAccuracyContext: "The throughput benchmark did not measure cleanup accuracy."
-    ),
   ]
 
   static func evidence(
@@ -222,14 +237,114 @@ enum ModelLibraryExternalEvidenceCatalog {
   }
 }
 
+struct BundledFilingModel: Identifiable, Equatable {
+  let id: String
+  let title: String
+  let provider: ModelLibraryProvider
+  let fileName: String
+  let revision: String
+  let license: String
+  let licenseURL: URL
+  let source: URL
+  var installedBytes: Int64 = 0
+
+  private static let known = [
+    BundledFilingModel(
+      id: "filing:e5-small-v2",
+      title: "E5 Small v2",
+      provider: .microsoft,
+      fileName: "e5.mlmodelc",
+      revision: "ffb93f3bd4047442299a41ebb6fa998a38507c52",
+      license: "MIT",
+      licenseURL: URL(string: "https://github.com/microsoft/unilm/blob/master/LICENSE")!,
+      source: URL(string: "https://huggingface.co/intfloat/e5-small-v2")!
+    ),
+    BundledFilingModel(
+      id: "filing:ms-marco-MiniLM-L6-v2",
+      title: "MiniLM L6 v2",
+      provider: .sentenceTransformers,
+      fileName: "ce.mlmodelc",
+      revision: "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+      license: "Apache-2.0",
+      licenseURL: URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!,
+      source: URL(string: "https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2")!
+    ),
+  ]
+
+  static func models(in directory: URL?) -> [BundledFilingModel] {
+    guard let directory else { return [] }
+    return known.compactMap { model in
+      let root = directory.appendingPathComponent(model.fileName, isDirectory: true)
+      guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey])
+      else { return nil }
+      var installed = model
+      for case let file as URL in files {
+        installed.installedBytes += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+      }
+      return installed.installedBytes > 0 ? installed : nil
+    }
+  }
+}
+
+@MainActor
+enum ModelLibraryItem: Identifiable, ModelLibraryListing {
+  case admitted(ModelLibraryEntry)
+  case filing(BundledFilingModel)
+
+  nonisolated var id: String {
+    switch self {
+    case .admitted(let entry): entry.id
+    case .filing(let model): model.id
+    }
+  }
+
+  var title: String {
+    switch self {
+    case .admitted(let entry): entry.title
+    case .filing(let model): model.title
+    }
+  }
+
+  var provider: ModelLibraryProvider {
+    switch self {
+    case .admitted(let entry): entry.provider
+    case .filing(let model): model.provider
+    }
+  }
+
+  var category: ModelLibraryTypeFilter {
+    switch self {
+    case .admitted(let entry): entry.category
+    case .filing: .filing
+    }
+  }
+
+  var searchTerms: [String] {
+    switch self {
+    case .admitted(let entry): entry.searchTerms
+    case .filing(let model): [model.title, model.provider.rawValue, ModelLibraryTypeFilter.filing.rawValue]
+    }
+  }
+
+  var cardMetadata: String {
+    switch self {
+    case .admitted(let entry):
+      entry.cardMetadata
+    case .filing(let model):
+      "Filing · \(model.provider.rawValue) · \(ModelLibraryFormatting.downloadSize(model.installedBytes))"
+    }
+  }
+}
+
 @MainActor
 enum ModelLibraryCatalog {
   static let parakeetModelID = "FluidInference/parakeet-tdt-0.6b-v2-coreml"
-  static let gemmaModelID = "mlx-community/gemma-3-1b-it-qat-4bit"
+  static let gemmaModelID = "mlx-community/gemma-3-4b-it-qat-4bit"
+  static let fleckCleanupModelID = "fleck/fleck-cleanup"
 
   static func entries(
     speechViewModel: AdmittedModelSettingsViewModel,
-    cleanupViewModel: AdmittedModelSettingsViewModel
+    cleanupViewModel: AdmittedModelSettingsViewModel? = nil
   ) -> [ModelLibraryEntry] {
     [
       entry(
@@ -240,18 +355,31 @@ enum ModelLibraryCatalog {
         distributor: "FluidInference",
         symbol: "waveform"
       ),
-      entry(
-        for: cleanupViewModel,
-        role: .cleanup,
-        modelID: gemmaModelID,
-        provider: .google,
-        distributor: "mlx-community",
-        symbol: "text.alignleft"
-      ),
+      cleanupViewModel.flatMap {
+        entry(
+          for: $0,
+          role: .cleanup,
+          modelID: fleckCleanupModelID,
+          provider: .fleck,
+          distributor: "Fleck",
+          symbol: "text.alignleft"
+        ) ?? entry(
+          for: $0,
+          role: .cleanup,
+          modelID: gemmaModelID,
+          provider: .google,
+          distributor: "mlx-community",
+          symbol: "text.alignleft"
+        )
+      },
     ].compactMap { $0 }
   }
 
-  static func providers(in entries: [ModelLibraryEntry]) -> [ModelLibraryProvider] {
+  static func entry(for viewModel: AdmittedModelSettingsViewModel) -> ModelLibraryEntry? {
+    entries(speechViewModel: viewModel, cleanupViewModel: viewModel).first
+  }
+
+  static func providers(in entries: [some ModelLibraryListing]) -> [ModelLibraryProvider] {
     Set(entries.map(\.provider)).sorted {
       $0.rawValue.localizedStandardCompare($1.rawValue) == .orderedAscending
     }
@@ -265,24 +393,21 @@ enum ModelLibraryCatalog {
       && (descriptor.modelID == gemmaModelID || descriptor.license == "Gemma Terms of Use")
   }
 
-  static func filtered(
-    _ entries: [ModelLibraryEntry],
+  static func filtered<Listing: ModelLibraryListing>(
+    _ entries: [Listing],
     searchQuery: String,
     provider: String,
     type: ModelLibraryTypeFilter,
     pins: Set<String>,
     ascending: Bool
-  ) -> [ModelLibraryEntry] {
+  ) -> [Listing] {
     let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     return entries
       .filter { entry in
         (provider == "all" || provider == entry.provider.rawValue)
-          && (type == .all
-            || (type == .voice && entry.descriptor.role == .asr)
-            || (type == .cleanup && entry.descriptor.role == .cleanup))
+          && (type == .all || type == entry.category)
           && (query.isEmpty
-            || [entry.title, entry.provider.rawValue, entry.distributor, entry.typeTitle]
-              .contains { $0.localizedStandardContains(query) })
+            || entry.searchTerms.contains { $0.localizedStandardContains(query) })
       }
       .sorted { left, right in
         let leftIsPinned = pins.contains(left.id)
@@ -323,13 +448,5 @@ enum ModelLibraryCatalog {
       distributor: distributor,
       symbol: symbol
     )
-  }
-}
-
-enum ModelLibraryLayout {
-  static let detailsStackWidth: CGFloat = 1_020
-
-  static func stacksDetails(width: CGFloat, dynamicTypeSize: DynamicTypeSize) -> Bool {
-    width < detailsStackWidth || dynamicTypeSize >= .accessibility1
   }
 }

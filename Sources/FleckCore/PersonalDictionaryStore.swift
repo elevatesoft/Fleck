@@ -82,6 +82,8 @@ enum PersonalDictionaryPublicationPoint: Equatable, Sendable {
 }
 
 public actor PersonalDictionaryStore {
+  public static let didChangeNotification = Notification.Name("FleckPersonalDictionaryDidChange")
+
   public nonisolated let fileURL: URL
 
   private let fileManager: FileManager
@@ -137,6 +139,10 @@ public actor PersonalDictionaryStore {
       }
       return try cachedOrCompiled(authority.snapshot)
     }
+  }
+
+  public func snapshotForCapture() throws -> PersonalDictionaryPublishedSnapshot {
+    try cachedOrCompiled(readAuthority()?.snapshot ?? PersonalDictionarySnapshotV2())
   }
 
   public func mutate(
@@ -419,6 +425,7 @@ public actor PersonalDictionaryStore {
         throw PersonalDictionaryStoreError.publicationFailed
       }
       cachedPublished = published
+      NotificationCenter.default.post(name: Self.didChangeNotification, object: fileURL)
       return published
     } catch let error as PersonalDictionaryStoreError {
       throw error

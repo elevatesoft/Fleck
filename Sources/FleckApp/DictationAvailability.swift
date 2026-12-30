@@ -84,6 +84,8 @@ struct DictationAvailability: Equatable, Sendable {
     let foundationModelAvailability: DictationFoundationModelAvailability
     let cleanupModelReady: Bool
     let localRoutingModelReady: Bool
+    let cleanupMemoryLimited: Bool
+    let usesCleanupRules: Bool
 
     init(
       osMajorVersion: Int,
@@ -94,7 +96,9 @@ struct DictationAvailability: Equatable, Sendable {
       enhancedModelReady: Bool,
       foundationModelAvailability: DictationFoundationModelAvailability,
       cleanupModelReady: Bool = false,
-      localRoutingModelReady: Bool = false
+      localRoutingModelReady: Bool = false,
+      cleanupMemoryLimited: Bool = false,
+      usesCleanupRules: Bool = false
     ) {
       self.osMajorVersion = osMajorVersion
       self.architecture = architecture
@@ -105,6 +109,8 @@ struct DictationAvailability: Equatable, Sendable {
       self.foundationModelAvailability = foundationModelAvailability
       self.cleanupModelReady = cleanupModelReady
       self.localRoutingModelReady = localRoutingModelReady
+      self.cleanupMemoryLimited = cleanupMemoryLimited
+      self.usesCleanupRules = usesCleanupRules
     }
 
     init(
@@ -116,7 +122,8 @@ struct DictationAvailability: Equatable, Sendable {
       enhancedModelReady: Bool,
       foundationModelAvailable: Bool,
       cleanupModelReady: Bool = false,
-      localRoutingModelReady: Bool = false
+      localRoutingModelReady: Bool = false,
+      cleanupMemoryLimited: Bool = false
     ) {
       self.init(
         osMajorVersion: osMajorVersion,
@@ -130,7 +137,8 @@ struct DictationAvailability: Equatable, Sendable {
           ? .unsupportedOS
           : foundationModelAvailable ? .available : .unknown,
         cleanupModelReady: cleanupModelReady,
-        localRoutingModelReady: localRoutingModelReady
+        localRoutingModelReady: localRoutingModelReady,
+        cleanupMemoryLimited: cleanupMemoryLimited
       )
     }
   }
@@ -138,6 +146,8 @@ struct DictationAvailability: Equatable, Sendable {
   let standardAvailable: Bool
   let enhancedAvailable: Bool
   let cleanupAvailable: Bool
+  let cleanupMemoryLimited: Bool
+  let usesCleanupRules: Bool
   let routing: DictationRoutingAvailability
   let foundationModelAvailability: DictationFoundationModelAvailability
   let microphonePermission: DictationPermissionStatus
@@ -158,7 +168,7 @@ struct DictationAvailability: Equatable, Sendable {
     let microphoneAvailable = input.microphonePermission.permitsRequestOrUse
     let speechAvailable = input.speechPermission.permitsRequestOrUse
     let foundationModelAvailable = input.foundationModelAvailability == .available
-    let cleanupAvailable = foundationModelAvailable || input.cleanupModelReady
+    let cleanupAvailable = input.usesCleanupRules || foundationModelAvailable || input.cleanupModelReady
     let enhancedAvailable = supportedOS
       && enhancedCandidateEnabled
       && input.architecture == .appleSilicon
@@ -176,7 +186,9 @@ struct DictationAvailability: Equatable, Sendable {
       && microphoneAvailable
       && speechAvailable
       && input.appleOnDeviceRecognitionSupported
-    let routing: DictationRoutingAvailability = if foundationModelAvailable {
+    let routing: DictationRoutingAvailability = if input.usesCleanupRules {
+      .exactTitle
+    } else if foundationModelAvailable {
       .foundationModel
     } else if input.localRoutingModelReady {
       .localModel
@@ -189,6 +201,8 @@ struct DictationAvailability: Equatable, Sendable {
         standardAvailable: standardAvailable,
         enhancedAvailable: enhancedAvailable,
         cleanupAvailable: cleanupAvailable,
+        cleanupMemoryLimited: input.cleanupMemoryLimited,
+        usesCleanupRules: input.usesCleanupRules,
         routing: routing,
         foundationModelAvailability: input.foundationModelAvailability,
         microphonePermission: input.microphonePermission,
@@ -208,6 +222,8 @@ struct DictationAvailability: Equatable, Sendable {
         standardAvailable: standardAvailable,
         enhancedAvailable: enhancedAvailable,
         cleanupAvailable: cleanupAvailable,
+        cleanupMemoryLimited: input.cleanupMemoryLimited,
+        usesCleanupRules: input.usesCleanupRules,
         routing: routing,
         foundationModelAvailability: input.foundationModelAvailability,
         microphonePermission: input.microphonePermission,
@@ -224,7 +240,9 @@ struct DictationAvailability: Equatable, Sendable {
     permissions: DictationPermissionController,
     enhancedModelReady: Bool,
     cleanupModelReady: Bool = false,
-    localRoutingModelReady: Bool = false
+    localRoutingModelReady: Bool = false,
+    cleanupMemoryLimited: Bool = false,
+    usesCleanupRules: Bool = false
   ) -> Self {
     let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     return evaluate(.init(
@@ -234,9 +252,11 @@ struct DictationAvailability: Equatable, Sendable {
       speechPermission: permissions.currentSpeechStatus,
       appleOnDeviceRecognitionSupported: recognizer?.supportsOnDeviceRecognition == true,
       enhancedModelReady: enhancedModelReady,
-      foundationModelAvailability: currentFoundationModelAvailability,
+      foundationModelAvailability: usesCleanupRules ? .unsupportedOS : currentFoundationModelAvailability,
       cleanupModelReady: cleanupModelReady,
-      localRoutingModelReady: localRoutingModelReady
+      localRoutingModelReady: localRoutingModelReady,
+      cleanupMemoryLimited: cleanupMemoryLimited,
+      usesCleanupRules: usesCleanupRules
     ))
   }
 
@@ -341,7 +361,15 @@ struct DictationCompatibilityPresentation: Equatable, Sendable {
     )
 
     let cleanupDetail: String
-    if availability.cleanupAvailable {
+    let foundationReady = availability.foundationModelAvailability == .available
+    let gemmaMemoryLimited = availability.cleanupMemoryLimited
+      && availability.cleanupAvailable
+      && !foundationReady
+    if availability.usesCleanupRules {
+      cleanupDetail = "Runs on this Mac with no model download"
+    } else if gemmaMemoryLimited {
+      cleanupDetail = "Needs more than 8 GB of memory. Fleck uses faithful local cleanup instead."
+    } else if availability.cleanupAvailable {
       cleanupDetail = "Available"
     } else {
       switch availability.foundationModelAvailability {
@@ -360,9 +388,9 @@ struct DictationCompatibilityPresentation: Equatable, Sendable {
       }
     }
     cleanup = .init(
-      title: "AI cleanup",
+      title: availability.usesCleanupRules ? "Dictation cleanup" : "AI cleanup",
       detail: cleanupDetail,
-      available: availability.cleanupAvailable
+      available: availability.usesCleanupRules || (availability.cleanupAvailable && !gemmaMemoryLimited)
     )
     let smartCaptureAvailable = availability.osMajorVersion >= 14
     smartCapture = .init(

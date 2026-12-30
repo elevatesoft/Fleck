@@ -67,7 +67,7 @@ import Testing
 @Test func cachedRoutingLemmatizesIndependentEnglishPluralConcepts() async {
   let target = cachedRoutingCandidate(
     id: UUID(uuidString: "00000000-0000-0000-0000-000000000013")!,
-    title: "Chi Han Technologies Website",
+    title: "Luma Rin Museum Website",
     body: "Filling in all the placeholder images"
   )
   let unrelated = cachedRoutingCandidate(

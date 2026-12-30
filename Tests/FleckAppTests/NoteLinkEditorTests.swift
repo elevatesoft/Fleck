@@ -18,9 +18,15 @@ func noteLinkPickerFieldUsesNeutralKeyboardFocusStyling() throws {
 
   #expect(picker.contains(".textFieldStyle(.plain)"))
   #expect(picker.contains(".focusEffectDisabled()"))
-  #expect(picker.contains(".fleckNeutralControlOutline("))
-  #expect(picker.contains("isFocused: isQueryFocused"))
-  #expect(picker.contains("idleOpacity: 0.22"))
+  let fieldStart = try #require(picker.range(of: #"TextField("Link to note", text: $controller.query)"#))
+  let fieldEnd = try #require(picker[fieldStart.upperBound...].range(of: #".accessibilityLabel("Link to note")"#))
+  let field = picker[fieldStart.upperBound..<fieldEnd.lowerBound]
+  #expect(field.contains(".focused($isQueryFocused)"))
+  #expect(field.contains("RoundedRectangle(cornerRadius: 6, style: .continuous)"))
+  #expect(field.contains(".strokeBorder("))
+  #expect(field.contains("isQueryFocused ? palette.fieldFocus : palette.fieldOutline"))
+  #expect(field.contains("lineWidth: isQueryFocused ? (theme.increasedContrast ? 2 : 1.5) : 1"))
+  #expect(field.contains(".allowsHitTesting(false)"))
   #expect(!picker.contains(".textFieldStyle(.roundedBorder)"))
 }
 

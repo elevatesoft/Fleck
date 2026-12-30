@@ -11,12 +11,13 @@ recorded source below instead of rewriting the feature.
 **Status:** held by the maintainer on 2026-11-06. Do not port without explicit
 approval.
 
-**Boundary with public work:** the update-information pull request (#85, now
-part of the consolidated status/update branch) already adds the pinned Sparkle
+**Boundary with public work:** public main already carries the pinned Sparkle
 2.10.0 dependency, `FLECK_BUILD_WITHOUT_SPARKLE`, framework staging in
-`Scripts/build-fleck-app.sh`, `AppUpdateController` and
-`SparkleUpdateInformationChecker`. The held work is the release-side layer on
-top of that:
+`Scripts/build-fleck-app.sh`, `AppUpdateController`,
+`SparkleUpdateInformationChecker`, and the stable release path in
+`Scripts/fleck-stable-update-package.py` and
+`Scripts/fleck-manual-release.py --stage-sparkle`. The held work is the
+remaining release-side layer on top of that:
 
 - `Scripts/fleck-build-identity.py` commands `embed-sparkle`, `verify-sparkle`
   and `sign-sparkle`, plus the Sparkle pin and symlink validation.
@@ -69,3 +70,10 @@ managed relay), its pairing and unpair flows, and the per-profile note grants
 it uses.
 
 **Source:** the Remote MCP owner retains the private integration history.
+
+## 2.0.0 release scope
+
+The 2.0.0 full-edition release tooling, notices and documentation on public
+main do not release either hold. Remote MCP stays out of the 2.0.0 release,
+and the held Sparkle build-operation layer stays out unless the maintainer
+explicitly releases it.

@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import FleckCore
+import os
 import SwiftUI
 import Testing
 
@@ -40,7 +41,40 @@ func personalDictionarySettingsLoadsAllEntriesAndSuggestionsInStableOrder() asyn
 }
 
 @Test @MainActor
-func personalDictionarySuggestionHeaderActionTracksQueueAndKeepsAnExitAfterDismissal() async throws {
+func personalDictionaryVocabularyProjectionKeepsAccentSensitiveSearchAndRefreshesOnLoad() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  try await store.upsert(settingsEntry(1, "Café"))
+  try await store.upsert(settingsEntry(2, "Counter", aliases: ["CAFÉ STOP"]))
+  try await store.upsert(settingsEntry(3, "Cafe"))
+  try await store.recordSuggestion(settingsSuggestion(4, "Meeting", observed: ["Café table"]))
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+
+  viewModel.query = " \n CAFÉ \t"
+  #expect(viewModel.visibleEntries.map(\.id) == [settingsUUID(1), settingsUUID(2)])
+  #expect(viewModel.visibleSuggestions.isEmpty)
+
+  viewModel.filter = .suggestions
+  #expect(viewModel.visibleEntries.isEmpty)
+  #expect(viewModel.visibleSuggestions.map(\.id) == [settingsUUID(4)])
+  viewModel.query = "cafe"
+  #expect(viewModel.visibleSuggestions.isEmpty)
+
+  viewModel.filter = .all
+  #expect(viewModel.visibleEntries.map(\.id) == [settingsUUID(3)])
+  let revision = viewModel.revision
+  try await store.upsert(settingsEntry(3, "Library"))
+  await viewModel.load()
+  #expect(viewModel.revision > revision)
+  #expect(viewModel.visibleEntries.isEmpty)
+  viewModel.query = "\n \t"
+  #expect(viewModel.visibleEntries == viewModel.entries)
+}
+
+@Test @MainActor
+func personalDictionarySuggestionsTabSurvivesDismissingItsLastSuggestion() async throws {
   let root = temporarySettingsDictionaryRoot()
   defer { try? FileManager.default.removeItem(at: root) }
   let store = PersonalDictionaryStore(rootURL: root)
@@ -50,27 +84,24 @@ func personalDictionarySuggestionHeaderActionTracksQueueAndKeepsAnExitAfterDismi
   try await store.recordSuggestion(lastSuggestion)
   let viewModel = PersonalDictionarySettingsViewModel(store: store)
 
-  #expect(viewModel.suggestionsHeaderActionTitle == nil)
+  #expect(viewModel.suggestions.isEmpty)
   await viewModel.load()
-  #expect(viewModel.suggestionsHeaderActionTitle == "Review suggestions (2)")
+  #expect(viewModel.suggestions.count == 2)
 
   await viewModel.dismissSuggestion(
     id: firstSuggestion.id,
     expectedRevision: viewModel.revision
   )
-  #expect(viewModel.suggestionsHeaderActionTitle == "Review suggestions (1)")
+  #expect(viewModel.suggestions.count == 1)
 
   viewModel.filter = .suggestions
-  #expect(viewModel.suggestionsHeaderActionTitle == "Back to words")
   await viewModel.dismissSuggestion(
     id: lastSuggestion.id,
     expectedRevision: viewModel.revision
   )
   #expect(viewModel.suggestions.isEmpty)
-  #expect(viewModel.suggestionsHeaderActionTitle == "Back to words")
-
-  viewModel.filter = .all
-  #expect(viewModel.suggestionsHeaderActionTitle == nil)
+  #expect(viewModel.filter == .suggestions)
+  #expect(viewModel.visibleEntries.isEmpty)
 }
 
 @Test @MainActor
@@ -243,7 +274,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
       in: host
     )
   )
-  let deleteID = "settings-vocabulary-entry-delete-\(deletedEntry.id.uuidString)"
+  let hoverActionID = "settings-vocabulary-entry-copy-\(deletedEntry.id.uuidString)"
 
   let screenCandidate = window.screen ?? NSScreen.screens.first
   if screenCandidate == nil {
@@ -251,7 +282,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
       personalDictionaryDeleteAdmissionDiagnostic(
         row: row,
         entryID: deletedEntry.id,
-        deleteIdentifier: deleteID,
+        deleteIdentifier: hoverActionID,
         in: host,
         window: window,
         viewModel: viewModel
@@ -288,7 +319,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
       personalDictionaryDeleteAdmissionDiagnostic(
         row: row,
         entryID: deletedEntry.id,
-        deleteIdentifier: deleteID,
+        deleteIdentifier: hoverActionID,
         in: host,
         window: window,
         viewModel: viewModel
@@ -314,7 +345,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
       personalDictionaryDeleteAdmissionDiagnostic(
         row: row,
         entryID: deletedEntry.id,
-        deleteIdentifier: deleteID,
+        deleteIdentifier: hoverActionID,
         in: host,
         window: window,
         viewModel: viewModel
@@ -331,7 +362,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
     screen: screen,
     row: row,
     entryID: deletedEntry.id,
-    deleteIdentifier: deleteID,
+    deleteIdentifier: hoverActionID,
     viewModel: viewModel
   )
   await settlePersonalDictionarySettingsHost(host)
@@ -353,7 +384,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
       personalDictionaryDeleteAdmissionDiagnostic(
         row: row,
         entryID: deletedEntry.id,
-        deleteIdentifier: deleteID,
+        deleteIdentifier: hoverActionID,
         in: host,
         window: window,
         viewModel: viewModel
@@ -376,7 +407,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
       personalDictionaryDeleteAdmissionDiagnostic(
         row: row,
         entryID: deletedEntry.id,
-        deleteIdentifier: deleteID,
+        deleteIdentifier: hoverActionID,
         in: host,
         window: window,
         viewModel: viewModel
@@ -393,7 +424,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
     screen: screen,
     row: row,
     entryID: deletedEntry.id,
-    deleteIdentifier: deleteID,
+    deleteIdentifier: hoverActionID,
     viewModel: viewModel
   )
   await settlePersonalDictionarySettingsHost(host)
@@ -424,7 +455,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
       personalDictionaryDeleteAdmissionDiagnostic(
         row: row,
         entryID: deletedEntry.id,
-        deleteIdentifier: deleteID,
+        deleteIdentifier: hoverActionID,
         in: host,
         window: window,
         viewModel: viewModel
@@ -433,7 +464,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
   }
   try #require(entryGeometryIsValid && windowRemainsActiveAndKey)
   try await requirePersonalDictionaryDeleteAccessibilityElement(
-    deleteID,
+    hoverActionID,
     row: row,
     entryID: deletedEntry.id,
     in: host,
@@ -443,11 +474,21 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
   try requirePersonalDictionaryDeletePointerAdmission(
     row: row,
     entryID: deletedEntry.id,
-    deleteIdentifier: deleteID,
+    deleteIdentifier: hoverActionID,
     in: host,
     window: window,
     viewModel: viewModel
   )
+  let editFrame = try personalDictionaryProbeFrame(
+    "settings-vocabulary-edit-frame-\(deletedEntry.id.uuidString)", in: host
+  )
+  try sendPersonalDictionaryMouseClick(
+    at: NSPoint(x: editFrame.midX, y: editFrame.midY), in: host, window: window
+  )
+  await settlePersonalDictionarySettingsHost(host)
+  #expect(viewModel.entryEdit?.id == deletedEntry.id)
+  #expect(viewModel.pendingEntryDeletion == nil)
+  let deleteID = "settings-vocabulary-editor-delete"
   try clickPersonalDictionaryControlAtPaddedEdge(deleteID, in: host, window: window)
   await settlePersonalDictionarySettingsHost(host)
   #expect(viewModel.pendingEntryDeletion?.id == deletedEntry.id)
@@ -474,48 +515,7 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
   #expect(await gate.requestCount == 0)
   await settlePersonalDictionarySettingsHost(host)
 
-  let geometryAfterCancellation = personalDictionaryDeletePointerState(
-    row: row,
-    in: host,
-    window: window
-  )
-  let pointerRemainsOnVisibleRow = geometryAfterCancellation.rowFrame.contains(
-    geometryAfterCancellation.pointerInHost
-  ) && geometryAfterCancellation.pointerHitsOwnedContentSubtree
-    && geometryAfterCancellation.pointerWithinVisibleFrame
-    && geometryAfterCancellation.pointerInsideWindow
-    && geometryAfterCancellation.pointerInsideHost
-    && geometryAfterCancellation.windowWithinVisibleFrame
-    && geometryAfterCancellation.rowFullyVisible
-  if !pointerRemainsOnVisibleRow {
-    print(
-      personalDictionaryDeleteAdmissionDiagnostic(
-        row: row,
-        entryID: deletedEntry.id,
-        deleteIdentifier: deleteID,
-        in: host,
-        window: window,
-        viewModel: viewModel
-      )
-    )
-  }
-  try #require(pointerRemainsOnVisibleRow)
-  try await requirePersonalDictionaryDeleteAccessibilityElement(
-    deleteID,
-    row: row,
-    entryID: deletedEntry.id,
-    in: host,
-    window: window,
-    viewModel: viewModel
-  )
-  try requirePersonalDictionaryDeletePointerAdmission(
-    row: row,
-    entryID: deletedEntry.id,
-    deleteIdentifier: deleteID,
-    in: host,
-    window: window,
-    viewModel: viewModel
-  )
+  #expect(viewModel.entryEdit?.id == deletedEntry.id)
   try clickPersonalDictionaryControlAtPaddedEdge(deleteID, in: host, window: window)
   await settlePersonalDictionarySettingsHost(host)
 
@@ -576,6 +576,61 @@ func personalDictionaryNativeConfirmationClaimsDeletionBeforeDismissal() async t
   #expect(viewModel.entries.map(\.id) == [retainedEntry.id])
   #expect(viewModel.revision == displayedRevision + 1)
   #expect(viewModel.errorMessage == nil)
+  #expect(viewModel.entryEdit == nil)
+}
+
+@Test(arguments: [
+  (["Flex"], ["FFlex", "FlFlex", "FlaFlex", "FlagFlex", "Flag,Flex"], ["Flag", "Flex"]),
+  (["Flex", "Flec"], ["Flec", "Flec, Flex"], ["Flec", "Flex"]),
+  (["Flex", "Flec"], ["FlexFlec", "  FLEX\nFlec"], ["FLEX", "Flec"]),
+])
+@MainActor
+func personalDictionaryEntryEditorPreservesLearnedAliasProvenance(
+  originalAliases: [String], edits: [String], expected: [String]
+) async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  let entry = PersonalDictionaryEntry(preferredForm: "Fleck", aliases: originalAliases, origin: .suggested)
+  try await store.upsert(entry)
+  let flex = VocabularyLearnedSpelling(entryID: entry.id, alias: "Flex")
+  let flag = VocabularyLearnedSpelling(entryID: entry.id, alias: "Flag")
+  let flec = VocabularyLearnedSpelling(entryID: entry.id, alias: "Flec")
+  var state = VocabularyEditLearningState()
+  state.learned = [flex]
+  let learningFile = store.fileURL.deletingLastPathComponent().appendingPathComponent("vocabulary-learning.json")
+  try JSONEncoder().encode(state).write(to: learningFile)
+  let learner = VocabularyEditLearner(store: store, isKnownWord: { _ in false })
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  viewModel.recordAliasChanges = { typed, removed, saved in
+    try await learner.recordAliasChanges(typed: typed, removed: removed, entryID: saved.id, origin: saved.origin)
+  }
+  await viewModel.load()
+  viewModel.beginEditingEntry(entry)
+  for edit in edits { viewModel.entryEditAliases = edit }
+  await viewModel.submitEntryEdit()
+  #expect(viewModel.errorMessage == nil)
+  let edited = try #require(viewModel.entries.first)
+  #expect(edited.aliases == expected)
+  state = VocabularyEditLearner.replacementPolicy(store: store)
+  #expect(state.learned.contains(flex))
+  #expect(!state.typed.contains(flex))
+  #expect(!state.typed.contains(flec))
+  #expect(state.typed.contains(flag) == expected.contains("Flag"))
+
+  viewModel.beginEditingEntry(edited)
+  viewModel.entryEditAliases = expected.filter { $0.lowercased() != "flex" }.joined(separator: ", ")
+  await viewModel.submitEntryEdit()
+  #expect(viewModel.errorMessage == nil)
+  #expect(!VocabularyEditLearner.replacementPolicy(store: store).learned.contains(flex))
+  let withoutFlex = try #require(viewModel.entries.first)
+  viewModel.beginEditingEntry(withoutFlex)
+  viewModel.entryEditAliases = (withoutFlex.aliases + ["Flex"]).joined(separator: ", ")
+  await viewModel.submitEntryEdit()
+  #expect(viewModel.errorMessage == nil)
+  state = VocabularyEditLearner.replacementPolicy(store: store)
+  #expect(!state.learned.contains(flex))
+  #expect(state.typed.contains(flex))
 }
 
 @Test @MainActor
@@ -600,7 +655,7 @@ func personalDictionaryEntryEditorPreservesIdentityAndMetadataWhenSavingCorrecti
   viewModel.beginEditingEntry(original)
   #expect(viewModel.entryEdit?.id == original.id)
   #expect(viewModel.entryEdit?.isNew == false)
-  #expect(viewModel.entryEditUsesCorrection == true)
+  #expect(viewModel.entryEditAliases == "flick")
   viewModel.entryEditPreferredForm = "Fleck App"
   viewModel.entryEditAliases = "flick app, fleck application\nflick app"
   await viewModel.submitEntryEdit()
@@ -618,7 +673,51 @@ func personalDictionaryEntryEditorPreservesIdentityAndMetadataWhenSavingCorrecti
 }
 
 @Test @MainActor
-func personalDictionaryEntryEditorMapsCorrectionToggleAndDeletesFromTheEditor() async throws {
+func personalDictionaryKeepsAnUnsavedEditWhenAnotherWordIsOpened() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  let first = settingsEntry(1, "Fleck", aliases: ["flick"])
+  let second = settingsEntry(2, "Kafka", aliases: ["calf ka"])
+  try await store.upsert(first)
+  try await store.upsert(second)
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+
+  viewModel.beginEditingEntry(first)
+  viewModel.beginEditingEntry(second)
+  #expect(viewModel.entryEdit?.id == second.id)
+
+  viewModel.entryEditAliases = "calf ka, cough ka"
+  viewModel.beginEditingEntry(first)
+  viewModel.beginAddingEntry()
+  #expect(viewModel.entryEdit?.id == second.id)
+  #expect(viewModel.entryEditAliases == "calf ka, cough ka")
+  #expect(viewModel.statusMessage == "Save or cancel this change first.")
+  #expect(viewModel.unsavedEditReminder == 2)
+
+  viewModel.cancelEntryEdit()
+  viewModel.beginAddingEntry()
+  #expect(viewModel.entryEdit?.isNew == true)
+}
+
+@Test @MainActor
+func personalDictionaryExportsWordsFromTheSuggestionsTab() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  try await store.upsert(settingsEntry(1, "Fleck", aliases: ["flick"]))
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+
+  viewModel.filter = .suggestions
+  await viewModel.prepareCSVExport()
+  let csv = String(decoding: try #require(viewModel.csvExportData), as: UTF8.self)
+  #expect(csv.contains("Fleck"))
+}
+
+@Test @MainActor
+func personalDictionaryEntryEditorSavesEmptyReplacesAsSpellingAndConfirmsDeletion() async throws {
   let root = temporarySettingsDictionaryRoot()
   defer { try? FileManager.default.removeItem(at: root) }
   let store = PersonalDictionaryStore(rootURL: root)
@@ -628,12 +727,15 @@ func personalDictionaryEntryEditorMapsCorrectionToggleAndDeletesFromTheEditor() 
   await viewModel.load()
 
   viewModel.beginEditingEntry(original)
-  viewModel.entryEditUsesCorrection = false
+  viewModel.entryEditAliases = "  "
   await viewModel.submitEntryEdit()
   #expect(viewModel.entries.first?.aliases == [])
 
-  viewModel.beginEditingEntry(try #require(viewModel.entries.first))
-  await viewModel.deleteEntryEdit()
+  let saved = try #require(viewModel.entries.first)
+  viewModel.beginEditingEntry(saved)
+  viewModel.requestEntryDeletion(saved, expectedRevision: viewModel.revision)
+  #expect(viewModel.entries.count == 1)
+  await viewModel.confirmEntryDeletion()
   #expect(viewModel.entries.isEmpty)
   #expect(viewModel.entryEdit == nil)
 }
@@ -650,7 +752,6 @@ func personalDictionaryEntryEditorAddsOneWordThroughTheSharedFlow() async throws
   viewModel.beginAddingEntry()
   #expect(viewModel.entryEdit?.isNew == true)
   viewModel.entryEditPreferredForm = "Gemma"
-  viewModel.entryEditUsesCorrection = true
   viewModel.entryEditAliases = "Jemma"
   await viewModel.submitEntryEdit()
 
@@ -713,19 +814,84 @@ func personalDictionaryEntryEditorAllowsOnlyOneDeleteWhileMutationIsInFlight() a
   )
   await viewModel.load()
   viewModel.beginEditingEntry(original)
+  viewModel.requestEntryDeletion(original, expectedRevision: viewModel.revision)
 
-  let firstDelete = Task { await viewModel.deleteEntryEdit() }
+  let firstDelete = Task { await viewModel.confirmEntryDeletion() }
   await gate.waitUntilStarted()
-  await viewModel.deleteEntryEdit()
+  viewModel.requestEntryDeletion(original, expectedRevision: viewModel.revision)
+  await viewModel.confirmEntryDeletion()
 
-  #expect(viewModel.isEntryEditMutationInFlight)
+  #expect(viewModel.isEntryDeletionInFlight)
+  #expect(viewModel.pendingEntryDeletion == nil)
   #expect(await gate.requestCount == 1)
   await gate.release()
   await firstDelete.value
 
   #expect(viewModel.entries.isEmpty)
   #expect(viewModel.entryEdit == nil)
-  #expect(!viewModel.isEntryEditMutationInFlight)
+  #expect(!viewModel.isEntryDeletionInFlight)
+}
+
+@Test @MainActor
+func personalDictionaryReloadNeverLetsAnOpenDraftOverwriteANewerChange() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  let original = settingsEntry(31, "Original")
+  try await store.upsert(original)
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+  viewModel.beginEditingEntry(original)
+  viewModel.entryEditPreferredForm = "Edited"
+
+  try await store.setPriority(true, id: original.id)
+  await viewModel.refresh()
+  await viewModel.submitEntryEdit()
+
+  #expect(viewModel.errorMessage == "Dictionary changed; try again.")
+  #expect(viewModel.entries.map(\.preferredForm) == ["Original"])
+  #expect(viewModel.entryEditPreferredForm == "Edited")
+
+  await viewModel.refresh()
+  #expect(viewModel.errorMessage == "Dictionary changed; try again.")
+
+  viewModel.entryEditIsPriority = true
+  await viewModel.submitEntryEdit()
+  #expect(viewModel.entries.map(\.preferredForm) == ["Edited"])
+  #expect(viewModel.entries.first?.isPriority == true)
+  #expect(viewModel.entryEdit == nil)
+}
+
+@Test @MainActor
+func personalDictionaryEditorStarsOnSaveAndTheStoreAnnouncesEachWrite() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  let entry = settingsEntry(32, "Starred on save")
+  try await store.upsert(entry)
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+
+  let announcements = OSAllocatedUnfairLock(initialState: 0)
+  let storeURL = viewModel.storeFileURL
+  let observation = NotificationCenter.default.addObserver(
+    forName: PersonalDictionaryStore.didChangeNotification, object: nil, queue: nil
+  ) { notification in
+    guard notification.object as? URL == storeURL else { return }
+    announcements.withLock { $0 += 1 }
+  }
+  defer { NotificationCenter.default.removeObserver(observation) }
+
+  viewModel.beginEditingEntry(entry)
+  viewModel.entryEditIsPriority = true
+  #expect(viewModel.entries.first?.isPriority == false)
+  #expect(announcements.withLock { $0 } == 0)
+  await viewModel.submitEntryEdit()
+
+  #expect(viewModel.entries.first?.isPriority == true)
+  #expect(announcements.withLock { $0 } == 1)
+  await viewModel.refresh()
+  #expect(announcements.withLock { $0 } == 1)
 }
 
 @Test @MainActor
@@ -1183,6 +1349,10 @@ func personalDictionaryRuntimeAndSettingsUseOneStoreAndNativeFormSurface() throw
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
+    encoding: .utf8
+  )
   let viewModelSource = try String(
     contentsOf: repository.appendingPathComponent(
       "Sources/FleckApp/PersonalDictionarySettingsViewModel.swift"
@@ -1194,69 +1364,77 @@ func personalDictionaryRuntimeAndSettingsUseOneStoreAndNativeFormSurface() throw
     "let personalDictionaryStore = PersonalDictionaryStore(rootURL: applicationSupportURL)"
   ))
   #expect(runtimeSource.contains(
-    "try await personalDictionaryStore.snapshot().entries"
+    "try await personalDictionaryStore.snapshotForCapture()"
   ))
   #expect(runtimeSource.contains(
     "let personalDictionarySettingsViewModel = PersonalDictionarySettingsViewModel("
   ))
   #expect(runtimeSource.contains("store: personalDictionaryStore"))
-  #expect(settingsSource.contains("suggestionRow(suggestion, expectedRevision: viewModel.revision)"))
-  #expect(settingsSource.contains("expectedRevision: expectedRevision"))
+  #expect(pageSource.contains("let revision = viewModel.revision"))
+  #expect(pageSource.contains("entryRow(entry, expectedRevision: revision)"))
+  #expect(pageSource.contains("suggestionRow(suggestion, expectedRevision: revision)"))
+  #expect(pageSource.contains("expectedRevision: expectedRevision"))
   #expect(settingsSource.contains("case vocabulary = \"Vocabulary\""))
-  #expect(settingsSource.contains("SettingsPageHeader("))
-  #expect(settingsSource.contains("section: .vocabulary,\n          title: \"Dictionary\""))
-  #expect(settingsSource.contains("Text(title ?? section.title)"))
-  #expect(settingsSource.contains("Text(\"Import or export…\")"))
-  #expect(settingsSource.contains("Button(\"Add entry\")"))
-  #expect(settingsSource.contains("private func entryTitle("))
-  #expect(settingsSource.contains("viewModel.beginEditingEntry(entry)"))
-  #expect(settingsSource.contains("viewModel.requestEntryDeletion("))
+  #expect(pageSource.contains("SettingsSection.vocabulary.title"))
+  #expect(pageSource.contains("title: \"Import or export\"") || pageSource.contains(".help(\"Import or export\")"))
+  #expect(pageSource.contains("text(\"Add word\""))
+  #expect(pageSource.contains("viewModel.beginEditingEntry(entry)"))
+  #expect(pageSource.contains("viewModel.requestEntryDeletion("))
   #expect(viewModelSource.contains("func setPriority("))
   #expect(viewModelSource.contains("mutation: .setPriority(priority, id: id)"))
   #expect(viewModelSource.contains("func requestEntryDeletion("))
   #expect(viewModelSource.contains("func confirmEntryDeletion() async"))
   #expect(viewModelSource.contains("expectedRevision: request.expectedRevision"))
-  #expect(settingsSource.contains("PersonalDictionaryEntryEditSheet("))
-  #expect(settingsSource.contains("Toggle(\"Correct a misspelling\""))
-  #expect(settingsSource.contains("TextField(\"Replace this\""))
-  #expect(settingsSource.contains("Button(\"Delete Word\", role: .destructive)"))
-  #expect(settingsSource.contains("Image(systemName: \"xmark\")"))
-  #expect(!settingsSource.contains(".searchable("))
-  #expect(settingsSource.contains("private var optionsPopover: some View"))
-  #expect(settingsSource.contains("viewModel.suggestionsHeaderActionTitle"))
-  #expect(settingsSource.contains("private var transferFooter: some View"))
-  #expect(settingsSource.contains("Button(\"Approve\""))
-  #expect(settingsSource.contains("Button(\"Edit and Approve\""))
-  #expect(settingsSource.contains("Button(\"Dismiss\""))
-  #expect(settingsSource.contains("title: \"Export Vocabulary Backup…\""))
-  #expect(settingsSource.contains("title: \"Export Visible Entries as CSV…\""))
-  #expect(settingsSource.contains("SettingsDropdownItem(title: \"Import Vocabulary…\""))
-  #expect(settingsSource.contains(".fileImporter("))
-  #expect(settingsSource.contains(".fileExporter("))
-  #expect(settingsSource.contains("filenameExtension: \"fleckdict\""))
-  #expect(settingsSource.contains(".confirmationDialog("))
-  #expect(settingsSource.contains(".sheet("))
-  #expect(settingsSource.contains("get: { viewModel.isImportPreviewPresented }"))
-  #expect(settingsSource.contains("presenting: omissionPreview"))
-  #expect(settingsSource.contains("viewModel.confirmCanonicalImport(preview)"))
+  #expect(pageSource.contains("private var entryEditor: some View"))
+  #expect(pageSource.contains("private var suggestionEditor: some View"))
+  #expect(!pageSource.contains("PersonalDictionaryEntryEditSheet"))
+  #expect(!settingsSource.contains("PersonalDictionaryEntryEditSheet"))
+  #expect(pageSource.contains("\"Word\", help: \"The spelling Fleck should use\""))
+  #expect(pageSource.contains("\"Replaces\", help: \"What Fleck hears, separated by commas\""))
+  #expect(pageSource.contains("text(\"Delete\""))
+  #expect(pageSource.contains("Image(systemName: \"xmark\")"))
+  #expect(!pageSource.contains(".searchable("))
+  #expect(pageSource.contains("tab(\"Suggestions\""))
+  #expect(pageSource.contains("rowButton(\"Add\""))
+  #expect(pageSource.contains("Button(\"Edit and Add\""))
+  #expect(pageSource.contains("rowButton(\"Dismiss\""))
+  #expect(pageSource.contains("title: \"Export Vocabulary Backup…\""))
+  #expect(pageSource.contains("title: \"Export Visible Entries as CSV…\""))
+  #expect(pageSource.contains("title: \"Import Vocabulary…\""))
+  #expect(pageSource.contains(".fileImporter("))
+  #expect(pageSource.contains(".fileExporter("))
+  #expect(pageSource.contains("filenameExtension: \"fleckdict\""))
+  #expect(pageSource.contains(".confirmationDialog("))
+  #expect(pageSource.contains(".sheet("))
+  #expect(pageSource.contains("get: { viewModel.isImportPreviewPresented }"))
+  #expect(pageSource.contains("presenting: omissionPreview"))
+  #expect(pageSource.contains("viewModel.confirmCanonicalImport(preview)"))
 }
 
 @Test
-func personalDictionaryBooleanControlsUseCompactNativeSwitches() throws {
+func personalDictionaryEnableStaysReachableWithoutPageToggles() throws {
   let repository = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
 
-  #expect(settingsSource.contains("Text(\"Disabled\")"))
-  #expect(settingsSource.contains("Toggle(\"Correct a misspelling\""))
-  #expect(settingsSource.contains("Toggle(\"Use in dictation\""))
-  #expect(settingsSource.contains(".toggleStyle(.switch)"))
-  #expect(settingsSource.contains(".controlSize(.small)"))
+  #expect(pageSource.components(separatedBy: "Toggle(").count == 2)
+  let start = try #require(pageSource.range(of: "private struct VocabularyLearningRows: View {"))
+  let end = try #require(pageSource.range(
+    of: "private struct VocabularyStar: View {", range: start.upperBound..<pageSource.endIndex
+  ))
+  let learningRows = pageSource[start.lowerBound..<end.lowerBound]
+  #expect(learningRows.contains("Toggle(Self.title,"))
+  #expect(learningRows.contains(".toggleStyle(.switch)"))
+  #expect(learningRows.contains(".controlSize(.small)"))
+  #expect(learningRows.contains(".tint(SettingsPaperStyle.switchTint(theme))"))
+  #expect(pageSource.contains("isDimmed: !entry.isEnabled"))
+  #expect(pageSource.contains("Button(entry.isEnabled ? \"Disable\" : \"Enable\")"))
+  #expect(pageSource.contains("await viewModel.setEnabled("))
 }
 
 @Test
@@ -1265,47 +1443,46 @@ func personalDictionaryVocabularyUsesTheTaskFlowAndLocalSortControls() throws {
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
+    encoding: .utf8
+  )
   let settingsSource = try String(
     contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
     encoding: .utf8
   )
 
-  #expect(settingsSource.contains("title: \"Dictionary\""))
-  #expect(settingsSource.contains("SettingsPageHeader("))
-  #expect(settingsSource.contains("Text(\"Import or export…\")"))
-  #expect(settingsSource.contains("Button(\"Add entry\")"))
-  #expect(!settingsSource.contains("Teach Fleck the words and phrases that matter to you"))
-  #expect(settingsSource.contains("@AppStorage(\"settings.vocabularySortOrder\")"))
-  let sortControlStart = try #require(settingsSource.range(of: "private var sortControl: some View"))
-  let reloadControlStart = try #require(
-    settingsSource.range(
-      of: "private var reloadControl: some View",
-      range: sortControlStart.upperBound..<settingsSource.endIndex
+  #expect(pageSource.contains("SettingsSection.vocabulary.title"))
+  #expect(pageSource.contains("\"Import or export\""))
+  #expect(pageSource.contains("text(\"Add word\""))
+  #expect(!pageSource.contains("Teach Fleck the words and phrases that matter to you"))
+  #expect(pageSource.contains("@AppStorage(\"settings.vocabularySortOrder\")"))
+  let sortControlStart = try #require(pageSource.range(of: "private var sortControl: some View"))
+  let sortControlEnd = try #require(
+    pageSource.range(
+      of: "private var messages: some View",
+      range: sortControlStart.upperBound..<pageSource.endIndex
     )
   )
-  let sortControl = settingsSource[sortControlStart.lowerBound..<reloadControlStart.lowerBound]
+  let sortControl = pageSource[sortControlStart.lowerBound..<sortControlEnd.lowerBound]
   #expect(sortControl.contains("SettingsPaperMenuSelector("))
-  #expect(sortControl.contains(".controlSize(.small)"))
+  #expect(sortControl.contains("menuEdge: .trailing"))
   #expect(sortControl.contains(".accessibilityLabel(\"Sort vocabulary\")"))
   #expect(settingsSource.contains("SettingsVocabularySortOrder"))
   #expect(settingsSource.contains("case aToZ"))
   #expect(settingsSource.contains("case zToA"))
-  #expect(settingsSource.contains(".settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)"))
-  #expect(settingsSource.contains(".settingsSearchAnchor(.vocabularyReload, request: visibleSearchRequest)"))
-  #expect(settingsSource.contains("viewModel.load()"))
-  #expect(settingsSource.contains("isReloading"))
-  #expect(settingsSource.contains("isSearchExpanded"))
-  #expect(settingsSource.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
-  #expect(settingsSource.contains("!hasModalPresentation"))
-  #expect(settingsSource.contains("isSettingsSearchFieldFocused"))
-  #expect(settingsSource.contains(".focusable()"))
-  #expect(settingsSource.contains(".focused($isSearchTriggerFocused)"))
-  #expect(settingsSource.contains("settings-keyboard-focus-vocabulary-search-trigger"))
-  #expect(!settingsSource.contains(".onKeyPress(phases: .down)"))
-  #expect(settingsSource.contains("Section(isNew ? \"Add New\" : \"Edit Word\")"))
-  #expect(settingsSource.contains("Use in dictation"))
-  #expect(!settingsSource.contains("Sync"))
-  #expect(!settingsSource.contains("Synced"))
+  #expect(pageSource.contains(".settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)"))
+  #expect(pageSource.contains("await viewModel.load()"))
+  #expect(pageSource.contains("await viewModel.refresh()"))
+  #expect(pageSource.contains("PersonalDictionaryStore.didChangeNotification"))
+  #expect(pageSource.contains("NSWindow.didBecomeKeyNotification"))
+  #expect(!pageSource.contains("Reload"))
+  #expect(pageSource.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
+  #expect(pageSource.contains("!hasModalPresentation"))
+  #expect(pageSource.contains("isSettingsSearchFieldFocused"))
+  #expect(!pageSource.contains(".onKeyPress(phases: .down)"))
+  #expect(!pageSource.contains("Sync"))
+  #expect(!pageSource.contains("Synced"))
 }
 
 @Test
@@ -1314,8 +1491,8 @@ func personalDictionaryVocabularySearchUsesResponsiveInlineFieldAndAccessibleDis
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
 
@@ -1333,89 +1510,50 @@ func personalDictionaryVocabularySearchUsesResponsiveInlineFieldAndAccessibleDis
   #expect(buttonSource.contains("shape.fill("))
   #expect(buttonSource.contains("isEnabled && (isHovered || configuration.isPressed)"))
 
-  #expect(settingsSource.contains("ViewThatFits(in: .horizontal)"))
-  #expect(settingsSource.contains("private var dictionaryToolbar: some View"))
-  #expect(settingsSource.contains("private var searchControl: some View"))
-  #expect(settingsSource.contains(".textFieldStyle(.plain)"))
-  #expect(settingsSource.contains("private var searchSurface: some View"))
-  #expect(settingsSource.contains(".frame(minWidth: 64, maxWidth: 164"))
-  let searchSurfaceStart = try #require(
-    settingsSource.range(of: "private var searchSurface: some View")
-  )
-  let searchSurfaceEnd = try #require(
-    settingsSource.range(
-      of: "private var hasModalPresentation: Bool",
-      range: searchSurfaceStart.upperBound..<settingsSource.endIndex
+  #expect(pageSource.contains("private struct VocabularyWrappingRow: Layout"))
+  #expect(pageSource.contains(".textFieldStyle(.plain)"))
+  let searchStart = try #require(pageSource.range(of: "private var searchField: some View"))
+  let searchEnd = try #require(
+    pageSource.range(
+      of: "private var sortControl: some View",
+      range: searchStart.upperBound..<pageSource.endIndex
     )
   )
-  let searchSurfaceSource = settingsSource[searchSurfaceStart.lowerBound..<searchSurfaceEnd.lowerBound]
-  let iconStart = try #require(searchSurfaceSource.range(of: #"Image(systemName: "magnifyingglass")"#))
-  let fieldStart = try #require(searchSurfaceSource.range(of: #"TextField("Search vocabulary""#))
+  let searchSource = pageSource[searchStart.lowerBound..<searchEnd.lowerBound]
+  let iconStart = try #require(searchSource.range(of: "NotesPanelGlyph(icon: .search"))
+  let fieldStart = try #require(searchSource.range(of: #"TextField("Search vocabulary""#))
   try #require(iconStart.upperBound < fieldStart.lowerBound)
-  #expect(searchSurfaceSource[iconStart.lowerBound..<fieldStart.lowerBound].contains(
-    ".accessibilityHidden(true)"
-  ))
-  #expect(searchSurfaceSource.contains("TextField(\"Search vocabulary\""))
-  #expect(searchSurfaceSource.contains("settings-vocabulary-local-search-field"))
-  let dictionaryStart = try #require(settingsSource.range(of: "struct PersonalDictionarySettingsSection: View"))
-  let dictionarySetup = settingsSource[dictionaryStart.lowerBound..<searchSurfaceStart.lowerBound]
-  #expect(dictionarySetup.contains("@FleckReduceMotion private var reduceMotion"))
-  #expect(dictionarySetup.contains("AppMotion(reduceMotion: reduceMotion)"))
-  #expect(settingsSource.contains("motion.allowsSpatialMotion(for: searchPresentationSource)"))
-  #expect(settingsSource.contains("openSearch(source: isCommandF ? .keyboard : .pointer)"))
-  #expect(settingsSource.contains("withAnimation(motion.presentationAnimation(for: source))"))
-  #expect(settingsSource.contains(".onExitCommand"))
-  #expect(settingsSource.contains("closeSearch(source: .keyboard)"))
-  #expect(settingsSource.contains("viewModel.query = \"\""))
-  #expect(settingsSource.contains("Clear vocabulary search"))
-  #expect(settingsSource.contains("xmark"))
-
-  let optionsStart = try #require(settingsSource.range(of: "private var optionsPopover: some View"))
-  let sortStart = try #require(settingsSource.range(
-    of: "private var sortControl: some View",
-    range: optionsStart.upperBound..<settingsSource.endIndex
-  ))
-  let optionsSource = settingsSource[optionsStart.lowerBound..<sortStart.lowerBound]
-  #expect(optionsSource.contains("Text(\"Transfer\")"))
-  #expect(!optionsSource.contains("ForEach(PersonalDictionarySettingsViewModel.Filter.allCases)"))
-  #expect(!optionsSource.contains("Button(\"Find in Dictionary\")"))
-  #expect(!optionsSource.contains("sortControl"))
-  #expect(!optionsSource.contains("reloadControl"))
-  #expect(optionsSource.contains("settingsSearchAnchor(.vocabularyTransfer"))
-  #expect(optionsSource.contains("presentAfterClosingOptions"))
-  #expect(!settingsSource.contains("vocabularyFilter"))
-  #expect(settingsSource.contains("private var optionsPresentation: Binding<Bool>"))
-  #expect(settingsSource.contains("private func optionsPopoverDidDisappear()"))
+  #expect(searchSource.contains("settings-vocabulary-local-search-field"))
+  #expect(searchSource.contains(".onExitCommand { closeSearch() }"))
+  #expect(searchSource.contains(".accessibilityLabel(\"Search vocabulary\")"))
+  #expect(searchSource.contains("Clear vocabulary search"))
+  #expect(searchSource.contains("viewModel.query = \"\""))
 }
 
 @Test
-func personalDictionaryVocabularySearchDefersQueryClearUntilFieldTeardown() throws {
+func personalDictionarySearchDismissalClearsTheQueryBeforeDroppingFocus() throws {
   let repository = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
 
-  let dismissStart = try #require(settingsSource.range(of: "private func closeSearch(source:"))
-  let teardownStart = try #require(settingsSource.range(of: "private func clearSearchQueryAfterTeardown()"))
-  let reloadStart = try #require(
-    settingsSource.range(of: "private func reloadVocabulary()", range: teardownStart.upperBound..<settingsSource.endIndex)
+  let dismissStart = try #require(pageSource.range(of: "private func closeSearch()"))
+  let dismissEnd = try #require(
+    pageSource.range(
+      of: "private var hasModalPresentation: Bool",
+      range: dismissStart.upperBound..<pageSource.endIndex
+    )
   )
-  let dismissSource = settingsSource[dismissStart.lowerBound..<teardownStart.lowerBound]
-  let teardownSource = settingsSource[teardownStart.lowerBound..<reloadStart.lowerBound]
-  #expect(dismissSource.contains("isSearchExpanded = false"))
-  #expect(dismissSource.contains("isSearchTriggerFocused = true"))
-  #expect(dismissSource.contains("clearSearchQueryAfterTeardown()"))
-  #expect(!dismissSource.contains(#"viewModel.query = """#))
-  #expect(teardownSource.contains("Task { @MainActor in"))
-  #expect(teardownSource.contains("await Task.yield()"))
-  #expect(teardownSource.contains("!isSearchExpanded"))
-  #expect(teardownSource.contains(#"viewModel.query = """#))
-  #expect(settingsSource.contains("viewModel.query = \"\"\n          isSearchFocused = true"))
-  #expect(settingsSource.contains("closeSearch(source: .keyboard)"))
+  let dismissSource = pageSource[dismissStart.lowerBound..<dismissEnd.lowerBound]
+  let emptyCheck = try #require(dismissSource.range(of: "if viewModel.query.isEmpty {"))
+  let dropsFocus = try #require(dismissSource.range(of: "focus = nil"))
+  let clearsQuery = try #require(dismissSource.range(of: "viewModel.query = \"\""))
+  #expect(emptyCheck.upperBound < dropsFocus.lowerBound)
+  #expect(dropsFocus.upperBound < clearsQuery.lowerBound)
 }
 
 @Test
@@ -1424,8 +1562,8 @@ func personalDictionaryFocusIsNeutralAndKeepsControlsKeyboardAccessible() throws
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
   let searchSource = try String(
@@ -1441,23 +1579,15 @@ func personalDictionaryFocusIsNeutralAndKeepsControlsKeyboardAccessible() throws
   #expect(searchSource.contains(".overlay(alignment: .bottom)"))
   #expect(!searchSource.contains("vocabularyFilter"))
   #expect(!searchSource.contains("usesFilterUnderlineFocusStyle"))
-  #expect(settingsSource.contains(".focused($focusedAction"))
-  #expect(
-    settingsSource.contains(
-      ".underline(focusedAction == .edit || accessibilityFocusedAction == .edit)"
-    )
-  )
-  #expect(
-    settingsSource.contains(
-      ".padding(.horizontal, 12)\n      .frame(maxWidth: .infinity"
-    )
-  )
-  #expect(settingsSource.contains(": \"Star \\(entry.preferredForm)\""))
-  #expect(settingsSource.contains(".accessibilityHidden(true)"))
-  #expect(settingsSource.contains(".accessibilityLabel(\"Edit \\(entry.preferredForm)\")"))
-  #expect(settingsSource.contains("suggestionsHeaderActionTitle"))
-  #expect(!settingsSource.contains("Personal dictionary filter"))
-  #expect(!settingsSource.contains("Color.accentColor.opacity(0.12)"))
+  #expect(pageSource.contains(".focused($focus, equals: .row(id, control))"))
+  #expect(pageSource.contains(".focused($focus, equals: .row(id, .row))"))
+  #expect(pageSource.contains(".fleckNeutralControlOutline(isFocused: focus == .row(id, control), cornerRadius: 6)"))
+  #expect(pageSource.contains("if case .row(id, _) = focus { return true }"))
+  #expect(pageSource.contains(".accessibilityHidden(true)"))
+  #expect(pageSource.contains("label: \"Edit \\(entry.preferredForm)\""))
+  #expect(pageSource.contains("accessibilityAction(named: entry.isPriority ? \"Unstar\" : \"Star\", star)"))
+  #expect(!pageSource.contains("Personal dictionary filter"))
+  #expect(!pageSource.contains("Color.accentColor"))
 }
 
 @Test @MainActor
@@ -1466,6 +1596,7 @@ func personalDictionaryCommandFRoutesFromSidebarAndContentWithoutBreakingSearchO
 {
   let root = temporarySettingsDictionaryRoot()
   defer { try? FileManager.default.removeItem(at: root) }
+  try await PersonalDictionaryStore(rootURL: root).upsert(settingsEntry(77, "Synthetic phrase"))
   let appState = AppState(
     store: LocalStore(rootURL: root),
     saveOperation: { _, _, _, _ in .committed }
@@ -1497,26 +1628,19 @@ func personalDictionaryCommandFRoutesFromSidebarAndContentWithoutBreakingSearchO
   )
   let sidebarList = try #require(personalDictionarySettingsTableView(in: host))
   #expect(runtime.pendingSettingsSection == nil)
-  #expect(personalDictionarySettingsView(
-    withAccessibilityIdentifier: "settings-vocabulary-local-search-field",
-    in: host
-  ) == nil)
+  let localSearchField = try #require(personalDictionaryLocalSearchTextField(in: host))
+  #expect(!personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
 
   #expect(window.makeFirstResponder(sidebarList))
   #expect(window.firstResponder === sidebarList)
   window.sendEvent(try #require(personalDictionaryCommandFEvent(for: window)))
   await settlePersonalDictionarySettingsHost(host)
-  #expect(personalDictionarySettingsView(
-    withAccessibilityIdentifier: "settings-vocabulary-local-search-field",
-    in: host
-  ) != nil)
+  #expect(personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
 
   window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
   await settlePersonalDictionarySettingsHost(host)
-  #expect(personalDictionarySettingsView(
-    withAccessibilityIdentifier: "settings-vocabulary-local-search-field",
-    in: host
-  ) == nil)
+  #expect(!personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
+  #expect(personalDictionaryLocalSearchTextField(in: host) != nil)
 
   #expect(window.makeFirstResponder(settingsSearchField))
   await settlePersonalDictionarySettingsHost(host)
@@ -1525,37 +1649,41 @@ func personalDictionaryCommandFRoutesFromSidebarAndContentWithoutBreakingSearchO
   await settlePersonalDictionarySettingsHost(host)
   #expect(personalDictionarySettingsFieldIsFocused(settingsSearchField, in: window))
   #expect(settingsSearchField.stringValue.isEmpty)
-  #expect(personalDictionarySettingsView(
-    withAccessibilityIdentifier: "settings-vocabulary-local-search-field",
-    in: host
-  ) == nil)
+  #expect(!personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
 
   #expect(window.makeFirstResponder(host))
   #expect(window.firstResponder === host)
   window.sendEvent(try #require(personalDictionaryCommandFEvent(for: window)))
   await settlePersonalDictionarySettingsHost(host)
-  #expect(personalDictionarySettingsView(
-    withAccessibilityIdentifier: "settings-vocabulary-local-search-field",
-    in: host
-  ) != nil)
+  #expect(personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
 
   window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
   await settlePersonalDictionarySettingsHost(host)
-  #expect(personalDictionarySettingsView(
-    withAccessibilityIdentifier: "settings-vocabulary-local-search-field",
-    in: host
-  ) == nil)
-  runtime.personalDictionarySettingsViewModel.beginAddingEntry()
+  #expect(!personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
+  let viewModel = runtime.personalDictionarySettingsViewModel
+  viewModel.beginAddingEntry()
+  await settlePersonalDictionarySettingsHost(host)
+  #expect(window.attachedSheet == nil)
+  viewModel.entryEditPreferredForm = "Draft"
+  let draft = try #require(viewModel.entryEdit?.sessionID)
+  let findFromEditor = try #require(personalDictionaryCommandFEvent(for: window))
+  if !window.performKeyEquivalent(with: findFromEditor) { window.sendEvent(findFromEditor) }
+  await settlePersonalDictionarySettingsHost(host)
+  #expect(personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
+  #expect(viewModel.entryEdit?.sessionID == draft)
+  #expect(viewModel.entryEditPreferredForm == "Draft")
+  viewModel.cancelEntryEdit()
+  window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
+  await settlePersonalDictionarySettingsHost(host)
+
+  viewModel.requestEntryDeletion(try #require(viewModel.entries.first), expectedRevision: viewModel.revision)
   await settlePersonalDictionarySettingsHost(host)
   let sheet = try #require(window.attachedSheet)
   sheet.sendEvent(try #require(personalDictionaryCommandFEvent(for: sheet)))
   await settlePersonalDictionarySettingsHost(host)
-  #expect(personalDictionarySettingsView(
-    withAccessibilityIdentifier: "settings-vocabulary-local-search-field",
-    in: host
-  ) == nil)
+  #expect(!personalDictionarySettingsFieldIsFocused(localSearchField, in: window))
 
-  runtime.personalDictionarySettingsViewModel.cancelEntryEdit()
+  viewModel.cancelEntryDeletion()
   await settlePersonalDictionarySettingsHost(host)
   window.contentView = nil
   window.orderOut(nil)
@@ -1566,7 +1694,9 @@ func personalDictionaryCommandFRoutesFromSidebarAndContentWithoutBreakingSearchO
 func personalDictionaryToolbarKeepsLabelsOnOneLineAtLargerTextSizes() async throws {
   let root = temporarySettingsDictionaryRoot()
   defer { try? FileManager.default.removeItem(at: root) }
-  let viewModel = PersonalDictionarySettingsViewModel(store: PersonalDictionaryStore(rootURL: root))
+  let store = PersonalDictionaryStore(rootURL: root)
+  try await store.upsert(settingsEntry(74, "Synthetic phrase"))
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
   await viewModel.load()
 
   for width: CGFloat in [360, 580] {
@@ -1578,17 +1708,281 @@ func personalDictionaryToolbarKeepsLabelsOnOneLineAtLargerTextSizes() async thro
       window.contentView = nil
       window.orderOut(nil)
     }
-    for id in ["settings-vocabulary-search-trigger", "settings-search-target-vocabulary-reload"] {
-      let accessibleFrame = try personalDictionarySettingsAccessibilityFrame(id, in: host)
-      let frame = personalDictionaryHostFrame(fromScreenFrame: accessibleFrame, in: host)
-      #expect((39.5...40.5).contains(frame.height))
-      #expect(frame.minX >= host.bounds.minX && frame.maxX <= host.bounds.maxX)
+    for identifier in [
+      "settings-search-target-vocabulary-add", "settings-search-target-vocabulary-transfer",
+      "settings-vocabulary-tab-words", "settings-vocabulary-tab-suggestions",
+      "settings-search-target-vocabulary-sort",
+    ] {
+      let frame = personalDictionaryHostFrame(
+        fromScreenFrame: try personalDictionarySettingsAccessibilityFrame(identifier, in: host),
+        in: host
+      )
+      #expect(frame.height > 0 && frame.height <= 44, "\(identifier) is \(frame.height) pt tall")
+      #expect(frame.minX >= host.bounds.minX - 0.5 && frame.maxX <= host.bounds.maxX + 0.5, "\(identifier) escapes")
+    }
+    let search = try personalDictionaryProbeFrame("settings-vocabulary-search-box", in: host)
+    #expect(search.minX >= host.bounds.minX && search.maxX <= host.bounds.maxX)
+  }
+}
+
+@Test @MainActor
+func personalDictionarySortFieldMatchesSearchFieldHeight() async throws {
+  for appearance in [FleckThemeAppearance.light, .dark] {
+    let root = temporarySettingsDictionaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PersonalDictionaryStore(rootURL: root)
+    try await store.upsert(settingsEntry(76, "Synthetic phrase"))
+    let viewModel = PersonalDictionarySettingsViewModel(store: store)
+    await viewModel.load()
+
+    let (window, host) = await hostedPersonalDictionarySettingsSection(
+      viewModel: viewModel, size: NSSize(width: 620, height: 420),
+      dynamicTypeSize: .large, appearance: appearance, reduceMotion: true,
+      centersWindow: true
+    )
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    await settlePersonalDictionarySettingsHost(host)
+
+    let search = try personalDictionaryProbeFrame("settings-vocabulary-search-box", in: host)
+    let sort = try personalDictionaryProbeFrame("settings-vocabulary-sort-box", in: host)
+    _ = try capturePersonalDictionaryHost(host, name: "vocabulary-sort-height-\(appearance)")
+    #expect(abs(search.height - 28) <= 0.5, "Search is \(search.height) pt")
+    #expect(abs(sort.height - 28) <= 0.5, "Sort is \(sort.height) pt")
+    #expect(abs(sort.midY - search.midY) <= 0.5)
+    #expect(!sort.intersects(search))
+  }
+}
+
+@Test @MainActor
+func personalDictionaryNarrowLayoutKeepsEditLabelOnOneLineAndSearchPlaceholderWhole() async throws {
+  for (appearance, showsSuggestions) in [
+    (FleckThemeAppearance.light, false), (.dark, false), (.light, true), (.dark, true),
+  ] {
+    let root = temporarySettingsDictionaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PersonalDictionaryStore(rootURL: root)
+    try await store.upsert(settingsEntry(8, "Disabled term", aliases: ["off"], enabled: false))
+    try await store.recordSuggestion(settingsSuggestion(5, "Kubernetes", observed: ["cooper nettys"], count: 4))
+    let viewModel = PersonalDictionarySettingsViewModel(store: store)
+    await viewModel.load()
+    if showsSuggestions { viewModel.filter = .suggestions }
+
+    let (window, host) = await hostedPersonalDictionarySettingsSection(
+      viewModel: viewModel, size: NSSize(width: 360, height: 520),
+      dynamicTypeSize: .large, appearance: appearance, reduceMotion: true,
+      centersWindow: true, initialHoveredID: settingsUUID(8)
+    )
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    await settlePersonalDictionarySettingsHost(host)
+
+    if showsSuggestions {
+      let element = try #require(personalDictionaryAccessibilityElement(labelled: "Approve Kubernetes", in: host))
+      let frame = try personalDictionaryAccessibilityElementFrame(element)
+      #expect(frame.height > 0 && frame.height <= 30, "Add label wraps: \(frame.height) pt tall")
+    } else {
+      let edit = try personalDictionaryProbeFrame(
+        "settings-vocabulary-edit-frame-\(settingsUUID(8).uuidString)", in: host
+      )
+      #expect(edit.height > 0 && edit.height <= 30, "Edit label wraps: \(edit.height) pt tall")
+      let placeholder = try personalDictionaryProbeFrame("settings-vocabulary-search-placeholder", in: host)
+      let natural = ("Search" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
+      #expect(placeholder.width >= natural - 0.5, "Search placeholder is truncated")
     }
   }
 }
 
 @Test @MainActor
-func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal() async throws {
+func personalDictionaryInPageSuggestionActionsUseTheDrawnButtonHeights() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  try await store.recordSuggestion(settingsSuggestion(5, "Kubernetes", observed: ["cooper nettys"], count: 4))
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+  viewModel.filter = .suggestions
+
+  let (window, host) = await hostedPersonalDictionarySettingsSection(
+    viewModel: viewModel, size: NSSize(width: 620, height: 420),
+    dynamicTypeSize: .large, appearance: .dark, reduceMotion: true, centersWindow: true
+  )
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+  }
+  await settlePersonalDictionarySettingsHost(host)
+
+  for (label, height) in [
+    ("Approve Kubernetes", 24.0), ("Dismiss Kubernetes", 26.0),
+    ("Edit and approve Kubernetes", 38.0),
+  ] {
+    let element = try #require(personalDictionaryAccessibilityElement(labelled: label, in: host))
+    let frame = try personalDictionaryAccessibilityElementFrame(element)
+    #expect(abs(frame.height - height) <= 0.5, "\(label) is \(frame.height) pt tall")
+  }
+}
+
+@Test @MainActor
+func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() async throws {
+  let previousPointer = try #require(CGEvent(source: nil)).location
+  defer { _ = CGWarpMouseCursorPosition(previousPointer) }
+  for appearance in [FleckThemeAppearance.light, .dark] {
+    let root = temporarySettingsDictionaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PersonalDictionaryStore(rootURL: root)
+    let disabled = settingsEntry(91, "Disabled term", aliases: ["off"], enabled: false)
+    let plain = settingsEntry(92, "Hover target", aliases: ["hover"])
+    let starred = PersonalDictionaryEntry(
+      id: settingsUUID(93), preferredForm: "Starred term", aliases: ["star"], isPriority: true
+    )
+    let long = settingsEntry(
+      94, "Supercalifragilistic-organisation-name-that-keeps-going-and-going-beyond-the-row",
+      aliases: ["a very long alias phrase one", "another long alias phrase two"]
+    )
+    for entry in [disabled, plain, starred, long] { try await store.upsert(entry) }
+    let viewModel = PersonalDictionarySettingsViewModel(store: store)
+    await viewModel.load()
+
+    let (window, host) = await hostedPersonalDictionarySettingsSection(
+      viewModel: viewModel, size: NSSize(width: 360, height: 440),
+      dynamicTypeSize: .large, appearance: appearance, reduceMotion: true,
+      centersWindow: true, pinsViewport: true
+    )
+    window.acceptsMouseMovedEvents = true
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    await settlePersonalDictionarySettingsHost(host)
+    let screen = try #require(window.screen)
+
+    func row(_ entry: PersonalDictionaryEntry) throws -> CGRect {
+      try personalDictionaryProbeFrame("settings-vocabulary-entry-frame-\(entry.id.uuidString)", in: host)
+    }
+    func hover(_ point: NSPoint) async throws {
+      try await movePersonalDictionaryOwnedPointer(to: point, in: host, window: window, screen: screen)
+      await settlePersonalDictionarySettingsHost(host)
+    }
+    for entry in [disabled, plain, starred, long] {
+      let height = try row(entry).height
+      #expect(abs(height - 38) <= 0.5, "\(entry.preferredForm) row is \(height) pt tall")
+    }
+
+    let plainRow = try row(plain)
+    let copyID = "settings-vocabulary-entry-copy-\(plain.id.uuidString)"
+    let outsideRows = NSPoint(
+      x: host.visibleRect.minX + 8,
+      y: host.isFlipped ? host.visibleRect.minY + 8 : host.visibleRect.maxY - 8
+    )
+    try await hover(outsideRows)
+    try #require(!plainRow.contains(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+    #expect(personalDictionarySettingsAccessibilityElement(withAccessibilityIdentifier: copyID, in: host) == nil)
+    try await hover(NSPoint(x: plainRow.midX, y: plainRow.midY))
+    let copyFrame: CGRect
+    do {
+      try #require(plainRow.contains(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+      let copyReady = try await waitForPersonalDictionaryOwnedAccessibilityElement(
+        copyID, in: host, window: window
+      )
+      try #require(copyReady, "Copy never became accessible after the AppKit hover entered the row")
+      copyFrame = try personalDictionarySettingsAccessibilityFrame(copyID, in: host)
+    } catch {
+      recordPersonalDictionaryFailure(
+        in: host, name: "hover-copy-\(appearance)",
+        detail: "copyID=\(copyID) pointerInHost=\(host.convert(window.mouseLocationOutsideOfEventStream, from: nil)) rowInHost=\(plainRow)"
+      )
+      throw error
+    }
+    _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-hover-\(appearance)")
+    #expect(abs(try row(plain).height - plainRow.height) < 0.5, "Row height changes on hover")
+    let copy = personalDictionaryHostFrame(fromScreenFrame: copyFrame, in: host)
+    let edit = try personalDictionaryProbeFrame(
+      "settings-vocabulary-edit-frame-\(plain.id.uuidString)", in: host
+    )
+    for action in [copy, edit] {
+      #expect(plainRow.insetBy(dx: -0.5, dy: -0.5).contains(action), "An action leaves the row")
+    }
+    #expect(copy.maxX <= edit.minX - 1, "Copy overlaps Edit")
+    #expect(abs(copy.midY - edit.midY) <= 1)
+
+    let longRow = try row(long)
+    try await hover(NSPoint(x: longRow.midX, y: longRow.midY))
+    _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-hover-long-\(appearance)")
+    let longEdit = try personalDictionaryProbeFrame(
+      "settings-vocabulary-edit-frame-\(long.id.uuidString)", in: host
+    )
+    #expect(longRow.insetBy(dx: -0.5, dy: -0.5).contains(longEdit), "Long text pushes Edit out of the row")
+
+    try await hover(outsideRows)
+    let star = try personalDictionaryProbeFrame(
+      "settings-vocabulary-entry-star-\(starred.id.uuidString)", in: host
+    )
+    #expect(try row(starred).insetBy(dx: -0.5, dy: -0.5).contains(star), "Star leaves the row")
+    #expect(
+      personalDictionarySettingsView(
+        withAccessibilityIdentifier: "settings-vocabulary-entry-star-\(plain.id.uuidString)", in: host
+      ) == nil
+    )
+    _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-actions-\(appearance)")
+  }
+}
+
+@Test @MainActor
+func personalDictionaryToolbarStacksControlsWhenTheRowIsTooNarrow() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PersonalDictionaryStore(rootURL: root)
+  try await store.upsert(settingsEntry(73, "Synthetic phrase"))
+  let viewModel = PersonalDictionarySettingsViewModel(store: store)
+  await viewModel.load()
+
+  let (window, host) = await hostedPersonalDictionarySettingsSection(
+    viewModel: viewModel, size: NSSize(width: 210, height: 700),
+    dynamicTypeSize: .accessibility3, appearance: .dark, reduceMotion: true
+  )
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+  }
+  await settlePersonalDictionarySettingsHost(host)
+  #expect(abs(host.bounds.width - 210) < 0.5)
+
+  var controls: [(String, CGRect)] = try [
+    "settings-search-target-vocabulary-add", "settings-search-target-vocabulary-transfer",
+    "settings-vocabulary-tab-words", "settings-vocabulary-tab-suggestions",
+  ].map { identifier in
+    (identifier, personalDictionaryHostFrame(
+      fromScreenFrame: try personalDictionarySettingsAccessibilityFrame(identifier, in: host),
+      in: host
+    ))
+  }
+  for identifier in ["settings-vocabulary-search-box", "settings-vocabulary-sort-box"] {
+    controls.append((identifier, try personalDictionaryProbeFrame(identifier, in: host)))
+  }
+  for (name, frame) in controls {
+    #expect(frame.width > 0 && frame.height > 0, "\(name) is not visible")
+    #expect(frame.minX >= host.bounds.minX - 0.5, "\(name) escapes the leading edge")
+    #expect(frame.maxX <= host.bounds.maxX + 0.5, "\(name) escapes the trailing edge")
+  }
+  for first in controls.indices {
+    for second in controls.indices where second > first {
+      #expect(
+        !controls[first].1.insetBy(dx: 0.5, dy: 0.5).intersects(controls[second].1),
+        "\(controls[first].0) overlaps \(controls[second].0)"
+      )
+    }
+  }
+}
+
+@Test @MainActor
+func personalDictionaryToolbarKeepsInlineSearchSortMenuAndKeyboardDismissal() async throws {
   var diagnosticReopenedRecorded = false
   let layouts: [(
     name: String,
@@ -1617,63 +2011,20 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       dynamicTypeSize: layout.dynamicTypeSize,
       appearance: layout.appearance,
       reduceMotion: layout.reduceMotion,
-      allowsOversizedPlacement: true
+      centersWindow: true, pinsViewport: true
     )
     defer {
       window.contentView = nil
       window.orderOut(nil)
     }
     await settlePersonalDictionarySettingsHost(host)
-    let visibleFrame = try #require(window.screen ?? NSScreen.main).visibleFrame
-    let windowFrame = window.frame
-    window.setFrameOrigin(
-      NSPoint(
-        x: visibleFrame.midX - windowFrame.width / 2,
-        y: min(visibleFrame.midY + windowFrame.height / 2, visibleFrame.maxY - 12)
-          - windowFrame.height
-      )
-    )
-    await settlePersonalDictionarySettingsHost(host)
 
-    let actionIdentifiers = [
-      "settings-vocabulary-search-trigger",
-      "settings-search-target-vocabulary-sort",
-      "settings-search-target-vocabulary-reload",
-    ]
-    let accessibilityFrames = try actionIdentifiers.map {
-      try personalDictionarySettingsAccessibilityFrame($0, in: host)
-    }
-    print("Vocabulary \(layout.name) Search/Sort/Reload AX sizes: \(accessibilityFrames.map(\.size))")
-    for frame in accessibilityFrames {
-      #expect(frame.width >= 39.5)
-      #expect(frame.height >= 39.5)
-    }
-    for firstIndex in accessibilityFrames.indices {
-      for secondIndex in accessibilityFrames.indices where secondIndex > firstIndex {
-        #expect(!accessibilityFrames[firstIndex].intersects(accessibilityFrames[secondIndex]))
-      }
-    }
-
-    let divider = try #require(
-      personalDictionarySettingsView(
-        withAccessibilityIdentifier: "settings-vocabulary-toolbar-divider",
-        in: host
-      )
-    )
-    let dividerFrame = host.convert(divider.bounds, from: divider)
-    for identifier in actionIdentifiers {
-      let controlAccessibilityFrame = try personalDictionarySettingsAccessibilityFrame(
-        identifier,
-        in: host
-      )
-      let controlFrame = personalDictionaryHostFrame(
-        fromScreenFrame: controlAccessibilityFrame,
-        in: host
-      )
-      let clearance = host.isFlipped
-        ? dividerFrame.minY - controlFrame.maxY
-        : controlFrame.minY - dividerFrame.maxY
-      #expect(clearance >= 12)
+    let searchBox = try personalDictionaryProbeFrame("settings-vocabulary-search-box", in: host)
+    let sortBox = try personalDictionaryProbeFrame("settings-vocabulary-sort-box", in: host)
+    #expect(!searchBox.intersects(sortBox))
+    for frame in [searchBox, sortBox] {
+      #expect(frame.height >= 27.5)
+      #expect(host.bounds.contains(frame))
     }
 
     _ = try capturePersonalDictionaryHost(host, name: "dictionary-toolbar-\(layout.name)")
@@ -1681,15 +2032,10 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     let localSearchFields = {
       personalDictionarySettingsViews(in: host)
         .compactMap { $0 as? NSTextField }
-        .filter { field in
-          !(field is NSSearchField) && personalDictionarySearchPlaceholder(field) == "Search vocabulary"
-        }
+        .filter { !($0 is NSSearchField) && $0.isEditable }
     }
-    try clickPersonalDictionaryControlAtPaddedEdge(
-      "settings-vocabulary-search-trigger",
-      in: host,
-      window: window
-    )
+    #expect(localSearchFields().count == 1)
+    window.sendEvent(try #require(personalDictionaryCommandFEvent(for: window)))
     try await Task.sleep(for: .milliseconds(250))
     await settlePersonalDictionarySettingsHost(host)
 
@@ -1698,15 +2044,9 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       personalDictionaryLocalSearchTextField(in: host)
     )
     #expect(!(searchField is NSSearchField))
-    #expect(personalDictionarySearchPlaceholder(searchField) == "Search vocabulary")
     let editor = try #require(searchField.currentEditor() as? NSTextView)
     #expect(window.firstResponder === editor)
     #expect(editor.selectedRange().length == 0)
-    #expect(
-      personalDictionarySettingsAccessibilityElement(
-        withAccessibilityIdentifier: "settings-vocabulary-search-trigger", in: host
-      ) == nil
-    )
     _ = try personalDictionarySettingsAccessibilityFrame(
       "settings-vocabulary-local-search-field", in: host
     )
@@ -1715,30 +2055,17 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     #expect(viewModel.query == "Direct")
     window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
     await settlePersonalDictionarySettingsHost(host)
+    #expect(viewModel.query.isEmpty)
+    #expect(searchField.currentEditor() != nil)
+    window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
+    await settlePersonalDictionarySettingsHost(host)
     try await Task.sleep(for: .milliseconds(250))
     await settlePersonalDictionarySettingsHost(host)
-    #expect(localSearchFields().isEmpty)
-    #expect(viewModel.query.isEmpty)
+    #expect(localSearchFields().count == 1)
+    #expect(searchField.currentEditor() == nil)
 
-    let searchTrigger = try #require(
-      personalDictionarySettingsAccessibilityElement(
-        withAccessibilityIdentifier: "settings-vocabulary-search-trigger",
-        in: host
-      )
-    )
-    #expect(
-      personalDictionaryAccessibilityString(searchTrigger, attribute: "accessibilityLabel")
-        == "Search vocabulary"
-    )
-    let closedSearchFrame = try personalDictionarySettingsAccessibilityFrame(
-      "settings-vocabulary-search-trigger",
-      in: host
-    )
-    #expect(closedSearchFrame.width >= 39.5)
-    #expect(closedSearchFrame.height >= 39.5)
-    let closedSearchHostFrame = personalDictionaryHostFrame(
-      fromScreenFrame: closedSearchFrame,
-      in: host
+    let closedSearchHostFrame = try personalDictionaryProbeFrame(
+      "settings-vocabulary-search-box", in: host
     )
     let closedSearchImage = try capturePersonalDictionaryHost(
       host,
@@ -1754,11 +2081,7 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       ) == 0
     )
 
-    try clickPersonalDictionaryControlAtPaddedEdge(
-      "settings-vocabulary-search-trigger",
-      in: host,
-      window: window
-    )
+    window.sendEvent(try #require(personalDictionaryCommandFEvent(for: window)))
     try await Task.sleep(for: .milliseconds(250))
     await settlePersonalDictionarySettingsHost(host)
     #expect(localSearchFields().count == 1)
@@ -1766,7 +2089,6 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       personalDictionaryLocalSearchTextField(in: host)
     )
     #expect(!(reopenedSearchField is NSSearchField))
-    #expect(personalDictionarySearchPlaceholder(reopenedSearchField) == "Search vocabulary")
     let diagnosticReopenedEditor = reopenedSearchField.currentEditor()
     if !(diagnosticReopenedEditor is NSTextView), !diagnosticReopenedRecorded {
       diagnosticReopenedRecorded = true
@@ -1803,7 +2125,6 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     #expect(searchEditorBeforeSort === reopenedEditor)
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
-    let sortIdentifier = "settings-search-target-vocabulary-sort"
     if layout.name == "wide-light" {
       try await expectPersonalDictionarySortRefusalPreservesEditor(
         in: host, window: window, query: { viewModel.query },
@@ -1812,11 +2133,28 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       await settlePersonalDictionarySettingsHost(host)
     }
     searchEditorBeforeSort.setSelectedRange(NSRange(location: "Synthetic".utf16.count, length: 0))
-    try await positionPersonalDictionarySortForOpening(sortIdentifier, in: host, window: window)
-    try #require(searchFieldBeforeSort.currentEditor() === searchEditorBeforeSort)
-    try #require(window.firstResponder === searchEditorBeforeSort)
+    let visibleFrame = try #require(window.screen ?? NSScreen.main).visibleFrame
+    let sortFrameBeforeFirstClick = try personalDictionarySettingsAccessibilityFrame(
+      "settings-search-target-vocabulary-sort", in: host
+    )
+    let minimumMenuHeight = max(60, SettingsDropdownMetrics.stackMinimumHeight(
+      count: 1, typeSize: layout.dynamicTypeSize
+    ))
+    let roomBelowSort = sortFrameBeforeFirstClick.minY - visibleFrame.minY
+    if roomBelowSort < 12 + minimumMenuHeight {
+      recordPersonalDictionaryFailure(
+        in: host, name: "sort-panel-\(layout.name)",
+        detail: "sortFrame=\(sortFrameBeforeFirstClick) visibleFrame=\(visibleFrame) requiredBelow=\(12 + minimumMenuHeight)"
+      )
+    }
+    try #require(roomBelowSort >= 12 + minimumMenuHeight)
+    #expect(sortFrameBeforeFirstClick.maxY <= visibleFrame.maxY)
+    #expect(
+      sortFrameBeforeFirstClick.minX >= visibleFrame.minX
+        && sortFrameBeforeFirstClick.maxX <= visibleFrame.maxX
+    )
     try clickPersonalDictionaryControlAtPaddedEdge(
-      sortIdentifier,
+      "settings-search-target-vocabulary-sort",
       in: host,
       window: window,
       dispatch: NSApp.sendEvent
@@ -1824,7 +2162,14 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     for _ in 0..<40 where window.childWindows?.isEmpty != false {
       try await Task.sleep(for: .milliseconds(50))
     }
-    let sortPanel = try #require(window.childWindows?.first as? NSPanel)
+    let openedSortPanel = window.childWindows?.first as? NSPanel
+    if openedSortPanel == nil {
+      recordPersonalDictionaryFailure(
+        in: host, name: "sort-panel-\(layout.name)",
+        detail: "sortFrame=\(sortFrameBeforeFirstClick) visibleFrame=\(visibleFrame) childCount=\(window.childWindows?.count ?? 0)"
+      )
+    }
+    let sortPanel = try #require(openedSortPanel)
     #expect(window.childWindows?.count == 1)
     #expect(sortPanel.isKeyWindow)
     #expect(sortPanel.frame.height >= 60)
@@ -1863,9 +2208,12 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
 
     window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
     await settlePersonalDictionarySettingsHost(host)
-    try await Task.sleep(for: .milliseconds(80))
-    #expect(localSearchFields().isEmpty)
     #expect(viewModel.query.isEmpty)
+    window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
+    await settlePersonalDictionarySettingsHost(host)
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(localSearchFields().count == 1)
+    #expect(reopenedSearchField.currentEditor() == nil)
 
     #expect(window.makeFirstResponder(host))
     #expect(window.firstResponder === host)
@@ -1883,18 +2231,12 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     window.sendEvent(try #require(personalDictionaryEscapeEvent(for: window)))
     await settlePersonalDictionarySettingsHost(host)
     try await Task.sleep(for: .milliseconds(80))
-    #expect(localSearchFields().isEmpty)
+    #expect(localSearchFields().count == 1)
+    #expect(commandFSearchField.currentEditor() == nil)
     #expect(viewModel.query.isEmpty)
 
     let revisionBeforeExternalUpdate = viewModel.revision
     try await store.upsert(settingsEntry(76, "Refresh edge target"))
-    #expect(viewModel.revision == revisionBeforeExternalUpdate)
-    try clickPersonalDictionaryControlAtPaddedEdge(
-      "settings-search-target-vocabulary-reload",
-      in: host,
-      window: window
-    )
-    await settlePersonalDictionarySettingsHost(host)
     let reloadClock = ContinuousClock()
     let reloadDeadline = reloadClock.now.advanced(by: .seconds(2))
     let didReload = {
@@ -1908,30 +2250,25 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
     }
     try #require(
       didReload(),
-      "Dictionary reload did not complete; error: \(viewModel.errorMessage ?? "none")"
+      "Dictionary did not refresh after a store change; error: \(viewModel.errorMessage ?? "none")"
     )
     #expect(viewModel.revision == revisionBeforeExternalUpdate + 1)
     #expect(viewModel.entries.contains { $0.id == settingsUUID(76) })
 
     if layout.name == "wide-light" {
-      try clickPersonalDictionaryControlAtPaddedEdge(
-        "settings-vocabulary-search-trigger", in: host, window: window
-      )
+      window.sendEvent(try #require(personalDictionaryCommandFEvent(for: window)))
       try await Task.sleep(for: .milliseconds(250))
       await settlePersonalDictionarySettingsHost(host)
       let field = try #require(personalDictionaryLocalSearchTextField(in: host))
       let editor = try #require(field.currentEditor() as? NSTextView)
       try #require(window.firstResponder === editor)
 
-      try await positionPersonalDictionarySortForOpening(sortIdentifier, in: host, window: window)
-      try #require(field.currentEditor() === editor && window.firstResponder === editor)
-
       let clickAway = NSPoint(
         x: host.bounds.minX + 12,
         y: host.isFlipped ? host.bounds.maxY - 12 : host.bounds.minY + 12
       )
       try clickPersonalDictionaryControlAtPaddedEdge(
-        sortIdentifier, in: host, window: window,
+        "settings-search-target-vocabulary-sort", in: host, window: window,
         dispatch: NSApp.sendEvent
       )
       try #require(window.childWindows?.first is NSPanel)
@@ -1943,7 +2280,6 @@ func personalDictionaryToolbarUsesPaddedTargetsInlineSearchAndKeyboardDismissal(
       }
       await settlePersonalDictionaryHostAfterMenu(host)
       #expect((window.childWindows ?? []).isEmpty)
-      #expect(field.currentEditor() == nil)
     }
   }
 }
@@ -1975,184 +2311,58 @@ func personalDictionaryPriorityStarStaysVisibleWithoutHoverAndDeleteRemainsHidde
       window.orderOut(nil)
     }
     await settlePersonalDictionarySettingsHost(host)
-
-    let starredPriorityID = "settings-vocabulary-entry-priority-\(starredEntry.id.uuidString)"
-    let starredDeleteID = "settings-vocabulary-entry-delete-\(starredEntry.id.uuidString)"
-    let starredRow = try #require(
-      personalDictionarySettingsView(
-        withAccessibilityIdentifier: "settings-vocabulary-entry-frame-\(starredEntry.id.uuidString)",
-        in: host
-      )
+    try movePersonalDictionaryPointer(
+      to: NSPoint(x: host.bounds.minX + 8, y: host.isFlipped ? host.bounds.maxY - 8 : host.bounds.minY + 8),
+      in: host, window: window
     )
-    let starredRowFrame = host.convert(starredRow.bounds, from: starredRow)
-    let pointerOutsideRows = NSPoint(
-      x: host.bounds.minX + 8,
-      y: host.isFlipped ? host.bounds.minY + 8 : host.bounds.maxY - 8
-    )
-    try movePersonalDictionaryPointer(to: pointerOutsideRows, in: host, window: window)
     await settlePersonalDictionarySettingsHost(host)
     try await Task.sleep(for: .milliseconds(120))
 
-    let priorityFrame = try personalDictionarySettingsAccessibilityFrame(
-      starredPriorityID,
-      in: host
+    let starredRow = try personalDictionaryProbeFrame(
+      "settings-vocabulary-entry-frame-\(starredEntry.id.uuidString)", in: host
     )
-    let priorityElement = try #require(
-      personalDictionarySettingsAccessibilityElement(
-        withAccessibilityIdentifier: starredPriorityID,
+    let star = try personalDictionaryProbeFrame(
+      "settings-vocabulary-entry-star-\(starredEntry.id.uuidString)", in: host
+    )
+    #expect(starredRow.contains(star))
+    let screenshot = try capturePersonalDictionaryHost(
+      host, name: "dictionary-priority-star-\(appearance == .dark ? "dark" : "light")"
+    )
+    let theme = FleckThemeSnapshot.resolve(
+      colorTheme: .capy, mode: appearance == .dark ? .dark : .light,
+      systemAppearance: appearance, reduceTransparency: false, increasedContrast: false
+    )
+    let ink = NSColor(VocabularyPalette.resolve(theme).shared.secondary)
+    #expect(
+      personalDictionaryAccentPixelCount(
+        in: screenshot, host: host, frame: star, accent: ink, matchingTolerance: 0.18
+      ) > 0,
+      "The starred word draws no star"
+    )
+    #expect(personalDictionaryColorContrast(ink, theme.nsColor(.window)) > 3)
+    #expect(
+      personalDictionarySettingsView(
+        withAccessibilityIdentifier: "settings-vocabulary-entry-star-\(unstarredEntry.id.uuidString)",
         in: host
+      ) == nil
+    )
+    for entry in [starredEntry, unstarredEntry] {
+      #expect(
+        personalDictionaryAccessibilityElement(labelled: "Delete \(entry.preferredForm)", in: host) == nil
+      )
+      #expect(
+        personalDictionarySettingsAccessibilityElement(
+          withAccessibilityIdentifier: "settings-vocabulary-entry-copy-\(entry.id.uuidString)", in: host
+        ) == nil
+      )
+    }
+    let row = try #require(
+      personalDictionarySettingsAccessibilityElement(
+        withAccessibilityIdentifier: "settings-vocabulary-entry-\(starredEntry.id.uuidString)", in: host
       )
     )
     #expect(
-      personalDictionaryAccessibilityString(priorityElement, attribute: "accessibilityLabel")
-        == "Unstar \(starredEntry.preferredForm)"
-    )
-    #expect(
-      personalDictionaryAccessibilityString(priorityElement, attribute: "accessibilityValue")
-        == "Starred"
-    )
-    #expect(abs(priorityFrame.width - 32) < 1)
-    #expect(abs(priorityFrame.height - 32) < 1)
-    #expect(
-      personalDictionarySettingsAccessibilityElement(
-        withAccessibilityIdentifier: starredDeleteID,
-        in: host
-      ) == nil
-    )
-
-    let theme = FleckThemeSnapshot.resolve(
-      colorTheme: .capy,
-      mode: appearance == .dark ? .dark : .light,
-      systemAppearance: appearance,
-      reduceTransparency: false,
-      increasedContrast: false
-    )
-    let screenshot = try capturePersonalDictionaryHost(
-      host,
-      name: "dictionary-priority-star-\(appearance == .dark ? "dark" : "light")"
-    )
-    #expect(screenshot.size == host.bounds.size)
-    let diagnosticPriorityFrame = personalDictionaryHostFrame(fromScreenFrame: priorityFrame, in: host)
-    let goldFrame = diagnosticPriorityFrame
-    try #require(starredRowFrame.contains(goldFrame))
-    let diagnosticRowClickPoint = NSPoint(x: starredRowFrame.maxX - 13, y: starredRowFrame.midY)
-    let diagnosticPriorityBeforeClick = viewModel.entries.first(where: { $0.id == starredEntry.id })?.isPriority
-    let diagnosticRevisionBeforeClick = viewModel.revision
-    let diagnosticTarget = personalDictionaryPriorityStarColor(
-      appearance: appearance, windowAppearance: window.appearance
-    ).usingColorSpace(.deviceRGB)
-    let diagnosticTargetRGBA = diagnosticTarget.map {
-      [$0.redComponent, $0.greenComponent, $0.blueComponent, $0.alphaComponent]
-    } ?? []
-    let diagnosticScaleX = CGFloat(screenshot.pixelsWide) / host.bounds.width
-    let diagnosticScaleY = CGFloat(screenshot.pixelsHigh) / host.bounds.height
-    let diagnosticOriginY = host.isFlipped
-      ? goldFrame.minY - host.bounds.minY : host.bounds.maxY - goldFrame.maxY
-    let diagnosticROI: [CGFloat] = [
-      max(((goldFrame.minX - host.bounds.minX) * diagnosticScaleX).rounded(.down), 0),
-      max((diagnosticOriginY * diagnosticScaleY).rounded(.down), 0),
-      min(((goldFrame.maxX - host.bounds.minX) * diagnosticScaleX).rounded(.up), CGFloat(screenshot.pixelsWide)),
-      min(((diagnosticOriginY + goldFrame.height) * diagnosticScaleY).rounded(.up), CGFloat(screenshot.pixelsHigh)),
-    ]
-    let diagnosticPixelX = ((diagnosticPriorityFrame.midX - host.bounds.minX) * diagnosticScaleX).rounded(.down)
-    let diagnosticPixelY = ((host.isFlipped
-      ? diagnosticPriorityFrame.midY - host.bounds.minY
-      : host.bounds.maxY - diagnosticPriorityFrame.midY) * diagnosticScaleY).rounded(.down)
-    var diagnosticSampleRGBA: [CGFloat] = []
-    if diagnosticPixelX.isFinite, diagnosticPixelY.isFinite,
-      diagnosticPixelX >= 0, diagnosticPixelY >= 0,
-      diagnosticPixelX < CGFloat(screenshot.pixelsWide), diagnosticPixelY < CGFloat(screenshot.pixelsHigh),
-      let sample = screenshot.colorAt(x: Int(diagnosticPixelX), y: Int(diagnosticPixelY))?.usingColorSpace(.deviceRGB)
-    {
-      diagnosticSampleRGBA = [sample.redComponent, sample.greenComponent, sample.blueComponent, sample.alphaComponent]
-    }
-    let diagnosticPaint = "[F93-6178:star-paint] dark=\(appearance == .dark) active=\(NSApp.isActive)"
-      + " key=\(window.isKeyWindow) keyOwned=\(NSApp.keyWindow === window) visible=\(window.isVisible)"
-      + " bounds=\(host.bounds) bitmap=\(screenshot.pixelsWide)x\(screenshot.pixelsHigh) flipped=\(host.isFlipped)"
-      + " gold=\(goldFrame) roi=\(diagnosticROI) paintAX=\(diagnosticPriorityFrame)"
-      + " row=\(starredRowFrame) rowPoint=\(diagnosticRowClickPoint)"
-      + " rowPointInAX=\(diagnosticPriorityFrame.contains(diagnosticRowClickPoint))"
-      + " rowPointInVisible=\(host.visibleRect.contains(diagnosticRowClickPoint))"
-      + " targetRGBA=\(diagnosticTargetRGBA) sampleRGBA=\(diagnosticSampleRGBA) pixel=\(diagnosticPixelX),\(diagnosticPixelY)"
-      + " explicitAppearance=\(window.appearance != nil) effectiveDark=\(host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)"
-    print(String(decoding: diagnosticPaint.utf8.prefix(1000), as: UTF8.self) + " truncated=\(diagnosticPaint.utf8.count > 1000)")
-    #expect(
-      personalDictionaryAccentPixelCount(
-        in: screenshot,
-        host: host,
-        frame: goldFrame,
-        accent: personalDictionaryPriorityStarColor(
-          appearance: appearance,
-          windowAppearance: window.appearance
-        ),
-        matchingTolerance: 0.18
-      ) > 0
-    )
-    #expect(
-      personalDictionaryColorContrast(
-        personalDictionaryPriorityStarColor(
-          appearance: appearance,
-          windowAppearance: window.appearance
-        ),
-        theme.nsColor(.window)
-      ) > 3
-    )
-
-    let dispatchPriorityAXFrame = try personalDictionarySettingsAccessibilityFrame(
-      starredPriorityID,
-      in: host
-    )
-    try #require(abs(dispatchPriorityAXFrame.width - 32) < 1)
-    try #require(abs(dispatchPriorityAXFrame.height - 32) < 1)
-    let dispatchPriorityFrame = personalDictionaryHostFrame(
-      fromScreenFrame: dispatchPriorityAXFrame,
-      in: host
-    )
-    let diagnosticClickPoint = NSPoint(
-      x: dispatchPriorityFrame.maxX - 1,
-      y: dispatchPriorityFrame.midY
-    )
-    try #require(dispatchPriorityFrame.contains(diagnosticClickPoint))
-    let diagnosticDispatch = "[F93-6178:star-dispatch] dark=\(appearance == .dark)"
-      + " ax=\(dispatchPriorityFrame) click=\(diagnosticClickPoint)"
-      + " inAX=\(dispatchPriorityFrame.contains(diagnosticClickPoint))"
-      + " active=\(NSApp.isActive) key=\(window.isKeyWindow) keyOwned=\(NSApp.keyWindow === window)"
-      + " visible=\(window.isVisible)"
-    print(String(decoding: diagnosticDispatch.utf8.prefix(1000), as: UTF8.self) + " truncated=\(diagnosticDispatch.utf8.count > 1000)")
-    try sendPersonalDictionaryMouseClick(at: diagnosticClickPoint, in: host, window: window)
-    await settlePersonalDictionarySettingsHost(host)
-    let unstarDeadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while viewModel.entries.first(where: { $0.id == starredEntry.id })?.isPriority != false,
-      ContinuousClock.now < unstarDeadline
-    {
-      try await Task.sleep(for: .milliseconds(20))
-      await settlePersonalDictionarySettingsHost(host)
-    }
-    let diagnosticPriorityAfterClick = viewModel.entries.first(where: { $0.id == starredEntry.id })?.isPriority
-    let diagnosticState = "[F93-6178:star-click] dark=\(appearance == .dark)"
-      + " beforePresent=\(diagnosticPriorityBeforeClick != nil) beforeStarred=\(diagnosticPriorityBeforeClick == true)"
-      + " afterPresent=\(diagnosticPriorityAfterClick != nil) afterStarred=\(diagnosticPriorityAfterClick == true)"
-      + " revisionBefore=\(diagnosticRevisionBeforeClick) revisionAfter=\(viewModel.revision)"
-      + " active=\(NSApp.isActive) key=\(window.isKeyWindow) keyOwned=\(NSApp.keyWindow === window) visible=\(window.isVisible)"
-      + " editPresent=\(viewModel.entryEdit != nil) deletePresent=\(viewModel.pendingEntryDeletion != nil)"
-      + " errorPresent=\(viewModel.errorMessage != nil) sheetPresent=\(window.attachedSheet != nil)"
-    print(String(decoding: diagnosticState.utf8.prefix(1000), as: UTF8.self) + " truncated=\(diagnosticState.utf8.count > 1000)")
-    #expect(viewModel.entries.first(where: { $0.id == starredEntry.id })?.isPriority == false)
-    #expect(viewModel.pendingEntryDeletion == nil)
-
-    let unstarredPriorityID = "settings-vocabulary-entry-priority-\(unstarredEntry.id.uuidString)"
-    let unstarredDeleteID = "settings-vocabulary-entry-delete-\(unstarredEntry.id.uuidString)"
-    #expect(
-      personalDictionarySettingsAccessibilityElement(
-        withAccessibilityIdentifier: unstarredPriorityID,
-        in: host
-      ) == nil
-    )
-    #expect(
-      personalDictionarySettingsAccessibilityElement(
-        withAccessibilityIdentifier: unstarredDeleteID,
-        in: host
-      ) == nil
+      personalDictionaryAccessibilityString(row, attribute: "accessibilityValue")?.contains("Starred") == true
     )
   }
 }
@@ -2165,101 +2375,34 @@ func personalDictionaryUsesSharedHeaderAndResponsiveToolbarAndRetainsSuggestionR
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
 
-  let toolbarStart = try #require(
-    settingsSource.range(of: "private var dictionaryToolbar: some View")
-  )
-  let searchControlStart = try #require(
-    settingsSource.range(
-      of: "private var searchTrigger: some View",
-      range: toolbarStart.upperBound..<settingsSource.endIndex
-    )
-  )
-  let toolbarSource = settingsSource[toolbarStart.lowerBound..<searchControlStart.lowerBound]
-
-  #expect(settingsSource.contains(
-    "SettingsPageHeader(\n          section: .vocabulary,\n          title: \"Dictionary\",\n          searchRequest: visibleSearchRequest"
-  ))
-  #expect(settingsSource.contains("SettingsSearchProbe(identifier: \"settings-vocabulary-toolbar-divider\")"))
-  #expect(!toolbarSource.contains("Text(\"Dictionary\")"))
-  #expect(!settingsSource.contains("ForEach(PersonalDictionarySettingsViewModel.Filter.allCases)"))
-  #expect(toolbarSource.contains("private var suggestionsHeaderAction: some View"))
-  #expect(toolbarSource.contains(
-    #"Button(opensReview ? (count > 0 ? "Suggestions \(count)" : "Suggestions") : title)"#
-  ))
-  #expect(toolbarSource.contains(
-    ".modifier(DictionaryPaperButton(darkSolid: darkSolid, fallback: .smallBordered))"
-  ))
-  #expect(settingsSource.contains(
-    "case .smallBordered:\n          content.fleckUIFont(.footnote, weight: .medium).buttonStyle(.bordered).controlSize(.small)"
-  ))
-  #expect(toolbarSource.contains(".accessibilityLabel(title)"))
-  #expect(toolbarSource.contains(".accessibilityHint("))
-  #expect(toolbarSource.contains("searchActions"))
-  #expect(toolbarSource.contains("searchControl"))
-  #expect(toolbarSource.contains("sortControl"))
-  #expect(toolbarSource.contains("reloadControl"))
-  #expect(toolbarSource.contains("Button(\"Add entry\")"))
-  #expect(!settingsSource.contains("vocabularyFilter"))
-  #expect(settingsSource.contains(".popover(isPresented: optionsPresentation"))
-  #expect(settingsSource.contains("Color(nsColor: .controlBackgroundColor)"))
-  #expect(settingsSource.contains("RoundedRectangle(cornerRadius: 12, style: .continuous)"))
-  #expect(settingsSource.contains(".frame(maxWidth: .infinity, minHeight: 48"))
-  #expect(settingsSource.contains("Divider().padding(.leading, 12)"))
-  #expect(!settingsSource.contains(".frame(maxWidth: .infinity, minHeight: 280"))
-  #expect(!settingsSource.contains("private var dictionaryPanel: some View"))
-  #expect(settingsSource.contains("private var transferFooter: some View"))
-  #expect(settingsSource.contains(".id(SettingsSearchTarget.vocabularyTransferFooter)"))
-  #expect(settingsSource.contains("private struct PersonalDictionaryEntryRow: View"))
-  #expect(settingsSource.contains("focusedAction"))
-  #expect(settingsSource.contains("onHover"))
-  #expect(settingsSource.contains("Button(\"Delete\", role: .destructive)"))
-  #expect(settingsSource.contains("viewModel.claimEntryDeletionConfirmation()"))
-  #expect(settingsSource.contains("viewModel.confirmEntryDeletion(request)"))
-  #expect(settingsSource.contains("accessibilityLabel: entry.isPriority\n"))
-  #expect(settingsSource.contains(": \"Star \\(entry.preferredForm)\""))
-  #expect(settingsSource.contains(".opacity(showsActions || entry.isPriority ? 1 : 0)"))
-  #expect(settingsSource.contains(".allowsHitTesting(showsActions || entry.isPriority)"))
-  let rowStart = try #require(
-    settingsSource.range(of: "private struct PersonalDictionaryEntryRow: View")
-  )
-  let editStart = try #require(
-    settingsSource.range(
-      of: "Button(action: onEdit)",
-      range: rowStart.upperBound..<settingsSource.endIndex
-    )
-  )
-  let actionStart = try #require(
-    settingsSource.range(
-      of: "HStack(spacing: 4)",
-      range: editStart.upperBound..<settingsSource.endIndex
-    )
-  )
-  let editSource = settingsSource[editStart.lowerBound..<actionStart.lowerBound]
-  let rowActionsSource = settingsSource[actionStart.lowerBound...]
-  #expect(!editSource.contains("star.fill"))
-  #expect(rowActionsSource.contains("systemImage: entry.isPriority ? \"star.fill\" : \"star\""))
-  #expect(settingsSource.contains("isHovered || isFocused"))
-  #expect(rowActionsSource.contains(".opacity(showsActions ? 1 : 0)"))
-  #expect(rowActionsSource.contains(".allowsHitTesting(showsActions)"))
-  #expect(rowActionsSource.contains(".frame(width: 32, height: 32)"))
-  #expect(rowActionsSource.contains(".contentShape(Rectangle())"))
-  #expect(rowActionsSource.contains(".focused($focusedAction, equals: action)"))
-  #expect(
-    rowActionsSource.contains(".accessibilityFocused($accessibilityFocusedAction, equals: action)")
-  )
-  #expect(
-    rowActionsSource.contains("isPriority ? priorityStarColor : theme.color(.textSecondary)")
-  )
-  #expect(settingsSource.contains("NSColor.systemYellow"))
-  #expect(settingsSource.contains("theme.appearance == .light"))
-  #expect(settingsSource.contains("blended(withFraction: 0.35, of: .black)"))
-  #expect(settingsSource.contains("Text(\"Transfer\")"))
-  #expect(!settingsSource.contains("DisclosureGroup(\"Transfer\""))
+  #expect(pageSource.contains(".background(SettingsPageHeaderProbe())"))
+  #expect(pageSource.contains(".settingsSearchAnchor(.section(.vocabulary), request: visibleSearchRequest)"))
+  #expect(pageSource.contains("private var tabs: some View"))
+  #expect(pageSource.contains("tab(\"Words\", count: viewModel.entries.count, filter: .all)"))
+  #expect(pageSource.contains("tab(\"Suggestions\", count: viewModel.suggestions.count, filter: .suggestions)"))
+  #expect(pageSource.contains(".accessibilityAddTraits(selected ? .isSelected : [])"))
+  #expect(pageSource.contains(".accessibilityHint("))
+  #expect(pageSource.contains("searchField"))
+  #expect(pageSource.contains("sortControl"))
+  #expect(!pageSource.contains("reloadControl"))
+  #expect(!pageSource.contains("vocabularyFilter"))
+  #expect(!pageSource.contains(".popover("))
+  #expect(pageSource.contains("transferMenuAnchor.present(") || pageSource.contains("anchor.present(items, edge: .trailing)"))
+  #expect(pageSource.contains("private var wordList: some View"))
+  #expect(pageSource.contains("private var suggestionList: some View"))
+  #expect(pageSource.contains("Button(\"Delete\", role: .destructive)"))
+  #expect(pageSource.contains("viewModel.claimEntryDeletionConfirmation()"))
+  #expect(pageSource.contains("viewModel.confirmEntryDeletion(request)"))
+  #expect(pageSource.contains("Button(entry.isPriority ? \"Unstar\" : \"Star\", action: star)"))
+  #expect(pageSource.contains("if isStarred {"))
+  #expect(pageSource.contains(".onHover"))
+  #expect(pageSource.contains(".opacity(showsActions ? 1 : 0)"))
+  #expect(pageSource.contains(".allowsHitTesting(showsActions)"))
 }
 
 @Test
@@ -2295,6 +2438,44 @@ func personalDictionaryVocabularySortOrdersEntriesInBothDirections() {
     .map(\.id)
   #expect(ascendingTies == [settingsUUID(6), settingsUUID(5)])
   #expect(descendingTies == ascendingTies)
+}
+
+@Test
+func personalDictionaryVocabularySortProjectsKeysOnceAndKeepsAccentTieBreaks() {
+  let used = Date(timeIntervalSince1970: 200)
+  let recent = Date(timeIntervalSince1970: 300)
+  let entries = [
+    PersonalDictionaryEntry(
+      id: settingsUUID(1), preferredForm: "Café", usage: .init(useCount: 3, lastUsedAt: used)
+    ),
+    PersonalDictionaryEntry(
+      id: settingsUUID(2), preferredForm: "CAFE", usage: .init(useCount: 3, lastUsedAt: used)
+    ),
+    PersonalDictionaryEntry(
+      id: settingsUUID(3), preferredForm: "CAFE", usage: .init(useCount: 3, lastUsedAt: used)
+    ),
+    PersonalDictionaryEntry(id: settingsUUID(4), preferredForm: "Zulu", usage: .init(useCount: 7)),
+    PersonalDictionaryEntry(
+      id: settingsUUID(5), preferredForm: "Alpha", usage: .init(useCount: 3, lastUsedAt: recent)
+    ),
+    PersonalDictionaryEntry(id: settingsUUID(6), preferredForm: "Pinned", isPriority: true),
+  ]
+  let expected: [(SettingsVocabularySortOrder, [UInt8])] = [
+    (.aToZ, [6, 5, 2, 3, 1, 4]),
+    (.zToA, [6, 4, 2, 3, 1, 5]),
+    (.recentlyUsed, [6, 5, 1, 2, 3, 4]),
+    (.mostUsed, [6, 4, 5, 1, 2, 3]),
+  ]
+
+  for (mode, order) in expected {
+    var keyReads = 0
+    let result = mode.sorted(Array(entries.reversed()), by: {
+      keyReads += 1
+      return $0.preferredForm
+    }, id: \.id, priority: \.isPriority, usage: \.usage)
+    #expect(result.map(\.id) == order.map(settingsUUID))
+    #expect(keyReads == entries.count)
+  }
 }
 
 @Test
@@ -2368,7 +2549,7 @@ func personalDictionaryEntryListSortPassesUsageMetadata() throws {
     .deletingLastPathComponent()
     .deletingLastPathComponent()
   let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
   let sortStart = try #require(
@@ -2402,56 +2583,32 @@ func personalDictionarySortPopoverKeepsSearchAndKeyboardInteractionsAccessible()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  let settingsSource = try String(
-    contentsOf: repository.appendingPathComponent("Sources/FleckApp/SettingsView.swift"),
+  let pageSource = try String(
+    contentsOf: repository.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
     encoding: .utf8
   )
-  let sortStart = try #require(settingsSource.range(of: "private var sortOrdersForCurrentFilter:"))
-  let reloadStart = try #require(
-    settingsSource.range(
-      of: "private var reloadControl: some View",
-      range: sortStart.upperBound..<settingsSource.endIndex
+
+  let sortStart = try #require(pageSource.range(of: "private var sortControl: some View"))
+  let sortEnd = try #require(
+    pageSource.range(
+      of: "private var messages: some View",
+      range: sortStart.upperBound..<pageSource.endIndex
     )
   )
-  let sortSource = settingsSource[sortStart.lowerBound..<reloadStart.lowerBound]
+  let sortSource = pageSource[sortStart.lowerBound..<sortEnd.lowerBound]
 
   #expect(sortSource.contains("SettingsPaperMenuSelector("))
   #expect(sortSource.contains("title: \"Sort vocabulary\""))
-  #expect(sortSource.contains(".menuOrder(.fixed)"))
-  #expect(sortSource.contains("sortOrdersForCurrentFilter.map"))
-  #expect(sortSource.contains("SettingsVocabularySortOrder.allCases"))
-  #expect(sortSource.contains("viewModel.filter == .suggestions"))
-  #expect(sortSource.contains("sortOrder.suggestionSortOrder"))
-  #expect(sortSource.contains("sortOrder = order"))
-  #expect(sortSource.contains("if isSearchExpanded { isSearchFocused = true }"))
+  #expect(sortSource.contains("selection: $sortOrder"))
+  #expect(sortSource.contains("SettingsVocabularySortOrder.allCases.map"))
   #expect(sortSource.contains(".help(\"Usage reflects saved data, not live dictation.\")"))
   #expect(sortSource.contains(".accessibilityLabel(\"Sort vocabulary\")"))
-  #expect(sortSource.contains(".accessibilityValue(sortOrderForCurrentFilter.rawValue)"))
+  #expect(sortSource.contains(".accessibilityValue(sortOrder.rawValue)"))
   #expect(sortSource.contains(".settingsSearchAnchor(.vocabularySort, request: visibleSearchRequest)"))
   #expect(!sortSource.contains(".popover("))
-  #expect(settingsSource.contains(".onChange(of: searchRequest?.id, initial: true)"))
-  #expect(settingsSource.contains(".onChange(of: hasModalPresentation)"))
-  #expect(settingsSource.contains("guard isSearchExpanded, !isOptionsPresented, !hasModalPresentation else { return }"))
-  #expect(settingsSource.contains("closeSearch(source: .keyboard)"))
-
-  let optionsStart = try #require(
-    settingsSource.range(
-      of: "private var optionsPopover: some View",
-      range: settingsSource.startIndex..<sortStart.lowerBound
-    )
-  )
-  let optionsSource = settingsSource[optionsStart.lowerBound..<sortStart.lowerBound]
-  let optionsEscapeStart = try #require(optionsSource.range(of: ".onExitCommand {"))
-  let optionsEscapeDismissal = try #require(
-    optionsSource.range(
-      of: "beginOptionsDismissal(returnFocus: true)",
-      range: optionsEscapeStart.upperBound..<optionsSource.endIndex
-    )
-  )
-  let optionsEscapeSource = optionsSource[
-    optionsEscapeStart.lowerBound..<optionsEscapeDismissal.upperBound
-  ]
-  #expect(optionsEscapeSource.contains("guard isOptionsPresented, !hasModalPresentation"))
+  #expect(pageSource.contains("sortOrder.suggestionSortOrder.sorted("))
+  #expect(pageSource.contains(".onChange(of: searchRequest?.id, initial: true)"))
+  #expect(pageSource.contains(".onChange(of: hasModalPresentation)"))
 }
 
 private func settingsEntry(
@@ -2591,41 +2748,11 @@ private func requirePersonalDictionaryDeleteAccessibilityElement(
   window: NSWindow,
   viewModel: PersonalDictionarySettingsViewModel
 ) async throws {
-  let application = NSApplication.shared
-  let clock = ContinuousClock()
-  let deadline = clock.now.advanced(by: .seconds(2))
   do {
-    while clock.now < deadline {
-      try Task.checkCancellation()
-      host.layoutSubtreeIfNeeded()
-      host.displayIfNeeded()
-      window.displayIfNeeded()
-      try Task.checkCancellation()
-      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-        DispatchQueue.main.async {
-          continuation.resume()
-        }
-      }
-      try Task.checkCancellation()
-      guard clock.now < deadline else { break }
-      let deleteElementIsReady = application.isActive
-        && window.isKeyWindow
-        && application.keyWindow === window
-        && window.isVisible
-        && personalDictionarySettingsAccessibilityElement(
-          withAccessibilityIdentifier: identifier,
-          in: host
-        ) != nil
-      try Task.checkCancellation()
-      guard clock.now < deadline else { break }
-      if deleteElementIsReady {
-        return
-      }
-      try Task.checkCancellation()
-      try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(10))))
-      try Task.checkCancellation()
-    }
-    try #require(clock.now < deadline)
+    let elementReady = try await waitForPersonalDictionaryOwnedAccessibilityElement(
+      identifier, in: host, window: window
+    )
+    try #require(elementReady)
   } catch {
     print(
       personalDictionaryDeleteAdmissionDiagnostic(
@@ -2639,6 +2766,43 @@ private func requirePersonalDictionaryDeleteAccessibilityElement(
     )
     throw error
   }
+}
+
+@MainActor
+private func waitForPersonalDictionaryOwnedAccessibilityElement(
+  _ identifier: String, in host: NSView, window: NSWindow
+) async throws -> Bool {
+  let application = NSApplication.shared
+  let clock = ContinuousClock()
+  let deadline = clock.now.advanced(by: .seconds(2))
+  while clock.now < deadline {
+    try Task.checkCancellation()
+    host.layoutSubtreeIfNeeded()
+    host.displayIfNeeded()
+    window.displayIfNeeded()
+    try Task.checkCancellation()
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      DispatchQueue.main.async {
+        continuation.resume()
+      }
+    }
+    try Task.checkCancellation()
+    guard clock.now < deadline else { break }
+    let elementReady = application.isActive
+      && window.isKeyWindow
+      && application.keyWindow === window
+      && window.isVisible
+      && personalDictionarySettingsAccessibilityElement(
+        withAccessibilityIdentifier: identifier,
+        in: host
+      ) != nil
+    try Task.checkCancellation()
+    guard clock.now < deadline else { break }
+    if elementReady { return true }
+    try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(10))))
+  }
+  try Task.checkCancellation()
+  return false
 }
 
 @MainActor
@@ -2814,73 +2978,7 @@ private func movePersonalDictionaryDeleteAdmissionPointer(
   viewModel: PersonalDictionarySettingsViewModel
 ) async throws {
   do {
-    let pointOnScreen = personalDictionaryScreenPoint(
-      fromHostPoint: point,
-      host: host,
-      window: window
-    )
-    let screenFrame = screen.frame
-    let displayNumber = try #require(
-      screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-    )
-    let displayID = CGDirectDisplayID(displayNumber.uint32Value)
-    let displayBounds = CGDisplayBounds(displayID)
-    try #require(screen.visibleFrame.contains(pointOnScreen))
-    try #require(
-      screenFrame.width > 0 && screenFrame.height > 0
-        && displayBounds.width > 0 && displayBounds.height > 0
-    )
-    let pointInDisplay = CGPoint(
-      x: (pointOnScreen.x - screenFrame.minX) * displayBounds.width / screenFrame.width,
-      y: (screenFrame.maxY - pointOnScreen.y) * displayBounds.height / screenFrame.height
-    )
-    try #require(CGDisplayMoveCursorToPoint(displayID, pointInDisplay) == .success)
-    let pointerOnScreen = NSEvent.mouseLocation
-    let pointerInWindow = window.convertFromScreen(
-      NSRect(origin: pointerOnScreen, size: .zero)
-    ).origin
-    let eventNumber = PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber
-    PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber += 1
-    let event = try #require(
-      NSEvent.mouseEvent(
-        with: .mouseMoved,
-        location: pointerInWindow,
-        modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime,
-        windowNumber: window.windowNumber,
-        context: nil,
-        eventNumber: eventNumber,
-        clickCount: 0,
-        pressure: 0
-      )
-    )
-    var wasDeliveredToOwnedWindow = false
-    let monitor = try #require(
-      NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { observedEvent in
-        let observedEventNumber = observedEvent.eventNumber
-        let observedWindowNumber = observedEvent.windowNumber
-        MainActor.assumeIsolated {
-          if observedEventNumber == eventNumber
-            && observedWindowNumber == window.windowNumber
-          {
-            wasDeliveredToOwnedWindow = true
-          }
-        }
-        return observedEvent
-      }
-    )
-    defer { NSEvent.removeMonitor(monitor) }
-    NSApplication.shared.postEvent(event, atStart: false)
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: .seconds(2))
-    while !wasDeliveredToOwnedWindow && clock.now < deadline {
-      try Task.checkCancellation()
-      try await Task.sleep(for: .milliseconds(5))
-    }
-    try #require(
-      wasDeliveredToOwnedWindow,
-      "Owned mouse-moved event must reach AppKit dispatch"
-    )
+    try await movePersonalDictionaryOwnedPointer(to: point, in: host, window: window, screen: screen)
   } catch {
     print(
       personalDictionaryDeleteAdmissionDiagnostic(
@@ -2894,6 +2992,76 @@ private func movePersonalDictionaryDeleteAdmissionPointer(
     )
     throw error
   }
+}
+
+@MainActor
+private func movePersonalDictionaryOwnedPointer(
+  to point: NSPoint,
+  in host: NSView,
+  window: NSWindow,
+  screen: NSScreen
+) async throws {
+  let pointOnScreen = personalDictionaryScreenPoint(fromHostPoint: point, host: host, window: window)
+  try #require(
+    NSApp.isActive && NSApp.keyWindow === window && window.isKeyWindow && window.isVisible
+      && host.window === window && host.visibleRect.contains(point)
+      && window.frame.contains(pointOnScreen) && screen.visibleFrame.contains(pointOnScreen)
+  )
+  let screenFrame = screen.frame
+  let displayNumber = try #require(
+    screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+  )
+  let displayID = CGDirectDisplayID(displayNumber.uint32Value)
+  let displayBounds = CGDisplayBounds(displayID)
+  try #require(
+    screenFrame.width > 0 && screenFrame.height > 0
+      && displayBounds.width > 0 && displayBounds.height > 0
+  )
+  let pointInDisplay = CGPoint(
+    x: (pointOnScreen.x - screenFrame.minX) * displayBounds.width / screenFrame.width,
+    y: (screenFrame.maxY - pointOnScreen.y) * displayBounds.height / screenFrame.height
+  )
+  try #require(CGDisplayMoveCursorToPoint(displayID, pointInDisplay) == .success)
+  let pointerOnScreen = NSEvent.mouseLocation
+  try #require(personalDictionaryScreenPointsAreNear(pointerOnScreen, pointOnScreen))
+  let pointerInWindow = window.convertFromScreen(NSRect(origin: pointerOnScreen, size: .zero)).origin
+  let eventNumber = PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber
+  PersonalDictionaryDeleteAdmissionEventSequence.nextEventNumber += 1
+  let event = try #require(
+    NSEvent.mouseEvent(
+      with: .mouseMoved,
+      location: pointerInWindow,
+      modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber,
+      context: nil,
+      eventNumber: eventNumber,
+      clickCount: 0,
+      pressure: 0
+    )
+  )
+  var wasDeliveredToOwnedWindow = false
+  let monitor = try #require(
+    NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { observedEvent in
+      let observedEventNumber = observedEvent.eventNumber
+      let observedWindowNumber = observedEvent.windowNumber
+      MainActor.assumeIsolated {
+        if observedEventNumber == eventNumber && observedWindowNumber == window.windowNumber {
+          wasDeliveredToOwnedWindow = true
+        }
+      }
+      return observedEvent
+    }
+  )
+  defer { NSEvent.removeMonitor(monitor) }
+  NSApp.postEvent(event, atStart: false)
+  let clock = ContinuousClock()
+  let deadline = clock.now.advanced(by: .seconds(2))
+  while !wasDeliveredToOwnedWindow && clock.now < deadline {
+    try Task.checkCancellation()
+    try await Task.sleep(for: .milliseconds(5))
+  }
+  try #require(wasDeliveredToOwnedWindow, "Owned mouse-moved event must reach AppKit dispatch")
 }
 
 @MainActor
@@ -2968,20 +3136,15 @@ private func personalDictionarySettingsFieldIsFocused(
 }
 
 @MainActor
-private final class PersonalDictionaryUnclampedFixtureWindow: NSWindow {
-  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-    frameRect
-  }
-}
-
-@MainActor
 private func hostedPersonalDictionarySettingsSection(
   viewModel: PersonalDictionarySettingsViewModel,
   size: NSSize,
   dynamicTypeSize: DynamicTypeSize = .large,
   appearance: FleckThemeAppearance = .light,
   reduceMotion: Bool = false,
-  allowsOversizedPlacement: Bool = false
+  centersWindow: Bool = false,
+  initialHoveredID: UUID? = nil,
+  pinsViewport: Bool = false
 ) async -> (NSWindow, NSHostingView<AnyView>) {
   NSApplication.shared.accessibilitySetValue(
     true,
@@ -2999,34 +3162,57 @@ private func hostedPersonalDictionarySettingsSection(
       viewModel: viewModel,
       searchRequest: .constant(nil),
       pageScrollReadyRequestID: nil,
-      selectedSection: .constant(.vocabulary)
+      selectedSection: .constant(.vocabulary),
+      initialHoveredID: initialHoveredID
     )
     .environment(\.fleckThemeSnapshot, theme)
     .environment(\.colorScheme, theme.colorScheme)
     .environment(\.dynamicTypeSize, dynamicTypeSize)
     .environment(\._accessibilityReduceMotion, reduceMotion)
     .padding(12)
+    .background(theme.color(.window))
   )
   let host = NSHostingView(rootView: rootView)
-  let window: NSWindow =
-    allowsOversizedPlacement
-    ? PersonalDictionaryUnclampedFixtureWindow(
-      contentRect: NSRect(origin: .zero, size: size),
-      styleMask: [.titled],
-      backing: .buffered,
-      defer: false
-    )
-    : NSWindow(
-      contentRect: NSRect(origin: .zero, size: size),
-      styleMask: [.titled],
-      backing: .buffered,
-      defer: false
-    )
+  let style: NSWindow.StyleMask = [.titled]
+  var contentSize = size
+  if pinsViewport {
+    host.sizingOptions = []
+    if let visible = NSScreen.main?.visibleFrame, visible.height > 40 {
+      let available = NSWindow.contentRect(forFrameRect: visible.insetBy(dx: 0, dy: 20), styleMask: style)
+      contentSize.height = min(size.height, available.height)
+    }
+  }
+  let window = NSWindow(
+    contentRect: NSRect(origin: .zero, size: contentSize),
+    styleMask: style,
+    backing: .buffered,
+    defer: false
+  )
   window.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
   window.contentView = host
   window.makeKeyAndOrderFront(nil)
   await settlePersonalDictionarySettingsHost(host)
+  if centersWindow, let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+    centerPersonalDictionaryTestWindow(window, in: visible)
+    await settlePersonalDictionarySettingsHost(host)
+  }
   return (window, host)
+}
+
+@MainActor
+private func centerPersonalDictionaryTestWindow(_ window: NSWindow, in visible: NSRect) {
+  let frame = window.frame
+  let top =
+    frame.height > visible.height - 40
+    ? visible.maxY - 40
+    : visible.minY + (visible.height + frame.height) / 2
+  window.setFrame(
+    NSRect(
+      x: visible.midX - frame.width / 2, y: top - frame.height,
+      width: frame.width, height: frame.height
+    ),
+    display: false
+  )
 }
 
 @MainActor
@@ -3035,18 +3221,21 @@ private func personalDictionarySettingsViews(in view: NSView) -> [NSView] {
 }
 
 @MainActor
-private func personalDictionarySearchPlaceholder(_ field: NSTextField) -> String? {
-  field.placeholderAttributedString?.string ?? field.placeholderString
+private func personalDictionaryProbeFrame(_ identifier: String, in host: NSView) throws -> CGRect {
+  let probe = try #require(personalDictionarySettingsView(withAccessibilityIdentifier: identifier, in: host))
+  return host.convert(probe.bounds, from: probe)
 }
 
 @MainActor
 private func personalDictionaryLocalSearchTextField(in view: NSView) -> NSTextField? {
-  personalDictionarySettingsViews(in: view)
+  guard let box = try? personalDictionaryProbeFrame("settings-vocabulary-search-box", in: view) else {
+    return nil
+  }
+  return personalDictionarySettingsViews(in: view)
     .compactMap { $0 as? NSTextField }
     .first { field in
-      !(field is NSSearchField)
-        && (personalDictionarySearchPlaceholder(field) == "Search vocabulary"
-          || field.accessibilityIdentifier() == "settings-search-target-vocabulary-search")
+      !(field is NSSearchField) && field.isEditable
+        && box.contains(view.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), from: field))
     }
 }
 
@@ -3066,13 +3255,35 @@ private func personalDictionarySettingsAccessibilityFrame(
 }
 
 @MainActor
+private func personalDictionaryAccessibilityElementFrame(_ element: NSObject) throws -> CGRect {
+  let frame = try #require(element.value(forKey: "accessibilityFrame") as? NSValue)
+  return frame.rectValue
+}
+
+@MainActor
+private func personalDictionaryAccessibilityElement(
+  labelled label: String,
+  in view: NSView
+) -> NSObject? {
+  var visited: Set<ObjectIdentifier> = []
+  return personalDictionaryAccessibilityElement(
+    matching: { personalDictionaryAccessibilityString($0, attribute: "accessibilityLabel") == label },
+    in: view,
+    visited: &visited,
+    depth: 0
+  )
+}
+
+@MainActor
 private func personalDictionarySettingsAccessibilityElement(
   withAccessibilityIdentifier identifier: String,
   in view: NSView
 ) -> NSObject? {
   var visited: Set<ObjectIdentifier> = []
   return personalDictionaryAccessibilityElement(
-    withAccessibilityIdentifier: identifier,
+    matching: {
+      personalDictionaryAccessibilityString($0, attribute: "accessibilityIdentifier") == identifier
+    },
     in: view,
     visited: &visited,
     depth: 0
@@ -3081,7 +3292,7 @@ private func personalDictionarySettingsAccessibilityElement(
 
 @MainActor
 private func personalDictionaryAccessibilityElement(
-  withAccessibilityIdentifier identifier: String,
+  matching predicate: @MainActor (NSObject) -> Bool,
   in value: Any,
   visited: inout Set<ObjectIdentifier>,
   depth: Int
@@ -3092,19 +3303,11 @@ private func personalDictionaryAccessibilityElement(
     return nil
   }
 
-  let identifierSelector = NSSelectorFromString("accessibilityIdentifier")
-  let currentIdentifier = element.responds(to: identifierSelector)
-    ? element.perform(identifierSelector)?.takeUnretainedValue() as? String
-    : nil
-  if currentIdentifier == identifier { return element }
+  if predicate(element) { return element }
 
-  let childrenSelector = NSSelectorFromString("accessibilityChildren")
-  let children = element.responds(to: childrenSelector)
-    ? element.perform(childrenSelector)?.takeUnretainedValue() as? [Any]
-    : nil
-  for child in children ?? [] {
+  for child in personalDictionaryAccessibilityChildren(element) {
     if let match = personalDictionaryAccessibilityElement(
-      withAccessibilityIdentifier: identifier,
+      matching: predicate,
       in: child,
       visited: &visited,
       depth: depth + 1
@@ -3113,6 +3316,13 @@ private func personalDictionaryAccessibilityElement(
     }
   }
   return nil
+}
+
+@MainActor
+private func personalDictionaryAccessibilityChildren(_ element: NSObject) -> [Any] {
+  let selector = NSSelectorFromString("accessibilityChildren")
+  guard element.responds(to: selector) else { return [] }
+  return element.perform(selector)?.takeUnretainedValue() as? [Any] ?? []
 }
 
 @MainActor
@@ -3132,25 +3342,6 @@ private func personalDictionaryHostFrame(
 ) -> CGRect {
   guard let window = host.window else { return .zero }
   return host.convert(window.convertFromScreen(frame), from: nil)
-}
-
-@MainActor
-private func positionPersonalDictionarySortForOpening(
-  _ identifier: String, in host: NSView, window: NSWindow
-) async throws {
-  let visible = try #require(window.screen).visibleFrame
-  let before = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
-  let requiredBottom = visible.minY + 4 + 8 + 80
-  if before.minY < requiredBottom {
-    let origin = window.frame.origin
-    window.setFrameOrigin(NSPoint(x: origin.x, y: origin.y + requiredBottom - before.minY))
-    await settlePersonalDictionarySettingsHost(host)
-  }
-  let sort = try personalDictionarySettingsAccessibilityFrame(identifier, in: host)
-  try #require(
-    visible.contains(sort) && sort.minY >= requiredBottom - 0.5,
-    "Sort must have usable room below: trigger \(sort), owner \(window.frame), screen \(visible)"
-  )
 }
 
 @MainActor
@@ -3276,9 +3467,52 @@ private func movePersonalDictionaryPointer(
 }
 
 @MainActor
+private func recordPersonalDictionaryFailure(in host: NSView, name: String, detail: String) {
+  guard let path = ProcessInfo.processInfo.environment["FLECK_DICTIONARY_SETTINGS_FAILURE_DIR"],
+    !path.isEmpty
+  else { return }
+
+  let directory = URL(fileURLWithPath: path, isDirectory: true)
+  let window = host.window
+  var lines = [
+    detail,
+    "appActive=\(NSApp.isActive) keyWindow=\(window?.isKeyWindow ?? false) firstResponder=\(window?.firstResponder is NSTextView ? "text view" : "other")",
+    "windowFrame=\(window?.frame ?? .zero) hostBounds=\(host.bounds) visibleFrame=\(window?.screen?.visibleFrame ?? .zero)",
+  ]
+  var visited = Set<ObjectIdentifier>()
+  func append(_ element: NSObject, depth: Int) {
+    guard depth < 48, visited.count < 256,
+      visited.insert(ObjectIdentifier(element)).inserted
+    else { return }
+    let role = personalDictionaryAccessibilityString(element, attribute: "accessibilityRole") ?? "-"
+    let identifier = personalDictionaryAccessibilityString(element, attribute: "accessibilityIdentifier") ?? "-"
+    lines.append("\(String(repeating: " ", count: depth))\(role) \(identifier.prefix(160))")
+    for child in personalDictionaryAccessibilityChildren(element) {
+      if let child = child as? NSObject { append(child, depth: depth + 1) }
+    }
+  }
+  append(host, depth: 0)
+  do {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try lines.joined(separator: "\n").write(
+      to: directory.appendingPathComponent("\(name)-ax.txt"), atomically: true, encoding: .utf8
+    )
+  } catch {
+    print("Failed to write Vocabulary accessibility diagnostics for \(name)")
+  }
+  do {
+    _ = try capturePersonalDictionaryHost(host, name: name, directory: directory)
+  } catch {
+    print("Failed to write Vocabulary host capture for \(name)")
+  }
+}
+
+@MainActor
 private func capturePersonalDictionaryHost(
   _ host: NSView,
-  name: String
+  name: String,
+  directory: URL? = ProcessInfo.processInfo.environment["FLECK_DICTIONARY_SETTINGS_CAPTURE_DIR"]
+    .map { URL(fileURLWithPath: $0, isDirectory: true) }
 ) throws -> NSBitmapImageRep {
   host.layoutSubtreeIfNeeded()
   host.displayIfNeeded()
@@ -3301,17 +3535,14 @@ private func capturePersonalDictionaryHost(
   image.size = host.bounds.size
   host.cacheDisplay(in: host.bounds, to: image)
 
-  if let directory = ProcessInfo.processInfo.environment[
-    "FLECK_DICTIONARY_SETTINGS_CAPTURE_DIR"
-  ] {
-    let captureDirectory = URL(fileURLWithPath: directory, isDirectory: true)
+  if let directory {
     try FileManager.default.createDirectory(
-      at: captureDirectory,
+      at: directory,
       withIntermediateDirectories: true
     )
     let data = try #require(image.representation(using: .png, properties: [:]))
     try data.write(
-      to: captureDirectory.appendingPathComponent("\(name).png"),
+      to: directory.appendingPathComponent("\(name).png"),
       options: .atomic
     )
   }
@@ -3356,22 +3587,6 @@ private func personalDictionaryAccentPixelCount(
     }
   }
   return matchingPixels
-}
-
-@MainActor
-private func personalDictionaryPriorityStarColor(
-  appearance: FleckThemeAppearance,
-  windowAppearance: NSAppearance?
-) -> NSColor {
-  var color = NSColor.systemYellow.usingColorSpace(.deviceRGB) ?? .yellow
-  windowAppearance?.performAsCurrentDrawingAppearance {
-    let yellow = NSColor.systemYellow
-    let visibleYellow = appearance == .light
-      ? yellow.blended(withFraction: 0.35, of: .black) ?? yellow
-      : yellow
-    color = visibleYellow.usingColorSpace(.deviceRGB) ?? color
-  }
-  return color
 }
 
 @MainActor

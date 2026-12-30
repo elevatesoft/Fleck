@@ -1,4 +1,3 @@
-import CoreGraphics
 import FleckCore
 import Foundation
 import Testing
@@ -47,25 +46,6 @@ func continuousAppearanceSliderAdjustmentsRetainOnePercentSteps() {
   #expect(SettingsPercentSlider.adjustedValue(0.55, direction: -1, in: opacity) == 0.55)
   #expect(SettingsPercentSlider.adjustedValue(1, direction: 1, in: opacity) == 1)
   #expect(SettingsPercentSlider.adjustedValue(0.03, direction: -1, in: 0...1) == 0.02)
-}
-
-@Test @MainActor
-func appearanceInputsDetectReplacedBackgroundImage() throws {
-  func makeImage() throws -> CGImage {
-    let context = try #require(CGContext(
-      data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
-      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-    return try #require(context.makeImage())
-  }
-  let preferences = AppPreferences()
-  let first = try makeImage()
-  let second = try makeImage()
-  let initial = SettingsAppearanceInputs(
-    preferences: preferences, hasImage: true, backgroundIsBusy: false, image: first)
-  #expect(initial == SettingsAppearanceInputs(
-    preferences: preferences, hasImage: true, backgroundIsBusy: false, image: first))
-  #expect(initial != SettingsAppearanceInputs(
-    preferences: preferences, hasImage: true, backgroundIsBusy: false, image: second))
 }
 
 @Test

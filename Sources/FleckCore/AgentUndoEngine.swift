@@ -1,6 +1,10 @@
 import Foundation
 
 public enum AgentUndoEngine {
+  public static func canInvert(_ patch: AgentTextPatch, in body: String) -> Bool {
+    (try? resolvedRange(for: patch, in: body)) != nil
+  }
+
   public static func inverting(
     _ patch: AgentTextPatch,
     in body: String

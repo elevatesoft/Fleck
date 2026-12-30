@@ -6,6 +6,21 @@
 
   @testable import FleckApp
 
+  @Test func inlineSourceContainsMatchesStringContainsForMarkersAndBridgedText() {
+    let long = String(repeating: "Long 🧪 prefix. ", count: 2048)
+    let bridged = NSString(string: long + "```fleck-table-chart\n") as String
+    for source in [
+      "", "|", "a | b", "---", "|---|", "- -- ---", "```fleck-table-chart", "fleck-table-chart-x",
+      "fleck-table-char", "e\u{301}---", "a\0|\0---", long, bridged,
+    ] {
+      for needle in ["|", "---", "fleck-table-chart"] as [StaticString] {
+        #expect(
+          inlineSourceContains(source, needle) == source.contains("\(needle)"),
+          "\(needle) in \(source.prefix(24))")
+      }
+    }
+  }
+
   @Test func inlineSourceComparisonPreservesExactBytesThroughStorageBridging() {
     let prefix = String(repeating: "Long 🧪 prefix. ", count: 2048)
     for (lhs, rhs) in [
@@ -22,6 +37,43 @@
     }
   }
 
+  @Test func inlineNativeSourceCopiesBridgedStringsToContiguousUTF8() {
+    let cases = ["", "plain", "é e\u{301} 🧪👩🏽‍💻", String(repeating: "Long 🧪 text. ", count: 4096)]
+    for text in cases {
+      let bridged = NSMutableString(string: text) as String
+      let native = inlineNativeSource(bridged)
+      #expect(native.utf8.withContiguousStorageIfAvailable { _ in () } != nil)
+      #expect(native.utf8.elementsEqual(text.utf8))
+    }
+  }
+
+  @MainActor @Test func sourceChangeMatchesTheUTF16ReferenceForBridgedAndNativeStrings() {
+    func reference(_ previous: String, _ current: String) -> (Int, Int, Int) {
+      let old = previous.utf16
+      let new = current.utf16
+      let prefix = zip(old, new).prefix(while: { $0 == $1 }).count
+      let shared = zip(old.reversed(), new.reversed())
+        .prefix(min(old.count, new.count) - prefix).prefix(while: { $0 == $1 }).count
+      return (prefix, old.count - shared, new.count - shared)
+    }
+    let long = String(repeating: "Row | 12 | 34\n", count: 3000)
+    let pairs: [(String, String)] = [
+      ("", ""), ("", "a"), ("a", ""), ("abc", "abc"), ("abc", "abxc"), ("abxc", "abc"),
+      ("aaa", "aa"), ("aa", "aaa"), ("😀 x", "😁 x"), ("é", "e\u{301}"),
+      (long, long + "!"), (long, "!" + long),
+      (long, String(long.prefix(40_000)) + "x" + String(long.dropFirst(40_000))),
+    ]
+    for (previous, current) in pairs {
+      let expected = reference(previous, current)
+      for bridged in [false, true] {
+        let a = bridged ? NSMutableString(string: previous) as String : previous
+        let b = bridged ? NSMutableString(string: current) as String : current
+        let change = InlineNoteDataIndex.SourceChange(previous: a, current: b)
+        #expect((change.prefix, change.previousSuffix, change.currentSuffix) == expected)
+      }
+    }
+  }
+
   @MainActor
   private final class GeometryShiftObserver: NSObject {
     let prior: String?
@@ -31,7 +83,7 @@
 
     @objc func storageWillProcess(_ notification: Notification) {
       guard let storage = notification.object as? NSTextStorage else { return }
-      result = InlineNoteSourceShift.isPlainWordCharacterShift(in: storage, from: prior)
+      result = InlineNoteDataIndex.isPlainWordCharacterShift(in: storage, from: prior)
     }
   }
 
@@ -50,6 +102,16 @@
     }
     #expect(qualifies("# Weekly\n", offset: 5, length: 0, replacement: "x") == true)
     #expect(qualifies("# Weekxly\n", offset: 6, length: 1, replacement: "") == true)
+    let ascii661 = String(repeating: "a", count: 661) + "\n"
+    #expect(qualifies(ascii661, offset: 0, length: 0, replacement: "x") == true)
+    #expect(qualifies("x" + ascii661, offset: 0, length: 1, replacement: "") == true)
+    #expect(qualifies(String(repeating: "a", count: 1024) + "\n", offset: 0, length: 0, replacement: "x") == false)
+    #expect(qualifies("Weekly notes\n", offset: 0, length: 0, replacement: "x") == true)
+    #expect(qualifies("xWeekly notes\n", offset: 0, length: 1, replacement: "") == true)
+    #expect(qualifies("Weekly notes\n", offset: 0, length: 0, replacement: "\n") == false)
+    #expect(qualifies("Weekly notes\n", offset: 0, length: 0, replacement: "xy") == false)
+    #expect(qualifies("Weekly|Total\n", offset: 0, length: 0, replacement: "x") == false)
+    #expect(qualifies("| Weekly | Total |\n", offset: 0, length: 0, replacement: "x") == false)
     #expect(qualifies("# Weekly\n", offset: 5, length: 0, replacement: "x", directSource: false) == false)
     #expect(qualifies("# Weekly\n", offset: 5, length: 0, replacement: "|") == false)
     #expect(qualifies("| Weekly | Total |", offset: 6, length: 0, replacement: "x") == false)

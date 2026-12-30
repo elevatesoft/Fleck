@@ -71,6 +71,7 @@
     private enum SaveErrorOwner: Equatable {
       case persistence
       case folder(id: UUID?)
+      case dictationHistoryRetry(captureID: UUID)
       case trash
       case unavailableNoteLink
     }
@@ -85,14 +86,25 @@
           cachedSharedNoteIDs = nil
           agentActivityWorkspaceGeneration &+= 1
         }
-        if workspace != oldValue {
+        let notesChanged = workspace.notes != oldValue.notes
+        let selectionChanged = workspace.selectedNoteID != oldValue.selectedNoteID
+        let foldersChanged = notesChanged ? false : workspace.folders != oldValue.folders
+        let ledgerChanged = (notesChanged || foldersChanged)
+          ? false : workspace.dictationFilingLedger != oldValue.dictationFilingLedger
+        if notesChanged || selectionChanged || foldersChanged || ledgerChanged {
           persistenceGeneration += 1
+          if (notesChanged || foldersChanged || ledgerChanged) && !isDictationWorkspaceWrite {
+            dictationWorkspaceGeneration &+= 1
+          }
         }
       }
     }
     private var quietWorkspacePublication: Task<Void, Never>?
     private var quietWorkspaceHoldStart: ContinuousClock.Instant?
     var quietWorkspaceHold: (pause: Duration, limit: Duration) = (.milliseconds(400), .seconds(10))
+    var vocabularyLearning: VocabularyLearningMonitor? {
+    didSet { vocabularyLearning?.isEnabled = preferences.suggestVocabularyFromEdits }
+  }
     private var quietHeldRevision: (noteID: UUID, revision: UInt64)?
     private(set) var quietlyAnnouncedRevision: (noteID: UUID, revision: UInt64)?
     @Published var preferences = AppPreferences() {
@@ -100,17 +112,34 @@
         if !preferences.showAgentUpdateBanners {
           agentBannerPresentation = nil
         }
+        vocabularyLearning?.isEnabled = preferences.suggestVocabularyFromEdits
         if preferences.theme != oldValue.theme {
           let reduceMotion = AppMotion.isReduced(
             system: reduceMotionProvider(),
             app: preferences.reduceMotionInFleck
           )
-          FleckAppearanceTransition.crossfade(reduceMotion: reduceMotion) {
-            self.applyApplicationAppearance()
+          if suppressesAppearanceCrossfade || !hasFinishedInitialLoad {
+            applyApplicationAppearance()
+          } else {
+            FleckAppearanceTransition.crossfade(reduceMotion: reduceMotion) {
+              self.applyApplicationAppearance()
+            }
           }
-        } else if preferences.colorTheme != oldValue.colorTheme {
-          refreshThemeSnapshot()
-        } else if preferences.chromeAppearance != oldValue.chromeAppearance {
+        } else if preferences.colorTheme != oldValue.colorTheme
+          || preferences.notesSolidTheme != oldValue.notesSolidTheme
+        {
+          if hasFinishedInitialLoad {
+            let reduceMotion = AppMotion.isReduced(
+              system: reduceMotionProvider(),
+              app: preferences.reduceMotionInFleck
+            )
+            FleckAppearanceTransition.crossfade(reduceMotion: reduceMotion) {
+              self.refreshThemeSnapshot()
+            }
+          } else {
+            refreshThemeSnapshot()
+          }
+        } else if preferences.chromeAppearance != oldValue.chromeAppearance, hasFinishedInitialLoad {
           let reduceMotion = AppMotion.isReduced(
             system: reduceMotionProvider(),
             app: preferences.reduceMotionInFleck
@@ -143,7 +172,10 @@
     @QuietlyPublished(announcesChanges: false) private(set) var saveStatus = SaveStatus.idle
     let saveFeedback: SaveFeedbackPresentation
     @Published private(set) var initialSnapshotSource: LocalStoreSnapshotSource?
-    @Published private(set) var trashedNotes: [TrashedNote] = []
+    @QuietlyPublished private(set) var trashedNotes: [TrashedNote] = [] {
+      didSet { trashRevision &+= 1 }
+    }
+    private var trashRevision: UInt64 = 0
     @Published private(set) var latestAgentFeedback: AgentChangeFeedback?
     @Published private(set) var agentProfiles: [AgentIntegrationProfile] = [] {
       didSet {
@@ -182,6 +214,8 @@
     private var cachedSharedNoteIDs: Set<UUID>?
     @Published var agentCleanupError: String?
     private(set) var persistenceGeneration: UInt64 = 0
+    private(set) var dictationWorkspaceGeneration: UInt64 = 0
+    private(set) var lastBodyEdit: (noteID: UUID, generation: UInt64)?
     private(set) var hasFinishedInitialLoad = false
     private(set) var isAgentWorkspaceAvailable = false
     private(set) var agentCommitProofs: [AgentWorkspaceCommitProof] = []
@@ -195,6 +229,9 @@
     private let notesGlassBackgroundStore: NotesGlassBackgroundStore
     private let usageAnalytics: UsageAnalytics?
     private let reduceMotionProvider: @MainActor () -> Bool
+    /// Set while a surface runs its own theme reveal (the onboarding flow), so the app-wide
+    /// appearance crossfade does not double up on it.
+    var suppressesAppearanceCrossfade = false
     let inlineNoteImageStore: InlineNoteImageStore
     private let noteFileReferenceStore: NoteFileReferenceStore?
     private let snapshotWriter: LocalStoreSnapshotWriter
@@ -203,6 +240,7 @@
     private let loadTrashOperation: LoadTrashOperation
     let agentProfileStore: AgentProfileStore
     let agentActivityStore: AgentActivityStore
+    @Published private(set) var selectedNoteRevealCount = 0
     private let loadAgentActivityOperation: LoadAgentActivityOperation
     private var agentActivityRefreshTask: Task<Void, Never>?
     private var agentActivityWorkspaceGeneration: UInt64 = 0
@@ -251,6 +289,11 @@
     private struct CommittedSmartCapture: Equatable {
       let receipt: DictationInsertionReceipt
       let noteRevision: UInt64
+      let folderID: UUID?
+    }
+    private struct RecentDictationReceipt {
+      let captureID: UUID
+      let receipt: DictationUndoReceipt
     }
     private final class PendingHumanNoteSave {
       let measurement: UsageAnalytics.Measurement
@@ -266,6 +309,8 @@
     private struct SmartCaptureTransferBusy: Error {}
     private var noteAccessTransactionLocks: [UUID: NoteAccessTransactionLock] = [:]
     private var committedSmartCaptures: [UUID: CommittedSmartCapture] = [:]
+    private var recentDictationReceipts: [RecentDictationReceipt] = []
+    private static let recentDictationReceiptLimit = 8
     private var smartCaptureTransferNoteIDs: Set<UUID> = []
     private var smartCaptureTransferOwnerID: UUID?
     private var smartCaptureTransferWaiters: [CheckedContinuation<Void, Never>] = []
@@ -276,6 +321,8 @@
     private var scheduledPersistenceTaskCount = 0
     private var scheduledPersistenceTaskWaiters: [CheckedContinuation<Void, Never>] = []
     private var awaitedSaveCount = 0
+    private var dictationSaveCount = 0
+    private var isDictationWorkspaceWrite = false
     private var transactionOwnedSaveCount = 0
     private var activePersistCount = 0
     private var persistenceTransactionWaiters: [CheckedContinuation<Void, Never>] = []
@@ -660,6 +707,16 @@
 
     func folderActionSucceeded(folderID: UUID?) {
       let owner = SaveErrorOwner.folder(id: folderID)
+      guard saveError != nil, canClearSaveError(ownedBy: owner) else { return }
+      recordSaveError(nil, owner: owner)
+    }
+
+    func dictationHistoryRetryFailed(_ message: String, captureID: UUID) {
+      recordSaveError(message, owner: .dictationHistoryRetry(captureID: captureID))
+    }
+
+    func dictationHistoryRetrySucceeded(captureID: UUID) {
+      let owner = SaveErrorOwner.dictationHistoryRetry(captureID: captureID)
       guard saveError != nil, canClearSaveError(ownedBy: owner) else { return }
       recordSaveError(nil, owner: owner)
     }
@@ -1510,7 +1567,29 @@
       if let receipt = try committedFilingReceipt(text: plan.text, captureID: captureID) {
         return receipt
       }
-      guard plan.isValid(against: activeDestinations()), !plan.outputs.isEmpty else {
+      let candidates = activeDestinations()
+      guard plan.isValid(against: candidates), !plan.outputs.isEmpty else {
+        throw DictationFilingSaveError.invalidPlan
+      }
+      var review: DictationFilingCommit.Review?
+      if let reviewID = plan.reviewInboxID, let text = plan.reviewText {
+        let currentInboxID = candidates.first {
+          $0.destination.title.caseInsensitiveCompare("Inbox") == .orderedSame
+        }?.destination.noteID
+        let outputs = plan.outputs.filter { $0.destinationID == reviewID }
+        guard (plan.newInboxID == nil && currentInboxID == reviewID)
+          || (plan.newInboxID == reviewID && currentInboxID == nil
+            && !candidates.contains { $0.destination.noteID == reviewID }
+            && !trashedNotes.contains { $0.id == reviewID }
+            && pendingTrashNotes[reviewID] == nil),
+          outputs.count == 1, let output = outputs.first, output.heading == nil,
+          output.text.utf8.elementsEqual(text.utf8)
+        else { throw DictationFilingSaveError.invalidPlan }
+        review = .init(
+          textLength: output.insertionText.utf16.count,
+          textDigest: DictationFilingLedger.digest(output.insertionText)
+        )
+      } else if plan.reviewInboxID != nil || plan.reviewText != nil || plan.newInboxID != nil {
         throw DictationFilingSaveError.invalidPlan
       }
       let noteIDs = Set(plan.outputs.map(\.destinationID))
@@ -1526,9 +1605,18 @@
         fontFamily: preferences.fontFamily, fontSize: preferences.fontSize
       )
       let originals = workspace.notes.filter { noteIDs.contains($0.id) }
+      let createdInboxNote = plan.newInboxID.map { Note(id: $0, title: "Inbox") }
+      let beforeNotes = originals + (createdInboxNote.map { [$0] } ?? [])
       var attempted = workspace
+      let originalSelection = workspace.selectedNoteID
+      if let createdInboxNote {
+        attempted.notes.append(createdInboxNote)
+      }
+      let targets = attempted.notes.filter { noteIDs.contains($0.id) }
+      guard targets.count == noteIDs.count else { throw DictationFilingSaveError.invalidPlan }
       var insertions: [DictationFilingInsertion] = []
-      for original in originals {
+      var learnable: [(noteID: UUID, body: String, ranges: [NSRange], revision: UInt64)] = []
+      for original in targets {
         let outputs = plan.outputs.enumerated().filter {
           $0.element.destinationID == original.id
         }.sorted {
@@ -1540,7 +1628,7 @@
         var ranges: [(location: Int, length: Int, digest: String)] = []
         for output in outputs {
           let inserted = try DictationSectionInsertion.inserting(
-            output.element.text, into: note,
+            output.element.insertionText, into: note,
             atUTF16Offset: output.element.heading?.insertionUTF16Offset
               ?? original.body.utf16.count,
             defaults: defaults
@@ -1557,6 +1645,10 @@
         guard let updated = attempted.notes.first(where: { $0.id == note.id }) else {
           throw DictationFilingSaveError.invalidPlan
         }
+        learnable.append((
+          note.id, updated.body,
+          ranges.map { NSRange(location: $0.location, length: $0.length) }, updated.revision
+        ))
         insertions += ranges.map {
           DictationFilingInsertion(
             noteID: note.id, noteRevision: updated.revision,
@@ -1564,35 +1656,166 @@
           )
         }
       }
+      if let reviewID = plan.reviewInboxID {
+        guard let index = insertions.firstIndex(where: { $0.noteID == reviewID }) else {
+          throw DictationFilingSaveError.invalidPlan
+        }
+        let insertion = insertions.remove(at: index)
+        insertions.insert(insertion, at: 0)
+      }
       let committed = DictationFilingCommit(
-        captureID: captureID, inputDigest: digest, insertions: insertions
+        captureID: captureID, inputDigest: digest, insertions: insertions, review: review
       )
       let priorLedger = workspace.dictationFilingLedger
       attempted.dictationFilingLedger.commits.append(committed)
       guard attempted.dictationFilingLedger.isValid,
-        let firstOutput = plan.outputs.first,
-        insertions.contains(where: { $0.noteID == firstOutput.destinationID }),
-        let first = committed.insertions.first
+        let receipt = filingReceipt(committed, in: attempted)
       else {
         throw DictationFilingSaveError.invalidPlan
       }
-      workspace = attempted
+      let afterNotes = attempted.notes.filter { noteIDs.contains($0.id) }
+      beginDictationSave()
+      defer { endDictationSave() }
+      dictationWillInsert(captureID, noteIDs)
+      publishDictationWillChange(to: afterNotes, from: workspace, noteIDs: noteIDs)
+      writeDictationWorkspace { workspace = attempted }
       do {
         try await saveSmartCaptureTransfer(ownerID: ownerID, requiresCommit: true).value
       } catch {
-        rollbackSmartFiling(originals: originals, attempted: attempted, ledger: priorLedger)
+        publishDictationWillChange(to: originals, from: workspace, noteIDs: noteIDs)
+        writeDictationWorkspace {
+          rollbackSmartFiling(
+            originals: originals, attempted: attempted, ledger: priorLedger,
+            createdInboxID: plan.newInboxID, originalSelection: originalSelection
+          )
+        }
+        dictationInsertionFailed(captureID)
         throw error
       }
-      return DictationInsertionReceipt(
-        captureID: captureID, noteID: first.noteID, insertedSuffix: "", filing: committed
+      for inserted in learnable {
+        vocabularyLearning?.dictationInserted(
+          captureID: captureID, noteID: inserted.noteID, body: inserted.body,
+          ranges: inserted.ranges, revision: inserted.revision
+        )
+      }
+      let undoReceipt = DictationUndoReceipt(
+        captureID: captureID, before: beforeNotes, after: afterNotes, filing: committed
       )
+      rememberDictationReceipt(undoReceipt)
+      dictationDidCommit(undoReceipt)
+      return receipt
+    }
+
+    private func moveSmartFilingReview(
+      _ receipt: DictationInsertionReceipt,
+      to destinationID: UUID
+    ) async -> DictationInsertionReceipt? {
+      guard !Task.isCancelled, smartCaptureTransferOwnerID == nil,
+        let committed = receipt.filing, committed.captureID == receipt.captureID,
+        committed.state == .committed, let review = committed.review,
+        let sourceInsertion = committed.insertions.first, sourceInsertion.noteID == receipt.noteID,
+        DictationFilingLedger.digest(receipt.insertedSuffix) == sourceInsertion.digest,
+        let ledgerIndex = workspace.dictationFilingLedger.commits.firstIndex(where: {
+          $0.captureID == receipt.captureID
+        })
+      else { return nil }
+
+      let current = workspace.dictationFilingLedger.commits[ledgerIndex]
+      if current != committed || !committed.canMoveReview {
+        guard current.state == .committed, let insertion = current.insertions.first,
+          insertion.noteID == destinationID,
+          current == committed || current == committed.movingReview(to: insertion)
+        else { return nil }
+        return filingReceipt(current, in: workspace)
+      }
+
+      guard
+        receipt.noteID != destinationID,
+        let source = workspace.notes.first(where: { $0.id == receipt.noteID }),
+        let destination = workspace.notes.first(where: { $0.id == destinationID }),
+        filingReceipt(committed, in: workspace) == receipt,
+        sourceInsertion.location + sourceInsertion.length == source.body.utf16.count
+      else { return nil }
+
+      let insertions = committed.insertions
+      let lockedNoteIDs = Set(insertions.map(\.noteID)).union([destinationID])
+      let existingReceipt = recentDictationReceipt(for: receipt.captureID)
+      let beforeNotes = mergedDictationBefore(
+        existing: existingReceipt, currentBefore: [source, destination]
+      )
+      let affectedIDs = (existingReceipt?.noteIDs ?? [])
+        .union(beforeNotes.map(\.id))
+        .union([source.id, destination.id])
+      let ownerID = UUID()
+      guard acquireSmartCaptureTransferLock(for: lockedNoteIDs, ownerID: ownerID)
+      else { return nil }
+      defer { releaseSmartCaptureTransferLock(for: lockedNoteIDs, ownerID: ownerID) }
+      beginAwaitedSave()
+      defer { endAwaitedSave() }
+
+      let notes = workspace.notes.filter { lockedNoteIDs.contains($0.id) }
+      guard insertions.allSatisfy({ insertion in
+        notes.contains { $0.id == insertion.noteID && $0.revision == insertion.noteRevision }
+      }) else { return nil }
+      let suffix = receipt.insertedSuffix as NSString
+      let text = suffix.substring(from: suffix.length - review.textLength)
+      let defaults = NoteTextAppendDefaults(
+        fontFamily: preferences.fontFamily, fontSize: preferences.fontSize
+      )
+      var attempted = workspace
+      let priorLedger = workspace.dictationFilingLedger
+      do {
+        let removed = try DictationSectionInsertion.removing(
+          range: NSRange(location: sourceInsertion.location, length: sourceInsertion.length),
+          digest: sourceInsertion.digest, from: source, defaults: defaults
+        )
+        let appended = try DictationSectionInsertion.inserting(
+          text, into: destination, atUTF16Offset: destination.body.utf16.count, defaults: defaults
+        )
+        attempted.updateContent(id: source.id, body: removed.body, rtf: removed.richTextRTF)
+        attempted.updateContent(id: destination.id, body: appended.body, rtf: appended.richTextRTF)
+        guard let updated = attempted.notes.first(where: { $0.id == destination.id }),
+          let moved = committed.movingReview(to: .init(
+            noteID: destination.id, noteRevision: updated.revision,
+            location: appended.location, length: appended.length, digest: appended.digest
+          )),
+          let movedReceipt = filingReceipt(moved, in: attempted)
+        else { return nil }
+        attempted.dictationFilingLedger.commits[ledgerIndex] = moved
+        guard attempted.dictationFilingLedger.preserves(priorLedger) else { return nil }
+        let afterNotes = attempted.notes.filter { affectedIDs.contains($0.id) }
+        beginDictationSave()
+        defer { endDictationSave() }
+        publishDictationWillChange(to: afterNotes, from: workspace, noteIDs: affectedIDs)
+        writeDictationWorkspace { workspace = attempted }
+        do {
+          try await saveSmartCaptureTransfer(ownerID: ownerID, requiresCommit: true).value
+        } catch {
+          publishDictationWillChange(
+            to: [source, destination], from: workspace, noteIDs: affectedIDs
+          )
+          writeDictationWorkspace {
+            rollbackSmartFiling(
+              originals: [source, destination], attempted: attempted, ledger: priorLedger
+            )
+          }
+          return nil
+        }
+        let undoReceipt = DictationUndoReceipt(
+          captureID: receipt.captureID, before: beforeNotes, after: afterNotes, filing: moved
+        )
+        rememberDictationReceipt(undoReceipt)
+        dictationDidCommit(undoReceipt)
+        return movedReceipt
+      } catch { return nil }
     }
 
     private func undoSmartFiling(_ receipt: DictationInsertionReceipt) async -> Bool {
       guard let committed = receipt.filing, committed.captureID == receipt.captureID,
         committed.state == .committed,
         committed.insertions.first?.noteID == receipt.noteID,
-        let ledgerIndex = workspace.dictationFilingLedger.commits.firstIndex(of: committed)
+        let ledgerIndex = workspace.dictationFilingLedger.commits.firstIndex(of: committed),
+        committed.review == nil || filingReceipt(committed, in: workspace) == receipt
       else { return false }
       let noteIDs = Set(committed.insertions.map(\.noteID))
       let ownerID = UUID()
@@ -1629,24 +1852,43 @@
       } catch { return false }
       let priorLedger = workspace.dictationFilingLedger
       attempted.dictationFilingLedger.commits[ledgerIndex].state = .undone
-      workspace = attempted
+      let afterNotes = attempted.notes.filter { noteIDs.contains($0.id) }
+      beginDictationSave()
+      defer { endDictationSave() }
+      publishDictationWillChange(to: afterNotes, from: workspace, noteIDs: noteIDs)
+      writeDictationWorkspace { workspace = attempted }
       do {
         try await saveSmartCaptureTransfer(ownerID: ownerID, requiresCommit: true).value
+        forgetDictationReceipt(receipt.captureID)
         return true
       } catch {
-        rollbackSmartFiling(originals: originals, attempted: attempted, ledger: priorLedger)
+        publishDictationWillChange(to: originals, from: workspace, noteIDs: noteIDs)
+        writeDictationWorkspace {
+          rollbackSmartFiling(originals: originals, attempted: attempted, ledger: priorLedger)
+        }
         return false
       }
     }
 
     private func rollbackSmartFiling(
-      originals: [Note], attempted: Workspace, ledger: DictationFilingLedger
+      originals: [Note], attempted: Workspace, ledger: DictationFilingLedger,
+      createdInboxID: UUID? = nil, originalSelection: UUID? = nil
     ) {
       for original in originals {
         if let index = workspace.notes.firstIndex(where: { $0.id == original.id }),
           workspace.notes[index] == attempted.notes.first(where: { $0.id == original.id })
         {
           workspace.notes[index] = original
+        }
+      }
+      if let createdInboxID,
+        let index = workspace.notes.firstIndex(where: { $0.id == createdInboxID }),
+        workspace.notes[index] == attempted.notes.first(where: { $0.id == createdInboxID })
+      {
+        workspace.notes.remove(at: index)
+        if workspace.selectedNoteID == createdInboxID {
+          workspace.selectedNoteID = originalSelection
+          workspace.ensureNoteExists()
         }
       }
       if workspace.dictationFilingLedger == attempted.dictationFilingLedger {
@@ -1663,10 +1905,35 @@
       guard smartCaptureTransferOwnerID == nil else { throw SmartCaptureTransferBusy() }
       guard committed.state == .committed,
         committed.inputDigest == DictationFilingLedger.digest(text),
-        let first = committed.insertions.first
+        let receipt = filingReceipt(committed, in: workspace)
       else { throw DictationFilingSaveError.conflictingCapture }
+      return receipt
+    }
+
+    private func filingReceipt(
+      _ committed: DictationFilingCommit, in workspace: Workspace
+    ) -> DictationInsertionReceipt? {
+      guard let first = committed.insertions.first else { return nil }
+      var suffix = ""
+      if let review = committed.review {
+        guard let note = workspace.notes.first(where: { $0.id == first.noteID }),
+          first.location >= 0, review.textLength > 0, first.length >= review.textLength,
+          first.location <= note.body.utf16.count,
+          first.length <= note.body.utf16.count - first.location
+        else { return nil }
+        suffix = (note.body as NSString).substring(
+          with: NSRange(location: first.location, length: first.length)
+        )
+        let separatorLength = first.length - review.textLength
+        guard separatorLength <= 2,
+          (suffix as NSString).substring(to: separatorLength).allSatisfy({ $0 == "\n" }),
+          DictationFilingLedger.digest(suffix) == first.digest,
+          DictationFilingLedger.digest((suffix as NSString).substring(from: separatorLength))
+            == review.textDigest
+        else { return nil }
+      }
       return DictationInsertionReceipt(
-        captureID: captureID, noteID: first.noteID, insertedSuffix: "", filing: committed
+        captureID: committed.captureID, noteID: first.noteID, insertedSuffix: suffix, filing: committed
       )
     }
 
@@ -1675,11 +1942,30 @@
       captureID: UUID,
       destinationID: UUID?
     ) async throws -> DictationInsertionReceipt {
+      try await saveSmartCapture(
+        text: text, captureID: captureID, destinationID: destinationID, deferred: false
+      )
+    }
+
+    func saveDeferredSmartCapture(
+      text: String,
+      captureID: UUID,
+      destinationID: UUID?
+    ) async throws -> DictationInsertionReceipt {
+      try await saveSmartCapture(
+        text: text, captureID: captureID, destinationID: destinationID, deferred: true
+      )
+    }
+
+    private func saveSmartCapture(
+      text: String,
+      captureID: UUID,
+      destinationID: UUID?,
+      deferred: Bool
+    ) async throws -> DictationInsertionReceipt {
       if let receipt = try committedFilingReceipt(text: text, captureID: captureID) {
         return receipt
       }
-      beginAwaitedSave()
-      defer { endAwaitedSave() }
       let destinationIndex: Int
       let originalNote: Note
       let createdInbox: Bool
@@ -1697,39 +1983,91 @@
         createdInbox = false
       } else {
         let inbox = Note(title: "Inbox")
-        workspace.notes.append(inbox)
-        destinationIndex = workspace.notes.index(before: workspace.notes.endIndex)
+        destinationIndex = workspace.notes.endIndex
         originalNote = inbox
         createdInbox = true
       }
 
+      let noteID = originalNote.id
+      guard !smartCaptureTransferNoteIDs.contains(noteID) else {
+        throw SmartCaptureTransferBusy()
+      }
+      let ownerID = UUID()
+      if deferred, !acquireSmartCaptureTransferLock(for: [noteID], ownerID: ownerID) {
+        throw SmartCaptureTransferBusy()
+      }
+      defer {
+        if deferred { releaseSmartCaptureTransferLock(for: [noteID], ownerID: ownerID) }
+      }
+      beginAwaitedSave()
+      defer { endAwaitedSave() }
       let appended = NoteTextAppender.appending(
         text,
-        to: workspace.notes[destinationIndex],
+        to: originalNote,
         defaults: NoteTextAppendDefaults(
           fontFamily: preferences.fontFamily,
           fontSize: preferences.fontSize
         )
       )
-      let noteID = workspace.notes[destinationIndex].id
-      guard !smartCaptureTransferNoteIDs.contains(noteID) else {
-        throw SmartCaptureTransferBusy()
+      let priorLedger = workspace.dictationFilingLedger
+      if deferred, appended.insertedSuffix.isEmpty {
+        throw DictationFilingSaveError.invalidPlan
       }
-      workspace.updateContent(
-        id: noteID,
-        body: appended.body,
-        rtf: appended.richTextRTF
-      )
-      let insertedNote = workspace.notes[destinationIndex]
-      do {
-        try await saveNow(transactionOwned: true).value
-      } catch {
-        rollbackSmartCapture(
-          noteID: noteID,
-          insertedNote: insertedNote,
-          originalNote: originalNote,
-          createdInbox: createdInbox
+      beginDictationSave()
+      defer { endDictationSave() }
+      dictationWillInsert(captureID, [noteID])
+      if createdInbox
+        || !originalNote.body.utf8.elementsEqual(appended.body.utf8)
+        || originalNote.richTextRTF != appended.richTextRTF
+      {
+        dictationWillChange(noteID, appended.body)
+      }
+      writeDictationWorkspace {
+        if createdInbox { workspace.notes.append(originalNote) }
+        workspace.updateContent(
+          id: noteID,
+          body: appended.body,
+          rtf: appended.richTextRTF
         )
+      }
+      let insertedNote = workspace.notes[destinationIndex]
+      var committedFiling: DictationFilingCommit?
+      do {
+        if deferred {
+          let suffix = appended.insertedSuffix
+          let commit = DictationFilingCommit(
+            captureID: captureID,
+            inputDigest: DictationFilingLedger.digest(text),
+            insertions: [.init(
+              noteID: noteID,
+              noteRevision: insertedNote.revision,
+              location: insertedNote.body.utf16.count - suffix.utf16.count,
+              length: suffix.utf16.count,
+              digest: DictationFilingLedger.digest(suffix)
+            )]
+          )
+          writeDictationWorkspace {
+            workspace.dictationFilingLedger.commits.append(commit)
+          }
+          committedFiling = commit
+          try await saveSmartCaptureTransfer(ownerID: ownerID, requiresCommit: true).value
+        } else {
+          try await saveNow(transactionOwned: true).value
+        }
+      } catch {
+        publishDictationWillChange(
+          to: createdInbox ? [] : [originalNote], from: workspace, noteIDs: [noteID]
+        )
+        writeDictationWorkspace {
+          if deferred { workspace.dictationFilingLedger = priorLedger }
+          rollbackSmartCapture(
+            noteID: noteID,
+            insertedNote: insertedNote,
+            originalNote: originalNote,
+            createdInbox: createdInbox
+          )
+        }
+        dictationInsertionFailed(captureID)
         throw error
       }
       let receipt = DictationInsertionReceipt(
@@ -1738,11 +2076,26 @@
         insertedSuffix: appended.insertedSuffix
       )
       if workspace.notes.first(where: { $0.id == noteID }) == insertedNote {
+        let length = appended.insertedSuffix.utf16.count
+        vocabularyLearning?.dictationInserted(
+          captureID: captureID, noteID: noteID, body: insertedNote.body,
+          ranges: [NSRange(location: insertedNote.body.utf16.count - length, length: length)],
+          revision: insertedNote.revision
+        )
         committedSmartCaptures[noteID] = CommittedSmartCapture(
           receipt: receipt,
-          noteRevision: insertedNote.revision
+          noteRevision: insertedNote.revision,
+          folderID: insertedNote.folderID
         )
       }
+      let undoReceipt = DictationUndoReceipt(
+        captureID: captureID,
+        before: [originalNote],
+        after: [insertedNote],
+        filing: committedFiling
+      )
+      rememberDictationReceipt(undoReceipt)
+      dictationDidCommit(undoReceipt)
       return receipt
     }
 
@@ -1750,6 +2103,9 @@
       _ receipt: DictationInsertionReceipt,
       to destinationID: UUID
     ) async -> DictationInsertionReceipt? {
+      if receipt.filing != nil {
+        return await moveSmartFilingReview(receipt, to: destinationID)
+      }
       guard
         !Task.isCancelled,
         !receipt.insertedSuffix.isEmpty,
@@ -1797,15 +2153,33 @@
         )
       }
       let previousDestinationCapture = committedSmartCaptures[destinationID]
+      let existingReceipt = recentDictationReceipt(for: receipt.captureID)
+      let beforeNotes = mergedDictationBefore(
+        existing: existingReceipt, currentBefore: [source, destination]
+      )
 
       beginAwaitedSave()
       defer { endAwaitedSave() }
-      workspace.updateContent(id: source.id, body: priorSourceBody, rtf: sourceRTF)
-      workspace.updateContent(
-        id: destination.id,
-        body: appended.body,
-        rtf: appended.richTextRTF
-      )
+      beginDictationSave()
+      defer { endDictationSave() }
+      if !source.body.utf8.elementsEqual(priorSourceBody.utf8)
+        || source.richTextRTF != sourceRTF
+      {
+        dictationWillChange(source.id, priorSourceBody)
+      }
+      if !destination.body.utf8.elementsEqual(appended.body.utf8)
+        || destination.richTextRTF != appended.richTextRTF
+      {
+        dictationWillChange(destination.id, appended.body)
+      }
+      writeDictationWorkspace {
+        workspace.updateContent(id: source.id, body: priorSourceBody, rtf: sourceRTF)
+        workspace.updateContent(
+          id: destination.id,
+          body: appended.body,
+          rtf: appended.richTextRTF
+        )
+      }
       guard
         let attemptedSource = workspace.notes.first(where: { $0.id == source.id }),
         let attemptedDestination = workspace.notes.first(where: { $0.id == destination.id })
@@ -1824,12 +2198,18 @@
           saveTask.cancel()
         }
       } catch {
-        rollbackSmartCaptureMove(
-          source: source,
-          attemptedSource: attemptedSource,
-          destination: destination,
-          attemptedDestination: attemptedDestination
+        publishDictationWillChange(
+          to: [source, destination], from: workspace,
+          noteIDs: [source.id, destination.id]
         )
+        writeDictationWorkspace {
+          rollbackSmartCaptureMove(
+            source: source,
+            attemptedSource: attemptedSource,
+            destination: destination,
+            attemptedDestination: attemptedDestination
+          )
+        }
         return nil
       }
 
@@ -1841,10 +2221,120 @@
       {
         committedSmartCaptures[destination.id] = CommittedSmartCapture(
           receipt: movedReceipt,
-          noteRevision: attemptedDestination.revision
+          noteRevision: attemptedDestination.revision,
+          folderID: attemptedDestination.folderID
         )
       }
+      let afterNotes = mergedDictationAfter(
+        existing: existingReceipt, updated: [attemptedSource, attemptedDestination]
+      )
+      let undoReceipt = DictationUndoReceipt(
+        captureID: receipt.captureID,
+        before: beforeNotes,
+        after: afterNotes,
+        filing: existingReceipt?.filing
+      )
+      rememberDictationReceipt(undoReceipt)
+      dictationDidCommit(undoReceipt)
       return movedReceipt
+    }
+
+    /// Swaps the words of a dictation still untouched since it was saved. Refuses once anyone has edited or
+    /// moved the note, or has the cursor in those words.
+    func replaceSmartCapture(
+      _ receipt: DictationInsertionReceipt,
+      replacing oldText: String,
+      with newText: String
+    ) async -> DictationInsertionReceipt? {
+      guard
+        receipt.filing == nil,
+        !Task.isCancelled,
+        let index = workspace.notes.firstIndex(where: { $0.id == receipt.noteID }),
+        !smartCaptureTransferNoteIDs.contains(receipt.noteID)
+      else { return nil }
+      let note = workspace.notes[index]
+      guard
+        let committedCapture = committedSmartCaptures[receipt.noteID],
+        committedCapture.receipt == receipt,
+        committedCapture.noteRevision == note.revision,
+        committedCapture.folderID == note.folderID,
+        !isDictationInUse(note.id, NSRange(
+          location: max(0, note.body.utf16.count - oldText.utf16.count), length: oldText.utf16.count
+        )),
+        let replaced = NoteTextAppender.replacingTail(
+          oldText,
+          of: receipt.insertedSuffix,
+          with: newText,
+          in: note,
+          defaults: NoteTextAppendDefaults(
+            fontFamily: preferences.fontFamily,
+            fontSize: preferences.fontSize
+          )
+        )
+      else { return nil }
+
+      guard let existingReceipt = recentDictationReceipt(for: receipt.captureID) else { return nil }
+      beginAwaitedSave()
+      defer { endAwaitedSave() }
+      beginDictationSave()
+      defer { endDictationSave() }
+      if !note.body.utf8.elementsEqual(replaced.body.utf8)
+        || note.richTextRTF != replaced.richTextRTF
+      {
+        dictationWillChange(receipt.noteID, replaced.body)
+      }
+      willRewordDictation(receipt.noteID)
+      writeDictationWorkspace {
+        workspace.updateContent(id: receipt.noteID, body: replaced.body, rtf: replaced.richTextRTF)
+      }
+      let attemptedNote = workspace.notes[index]
+      do {
+        try await saveNow(transactionOwned: true).value
+      } catch {
+        publishDictationWillChange(
+          to: [note], from: workspace, noteIDs: [receipt.noteID]
+        )
+        writeDictationWorkspace {
+          if let currentIndex = workspace.notes.firstIndex(where: { $0.id == receipt.noteID }),
+            workspace.notes[currentIndex] == attemptedNote
+          {
+            workspace.notes[currentIndex] = note
+          }
+        }
+        return nil
+      }
+      let replacedReceipt = DictationInsertionReceipt(
+        captureID: receipt.captureID,
+        noteID: receipt.noteID,
+        insertedSuffix: replaced.insertedSuffix
+      )
+      if committedSmartCaptures[receipt.noteID] == committedCapture {
+        committedSmartCaptures.removeValue(forKey: receipt.noteID)
+      }
+      if workspace.notes.first(where: { $0.id == receipt.noteID }) == attemptedNote {
+        committedSmartCaptures[receipt.noteID] = CommittedSmartCapture(
+          receipt: replacedReceipt,
+          noteRevision: attemptedNote.revision,
+          folderID: attemptedNote.folderID
+        )
+        let length = replaced.insertedSuffix.utf16.count
+        vocabularyLearning?.dictationInserted(
+          captureID: receipt.captureID, noteID: receipt.noteID, body: attemptedNote.body,
+          ranges: [NSRange(location: attemptedNote.body.utf16.count - length, length: length)],
+          revision: attemptedNote.revision
+        )
+      }
+      let afterNotes = mergedDictationAfter(existing: existingReceipt, updated: [attemptedNote])
+      let undoReceipt = DictationUndoReceipt(
+        captureID: receipt.captureID,
+        before: existingReceipt.before,
+        after: afterNotes,
+        filing: existingReceipt.filing,
+        cleanedSuffix: existingReceipt.filing == nil ? nil : replaced.insertedSuffix
+      )
+      rememberDictationReceipt(undoReceipt)
+      dictationDidCommit(undoReceipt)
+      return replacedReceipt
     }
 
     func undoSmartCapture(_ receipt: DictationInsertionReceipt) async -> Bool {
@@ -1868,27 +2358,132 @@
         return false
       }
 
-      workspace.updateContent(
-        id: receipt.noteID,
-        body: String(note.body.dropLast(receipt.insertedSuffix.count)),
-        rtf: richTextRTF
-      )
+      let targetBody = String(note.body.dropLast(receipt.insertedSuffix.count))
+      beginDictationSave()
+      defer { endDictationSave() }
+      if !note.body.utf8.elementsEqual(targetBody.utf8)
+        || note.richTextRTF != richTextRTF
+      {
+        dictationWillChange(receipt.noteID, targetBody)
+      }
+      writeDictationWorkspace {
+        workspace.updateContent(
+          id: receipt.noteID,
+          body: targetBody,
+          rtf: richTextRTF
+        )
+      }
       let attemptedUndoNote = workspace.notes[index]
       do {
         try await saveNow(transactionOwned: true).value
         if committedSmartCaptures[receipt.noteID] == committedCapture {
           committedSmartCaptures.removeValue(forKey: receipt.noteID)
         }
+        forgetDictationReceipt(receipt.captureID)
         return true
       } catch {
-        if let currentIndex = workspace.notes.firstIndex(where: { $0.id == receipt.noteID }) {
-          if workspace.notes[currentIndex] == attemptedUndoNote {
-            workspace.notes[currentIndex] = note
+        publishDictationWillChange(
+          to: [note], from: workspace, noteIDs: [receipt.noteID]
+        )
+        writeDictationWorkspace {
+          if let currentIndex = workspace.notes.firstIndex(where: { $0.id == receipt.noteID }) {
+            if workspace.notes[currentIndex] == attemptedUndoNote {
+              workspace.notes[currentIndex] = note
+            }
+            workspace.selectedNoteID = receipt.noteID
           }
-          workspace.selectedNoteID = receipt.noteID
         }
         return false
       }
+    }
+
+    func reverseDictation(
+      _ receipt: DictationUndoReceipt, redoID: UUID?
+    ) async -> DictationUndoReceipt? {
+      let undo = redoID == nil
+      guard !Task.isCancelled, !receipt.noteIDs.isEmpty,
+        receipt.matches(workspace, undo: undo)
+      else { return nil }
+      if !undo, let redoID, redoID == receipt.captureID { return nil }
+      let ownerID = UUID()
+      guard acquireSmartCaptureTransferLock(for: receipt.noteIDs, ownerID: ownerID) else {
+        return nil
+      }
+      defer { releaseSmartCaptureTransferLock(for: receipt.noteIDs, ownerID: ownerID) }
+      beginAwaitedSave()
+      defer { endAwaitedSave() }
+
+      let originalNotes = workspace.notes.filter { receipt.noteIDs.contains($0.id) }
+      let target = undo ? receipt.before : receipt.after
+      let priorLedger = workspace.dictationFilingLedger
+      var attempted = applyingDictationSnapshots(target, to: workspace)
+      var newFiling: DictationFilingCommit?
+      if let filing = receipt.filing {
+        if undo {
+          guard let index = attempted.dictationFilingLedger.commits.firstIndex(where: {
+            $0.captureID == filing.captureID
+          }),
+            attempted.dictationFilingLedger.commits[index] == filing,
+            attempted.dictationFilingLedger.commits[index].state == .committed
+          else { return nil }
+          attempted.dictationFilingLedger.commits[index].state = .undone
+          guard attempted.dictationFilingLedger.isValid,
+            attempted.dictationFilingLedger.preserves(priorLedger)
+          else { return nil }
+        } else {
+          guard let redoID,
+            let existingIndex = attempted.dictationFilingLedger.commits.firstIndex(where: {
+              $0.captureID == filing.captureID
+            }),
+            attempted.dictationFilingLedger.commits[existingIndex].state == .undone,
+            attempted.dictationFilingLedger.commits[existingIndex].inputDigest == filing.inputDigest,
+            attempted.dictationFilingLedger.commits[existingIndex].insertions == filing.insertions,
+            attempted.dictationFilingLedger.commits[existingIndex].review == filing.review,
+            !attempted.dictationFilingLedger.commits.contains(where: { $0.captureID == redoID }),
+            let redone = redoneFilingCommit(
+              filing, captureID: redoID, cleanedSuffix: receipt.cleanedSuffix, in: attempted
+            )
+          else { return nil }
+          attempted.dictationFilingLedger.commits.append(redone)
+          guard attempted.dictationFilingLedger.isValid,
+            attempted.dictationFilingLedger.preserves(priorLedger)
+          else { return nil }
+          newFiling = redone
+        }
+      }
+      let targetNotes = attempted.notes.filter { receipt.noteIDs.contains($0.id) }
+      beginDictationSave()
+      defer { endDictationSave() }
+      publishDictationWillChange(to: targetNotes, from: workspace, noteIDs: receipt.noteIDs)
+      writeDictationWorkspace { workspace = attempted }
+      do {
+        try await saveSmartCaptureTransfer(ownerID: ownerID, requiresCommit: true).value
+      } catch {
+        publishDictationWillChange(
+          to: originalNotes, from: workspace, noteIDs: receipt.noteIDs
+        )
+        writeDictationWorkspace {
+          rollbackSmartFiling(originals: originalNotes, attempted: attempted, ledger: priorLedger)
+        }
+        return nil
+      }
+      for noteID in receipt.noteIDs {
+        committedSmartCaptures.removeValue(forKey: noteID)
+      }
+      if undo {
+        forgetDictationReceipt(receipt.captureID)
+        return receipt
+      }
+      guard let redoID else { return nil }
+      let redoneReceipt = DictationUndoReceipt(
+        captureID: redoID,
+        before: receipt.before,
+        after: receipt.after,
+        filing: newFiling
+      )
+      forgetDictationReceipt(receipt.captureID)
+      rememberDictationReceipt(redoneReceipt)
+      return redoneReceipt
     }
 
     func flushFocusedDictationSave(
@@ -2127,6 +2722,7 @@
         preferences.confirmBeforeMovingNotesToTrash = false
       }
       committedSmartCaptures.removeValue(forKey: id)
+      forgetDictationReceipts(for: [id])
       pendingTrashNotes[id] = note
       workspace.deleteNote(id: id)
       saveNow()
@@ -2150,6 +2746,7 @@
         preferences.confirmBeforeMovingNotesToTrash = false
       }
       committedSmartCaptures.removeValue(forKey: id)
+      forgetDictationReceipts(for: [id])
       pendingTrashNotes[id] = note
       var updated = workspace
       updated.deleteNote(id: id)
@@ -2238,6 +2835,9 @@
           rtf: note.richTextRTF
         ) == .changed {
           workspace = updatedWorkspace
+          if recordsHumanEdit && !isDictationWorkspaceWrite {
+            lastBodyEdit = (id, dictationWorkspaceGeneration)
+          }
           changed = true
         }
       }
@@ -2249,6 +2849,29 @@
       }
     }
 
+    var focusedDictationNoteID: UUID? { workspace.selectedNoteID }
+
+    func forgetLearning(noteID: UUID?) {
+      if let noteID { vocabularyLearning?.forget(noteID: noteID) }
+    }
+
+    /// Focused dictation goes in through the editor, so it is found by its text. A repeat of
+    /// the same text elsewhere in the note leaves it unwatched.
+    func learnFromFocusedDictation(captureID: UUID, noteID: UUID?, text: String) {
+      guard let vocabularyLearning, let noteID,
+        let note = workspace.notes.first(where: { $0.id == noteID })
+      else { return }
+      let body = note.body as NSString
+      let inserted = body.range(of: text, options: .literal)
+      guard inserted.location != NSNotFound,
+        body.range(of: text, options: [.literal, .backwards]) == inserted
+      else { return }
+      vocabularyLearning.dictationInserted(
+        captureID: captureID, noteID: note.id, body: note.body, ranges: [inserted],
+        revision: note.revision
+      )
+    }
+
     func updateSelected(body: String, richTextRTF: Data?) {
       guard let id = workspace.selectedNoteID else { return }
       guard !smartCaptureTransferNoteIDs.contains(id) else { return }
@@ -2257,7 +2880,16 @@
         updatedWorkspace.updateContent(id: id, body: body, rtf: richTextRTF)
           == .changed
       else { return }
+      if let vocabularyLearning,
+        let previous = workspace.notes.first(where: { $0.id == id })?.revision,
+        let edited = updatedWorkspace.notes.first(where: { $0.id == id })
+      {
+        vocabularyLearning.userEdited(
+          noteID: id, previousRevision: previous, revision: edited.revision, body: edited.body
+        )
+      }
       applyContentEdit(updatedWorkspace, noteID: id)
+      if !isDictationWorkspaceWrite { lastBodyEdit = (id, dictationWorkspaceGeneration) }
       scheduleSave()
       noteSaveAnalytics.record(.noteEdited)
       beginHumanNoteSaveTracking()
@@ -2454,12 +3086,26 @@
     }
 
     func refreshTrash() async {
+      trashRevision &+= 1
+      let revision = trashRevision
       do {
-        trashedNotes = try await store.loadTrash()
+        let (notes, changed) = try await Self.refreshedTrash(store, previous: trashedNotes)
+        guard revision == trashRevision else { return }
+        _trashedNotes.announcesChanges = changed
+        trashedNotes = notes
+        _trashedNotes.announcesChanges = true
         recordTrashUpdateError(nil)
       } catch {
+        guard revision == trashRevision else { return }
         recordTrashUpdateError(error.localizedDescription)
       }
+    }
+
+    private nonisolated static func refreshedTrash(
+      _ store: LocalStore, previous: [TrashedNote]
+    ) async throws -> ([TrashedNote], Bool) {
+      let notes = try await store.loadTrash()
+      return (notes, notes != previous)
     }
 
     @discardableResult
@@ -2471,6 +3117,7 @@
       }
       setAgentCapabilityNoteExclusion(trashedNote.id, excluded: true)
       committedSmartCaptures.removeValue(forKey: trashedNote.id)
+      forgetDictationReceipts(for: [trashedNote.id])
       debouncedSaveTask?.cancel()
       resetSaveStatus()
       pendingTrashNotes.removeValue(forKey: trashedNote.id)
@@ -2547,8 +3194,9 @@
       do {
         let snapshot = try await store.loadSnapshot()
         committedSmartCaptures.removeAll()
+        recentDictationReceipts.removeAll()
         workspace = snapshot.workspace
-        preferences = snapshot.preferences
+        preferences = snapshot.preferences.migratingLegacyCleanupModel()
         initialSnapshotSource = snapshot.source
         persistenceGeneration = max(
           persistenceGeneration,
@@ -2563,6 +3211,38 @@
         saveError = error.localizedDescription
         return false
       }
+    }
+
+    /// Called after the library loads and after each committed save.
+    var libraryDidChange: (() -> Void)?
+    /// Whether an open editor has unsaved typing in the note, or the cursor or a selection in the range.
+    var isDictationInUse: (UUID, NSRange) -> Bool = { _, _ in false }
+    /// Tells an open editor that the note's next change is a dictation's new wording.
+    var willRewordDictation: (UUID) -> Void = { _ in }
+    /// Tells the runtime the exact body a dictation is about to publish to the note.
+    var dictationWillChange: (UUID, String) -> Void = { _, _ in }
+    /// Tells the runtime a capture is about to insert into these notes for the first time.
+    var dictationWillInsert: (UUID, Set<UUID>) -> Void = { _, _ in }
+    /// Tells the runtime an initial capture insertion failed and was rolled back.
+    var dictationInsertionFailed: (UUID) -> Void = { _ in }
+    /// Reports a committed dictation so the runtime can own its undo/redo receipt.
+    var dictationDidCommit: (DictationUndoReceipt) -> Void = { _ in }
+    /// True while a dictation save or its rollback is in flight.
+    var dictationSavePending: Bool { dictationSaveCount > 0 }
+
+    /// The notes content filing may index: cheaper than `activeDestinations()`, and never a locked one.
+    func filingCandidates() -> [DictationRoutingCandidate] {
+      let locked = lockedNoteIDs
+      return workspace.notes.filter { !locked.contains($0.id) }.map {
+        DictationRoutingCandidate(
+          destination: DictationDestination(noteID: $0.id, title: $0.displayTitle),
+          semanticContext: $0.body, contentRevision: $0.revision
+        )
+      }
+    }
+
+    var lockedNoteIDs: Set<UUID> {
+      pendingRestoreNoteIDs.union(noteAccessTransactionLocks.keys).union(smartCaptureTransferNoteIDs)
     }
 
     func waitUntilInitialLoad() async {
@@ -2580,6 +3260,7 @@
       for waiter in waiters {
         waiter.resume()
       }
+      libraryDidChange?()
     }
 
     private func scheduleSave() {
@@ -2735,6 +3416,7 @@
         if result == .committed {
           recordCommittedPersistenceGeneration(snapshot.generation)
           recordCommittedHumanNoteSave(humanSave)
+          libraryDidChange?()
         }
       } catch {
         if Task.isCancelled || error is CancellationError {
@@ -2905,6 +3587,7 @@
       }
 
       committedSmartCaptures.removeAll()
+      recentDictationReceipts.removeAll()
       self.workspace = workspace
       persistenceGeneration = committedGeneration
       recordCommittedPersistenceGeneration(committedGeneration)
@@ -3342,14 +4025,21 @@
       let load = loadAgentActivityOperation
       agentActivityRefreshTask = Task { [weak self] in
         while let workspace = self?.workspace, let generation = self?.agentActivityRefreshGeneration {
-          let records = await load(workspace)
+          let records = await Self.changedActivity(load, workspace: workspace, previous: self?.agentActivity ?? [])
           guard let self else { return }
           guard generation == self.agentActivityRefreshGeneration else { continue }
           self.agentActivityRefreshTask = nil
-          self.agentActivity = records
+          if let records { self.agentActivity = records }
           return
         }
       }
+    }
+
+    private nonisolated static func changedActivity(
+      _ load: LoadAgentActivityOperation, workspace: Workspace, previous: [AgentActivityRecord]
+    ) async -> [AgentActivityRecord]? {
+      let records = await load(workspace)
+      return records == previous ? nil : records
     }
 
     private var agentActivityRefreshGeneration: (UInt64, UInt64, UInt64) {
@@ -3373,6 +4063,7 @@
     func undoAgentChange(_ record: AgentActivityRecord) async {
       guard let note = workspace.notes.first(where: { $0.id == record.noteID }) else { return }
       select(note.id)
+      selectedNoteRevealCount += 1
       let service = AgentCommandService(
         state: self,
         profileStore: agentProfileStore,
@@ -3480,6 +4171,149 @@
       {
         workspace.notes[index] = destination
       }
+    }
+
+    private func publishDictationWillChange(
+      to targetNotes: [Note], from current: Workspace, noteIDs: Set<UUID>
+    ) {
+      for note in targetNotes where noteIDs.contains(note.id) {
+        guard let previous = current.notes.first(where: { $0.id == note.id }) else {
+          dictationWillChange(note.id, note.body)
+          continue
+        }
+        if !previous.body.utf8.elementsEqual(note.body.utf8)
+          || previous.richTextRTF != note.richTextRTF
+        {
+          dictationWillChange(note.id, note.body)
+        }
+      }
+    }
+
+    private func mergedDictationBefore(
+      existing: DictationUndoReceipt?, currentBefore: [Note]
+    ) -> [Note] {
+      var before = existing?.before ?? []
+      let knownIDs = existing?.noteIDs ?? []
+      for note in currentBefore where !knownIDs.contains(note.id) {
+        before.append(note)
+      }
+      return before
+    }
+
+    private func mergedDictationAfter(
+      existing: DictationUndoReceipt?, updated: [Note]
+    ) -> [Note] {
+      var after = existing?.after ?? []
+      for note in updated {
+        if let index = after.firstIndex(where: { $0.id == note.id }) {
+          after[index] = note
+        } else {
+          after.append(note)
+        }
+      }
+      return after
+    }
+
+    private func applyingDictationSnapshots(
+      _ target: [Note], to workspace: Workspace
+    ) -> Workspace {
+      var updated = workspace
+      for snapshot in target {
+        updated.updateContent(id: snapshot.id, body: snapshot.body, rtf: snapshot.richTextRTF)
+      }
+      return updated
+    }
+
+    private func redoneFilingCommit(
+      _ filing: DictationFilingCommit, captureID: UUID, cleanedSuffix: String?, in workspace: Workspace
+    ) -> DictationFilingCommit? {
+      let effective = filing.insertions
+      if let cleanedSuffix {
+        guard effective.count == 1, let insertion = effective.first,
+          let note = workspace.notes.first(where: { $0.id == insertion.noteID }),
+          !cleanedSuffix.isEmpty,
+          insertion.location == note.body.utf16.count - cleanedSuffix.utf16.count,
+          note.body.utf8.suffix(cleanedSuffix.utf8.count).elementsEqual(cleanedSuffix.utf8)
+        else { return nil }
+        return DictationFilingCommit(
+          captureID: captureID, inputDigest: filing.inputDigest,
+          insertions: [.init(
+            noteID: note.id, noteRevision: note.revision, location: insertion.location,
+            length: cleanedSuffix.utf16.count, digest: DictationFilingLedger.digest(cleanedSuffix)
+          )]
+        )
+      }
+      var insertions: [DictationFilingInsertion] = []
+      for insertion in effective {
+        guard let note = workspace.notes.first(where: { $0.id == insertion.noteID }),
+          insertion.location >= 0, insertion.length > 0,
+          insertion.location <= note.body.utf16.count,
+          insertion.length <= note.body.utf16.count - insertion.location
+        else { return nil }
+        let substring = (note.body as NSString).substring(
+          with: NSRange(location: insertion.location, length: insertion.length)
+        )
+        guard DictationFilingLedger.digest(substring) == insertion.digest else { return nil }
+        insertions.append(DictationFilingInsertion(
+          noteID: insertion.noteID,
+          noteRevision: note.revision,
+          location: insertion.location,
+          length: insertion.length,
+          digest: insertion.digest
+        ))
+      }
+      guard !insertions.isEmpty else { return nil }
+      let hasDuplicateReviewNote = insertions.first.map { first in
+        insertions.dropFirst().contains { $0.noteID == first.noteID }
+      } ?? false
+      let review = filing.review != nil && !hasDuplicateReviewNote ? filing.review : nil
+      return DictationFilingCommit(
+        captureID: captureID,
+        state: .committed,
+        inputDigest: filing.inputDigest,
+        insertions: insertions,
+        review: review
+      )
+    }
+
+    private func recentDictationReceipt(for captureID: UUID) -> DictationUndoReceipt? {
+      recentDictationReceipts.first { $0.captureID == captureID }?.receipt
+    }
+
+    private func rememberDictationReceipt(_ receipt: DictationUndoReceipt) {
+      recentDictationReceipts.removeAll { $0.captureID == receipt.captureID }
+      recentDictationReceipts.append(
+        RecentDictationReceipt(captureID: receipt.captureID, receipt: receipt)
+      )
+      let overflow = recentDictationReceipts.count - Self.recentDictationReceiptLimit
+      if overflow > 0 {
+        recentDictationReceipts.removeFirst(overflow)
+      }
+    }
+
+    private func forgetDictationReceipt(_ captureID: UUID) {
+      recentDictationReceipts.removeAll { $0.captureID == captureID }
+    }
+
+    private func forgetDictationReceipts(for noteIDs: Set<UUID>) {
+      recentDictationReceipts.removeAll {
+        !$0.receipt.noteIDs.isDisjoint(with: noteIDs)
+      }
+    }
+
+    private func beginDictationSave() {
+      dictationSaveCount += 1
+    }
+
+    private func endDictationSave() {
+      dictationSaveCount -= 1
+    }
+
+    func writeDictationWorkspace(_ write: () -> Void) {
+      let previous = isDictationWorkspaceWrite
+      isDictationWorkspaceWrite = true
+      defer { isDictationWorkspaceWrite = previous }
+      write()
     }
 
     private func beginAwaitedSave() {

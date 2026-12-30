@@ -680,21 +680,28 @@ struct FleckChangelogPalette: Equatable {
         link: link.asColor()
       )
     }
-    func quiet(_ role: FleckThemeColor) -> Color {
+    func quiet(_ role: FleckThemeColor) -> AgentsPaperTone {
       let tone = AgentsPaperTone(hex: tokens[role])
-      return tone.with(chroma: min(tone.chroma * 0.15, 0.008)).asColor()
+      return tone.with(chroma: min(tone.chroma * 0.15, 0.008))
+    }
+    let sidebar = quiet(.sidebar)
+    var selected = quiet(.hoverFill)
+    if !SettingsPaperStyle.isMonochrome(theme), theme.colorTheme != .capy,
+      selected.contrast(against: sidebar) < 1.15
+    {
+      selected = selected.with(lightness: sidebar.lightness + (isDark ? 0.08 : -0.055))
     }
     return Self(
-      window: quiet(.window),
-      sidebar: quiet(.sidebar),
-      seam: quiet(.border).opacity(isDark ? 0.45 : 0.35),
-      group: quiet(.card),
-      title: quiet(.textPrimary),
-      secondary: quiet(.textSecondary),
-      label: quiet(.caption),
-      selected: quiet(.hoverFill),
-      buttonFill: quiet(.textPrimary),
-      buttonText: quiet(.window),
+      window: quiet(.window).asColor(),
+      sidebar: sidebar.asColor(),
+      seam: quiet(.border).asColor().opacity(isDark ? 0.45 : 0.35),
+      group: quiet(.card).asColor(),
+      title: quiet(.textPrimary).asColor(),
+      secondary: quiet(.textSecondary).asColor(),
+      label: quiet(.caption).asColor(),
+      selected: selected.asColor(),
+      buttonFill: quiet(.textPrimary).asColor(),
+      buttonText: quiet(.window).asColor(),
       link: theme.colorTheme == .capy ? theme.color(.link) : link.asColor()
     )
   }

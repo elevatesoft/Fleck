@@ -48,6 +48,16 @@ AD_HOC_CODE = {
         SPARKLE_VERSION / "XPCServices/Installer.xpc/Contents/MacOS/Installer",
         "org.sparkle-project.InstallerLauncher"),
 }
+CLEANUP_HELPER = Path("Contents/SharedSupport/fleck-cleanup-helper")
+
+
+def ad_hoc_code(app):
+    """The signed code a bundle must hold; the cleanup helper only when the app carries it."""
+    if not (app / CLEANUP_HELPER).exists():
+        return AD_HOC_CODE
+    return {**AD_HOC_CODE, CLEANUP_HELPER: (CLEANUP_HELPER, BUNDLE_ID + ".cleanup-helper")}
+
+
 MACH_O_MAGICS = {bytes.fromhex(value) for value in (
     "feedface", "cefaedfe", "feedfacf", "cffaedfe",
     "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
@@ -68,8 +78,12 @@ PRIVATE_FIELDS = {
     "FleckBaselineManifestSHA256", "FleckBaselineRecordID", "FleckBaselineRegistryStatus",
     "FleckInputBuildID", "FleckInputManifestSHA256", "FleckInputReceiptID",
     "FleckInputReceiptSHA256", "SUPublicDSAKey", "SUPublicDSAKeyFile",
+    "FleckAnalyticsChannel",
 }
 ANALYTICS_FIELDS = {"FleckPostHogProjectToken", "FleckPostHogRegion"}
+CANDIDATE_ANALYTICS_TOKEN = "phc_local_candidate_no_project"
+EDITIONS = {"apple-speech": True, "full": False}
+EDITION_LABELS = {"apple-speech": "Apple Speech-only", "full": "full-edition"}
 
 
 def require(condition, message):
@@ -103,6 +117,13 @@ def validate_stable_version(version):
         and all(int(part) <= 2**64 - 1 for part in version.split(".")),
         "VERSION must be a canonical stable version",
     )
+
+
+def candidate_base_version(version):
+    match = re.fullmatch(r"(\d+\.\d+\.\d+)-beta\.[1-9]\d*", version)
+    require(match, "a local candidate VERSION must be X.Y.Z-beta.N")
+    validate_stable_version(match.group(1))
+    return match.group(1)
 
 
 def release_summary(version, markdown):
@@ -151,9 +172,13 @@ def validate_summary(app, summary):
 
 
 def stable_stamp(version, source, tree, number, build_id, build_date, public_key, team_id,
-                 signing_profile="developer-id", *, analytics_token=None):
+                 signing_profile="developer-id", *, analytics_token=None, candidate=False):
     signing_configuration(public_key, team_id, signing_profile)
-    validate_stable_version(version)
+    if candidate:
+        candidate_base_version(version)
+        analytics_token = CANDIDATE_ANALYTICS_TOKEN
+    else:
+        validate_stable_version(version)
     require(all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (source, tree)),
             "public source commit and tree must be canonical")
     require(str(uuid.UUID(build_id)) == build_id, "allocate a canonical lowercase build UUID")
@@ -185,11 +210,12 @@ def stable_stamp(version, source, tree, number, build_id, build_date, public_key
     }
 
 
-def validate_public_plist(info, expected=None):
+def validate_public_plist(info, expected=None, edition="apple-speech"):
+    require(edition in EDITIONS, "unknown release edition")
     require(info.get("CFBundleIdentifier") == BUNDLE_ID
             and info.get("CFBundleExecutable") == "Fleck"
-            and info.get("FleckAppleDictationOnly") is True,
-            "expected the canonical Apple Speech-only Fleck bundle")
+            and info.get("FleckAppleDictationOnly") is EDITIONS[edition],
+            f"expected the canonical {EDITION_LABELS[edition]} Fleck bundle")
     require(not PRIVATE_FIELDS.intersection(info), "private build metadata or a legacy key is present")
     require(info.get("FleckDevelopmentAccess", False) is False,
             "public stages must not enable development access")
@@ -210,7 +236,7 @@ def validate_sparkle_linkage(otool_output):
 
 
 def ad_hoc_bundle_manifest(app):
-    binaries = {binary for binary, _ in AD_HOC_CODE.values()}
+    binaries = {binary for binary, _ in ad_hoc_code(app).values()}
     entries = {}
     pending = [app]
     while pending:
@@ -246,7 +272,7 @@ def ad_hoc_bundle_manifest(app):
 
 
 def validate_ad_hoc_signatures(app):
-    for item, (binary, identifier) in AD_HOC_CODE.items():
+    for item, (binary, identifier) in ad_hoc_code(app).items():
         identity = ["-R=identifier " + json.dumps(identifier)] if identifier is not None else []
         run("/usr/bin/codesign", "--verify", "--strict", "--all-architectures", *identity, app / item)
         architectures = run("/usr/bin/lipo", "-archs", app / binary).split()
@@ -259,9 +285,13 @@ def validate_ad_hoc_signatures(app):
         require("arm64" in architectures, f"missing arm64 code: {item}")
 
 
-def validate_signed_app(app, expected, team_id, signing_profile="developer-id"):
+def release_size_arguments(edition):
+    return ("--edition", edition) if edition != "apple-speech" else ()
+
+
+def validate_signed_app(app, expected, team_id, signing_profile="developer-id", edition="apple-speech"):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    validate_public_plist(info, expected)
+    validate_public_plist(info, expected, edition)
     require(all(type(info.get(k)) is type(v) and info[k] == v for k, v in expected.items()),
             "signed app does not match the requested public stable stamp")
     contents = app / "Contents"
@@ -277,7 +307,7 @@ def validate_signed_app(app, expected, team_id, signing_profile="developer-id"):
     if signing_profile == "ad-hoc":
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
         validate_ad_hoc_signatures(app)
-        run(SCRIPTS / "check-release-size.sh", app)
+        run(SCRIPTS / "check-release-size.sh", *release_size_arguments(edition), app)
         return
     require(signing_profile == "developer-id", "unknown app signing profile")
     requirement = (
@@ -294,19 +324,27 @@ def validate_signed_app(app, expected, team_id, signing_profile="developer-id"):
         details = run("/usr/bin/codesign", "--display", "--verbose=4", item)
         require(re.search(r"^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*\bruntime\b", details, re.M),
                 "every signed component must use hardened runtime")
-    run(SCRIPTS / "check-release-size.sh", app)
+    run(SCRIPTS / "check-release-size.sh", *release_size_arguments(edition), app)
     run("/usr/bin/xcrun", "stapler", "validate", app)
     run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
 
 
-def package(app, output, stamp, team_id, name, summary, signing_profile="developer-id"):
+def require_no_user_paths(app):
+    for path in sorted(app.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            require(b"/Users/" not in path.read_bytes(),
+                    f"a /Users/ path is left in the app: {path.relative_to(app)}")
+
+
+def package(app, output, stamp, team_id, name, summary, signing_profile="developer-id", edition="apple-speech"):
     require(output.is_dir() and not output.is_symlink() and output.name == name,
             "output must be the versioned release directory")
     final = output / (name + "-arm64.zip")
     require(not final.exists() and not final.is_symlink(), "refusing to overwrite a versioned ZIP")
+    require_no_user_paths(app)
     ad_hoc = signing_profile == "ad-hoc"
     manifest = ad_hoc_bundle_manifest(app) if ad_hoc else None
-    validate_signed_app(app, stamp, team_id, signing_profile)
+    validate_signed_app(app, stamp, team_id, signing_profile, edition)
     validate_summary(app, summary)
     with tempfile.TemporaryDirectory(dir=output) as stage:
         stage = Path(stage)
@@ -334,7 +372,7 @@ def package(app, output, stamp, team_id, name, summary, signing_profile="develop
         extracted = stage / "extracted" / app.name
         if ad_hoc:
             require(ad_hoc_bundle_manifest(extracted) == manifest, "extracted app differs from the staged app")
-        validate_signed_app(extracted, stamp, team_id, signing_profile)
+        validate_signed_app(extracted, stamp, team_id, signing_profile, edition)
         validate_summary(extracted, summary)
         asset_name = final.name.replace(" ", ".")
         digest = hashlib.sha256()
@@ -366,11 +404,17 @@ def main():
     parser.add_argument("--team-id")
     parser.add_argument("--signing-profile", choices=("developer-id", "ad-hoc"), action="append",
                         help="app code signing profile for stamp/package (default: developer-id)")
+    parser.add_argument("--edition", choices=tuple(EDITIONS), default="apple-speech",
+                        help="release edition to stamp or package (default: apple-speech)")
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--build-number", type=int, required=True)
     parser.add_argument("--build-id")
     parser.add_argument("--build-date")
+    parser.add_argument("--local-candidate", action="store_true",
+                        help="stamp or package an unpublishable rehearsal from a clean local commit")
     args = parser.parse_args()
+    if args.local_candidate and args.mode == "stamp-notes":
+        parser.error("stamp-notes has no local candidate mode")
 
     if args.mode == "stamp-notes":
         if any(value is not None for value in (
@@ -392,16 +436,18 @@ def main():
         signing_configuration(args.public_key, args.team_id, signing_profile)
     repo = SCRIPTS.parent
     head = run("git", "-C", repo, "rev-parse", "HEAD")
-    public_main = run("git", "-C", repo, "rev-parse", "refs/remotes/origin/main")
+    public_main = head if args.local_candidate else run("git", "-C", repo, "rev-parse", "refs/remotes/origin/main")
     require(head == public_main == args.source_commit and not run("git", "-C", repo, "status", "--porcelain"),
             "use the clean, reviewed public main commit")
-    require(run("git", "-C", repo, "remote", "get-url", "origin") in {
+    require(args.local_candidate or run("git", "-C", repo, "remote", "get-url", "origin") in {
         "https://github.com/elevatesoft/Fleck.git", "https://github.com/elevatesoft/fleck.git",
         "git@github.com:elevatesoft/Fleck.git", "git@github.com:elevatesoft/fleck.git",
     }, "origin must be the canonical public repository")
     tree = run("git", "-C", repo, "rev-parse", "HEAD^{tree}")
     version, _ = IDENTITY["product_version"](repo)
-    summary = release_summary(version, (repo / "docs/release-notes" / (version + ".md")).read_text(encoding="utf-8"))
+    notes_version = candidate_base_version(version) if args.local_candidate else version
+    notes = (repo / "docs/release-notes" / (notes_version + ".md")).read_text(encoding="utf-8")
+    summary = {**release_summary(notes_version, notes), "version": version}
     name = f"Fleck {version} Build {args.build_number}"
     app = args.app
     require(app.is_dir() and not app.is_symlink() and app.name == name + ".app",
@@ -409,14 +455,15 @@ def main():
     if args.mode != "stamp-notes":
         expected = stable_stamp(version, head, tree, args.build_number, args.build_id,
                                 args.build_date, args.public_key, args.team_id, signing_profile,
-                                analytics_token=os.environ.get("FLECK_POSTHOG_PROJECT_TOKEN"))
+                                analytics_token=os.environ.get("FLECK_POSTHOG_PROJECT_TOKEN"),
+                                candidate=args.local_candidate)
     if args.mode in ("stamp", "stamp-notes"):
         plist = app / "Contents/Info.plist"
         require(not plist.is_symlink() and not (app / "Contents").is_symlink()
                 and not (app / "Contents/_CodeSignature").exists(),
                 "stamp only an unsigned staged app")
         info = plistlib.loads(plist.read_bytes())
-        validate_public_plist(info)
+        validate_public_plist(info, edition=args.edition)
         if args.mode == "stamp-notes":
             require("SUFeedURL" not in info and "SUPublicEDKey" not in info
                     and info.get("CFBundleShortVersionString") == version
@@ -435,8 +482,11 @@ def main():
         plist.write_bytes(plistlib.dumps({**info, **expected}))
     else:
         require(args.output is not None, "--output is required for packaging")
-        print(json.dumps(package(app, args.output, expected, args.team_id, name, summary, signing_profile),
-                         sort_keys=True))
+        result = package(app, args.output, expected, args.team_id, name, summary, signing_profile,
+                         args.edition)
+        if args.local_candidate:
+            result["localCandidate"] = True
+        print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":

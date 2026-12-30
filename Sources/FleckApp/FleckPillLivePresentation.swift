@@ -1,6 +1,9 @@
 #if os(macOS)
+import AppKit
 import Combine
 import Foundation
+import QuartzCore
+import SwiftUI
 
 struct FleckPillRenderSnapshot: Equatable, Sendable {
   let frame: FleckPillArtworkFrame
@@ -31,6 +34,95 @@ final class FleckPillRenderReceipt: @unchecked Sendable {
   }
 }
 
+enum FleckPillTimelineSchedule {
+  static let reduceMotionInterval = 1.0 / 15
+
+  static func minimumInterval(reduceMotion: Bool) -> Double? {
+    reduceMotion ? reduceMotionInterval : nil
+  }
+
+  static func isPaused(needsAnimation: Bool) -> Bool {
+    !needsAnimation
+  }
+}
+
+struct FleckPillDisplayLinkDriver: NSViewRepresentable {
+  let isPaused: Bool
+  let reduceMotion: Bool
+  let onFrame: @MainActor () -> Void
+
+  static func frameRateRange(for screen: NSScreen?, reduceMotion: Bool) -> CAFrameRateRange {
+    if reduceMotion {
+      let rate = Float(1 / FleckPillTimelineSchedule.reduceMotionInterval)
+      return CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
+    }
+    let reportedRate = screen?.maximumFramesPerSecond ?? 0
+    let maximum = Float(reportedRate > 0 ? reportedRate : 60)
+    return CAFrameRateRange(minimum: min(80, maximum), maximum: maximum, preferred: maximum)
+  }
+
+  final class Host: NSView {
+    private var link: CADisplayLink?
+    var isPaused = true { didSet { link?.isPaused = isPaused } }
+    var reduceMotion = false { didSet { if oldValue != reduceMotion { configureRate() } } }
+    var onFrame: @MainActor () -> Void = {}
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      stop()
+      guard let window else { return }
+      let link = displayLink(target: self, selector: #selector(step(_:)))
+      link.isPaused = isPaused
+      link.add(to: .main, forMode: .common)
+      self.link = link
+      let notifications = NotificationCenter.default
+      notifications.addObserver(
+        self, selector: #selector(screenChanged(_:)), name: NSWindow.didChangeScreenNotification, object: window
+      )
+      notifications.addObserver(
+        self, selector: #selector(screenChanged(_:)), name: NSApplication.didChangeScreenParametersNotification, object: nil
+      )
+      configureRate()
+    }
+
+    func stop() {
+      let notifications = NotificationCenter.default
+      notifications.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
+      notifications.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
+      link?.invalidate()
+      link = nil
+    }
+
+    @objc private func screenChanged(_ notification: Notification) {
+      configureRate()
+    }
+
+    private func configureRate() {
+      link?.preferredFrameRateRange = FleckPillDisplayLinkDriver.frameRateRange(
+        for: window?.screen, reduceMotion: reduceMotion
+      )
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+      MainActor.assumeIsolated { onFrame() }
+    }
+  }
+
+  func makeNSView(context: Context) -> Host { Host() }
+
+  static func dismantleNSView(_ host: Host, coordinator: Void) {
+    host.stop()
+  }
+
+  func updateNSView(_ host: Host, context: Context) {
+    host.onFrame = onFrame
+    host.reduceMotion = reduceMotion
+    host.isPaused = isPaused
+  }
+}
+
 enum FleckPillLiveState: Equatable {
   case hidden
   case standby
@@ -41,9 +133,32 @@ enum FleckPillLiveState: Equatable {
   case closing
 }
 
+struct FleckPillSchedule: Equatable {
+  let needsAnimation: Bool
+  let sweepStart: TimeInterval?
+}
+
+@MainActor
+final class FleckPillFrameStore: ObservableObject {
+  @Published fileprivate(set) var frame = FleckPillArtworkFrame(
+    expansion: 0,
+    energy: 0,
+    phase: 0,
+    activationMix: 0,
+    processingMix: 0,
+    signalOpacity: 0,
+    glint: 0,
+    glintOpacity: 0
+  )
+}
+
 @MainActor
 final class FleckPillLivePresentationModel: ObservableObject {
-  private struct Tween {
+  static let openDuration = 0.30
+  nonisolated static let flattenDuration = 0.31
+  nonisolated static let closeDuration = 0.33
+
+  struct Tween {
     let from: Double
     let to: Double
     let start: TimeInterval
@@ -57,17 +172,13 @@ final class FleckPillLivePresentationModel: ObservableObject {
 
   }
 
-  @Published private(set) var frame = FleckPillArtworkFrame(
-    expansion: 0,
-    energy: 0,
-    phase: 0,
-    activationMix: 0,
-    processingMix: 0,
-    signalOpacity: 0,
-    glint: 0,
-    glintOpacity: 0
-  )
+  let frames = FleckPillFrameStore()
+  private(set) var frame: FleckPillArtworkFrame {
+    get { frames.frame }
+    set { frames.frame = newValue }
+  }
   @Published private(set) var state: FleckPillLiveState = .hidden
+  @Published private(set) var schedule = FleckPillSchedule(needsAnimation: false, sweepStart: nil)
 
   let renderReceipt = FleckPillRenderReceipt()
   private(set) var sessionID: UUID?
@@ -79,6 +190,10 @@ final class FleckPillLivePresentationModel: ObservableObject {
   private var activationTween: Tween?
   private var processingTween: Tween?
   private var accumulatedPhase = 0.0
+  private var levelFrom = 0.0
+  private var levelTo = 0.0
+  private var levelAt: TimeInterval?
+  private var levelTickAt: TimeInterval?
   private var phaseUpdateAt: TimeInterval?
   private var processingStartedAt: TimeInterval?
   private var frozenEnergy: Double = 0
@@ -99,6 +214,13 @@ final class FleckPillLivePresentationModel: ObservableObject {
     }
   }
 
+  var compositorSweepStart: TimeInterval? {
+    guard state == .processing, !reduceMotionEnabled, processingTween == nil,
+      expansionTween == nil, signalOpacityTween == nil, let processingStartedAt
+    else { return nil }
+    return processingStartedAt + Self.flattenDuration
+  }
+
   var needsAnimation: Bool {
     if reduceMotionEnabled { return state == .listening && frame.energy > 0 }
     return expansionTween != nil
@@ -106,7 +228,30 @@ final class FleckPillLivePresentationModel: ObservableObject {
       || activationTween != nil
       || processingTween != nil
       || state == .processing
-      || (state == .listening && frame.energy > 0)
+      || (state == .listening && max(frame.energy, frame.level ?? 0) > 0)
+  }
+
+  private func glidedLevel(toward target: Double, at now: TimeInterval) -> Double {
+    defer { levelTickAt = now }
+    if target != levelTo {
+      let start = target > levelValue(at: now) ? now : min(levelTickAt ?? now, now)
+      levelFrom = levelValue(at: start)
+      levelTo = target
+      levelAt = start
+    }
+    return levelValue(at: now)
+  }
+
+  private func levelValue(at now: TimeInterval) -> Double {
+    guard let levelAt else { return levelTo }
+    let duration = levelTo > levelFrom ? FleckPillMotion.liveLevelAttack : FleckPillMotion.liveLevelRelease
+    let progress = (now - levelAt) / duration
+    guard progress < 1 else { return levelTo }
+    return FleckPillGeometry.mix(levelFrom, levelTo, FleckPillGeometry.smooth(progress))
+  }
+
+  func needsFrameUpdateForAudioLevel(timelineDriven: Bool, reduceMotion: Bool) -> Bool {
+    !(timelineDriven && !reduceMotion && state == .listening && needsAnimation)
   }
 
   func displayedFrame(for sessionID: UUID) -> FleckPillArtworkFrame? {
@@ -131,6 +276,7 @@ final class FleckPillLivePresentationModel: ObservableObject {
     activationTween = nil
     processingTween = nil
     closesToStandby = true
+    frame.glintOpacity = 0
     if !animated || !isVisible || reduceMotion {
       frame = closedFrame(expansion: 0)
       expansionTween = nil
@@ -139,8 +285,8 @@ final class FleckPillLivePresentationModel: ObservableObject {
       publish()
       return
     }
-    expansionTween = Tween(from: frame.expansion, to: 0, start: now, duration: 0.32)
-    signalOpacityTween = Tween(from: frame.signalOpacity, to: 0, start: now, duration: 0.32)
+    expansionTween = Tween(from: frame.expansion, to: 0, start: now, duration: Self.closeDuration)
+    signalOpacityTween = Tween(from: frame.signalOpacity, to: 0, start: now, duration: Self.closeDuration)
     state = .closing
     publish()
   }
@@ -181,8 +327,8 @@ final class FleckPillLivePresentationModel: ObservableObject {
       frame.signalOpacity = 0.32
     } else {
       state = .opening
-      expansionTween = Tween(from: frame.expansion, to: 1, start: now, duration: 0.32)
-      signalOpacityTween = Tween(from: frame.signalOpacity, to: 0.32, start: now, duration: 0.32)
+      expansionTween = Tween(from: frame.expansion, to: 1, start: now, duration: Self.openDuration)
+      signalOpacityTween = Tween(from: frame.signalOpacity, to: 0.32, start: now, duration: Self.openDuration)
     }
     activationTween = nil
     processingTween = nil
@@ -235,12 +381,17 @@ final class FleckPillLivePresentationModel: ObservableObject {
       expansionTween = nil
       nextFrame.expansion = 1
     } else if expansionTween == nil || nextFrame.expansion < 1 {
-      expansionTween = Tween(from: nextFrame.expansion, to: 1, start: now, duration: 0.32)
+      expansionTween = Tween(from: nextFrame.expansion, to: 1, start: now, duration: Self.openDuration)
     }
     processingStartedAt = nil
     processingTween = nil
     nextFrame.energy = FleckPillGeometry.clamp(displayedEnergy)
     phaseUpdateAt = !reduceMotion && nextFrame.energy > 0 ? now : nil
+    levelFrom = nextFrame.energy
+    levelTo = nextFrame.energy
+    levelAt = nil
+    levelTickAt = now
+    nextFrame.level = reduceMotion ? nil : nextFrame.energy
     nextFrame.phase = 0
     nextFrame.activationMix = reduceMotion ? 0 : 1
     nextFrame.processingMix = 0
@@ -290,9 +441,12 @@ final class FleckPillLivePresentationModel: ObservableObject {
       frame.phase = 0
       frame.activationMix = 0
     }
-    frozenEnergy = renderedFrame.map { FleckPillGeometry.clamp($0.energy) } ?? 0
+    frozenEnergy = renderedFrame.map {
+      FleckPillGeometry.clamp($0.level.map(FleckPillMotion.liveResponse) ?? $0.energy)
+    } ?? 0
     frozenPhase = frame.phase
     frame.energy = frozenEnergy
+    frame.level = nil
     processingStartedAt = now
     phaseUpdateAt = nil
     activationTween = nil
@@ -307,9 +461,9 @@ final class FleckPillLivePresentationModel: ObservableObject {
       frame.glint = 0
       frame.glintOpacity = 0
     } else {
-      processingTween = Tween(from: frame.processingMix, to: 1, start: now, duration: 0.28)
+      processingTween = Tween(from: frame.processingMix, to: 1, start: now, duration: Self.flattenDuration)
       if expansionTween == nil || frame.expansion < 1 {
-        expansionTween = Tween(from: frame.expansion, to: 1, start: now, duration: 0.32)
+        expansionTween = Tween(from: frame.expansion, to: 1, start: now, duration: Self.openDuration)
       }
       signalOpacityTween = Tween(from: frame.signalOpacity, to: 1, start: now, duration: 0.28)
     }
@@ -333,13 +487,14 @@ final class FleckPillLivePresentationModel: ObservableObject {
     closesToStandby = false
     state = .closing
     sessionID = nil
+    frame.glintOpacity = 0
     currentPhaseRank = -1
     phaseUpdateAt = nil
     processingStartedAt = nil
     activationTween = nil
     processingTween = nil
-    expansionTween = Tween(from: frame.expansion, to: 0, start: now, duration: 0.32)
-    signalOpacityTween = Tween(from: frame.signalOpacity, to: 0, start: now, duration: 0.32)
+    expansionTween = Tween(from: frame.expansion, to: 0, start: now, duration: Self.closeDuration)
+    signalOpacityTween = Tween(from: frame.signalOpacity, to: 0, start: now, duration: Self.closeDuration)
     publish()
   }
 
@@ -362,6 +517,7 @@ final class FleckPillLivePresentationModel: ObservableObject {
 
   func tick(at now: TimeInterval, displayedEnergy: Double, reduceMotion: Bool? = nil) {
     if let reduceMotion { reduceMotionEnabled = reduceMotion }
+    defer { refreshSchedule() }
     let previousFrame = frame
     let previousState = state
     var nextFrame = frame
@@ -386,6 +542,7 @@ final class FleckPillLivePresentationModel: ObservableObject {
         nextFrame.expansion = 1
         nextFrame.energy = FleckPillGeometry.clamp(displayedEnergy)
         nextFrame.phase = accumulatedPhase
+        nextFrame.level = nil
         nextFrame.activationMix = 0
         nextFrame.processingMix = 0
         nextFrame.signalOpacity = 1
@@ -436,11 +593,13 @@ final class FleckPillLivePresentationModel: ObservableObject {
     switch state {
     case .listening:
       let energy = FleckPillGeometry.clamp(displayedEnergy)
-      if nextFrame.energy > 0, let phaseUpdateAt {
+      if max(nextFrame.energy, nextFrame.level ?? 0) > 0, let phaseUpdateAt {
         accumulatedPhase += FleckPillMotion.liveWavePhaseRate * max(now - phaseUpdateAt, 0)
       }
-      phaseUpdateAt = energy > 0 ? now : nil
+      let level = glidedLevel(toward: energy, at: now)
+      phaseUpdateAt = max(energy, level) > 0 ? now : nil
       nextFrame.energy = energy
+      nextFrame.level = level
       nextFrame.phase = accumulatedPhase
     case .processing:
       nextFrame.energy = frozenEnergy
@@ -458,7 +617,6 @@ final class FleckPillLivePresentationModel: ObservableObject {
       nextFrame.glint = 0
       nextFrame.glintOpacity = 0
     case .closing:
-      nextFrame.energy = 0
       nextFrame.glintOpacity = 0
     case .hidden, .standby:
       break
@@ -505,6 +663,12 @@ final class FleckPillLivePresentationModel: ObservableObject {
 
   private func publish() {
     renderGeneration &+= 1
+    refreshSchedule()
+  }
+
+  private func refreshSchedule() {
+    let next = FleckPillSchedule(needsAnimation: needsAnimation, sweepStart: compositorSweepStart)
+    if next != schedule { schedule = next }
   }
 }
 #endif

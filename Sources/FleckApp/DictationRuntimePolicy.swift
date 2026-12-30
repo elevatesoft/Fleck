@@ -48,6 +48,13 @@ struct DictationRuntimePolicy: Equatable, Sendable {
     return fixedMaximum
   }
 
+  func allowsSpecializationPrewarm(snapshot: DictationResourceSnapshot) -> Bool {
+    snapshot.memoryPressure == .normal
+      && snapshot.thermalPressure != .serious
+      && snapshot.thermalPressure != .critical
+      && !snapshot.lowPowerMode
+  }
+
   static func policy(memoryBytes: UInt64) -> Self {
     let extended = memoryBytes >= 24 * 1_024 * 1_024 * 1_024
     return Self(

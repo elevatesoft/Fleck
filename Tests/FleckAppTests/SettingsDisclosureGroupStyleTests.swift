@@ -92,8 +92,12 @@ struct SettingsDisclosureGroupStyleTests {
       let disclosure = text[startRange.lowerBound..<endRange.lowerBound]
       #expect(disclosure.components(separatedBy: expectedModifier).count - 1 == 1)
     }
-    let transfer = try #require(settings.range(of: "Text(\"Transfer\")"))
-    #expect(!settings[transfer.lowerBound...].contains(modifier))
+    let vocabulary = try source(named: "VocabularySettingsPage.swift")
+    for title in ["Import Vocabulary…", "Export Vocabulary Backup…", "Export Visible Entries as CSV…"] {
+      #expect(vocabulary.contains("title: \"\(title)\""))
+    }
+    #expect(!vocabulary.contains(modifier))
+    #expect(!vocabulary.contains("DisclosureGroup("))
   }
 
   private func source(named name: String) throws -> String {

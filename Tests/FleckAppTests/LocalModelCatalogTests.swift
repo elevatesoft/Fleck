@@ -990,7 +990,7 @@ private enum LocalCatalogFixtures {
     )
     let gemma = try LocalCatalogFixtures.descriptor(
       role: .cleanup,
-      modelID: "mlx-community/gemma-3-1b-it-qat-4bit",
+      modelID: "mlx-community/gemma-3-4b-it-qat-4bit",
       revision: LocalCatalogFixtures.revisionB,
       runtimeABI: "mlx-swift-lm@revision",
       license: "Gemma Terms of Use",

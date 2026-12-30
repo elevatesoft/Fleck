@@ -2,6 +2,7 @@
 import AppKit
 import Dispatch
 import Foundation
+import os
 
 struct DictationMemoryPressureEvent: OptionSet, Sendable {
   let rawValue: UInt
@@ -18,6 +19,11 @@ struct DictationMemoryPressureSourceAdapter {
   let cancel: () -> Void
 }
 
+enum DictationSystemPowerPhase: Sendable, Equatable {
+  case willSleep
+  case didWake
+}
+
 @MainActor
 final class DictationResourcePressureMonitor {
   private enum SystemSignal: Sendable {
@@ -31,10 +37,13 @@ final class DictationResourcePressureMonitor {
   private let workspaceNotificationCenter: NotificationCenter
   private let makeMemoryPressureSource: @MainActor () -> DictationMemoryPressureSourceAdapter
   private let snapshot: @MainActor () -> DictationResourceSnapshot
+  private let systemMemoryPressure: @MainActor () -> DictationMemoryPressure?
   private var memoryPressureSource: DictationMemoryPressureSourceAdapter?
   private var processObserverTokens: [NSObjectProtocol] = []
   private var workspaceObserverTokens: [NSObjectProtocol] = []
   private var onForceCold: (@MainActor @Sendable () async -> Void)?
+  private var onSystemPower: (@MainActor @Sendable (DictationSystemPowerPhase) -> Void)?
+  private var onResourcesNormal: (@MainActor @Sendable () -> Void)?
   private var memoryPressure: DictationMemoryPressure = .normal
   private var generation: UInt64 = 0
   private var isStarted = false
@@ -47,21 +56,43 @@ final class DictationResourcePressureMonitor {
     },
     snapshot: @escaping @MainActor () -> DictationResourceSnapshot = {
       DictationResourceSnapshot.current()
+    },
+    systemMemoryPressure: @escaping @MainActor () -> DictationMemoryPressure? = {
+      DictationResourcePressureMonitor.readSystemMemoryPressure()
     }
   ) {
     self.processNotificationCenter = processNotificationCenter
     self.workspaceNotificationCenter = workspaceNotificationCenter
     self.makeMemoryPressureSource = makeMemoryPressureSource
     self.snapshot = snapshot
+    self.systemMemoryPressure = systemMemoryPressure
   }
 
-  func start(onForceCold: @escaping @MainActor @Sendable () async -> Void) {
+  /// A warning is ordinary on a busy 8 GB Mac, so the cleanup model gives way only at critical.
+  /// The kernel is asked directly: the source reports changes, and two can arrive as one.
+  var allowsCleanup: Bool { (systemMemoryPressure() ?? memoryPressure) != .critical }
+
+  /// For the log, so a report tells a standing warning from one whose end was never delivered.
+  var memoryDescription: String {
+    let current = currentSnapshot()
+    let kernel = systemMemoryPressure().map { "\($0)" } ?? "unreadable"
+    let reclaimable = current.reclaimableMemoryBytes.map { "\($0 / 1_048_576)" } ?? "unreadable"
+    return "stored=\(current.memoryPressure) kernel=\(kernel) reclaimableMB=\(reclaimable)"
+  }
+
+  func start(
+    onForceCold: @escaping @MainActor @Sendable () async -> Void,
+    onSystemPower: (@MainActor @Sendable (DictationSystemPowerPhase) -> Void)? = nil,
+    onResourcesNormal: (@MainActor @Sendable () -> Void)? = nil
+  ) {
     guard !isStarted else { return }
 
     generation &+= 1
     let activeGeneration = generation
     isStarted = true
     self.onForceCold = onForceCold
+    self.onSystemPower = onSystemPower
+    self.onResourcesNormal = onResourcesNormal
 
     let source = makeMemoryPressureSource()
     source.install { [weak self] event in
@@ -71,6 +102,11 @@ final class DictationResourcePressureMonitor {
     }
     memoryPressureSource = source
     source.activate()
+    #if DEBUG
+      if let forced = Self.forcedMemoryPressure {
+        handle(memoryPressureEvent: forced == .critical ? .critical : .warning, generation: activeGeneration)
+      }
+    #endif
 
     processObserverTokens.append(observe(
       on: processNotificationCenter,
@@ -114,6 +150,8 @@ final class DictationResourcePressureMonitor {
     }
     workspaceObserverTokens.removeAll()
     onForceCold = nil
+    onSystemPower = nil
+    onResourcesNormal = nil
   }
 
   func currentSnapshot() -> DictationResourceSnapshot {
@@ -156,9 +194,12 @@ final class DictationResourcePressureMonitor {
     } else {
       memoryPressure = .normal
     }
+    Self.log.notice("memory-pressure reported \(self.memoryDescription, privacy: .public)")
 
     if memoryPressure != .normal {
       requestForceCold(generation: generation)
+    } else {
+      notifyIfResourcesNormal()
     }
   }
 
@@ -175,8 +216,24 @@ final class DictationResourcePressureMonitor {
       if currentSnapshot().lowPowerMode {
         requestForceCold(generation: generation)
       }
-    case .willSleep, .didWake:
+    case .willSleep:
+      onSystemPower?(.willSleep)
       requestForceCold(generation: generation)
+    case .didWake:
+      onSystemPower?(.didWake)
+      requestForceCold(generation: generation)
+    }
+    if signal == .power || signal == .thermal {
+      notifyIfResourcesNormal()
+    }
+  }
+
+  private func notifyIfResourcesNormal() {
+    let current = currentSnapshot()
+    if current.memoryPressure == .normal, !current.lowPowerMode,
+      current.thermalPressure != .serious, current.thermalPressure != .critical
+    {
+      onResourcesNormal?()
     }
   }
 
@@ -194,6 +251,33 @@ final class DictationResourcePressureMonitor {
 
   private func isActive(_ generation: UInt64) -> Bool {
     isStarted && self.generation == generation
+  }
+
+  private static let log = Logger(subsystem: "com.harryjin.fleck", category: "NoteClean")
+
+  #if DEBUG
+    /// Stands in for the kernel's level, so a Mac under strain can be tried without straining one.
+    private static let forcedMemoryPressure: DictationMemoryPressure? =
+      switch ProcessInfo.processInfo.environment["FLECK_DEBUG_MEMORY_PRESSURE"] {
+      case "warning": .warning
+      case "critical": .critical
+      default: nil
+      }
+  #endif
+
+  private static func readSystemMemoryPressure() -> DictationMemoryPressure? {
+    #if DEBUG
+      if let forcedMemoryPressure { return forcedMemoryPressure }
+    #endif
+    var level: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return nil }
+    switch DictationMemoryPressureEvent(rawValue: UInt(level)) {
+    case .normal: return .normal
+    case .warning: return .warning
+    case .critical: return .critical
+    default: return nil
+    }
   }
 
   private static func makeProductionMemoryPressureSource()

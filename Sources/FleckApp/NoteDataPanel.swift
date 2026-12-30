@@ -1287,10 +1287,15 @@
     private func lostColumns(_ spec: NoteTableChartSpec) -> some View {
       let names = prepared.missing.map { $0.isEmpty ? "an unnamed" : "the \($0)" }
       let repaired = prepared.repaired
-      let replacements = repaired.map { fixed in
-        zip([spec.categoryHeader] + spec.valueHeaders, [fixed.categoryHeader] + fixed.valueHeaders)
-          .filter { $0.0 != $0.1 }.map(\.1)
-      } ?? []
+      let replacements: [String]
+      if let repaired {
+        let originalHeaders = [spec.categoryHeader] + spec.valueHeaders
+        let repairedHeaders = [repaired.categoryHeader] + repaired.valueHeaders
+        let changedHeaders = zip(originalHeaders, repairedHeaders).filter { $0.0 != $0.1 }
+        replacements = changedHeaders.map(\.1)
+      } else {
+        replacements = []
+      }
       return recoveryBox(
         icon: "exclamationmark.triangle",
         title: "This chart lost \(names.joined(separator: " and ")) column\(prepared.missing.count > 1 ? "s" : "")",

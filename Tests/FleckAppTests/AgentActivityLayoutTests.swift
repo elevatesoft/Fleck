@@ -84,24 +84,15 @@
         "FLECK_AGENT_ACTIVITY_CAPTURE_PREFIX"
       ] ?? "agent-activity"
 
-      for (name, size, content, scheme, typeSize, populated, usesNotesChrome) in [
+      for (name, size, content, scheme, typeSize, populated) in [
         ("light", NSSize(width: 520, height: 380), ActivityContent.minimum,
-          ColorScheme.light, DynamicTypeSize.large, false, false),
-        ("dark", NSSize(width: 520, height: 380), .minimum, .dark, .large, false, false),
-        ("larger-text", NSSize(width: 520, height: 380), .minimum,
-          .light, .accessibility5, false, false),
-        ("enlarged", NSSize(width: 720, height: 520), .minimum, .light, .large, false, false),
-        ("overlay-compact", NSSize(width: 380, height: 300), .overlay,
-          .light, .large, false, false),
-        ("overlay-large", NSSize(width: 800, height: 430), .overlay,
-          .light, .large, false, false),
-        ("populated", NSSize(width: 520, height: 380), .minimum, .light, .large, true, false),
-        ("notes-dark-solid-empty", NSSize(width: 520, height: 380), .minimum,
-          .dark, .large, false, true),
-        ("notes-dark-solid-compact", NSSize(width: 380, height: 300), .overlay,
-          .dark, .accessibility5, true, true),
-        ("notes-dark-solid-populated", NSSize(width: 686, height: 436), .overlay,
-          .dark, .large, true, true),
+          ColorScheme.light, DynamicTypeSize.large, false),
+        ("dark", NSSize(width: 520, height: 380), .minimum, .dark, .large, false),
+        ("larger-text", NSSize(width: 520, height: 380), .minimum, .light, .accessibility5, false),
+        ("enlarged", NSSize(width: 720, height: 520), .minimum, .light, .large, false),
+        ("overlay-compact", NSSize(width: 380, height: 300), .overlay, .light, .large, false),
+        ("overlay-large", NSSize(width: 800, height: 430), .overlay, .light, .large, false),
+        ("populated", NSSize(width: 520, height: 380), .minimum, .light, .large, true),
       ] {
         let fixture = try await makeFixture(populated: populated)
         defer { fixture.remove() }
@@ -110,8 +101,7 @@
           size: size,
           content: content,
           colorScheme: scheme,
-          dynamicTypeSize: typeSize,
-          usesNotesChrome: usesNotesChrome
+          dynamicTypeSize: typeSize
         )
         defer { hosted.remove() }
         #expect(!hosted.window.isVisible)
@@ -124,11 +114,10 @@
           fixture.state.clearAgentActivity()
           await fixture.state.waitForAgentActivityRefresh()
           await settle(hosted.host)
-          let cleared = usesNotesChrome ? "\(name)-after-clear" : "transitioned-empty"
           try capture(
             hosted.host,
             at: URL(fileURLWithPath: directory)
-              .appendingPathComponent("\(prefix)-\(cleared).png")
+              .appendingPathComponent("\(prefix)-transitioned-empty.png")
           )
         }
       }
@@ -188,23 +177,16 @@
       size: NSSize,
       content: ActivityContent,
       colorScheme: ColorScheme = .light,
-      dynamicTypeSize: DynamicTypeSize = .large,
-      usesNotesChrome: Bool = false
+      dynamicTypeSize: DynamicTypeSize = .large
     ) async -> HostedActivity {
       let probe = ActivityFrameProbe()
-      let theme = FleckThemeSnapshot.resolve(
-        colorTheme: .monochrome, mode: colorScheme == .dark ? .dark : .light,
-        systemAppearance: .light, reduceTransparency: false, increasedContrast: false
-      )
       let activity = AgentActivityView(
-        notesChrome: usesNotesChrome ? NotesSolidChrome(theme: theme, appearance: .solid) : nil,
         onOpenNote: { _ in },
         onDismiss: {}
       )
       .environmentObject(state)
       .environment(\.colorScheme, colorScheme)
       .environment(\.dynamicTypeSize, dynamicTypeSize)
-      .transformEnvironment(\.fleckThemeSnapshot) { if usesNotesChrome { $0 = theme } }
       .background(ActivityFrameReader(probe: probe))
       let rootView = switch content {
       case .minimum:

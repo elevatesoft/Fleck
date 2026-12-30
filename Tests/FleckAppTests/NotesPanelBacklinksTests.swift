@@ -34,12 +34,14 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
 
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
   let backlinks = BacklinkController()
+  let searchController = WorkspaceSearchController()
   let editorCommands = EditorCommands()
   let host = NSHostingView(
     rootView: NotesPanel(
       dictationRuntime: runtime,
       sizing: .container,
       editorCommands: editorCommands,
+      searchController: searchController,
       backlinkController: backlinks
     )
     .environmentObject(state)
@@ -107,49 +109,46 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let rowLabel = BacklinksView.accessibilityLabel(for: entry, folderName: nil)
     var linkedRow: (window: NSWindow, frame: NSRect)?
     let expanded = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
-      guard backlinks.isExpanded else { return false }
-      for child in window.childWindows ?? [] where child.isVisible {
-        guard let content = child.contentView,
-          let frame = hostedNotesAccessibilityFrame(labeled: rowLabel, in: content) else { continue }
-        linkedRow = (child, child.convertFromScreen(frame))
-        return true
-      }
-      return false
+      guard searchController.isPresented, searchController.kind == .backlinks,
+        let frame = hostedNotesAccessibilityFrame(labeled: rowLabel, in: host)
+      else { return false }
+      linkedRow = (window, window.convertFromScreen(frame))
+      return true
     }
-    try #require(expanded, "Backlinks did not expand and mount the linked row in its child window")
+    try #require(expanded, "Backlinks did not open its panel with the linked row")
+    #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)
     #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === editor)
     #expect(editor.string == originalString)
     #expect(editorScrollView.convert(editorScrollView.bounds, to: host) == editorFrame)
 
-    let (popover, rowFrame) = try #require(linkedRow)
+    let (panelWindow, rowFrame) = try #require(linkedRow)
     let point = NSPoint(x: rowFrame.midX, y: rowFrame.midY)
-    let content = try #require(popover.contentView)
+    let content = try #require(panelWindow.contentView)
     let pointInContent = content.convert(point, from: nil)
-    try #require(content.bounds.contains(pointInContent), "Linked row midpoint is outside the child content")
+    try #require(content.bounds.contains(pointInContent), "Linked row midpoint is outside the Notes window")
     let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
     let hitType = hit.map { String(describing: type(of: $0)) } ?? "none"
-    try #require(popover.isKeyWindow && popover.parent === window)
+    try #require(panelWindow.isKeyWindow)
     if let driver {
       try #require(driver.isRunning)
       try Data(rowLabel.utf8).write(to: exchange.appendingPathComponent("row-ready"), options: .atomic)
     } else {
-      try clickHostedNotesControl(atWindowPoint: point, in: popover, dispatchToWindow: true)
+      try clickHostedNotesControl(atWindowPoint: point, in: panelWindow, dispatchToWindow: true)
     }
     let dismissed = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
-      !backlinks.isExpanded
-        && window.childWindows?.contains(where: { $0.isVisible }) != true
+      !searchController.isPresented
         && state.workspace.selectedNoteID == source.id
         && editorCommands.isShowingNoteBody(source.body)
     }
     #expect(
       dismissed,
       """
-      Linked row click did not select the note and dismiss the child.
-      Owning child: \(popover.windowNumber), window point: \(point), midpoint hit view: \(hitType)
+      Linked row click did not select the note and close the panel.
+      Window: \(panelWindow.windowNumber), window point: \(point), midpoint hit view: \(hitType)
       """
     )
 
-    #expect(!backlinks.isExpanded)
+    #expect(!searchController.isPresented)
     #expect(window.childWindows?.contains(where: { $0.isVisible }) != true)
     #expect(state.workspace.selectedNoteID == source.id)
     #expect(editorCommands.isShowingNoteBody(source.body))
@@ -358,11 +357,13 @@ func NotesPanelBacklinksDisclosurePreservesExactEditorState() async throws {
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
   let commands = EditorCommands()
   let backlinks = BacklinkController()
+  let searchController = WorkspaceSearchController()
   let host = NSHostingView(
     rootView: NotesPanel(
       dictationRuntime: runtime,
       sizing: .container,
       editorCommands: commands,
+      searchController: searchController,
       backlinkController: backlinks
     )
     .environmentObject(state)
@@ -410,9 +411,9 @@ func NotesPanelBacklinksDisclosurePreservesExactEditorState() async throws {
   let originalCommandsActiveState = commands.isFocusedDictationActive
   #expect(originalCanUndo)
   #expect(originalCommandsTextView === originalEditor)
-  backlinks.toggleDisclosure()
+  searchController.present(for: state.workspace.selectedNoteID, kind: .backlinks)
   await settleBacklinksHost(host)
-  #expect(backlinks.isExpanded)
+  #expect(searchController.isPresented && searchController.kind == .backlinks)
   #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === originalEditor)
   #expect(editor.string == originalString)
   #expect(NSAttributedString(attributedString: try #require(editor.textStorage)).isEqual(to: originalAttributed))
@@ -432,9 +433,9 @@ func NotesPanelBacklinksDisclosurePreservesExactEditorState() async throws {
   #expect(state.workspace == originalWorkspace)
   #expect(state.persistenceGeneration == originalGeneration)
 
-  backlinks.toggleDisclosure()
+  searchController.dismiss()
   await settleBacklinksHost(host)
-  #expect(!backlinks.isExpanded)
+  #expect(!searchController.isPresented)
   #expect(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self) === originalEditor)
   #expect(editor.string == originalString)
   #expect(NSAttributedString(attributedString: try #require(editor.textStorage)).isEqual(to: originalAttributed))
@@ -784,11 +785,13 @@ func NotesPanelCrossNoteNavigationDoesNotReuseDismantledEditorUndo() async throw
   let commands = EditorCommands()
   let picker = NoteLinkPickerController()
   let backlinks = BacklinkController()
+  let searchController = WorkspaceSearchController()
   let host = NSHostingView(
     rootView: NotesPanel(
       dictationRuntime: runtime,
       sizing: .container,
       editorCommands: commands,
+      searchController: searchController,
       noteLinkPickerController: picker,
       backlinkController: backlinks
     )
@@ -891,8 +894,11 @@ func NotesPanelCrossNoteNavigationDoesNotReuseDismantledEditorUndo() async throw
     #expect(commands.textView === targetEditor)
     #expect(sourceEditor.onOpenNoteLink == nil)
     #expect(sourceEditor.undoManager == nil)
+    for _ in 0..<80 where backlinks.incoming(to: target.id).isEmpty {
+      try await Task.sleep(for: .milliseconds(25))
+    }
     #expect(backlinks.incoming(to: target.id).map(\.sourceNoteID) == [source.id])
-    backlinks.toggleDisclosure()
+    searchController.present(for: state.workspace.selectedNoteID, kind: .backlinks)
     await settleBacklinksHost(host)
 
     let backlink = try #require(backlinks.incoming(to: target.id).first)

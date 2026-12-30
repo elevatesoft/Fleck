@@ -184,19 +184,18 @@
       #expect(!hasNoteSaveLatency(events))
     }
 
-    @Test func onboardingTemplateDoesNotCountAsHumanWriting() async throws {
+    @Test func onboardingStepsDoNotCountAsHumanWriting() async throws {
       let fixture = try await makeNoteSaveAnalyticsFixture(
         saveOperation: { _, _, _, _ in .committed }
       )
       defer { fixture.cleanUp() }
       let note = Note(title: "Untitled", body: "")
       fixture.state.workspace = Workspace(notes: [note], selectedNoteID: note.id)
-      let onboarding = OnboardingCoordinator(
-        appState: fixture.state, dictationRuntime: nil, accessActions: UnavailableFleckAccessActions()
-      )
-      await onboarding.prepareFirstNoteIfNeeded()
+      let onboarding = OnboardingCoordinator(appState: fixture.state, dictationRuntime: nil)
+      await onboarding.continueFromCurrentStep()
 
-      #expect(fixture.state.selectedNote?.body.isEmpty == false)
+      #expect(onboarding.visibleStep == .firstNote)
+      #expect(fixture.state.selectedNote == note)
       let events = await fixture.flush()
       #expect(!hasAnyNoteSaveOutcome(events))
       #expect(!events.contains {

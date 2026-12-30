@@ -100,20 +100,22 @@
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let settings = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsView.swift"), encoding: .utf8)
     let notes = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesPanel.swift"), encoding: .utf8)
+    let vocabulary = try String(contentsOf: root.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"), encoding: .utf8)
 
-    let modifierLines = settings.split(separator: "\n").map {
+    let modifierLines = (settings + "\n" + vocabulary).split(separator: "\n").map {
       String($0).trimmingCharacters(in: .whitespaces)
     }
     for style in ["body", "caption", "caption2", "callout", "headline", "footnote", "title2"] {
       #expect(!modifierLines.contains { $0.hasPrefix(".font(.\(style)") })
     }
     #expect(settings.contains(".fleckUIFont(.callout, weight: .medium)"))
-    #expect(settings.contains(".fleckUIFont(.footnote, weight: .medium)"))
-    #expect(settings.contains(".fleckUIFont(.title2, weight: .semibold)"))
+    #expect(vocabulary.contains(".font(uiFont.font(size: SettingsPaperStyle.scaled(12.5, for: dynamicTypeSize), weight: .medium))"))
+    #expect(vocabulary.contains("uiFont.font(size: SettingsPaperStyle.scaled(size, for: dynamicTypeSize), weight: weight)"))
+    #expect(vocabulary.contains(".fleckUIFont(.title2, weight: .semibold)"))
     #expect(settings.contains(".font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize),"))
     #expect(settings.contains("weight: isSelected ? .semibold : .regular))"))
     #expect(settings.contains(".font(uiFont.font(size: captionSize, weight: isSelected ? .semibold : .regular))"))
-    #expect(settings.contains("Text(detail).fleckUIFont(.caption)"))
+    #expect(vocabulary.contains("Text(detail).fleckUIFont(.caption)"))
 
     let notesWithoutIndentation = notes.split(separator: "\n").map {
       $0.trimmingCharacters(in: .whitespaces)
@@ -155,7 +157,10 @@
     #expect(notes.contains(".font(.caption2.monospaced())"))
     #expect(notesWithoutIndentation.contains("if note.isPinned {\nImage(systemName: \"pin.fill\")\n.font(.caption2)"))
     #expect(notes.contains("Image(systemName: \"externaldrive.badge.exclamationmark\")\n          .font(.system(size: 28))"))
-    #expect(settings.contains("Image(systemName: systemImage)\n          .font(.system(size: 13, weight: .medium))"))
+    #expect(
+      vocabulary.filter { !$0.isWhitespace }
+        .contains("Image(systemName:\"xmark\").font(.system(size:10,weight:.semibold))")
+    )
   }
 
   @Test func interfaceFontUsesExistingSceneAndPickerSeamsWithoutEditorMutation() throws {

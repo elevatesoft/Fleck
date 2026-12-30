@@ -243,7 +243,8 @@ import Testing
   let resumedAtRest = resumed.barHeights(at: start.addingTimeInterval(0.60), reduceMotion: false)
   #expect(resumedAtRest.allSatisfy { $0 == DictationWaveformModel.minimumHeight })
 
-  fresh.beginListening(at: start.addingTimeInterval(0.56))
+  fresh.beginListening(at: start)
+  fresh.receive(level: 0, now: start.addingTimeInterval(0.04))
   resumed.receive(level: 0.05, now: start.addingTimeInterval(0.60))
   fresh.receive(level: 0.05, now: start.addingTimeInterval(0.60))
 

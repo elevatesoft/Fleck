@@ -20,10 +20,16 @@ final class GemmaCleanupCandidateComposition {
   let settingsViewModel: AdmittedModelSettingsViewModel
   let cleanupGenerator: DynamicCleanupGenerator
   let destinationRouter: DynamicDestinationRouter
-
   private let gate: GemmaCleanupLeaseGate
   private let verifiedLoadState: @MainActor () -> EnhancedModelVerifiedLoadState
-  private let makeGemmaGenerator: @MainActor (URL) -> GemmaCleanupGenerator
+  private let makeTransport: @Sendable (URL) -> any GemmaCleanupTransport
+  private let foundationIsAvailable: @Sendable () -> Bool
+  private let prepareForGeneration: @Sendable () async throws -> Void
+  private var resident: (repository: URL, transport: WarmGemmaTransport)?
+  private var requiresWarmHelper = false
+  nonisolated static var canCoexistWithSpeech: Bool {
+    ProcessInfo.processInfo.physicalMemory > 8 * 1_024 * 1_024 * 1_024
+  }
   private var lifecycleState = LifecycleState.operational
   private var presentationSubscription: AnyCancellable?
 
@@ -35,7 +41,8 @@ final class GemmaCleanupCandidateComposition {
     foundationRouter: any DestinationRouting,
     prepareForGeneration: @escaping @Sendable () async throws -> Void,
     verifiedLoadState: (@MainActor () -> EnhancedModelVerifiedLoadState)? = nil,
-    makeActivation: ActivationFactory? = nil
+    makeActivation: ActivationFactory? = nil,
+    leavesGemmaToNoteCleanup: Bool = true
   ) {
     let gate = GemmaCleanupLeaseGate()
     let mutationRelay = GemmaCleanupMutationRelay()
@@ -57,7 +64,8 @@ final class GemmaCleanupCandidateComposition {
       foundationRouter: foundationRouter,
       prepareForGeneration: prepareForGeneration,
       gate: gate,
-      verifiedLoadState: verifiedLoadState
+      verifiedLoadState: verifiedLoadState,
+      leavesGemmaToNoteCleanup: leavesGemmaToNoteCleanup
     )
     mutationRelay.composition = self
   }
@@ -69,13 +77,16 @@ final class GemmaCleanupCandidateComposition {
     foundationRouter: any DestinationRouting,
     prepareForGeneration: @escaping @Sendable () async throws -> Void,
     gate: GemmaCleanupLeaseGate = GemmaCleanupLeaseGate(),
-    verifiedLoadState: (@MainActor () -> EnhancedModelVerifiedLoadState)? = nil
+    verifiedLoadState: (@MainActor () -> EnhancedModelVerifiedLoadState)? = nil,
+    leavesGemmaToNoteCleanup: Bool = true
   ) {
     let settingsViewModel = AdmittedModelSettingsViewModel(
       installer: activation.installer,
       context: .cleanup(fallbackLabel: "Faithful Local Fallback")
     )
-    let makeTransport = activation.makeTransport
+    self.makeTransport = activation.makeTransport
+    self.foundationIsAvailable = foundationIsAvailable
+    self.prepareForGeneration = prepareForGeneration
     self.modelManager = activation.manager
     self.installer = activation.installer
     self.settingsViewModel = settingsViewModel
@@ -83,16 +94,11 @@ final class GemmaCleanupCandidateComposition {
     self.verifiedLoadState = verifiedLoadState ?? { [weak manager = activation.manager] in
       manager?.verifiedLoadState ?? .unavailable
     }
-    self.makeGemmaGenerator = { repositoryURL in
-      GemmaCleanupGenerator(
-        transportFactory: { makeTransport(repositoryURL) },
-        prepareForGeneration: prepareForGeneration
-      )
-    }
     cleanupGenerator = DynamicCleanupGenerator(
       foundationIsAvailable: foundationIsAvailable,
       foundationGenerator: foundationGenerator,
-      gemmaGate: gate
+      gemmaGate: gate,
+      leavesGemmaToNoteCleanup: leavesGemmaToNoteCleanup
     )
     destinationRouter = DynamicDestinationRouter(
       foundationIsAvailable: foundationIsAvailable,
@@ -103,6 +109,18 @@ final class GemmaCleanupCandidateComposition {
       self?.reconcileGate(presentation)
     }
     reconcileGate()
+  }
+
+  var inboxAdvisor: GemmaInboxRoutingAdvisor {
+    let gate = gate
+    return GemmaInboxRoutingAdvisor(generator: gate, advisoryRoute: gate)
+  }
+
+  func makeNoteCleaner() -> NoteCleaner {
+    let gate = gate
+    return NoteCleaner(
+      generator: gate, readiness: { gate.readiness }, verifier: NoteCleaner.safestVerifier, startsColdHelper: true
+    )
   }
 
   var isGemmaReady: Bool {
@@ -128,6 +146,24 @@ final class GemmaCleanupCandidateComposition {
     reconcileGate(settingsViewModel.presentation)
   }
 
+  func prewarmForCapture() {
+    guard isGemmaReady, !foundationIsAvailable() else { return }
+    resident?.transport.prewarm()
+  }
+
+  func systemPowerChanged(_ phase: DictationSystemPowerPhase) {
+    switch phase {
+    case .willSleep:
+      resident?.transport.systemWillSleep()
+    case .didWake:
+      if isGemmaReady, !foundationIsAvailable() {
+        resident?.transport.systemDidWake()
+      } else {
+        resident?.transport.systemWillSleep()
+      }
+    }
+  }
+
   private func reconcileGate(_ presentation: AdmittedModelSettingsPresentation) {
     switch lifecycleState {
     case .shutDown:
@@ -147,9 +183,28 @@ final class GemmaCleanupCandidateComposition {
     guard presentation.phase == .installed,
           case .ready(let repositoryURL) = verifiedLoadState() else {
       gate.disable()
+      resident?.transport.unload()
       return
     }
-    gate.enable(makeGemmaGenerator(repositoryURL))
+    if resident?.repository != repositoryURL {
+      resident?.transport.unload()
+      resident = nil
+      let launch = makeTransport(repositoryURL) as? GemmaCleanupProcessTransport
+      requiresWarmHelper = launch != nil
+      if Self.canCoexistWithSpeech, let launch {
+        resident = (repositoryURL, WarmGemmaTransport(transport: launch))
+      }
+    }
+    let transport = resident?.transport
+    let requiresWarmHelper = requiresWarmHelper
+    gate.enable(GemmaCleanupGenerator(
+      transportFactory: { [makeTransport] in
+        if let transport { return transport }
+        return makeTransport(repositoryURL)
+      },
+      prepareForGeneration: prepareForGeneration,
+      readiness: { !requiresWarmHelper || transport?.isReadyWithoutBlocking == true ? .ready : .cold }
+    ))
   }
 
   func refresh() async {
@@ -165,6 +220,8 @@ final class GemmaCleanupCandidateComposition {
     enterShutdown()
     installer.cancel()
     await gate.disableAndWait()
+    await resident?.transport.shutdown()
+    resident = nil
   }
 
   fileprivate func beginMutation() async {
@@ -172,6 +229,8 @@ final class GemmaCleanupCandidateComposition {
       lifecycleState = .mutationSuppressed
     }
     await gate.disableAndWait()
+    await resident?.transport.shutdown()
+    resident = nil
   }
 
   private func enterShutdown() {
@@ -179,10 +238,12 @@ final class GemmaCleanupCandidateComposition {
     presentationSubscription?.cancel()
     presentationSubscription = nil
     gate.disable()
+    resident?.transport.unload()
   }
 
   isolated deinit {
     gate.disable()
+    resident?.transport.unload()
   }
 }
 

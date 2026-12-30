@@ -15,6 +15,8 @@ enum AdmittedModelSettingsContext: Equatable, Sendable {
 }
 
 struct AdmittedModelSettingsPresentation: Equatable {
+  static let insufficientSpacePrefix = "Insufficient space."
+
   let detail: String
   let phase: AdmittedModelInstallPhase
   let identity: String?
@@ -68,8 +70,10 @@ struct AdmittedModelSettingsPresentation: Equatable {
           : descriptor.modelID
       case .cleanup:
         switch descriptor.modelID {
-        case "mlx-community/gemma-3-1b-it-qat-4bit":
-          modelLabel = "Gemma 3 1B"
+        case "fleck/fleck-cleanup":
+          modelLabel = "Fleck Cleanup"
+        case "mlx-community/gemma-3-4b-it-qat-4bit":
+          modelLabel = "Gemma 3 4B"
         case "mlx-community/gemma-3-1b-it-8bit":
           modelLabel = "Gemma 3 1B (8-bit)"
         default:
@@ -151,6 +155,8 @@ struct AdmittedModelSettingsPresentation: Equatable {
       "Installation cancelled"
     case .failed:
       "Action failed"
+    case .unsupported(let summary, _):
+      summary
     }
   }
 
@@ -165,7 +171,7 @@ struct AdmittedModelSettingsPresentation: Equatable {
 
   private static func showsDetail(for phase: AdmittedModelInstallPhase) -> Bool {
     switch phase {
-    case .repairRequired, .cancelled, .failed:
+    case .repairRequired, .cancelled, .failed, .unsupported:
       true
     default:
       false
@@ -220,6 +226,8 @@ struct AdmittedModelSettingsPresentation: Equatable {
       "Experimental enhanced local model candidate installation was cancelled. You can install it again when ready."
     case .failed(let message):
       "Enhanced local dictation failed: \(message) Fleck continues with Apple Speech."
+    case .unsupported(_, let message):
+      "\(message) Fleck continues with Apple Speech."
     }
   }
 
@@ -257,6 +265,8 @@ struct AdmittedModelSettingsPresentation: Equatable {
       "Enhanced local cleanup model installation was cancelled. \(fallback) You can install it again when ready."
     case .failed(let message):
       "Enhanced local cleanup failed: \(message) \(fallback)"
+    case .unsupported(_, let message):
+      "Enhanced local cleanup can't be installed on this Mac. \(message) \(fallback)"
     }
   }
 
@@ -308,7 +318,7 @@ struct AdmittedModelSettingsPresentation: Equatable {
       return .update
     case .repairRequired, .failed:
       return .repair
-    case .builtIn:
+    case .builtIn, .unsupported:
       return nil
     }
   }
@@ -375,6 +385,9 @@ private final class AdmittedModelSettingsCancellationRelay {
 final class AdmittedModelSettingsViewModel: ObservableObject {
   @Published private(set) var presentation: AdmittedModelSettingsPresentation
   @Published private(set) var isRepairOperationActive = false
+
+  private(set) var pausedBytes: Int64?
+  private var downloadedBytes: Int64 = 0
 
   private let installer: any AdmittedModelInstalling
   private let context: AdmittedModelSettingsContext
@@ -449,6 +462,22 @@ final class AdmittedModelSettingsViewModel: ObservableObject {
   }
 
   private func apply(_ snapshot: AdmittedModelInstallationSnapshot) {
+    switch snapshot.phase {
+    case .downloading(let receivedBytes, let totalBytes):
+      downloadedBytes = receivedBytes < totalBytes ? receivedBytes : 0
+    case .installed, .removing:
+      downloadedBytes = 0
+    default:
+      break
+    }
+    switch snapshot.phase {
+    case .cancelled:
+      pausedBytes = downloadedBytes > 0 ? downloadedBytes : nil
+    case .notInstalled:
+      break
+    default:
+      pausedBytes = nil
+    }
     presentation = AdmittedModelSettingsPresentation(snapshot: snapshot, context: context)
     isRepairOperationActive = snapshot.activeOperation == .repair
   }
@@ -468,10 +497,42 @@ struct AdmittedModelSignedConfiguration {
   let calibrate: @MainActor () async throws -> Void
 }
 
+func unsupportedModelReason(
+  descriptor: AdmittedModelDescriptor,
+  hardware: AdmittedModelHardwareProfile,
+  expectedRole: AdmittedModelRole
+) -> (summary: String, message: String) {
+  if descriptor.role != expectedRole {
+    return ("Not supported", "This model does not match its role.")
+  }
+  if !descriptor.architectures.contains(hardware.architecture) {
+    return ("Needs Apple silicon", "This model needs a Mac with Apple silicon.")
+  }
+  if !hardware.requestedLanguages.isEmpty,
+     !hardware.requestedLanguages.isSubset(of: Set(descriptor.languages)) {
+    return ("English only", "This model does not support the selected language.")
+  }
+  if hardware.availableBytes < descriptor.requiredCapacityBytes {
+    let format = { (bytes: Int64) in
+      ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+    return (
+      "Needs \(format(descriptor.requiredCapacityBytes)) free disk space",
+      "Needs \(format(descriptor.requiredCapacityBytes)) of free disk space to install. This Mac has \(format(max(0, hardware.availableBytes))) free."
+    )
+  }
+  return (
+    "Not supported",
+    "This model is not supported by the current Mac, language, or available staging capacity."
+  )
+}
+
 @MainActor
 func makeAdmittedModelInstaller(
   signedConfiguration: AdmittedModelSignedConfiguration? = nil,
-  expectedRole: AdmittedModelRole = .asr
+  expectedRole: AdmittedModelRole = .asr,
+  refreshRunsStartupAndCalibration: Bool = true,
+  companion: (any AdmittedModelCompanion)? = nil
 ) -> any AdmittedModelInstalling {
   guard let signedConfiguration else {
     return BuiltInAdmittedModelInstaller()
@@ -494,9 +555,16 @@ func makeAdmittedModelInstaller(
   )
   guard case .recommended(let recommended) = catalog.recommendation(),
         recommended == descriptor else {
+    let reason = unsupportedModelReason(
+      descriptor: descriptor,
+      hardware: signedConfiguration.hardware,
+      expectedRole: expectedRole
+    )
+    let listsUnsupported = expectedRole == .cleanup && descriptor.role == expectedRole
     return FailedAdmittedModelInstaller(
-      recommendation: .builtIn,
-      message: "This model is not supported by the current Mac, language, or available staging capacity."
+      recommendation: listsUnsupported ? .recommended(descriptor) : .builtIn,
+      message: reason.message,
+      unsupportedSummary: listsUnsupported ? reason.summary : nil
     )
   }
 
@@ -519,7 +587,9 @@ func makeAdmittedModelInstaller(
       descriptor: descriptor,
       expectedRole: expectedRole,
       startup: signedConfiguration.startup,
-      calibrate: signedConfiguration.calibrate
+      calibrate: signedConfiguration.calibrate,
+      refreshRunsStartupAndCalibration: refreshRunsStartupAndCalibration,
+      companion: companion
     )
   } catch {
     return FailedAdmittedModelInstaller(

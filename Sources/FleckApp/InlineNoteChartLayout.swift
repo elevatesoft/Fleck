@@ -77,7 +77,12 @@
       }
     }
 
+    func revealHostsForOutput() {
+      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
+    }
+
     func materializePlotsForOutput() {
+      revealHostsForOutput()
       materializeAllPlots()
       for entry in entries.values {
         entry.host?.layoutSubtreeIfNeeded()
@@ -122,7 +127,7 @@
         && commands?.isFocusedDictationActive != true
         && entries.values.contains { $0.anchor > edited.location }
         && entries.values.allSatisfy { $0.hiddenMarker == $0.marker }
-        && InlineNoteSourceShift.isPlainWordCharacterShift(in: storage, from: directSource)
+        && InlineNoteDataIndex.isPlainWordCharacterShift(in: storage, from: directSource)
       for entry in entries.values {
         guard let marker = entry.hiddenMarker else { continue }
         if previousLength < 0 {
@@ -169,7 +174,7 @@
       if presentationChanged {
         for entry in entries.values { entry.width = 0 }
       }
-      let chartSource = isVisible && source.contains("fleck-table-chart") ? source : nil
+      let chartSource = isVisible && inlineSourceContains(source, "fleck-table-chart") ? source : nil
       if chartSource == nil && self.source == nil { return false }
       if !remap, let chartSource, let source = self.source, inlineSourceBytesMatch(source, chartSource),
         entries.values.allSatisfy({ $0.hiddenMarker == $0.marker && $0.host != nil })
@@ -209,11 +214,11 @@
 
     private func reconcileEntries(change: SourceChange?) -> Bool {
       guard let textView = document?.textView, let storage = textView.textStorage else { return false }
+      if source != nil, commands?.isFocusedDictationActive == true { return false }
+      let oldEntries = Array(entries.values)
       let trackedHeights = textView.trackedInlineChartHeights
       textView.trackedInlineChartHeights = nil
       directDisplaySource = nil
-      if source != nil, commands?.isFocusedDictationActive == true { return false }
-      let oldEntries = Array(entries.values)
       var next: [Int: Entry] = [:]
       var shifted = false
       if let chartSource = source, commands != nil {
@@ -241,18 +246,15 @@
               $0[marker.location] == (entry.height > 0 ? entry.height + 8 : nil)
             } ?? false
             if previousAnchor != marker.location {
-              let translated = trackedHeightMatches && entry.hiddenMarker == marker
+              let rebuiltPresentation = entry.hiddenMarker == marker
                 && entry.markerText == markerText
                 && entry.block.table == block.table && entry.block.chart == block.chart
-              if !translated {
-                textView.inlineChartHeights.removeValue(forKey: previousAnchor)
+              if trackedHeights == nil || !trackedHeightMatches || !rebuiltPresentation {
                 invalidate(at: previousAnchor)
                 invalidate(at: marker.location)
               }
               shifted = true
-            } else if entry.hiddenMarker != marker
-              || (trackedHeights != nil && !trackedHeightMatches)
-            {
+            } else if (trackedHeights != nil && !trackedHeightMatches) || entry.hiddenMarker != marker {
               invalidate(at: marker.location)
             }
             if entry.block.table != block.table || entry.block.chart != block.chart {
@@ -278,7 +280,7 @@
         if trackedHeights != nil, location != entry.anchor { invalidate(at: entry.anchor) }
         invalidate(at: location)
       }
-      if shifted || !removed.isEmpty || trackedHeights != nil {
+      if trackedHeights != nil || shifted || !removed.isEmpty {
         var heights: [Int: CGFloat] = [:]
         for entry in entries.values where entry.height > 0 { heights[entry.anchor] = entry.height + 8 }
         textView.inlineChartHeights = heights
@@ -370,11 +372,7 @@
         let glyph = manager.glyphIndexForCharacter(at: entry.anchor)
         guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else {
-          host.isLaidOut = false
-          host.isHidden = true
-          continue
-        }
+        guard fragment.height >= entry.height + 8 else { host.isLaidOut = false; host.isHidden = true; continue }
         let frame = NSRect(
           x: textView.frame.minX + origin.x,
           y: textView.frame.minY + origin.y + fragment.minY + 4,
@@ -382,9 +380,7 @@
         )
         if host.frame != frame { host.frame = frame }
         host.isLaidOut = true
-        host.isHidden = cullContext.map {
-          InlineHostCulling.isCulled(host, frame: frame, context: $0)
-        } ?? false
+        host.isHidden = cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false
         if !entry.viewport.isMaterialized { pendingPlots.append(entry) }
       }
       watchViewport(in: textView.enclosingScrollView?.contentView)
@@ -409,7 +405,12 @@
         voiceOverObservation = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.new]) {
           [weak self] _, change in
           guard change.newValue == true else { return }
-          Task { @MainActor in self?.materializeAllPlots() }
+          Task { @MainActor in
+            guard let self else { return }
+            self.revealHostsForOutput()
+            self.document?.inlineTables.revealHostsForOutput()
+            self.materializeAllPlots()
+          }
         }
       }
     }
@@ -445,12 +446,7 @@
       visible.insetBy(dx: 0, dy: -visible.height * 1.5)
     }
 
-    func revealHostsForOutput() {
-      InlineHostCulling.revealAll(entries.values.compactMap(\.host))
-    }
-
     private func materializeAllPlots() {
-      revealHostsForOutput()
       pendingPlots.removeAll()
       for entry in entries.values {
         entry.host?.materializePlot()
@@ -480,11 +476,9 @@
   }
 
   @MainActor
-  private final class InlineNoteChartHostingView: NSHostingView<InlineNoteChartCard>,
-    InlineCullableHost
-  {
-    var isLaidOut = false
+  private final class InlineNoteChartHostingView: NSHostingView<InlineNoteChartCard>, InlineCullableHost {
     var onPrint: (() -> Void)?
+    var isLaidOut = false
 
     func materializePlot() {
       guard rootView.viewport.materialize() else { return }

@@ -97,19 +97,26 @@ func settingsPrimaryButtonLabelsStayLegible(
   #expect(pinnedNotesRoot.contains(".fleckTheme(appState)"))
   #expect(settingsRoot.contains(".fleckTheme(appState, snapshot: SettingsPaperStyle.snapshot("))
   #expect(settingsRoot.contains("appState.themeSnapshot, preferences: appState.preferences"))
-  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 3)
+  #expect(appSource.components(separatedBy: ".fleckTheme(appState)").count - 1 == 2)
   let changelogRoot = try #require(
     appSource.components(separatedBy: "Window(\"Changelog\"").dropFirst().first?
       .components(separatedBy: ".defaultSize").first
   )
-  #expect(changelogRoot.contains(".fleckTheme(appState)"))
+  #expect(changelogRoot.contains("let baseTheme = appState.themeSnapshot"))
+  #expect(changelogRoot.contains("appState.preferences.notesSolidTheme == nil"))
+  #expect(changelogRoot.contains("? baseTheme"))
+  #expect(changelogRoot.contains(": SettingsPaperStyle.snapshot(baseTheme, preferences: appState.preferences)"))
+  #expect(changelogRoot.contains(".fleckTheme(appState, snapshot: theme)"))
   #expect(!appSource.contains("Window(\"Models\""))
   #expect(!appSource.contains("ModelLibraryLayout.windowIdentifier"))
   let capsuleFactory = try #require(
     appSource.components(separatedBy: "var capsuleController: DictationCapsuleController {").dropFirst().first?
       .components(separatedBy: "let historyController:").first
   )
-  #expect(capsuleFactory.contains("DictationCapsuleController(theme: appState?.themeSnapshot ?? .initial)"))
+  #expect(
+    capsuleFactory.filter { !$0.isWhitespace }
+      .contains("DictationCapsuleController(theme:appState?.themeSnapshot??.initial")
+  )
   let capsuleThemeSubscription = try #require(
     appSource.components(separatedBy: "themeSnapshotSubscription = appState.$themeSnapshot.sink").dropFirst().first?
       .components(separatedBy: "coordinator.setEventObserver").first
@@ -190,9 +197,13 @@ func settingsPrimaryButtonLabelsStayLegible(
     contentsOf: root.appendingPathComponent("Sources/FleckApp/FleckThemeSnapshot.swift"),
     encoding: .utf8
   )
+  let vocabularySource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
+    encoding: .utf8
+  )
   let sortControl = try #require(
-    settingsSource.components(separatedBy: "private var sortControl: some View {").dropFirst().first?
-      .components(separatedBy: "private var reloadControl").first
+    vocabularySource.components(separatedBy: "private var sortControl: some View {").dropFirst().first?
+      .components(separatedBy: "private var messages").first
   )
   let opacitySlider = try #require(
     appearanceSource.components(separatedBy: "struct SettingsGlassOpacitySlider: View").last?
@@ -707,7 +718,19 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
   #expect(!sources[0].contains(".foregroundStyle(.red)"))
   #expect(sources[1].contains(".foregroundStyle(theme.color(.error))"))
   #expect(!sources[1].contains(".foregroundStyle(.red)"))
-  #expect(sources[2].contains(".foregroundStyle(theme.color(.error))"))
+  #expect(sources[2].contains("NotesSearchPanel("))
+  let panelSource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesSearchPanel.swift"),
+    encoding: .utf8
+  )
+  #expect(panelSource.contains("let error = theme.nsColor(.error)"))
+  #expect(panelSource.contains("Tone.readable(error, on: [surface, editor]"))
+  #expect(panelSource.contains("on: tinted(removedFill)"))
+  #expect(panelSource.contains("let success = theme.nsColor(.success)"))
+  #expect(panelSource.contains("Tone.readable(success, on: [surface]"))
+  #expect(panelSource.contains("on: tinted(addedFill)"))
+  #expect(panelSource.contains(".foregroundStyle(palette.removed)"))
+  #expect(!panelSource.contains(".foregroundStyle(.red)"))
   #expect(!sources[2].contains(".foregroundStyle(.red)"))
   #expect(sources[3].contains("theme.nsColor(.textSecondary)"))
   #expect(sources[4].contains("theme.nsColor(.warning)"))
@@ -759,10 +782,18 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
     from: "struct SettingsToggleRow: View",
     until: "struct SettingsView: View"
   )
+  let vocabularySource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/VocabularySettingsPage.swift"),
+    encoding: .utf8
+  )
+  let panelSource = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesSearchPanel.swift"),
+    encoding: .utf8
+  )
   let dictionaryEmptyState = try component(
-    settingsSource,
-    from: "private var emptyState: some View {",
-    until: "private func entryRow("
+    vocabularySource,
+    from: "private func emptyState(",
+    until: "private func isActive("
   )
   let notesHelpRow = try component(
     notesSource,
@@ -788,9 +819,10 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
   #expect(settingsHeader.contains("theme.color(.textSecondary)"))
   #expect(settingsRow.contains("theme.color(.caption)"))
   #expect(settingsToggle.contains("theme.color(.textSecondary)"))
-  #expect(dictionaryEmptyState.contains("theme.color(.textSecondary)"))
-  #expect(!dictionaryEmptyState.contains("foregroundStyle(.secondary)"))
-  #expect(dictionaryEmptyState.contains("theme.color(.textSecondary)"))
+  #expect(dictionaryEmptyState.contains(".foregroundStyle(ink.secondary)"))
+  #expect(panelSource.contains("let secondaryToken = theme.nsColor(.textSecondary)"))
+  #expect(panelSource.contains("Tone.ink(secondaryToken,"))
+  #expect(panelSource.contains("secondary: color(secondary),"))
   #expect(!dictionaryEmptyState.contains("foregroundStyle(.secondary)"))
   #expect(notesHelpRow.contains("theme.color(.caption)"))
   #expect(notesHelpRow.contains("theme.color(.textSecondary)"))

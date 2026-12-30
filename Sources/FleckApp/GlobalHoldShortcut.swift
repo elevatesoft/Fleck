@@ -1,4 +1,5 @@
 #if os(macOS)
+  import AppKit
   import Carbon
   import FleckCore
 
@@ -48,6 +49,58 @@
 
   extension DictationCoordinator: ShortcutHoldHandling {}
 
+  enum DictationSystemEvent: Equatable, Sendable {
+    case willSleep
+    case didWake
+    case audioInputInterrupted
+  }
+
+  extension Notification.Name {
+    static let fleckDictationAudioInputInterrupted = Notification.Name(
+      "FleckDictationAudioInputInterrupted"
+    )
+  }
+
+  @MainActor
+  protocol DictationSystemEventObserving: AnyObject {
+    func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void)
+    func stop()
+  }
+
+  @MainActor
+  final class SystemDictationEventObserver: DictationSystemEventObserving {
+    private var observations: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+
+    func start(_ handler: @escaping @MainActor @Sendable (DictationSystemEvent) -> Void) {
+      stop()
+      let workspace = NSWorkspace.shared.notificationCenter
+      let subscriptions: [(NotificationCenter, Notification.Name, DictationSystemEvent)] = [
+        (workspace, NSWorkspace.willSleepNotification, .willSleep),
+        (workspace, NSWorkspace.didWakeNotification, .didWake),
+        (.default, .fleckDictationAudioInputInterrupted, .audioInputInterrupted),
+      ]
+      observations = subscriptions.map { center, name, event in
+        let token = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+          if Thread.isMainThread {
+            MainActor.assumeIsolated { handler(event) }
+          } else {
+            DispatchQueue.main.async {
+              MainActor.assumeIsolated { handler(event) }
+            }
+          }
+        }
+        return (center: center, token: token)
+      }
+    }
+
+    func stop() {
+      for observation in observations {
+        observation.center.removeObserver(observation.token)
+      }
+      observations = []
+    }
+  }
+
   @MainActor
   protocol GestureClock: AnyObject {
     var now: ContinuousClock.Instant { get }
@@ -89,6 +142,7 @@
       case transition(ModifierKeyTransition, ContinuousClock.Instant)
       case escape(DictationShortcutSession)
       case monitorLost
+      case system(DictationSystemEvent, ContinuousClock.Instant)
     }
 
     private struct NormalizedShortcutContext {
@@ -101,11 +155,13 @@
     static let doubleTapWindow = Duration.milliseconds(320)
 
     private weak var handler: (any ShortcutHoldHandling)?
+    private let capturePreference: @MainActor () -> DictationCapturePreference
     private let editorProvider: @MainActor () -> (any FocusedDictationEditing)?
     private let destinationProvider: @MainActor () -> DictationDestination?
     private let monitor: any ModifierKeyMonitoring
     private let clock: any GestureClock
     private let escapeRegistrar: any EscapeHotKeyRegistering
+    private let systemEvents: any DictationSystemEventObserving
     private let onRegistrationError: @MainActor (RegistrationError) -> Void
     var monitorStateHandler: @MainActor (ModifierMonitorState) -> Void
     private(set) var activeOwnership: DictationShortcutOwnership?
@@ -136,20 +192,24 @@
 
     init(
       handler: any ShortcutHoldHandling,
+      capturePreference: @escaping @MainActor () -> DictationCapturePreference = { .automatic },
       editorProvider: @escaping @MainActor () -> (any FocusedDictationEditing)? = { nil },
       destinationProvider: @escaping @MainActor () -> DictationDestination? = { nil },
       monitor: any ModifierKeyMonitoring = ModifierKeyEventTap(),
       clock: any GestureClock = ContinuousGestureClock(),
       escapeRegistrar: any EscapeHotKeyRegistering = EscapeHotKeyRegistrar(),
       onRegistrationError: @escaping @MainActor (RegistrationError) -> Void = { _ in },
-      onMonitorStateChange: @escaping @MainActor (ModifierMonitorState) -> Void = { _ in }
+      onMonitorStateChange: @escaping @MainActor (ModifierMonitorState) -> Void = { _ in },
+      systemEvents: any DictationSystemEventObserving = SystemDictationEventObserver()
     ) {
       self.handler = handler
       self.editorProvider = editorProvider
+      self.capturePreference = capturePreference
       self.destinationProvider = destinationProvider
       self.monitor = monitor
       self.clock = clock
       self.escapeRegistrar = escapeRegistrar
+      self.systemEvents = systemEvents
       self.onRegistrationError = onRegistrationError
       monitorStateHandler = onMonitorStateChange
       ownershipHandler = { _ in }
@@ -169,6 +229,11 @@
           let session = self.activeOwnership?.session
         else { return }
         self.enqueue(.escape(session))
+      }
+      systemEvents.start { [weak self] event in
+        guard let self else { return }
+        self.monitor.resynchronizePhysicalState()
+        self.enqueue(.system(event, self.clock.now))
       }
     }
 
@@ -289,6 +354,7 @@
       registeredModifier = nil
       monitor.transitionHandler = nil
       monitor.stateHandler = nil
+      systemEvents.stop()
       if !escapeLifecycleIsRuntimeManaged {
         escapeRegistrar.eventHandler = nil
       }
@@ -310,6 +376,13 @@
       }
       unregisterEscape()
       publishMonitorState(.stopped)
+    }
+
+    /// Ends an owned capture the way sleep does, so what was said is kept.
+    func finishActiveDictation() -> Bool {
+      guard activeOwnership != nil else { return false }
+      enqueue(.system(.willSleep, clock.now))
+      return true
     }
 
     private func enqueue(_ delivery: Delivery) {
@@ -350,7 +423,26 @@
         await receiveEscape(session)
       case .monitorLost:
         await receiveMonitorLoss()
+      case .system(_, let instant):
+        guard !isUninstalled else { return }
+        await receiveSystemInterruption(at: instant)
       }
+    }
+
+    private func receiveSystemInterruption(at now: ContinuousClock.Instant) async {
+      let heldModifier = physicalPrimaryDown ? registeredModifier : nil
+      if let heldModifier {
+        recordPhysicalReleaseIfNeeded(.released(heldModifier), at: now)
+      }
+      physicalPrimaryDown = false
+      if let ownership = activeOwnership {
+        if ownership.isHandsFree {
+          await requestFinish(ownership, stopOrigin: .toolbarAction(now))
+        } else if heldModifier != nil {
+          await receiveSelectedRelease(at: now)
+        }
+      }
+      clearTapState()
     }
 
     private func receive(
@@ -482,7 +574,7 @@
     }
 
     private func normalizedShortcutContext() -> NormalizedShortcutContext {
-      let editor = editorProvider()
+      let editor = capturePreference() == .automatic ? editorProvider() : nil
       let focusedEditor = editor?.canBeginFocusedDictation == true ? editor : nil
       return NormalizedShortcutContext(
         editor: focusedEditor,
@@ -638,6 +730,9 @@
     isolated deinit {
       monitor.transitionHandler = nil
       monitor.stateHandler = nil
+      if !isUninstalled {
+        systemEvents.stop()
+      }
       if !escapeLifecycleIsRuntimeManaged {
         escapeRegistrar.eventHandler = nil
       }

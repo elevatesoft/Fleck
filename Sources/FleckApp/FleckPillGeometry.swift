@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CoreText
 import Foundation
 
 enum FleckPillPose: String, CaseIterable, Sendable {
@@ -44,6 +45,10 @@ struct FleckPillVectorPath: Equatable, Sendable {
 
   func appending(_ other: Self) -> Self {
     Self(commands: commands + other.commands)
+  }
+
+  static func canonical(_ value: Double) -> Double {
+    (value * 10_000).rounded(.toNearestOrAwayFromZero) / 10_000 + 0
   }
 
   static func number(_ value: Double) -> String {
@@ -187,6 +192,15 @@ enum FleckPillGeometry {
     )
   }
 
+  private static let waveBasis = (0...160).map { index in
+    let u = Double(index) / 160
+    let v = 2 * u - 1
+    let envelope = exp(-2.55 * v * v) * pow(max(0, 1 - v * v), 1.65)
+    let angle = Double.pi * 2 * (2.15 * v + 1.75 * v * v * v)
+    let activation = exp(-19 * v * v) * cos(2.9 * Double.pi * v)
+    return (x: 56 + 112 * u, envelope: envelope, angle: angle, activation: activation)
+  }
+
   static func waveSamples(
     energy: Double = 1,
     phase: Double = 0,
@@ -194,24 +208,18 @@ enum FleckPillGeometry {
   ) -> [FleckPillPoint] {
     let e = clamp(finite(energy))
     let p = finite(phase)
-    return (0...160).map { index in
-      let u = Double(index) / 160
-      let v = 2 * u - 1
+    return waveBasis.map { sample in
       var y = 26.4
-      if index != 0 && index != 160 && e > 0 {
-        let envelope = exp(-2.55 * v * v) * pow(max(0, 1 - v * v), 1.65)
-        let angle = Double.pi * 2 * (2.15 * v + 1.75 * v * v * v) + p
-        let carrierValue = cos(angle)
+      if sample.envelope > 0 && e > 0 {
+        let carrierValue = cos(sample.angle + p)
         let baseCarrier = 0.75 * carrierValue + 0.25 * carrierValue * carrierValue
         let carrier = baseCarrier > 0.5
           ? baseCarrier + 2 * pow(baseCarrier - 0.5, 2) * (1 - baseCarrier)
           : baseCarrier
-        let value = pose == .activating
-          ? exp(-19 * v * v) * cos(2.9 * Double.pi * v)
-          : envelope * carrier
+        let value = pose == .activating ? sample.activation : sample.envelope * carrier
         y -= 16.4 * e * value
       }
-      return FleckPillPoint(x: 56 + 112 * u, y: y)
+      return FleckPillPoint(x: sample.x, y: y)
     }
   }
 
@@ -310,17 +318,23 @@ enum FleckErrorShellTarget: String, CaseIterable, Sendable {
 }
 
 struct FleckErrorLayout: Equatable, Sendable {
+  let isRouting: Bool
+  let usesPaperV6: Bool
   let canvasWidth: Double
   let canvasHeight: Double
   let visibleWidth: Double
   let visibleHeight: Double
   let baseline: Double
   let scale: Double
+  let verticalFactor: Double
+  let topInset: Double
   let artworkWidth: Double
   let centerExtension: Double
   let artworkPadding: Double
   let messageCenterX: Double
   let contentCenterY: Double
+  let contentGap: Double
+  let trailingSpacing: Double
   let buttonX: Double
   let buttonY: Double
   let buttonWidth: Double
@@ -329,9 +343,13 @@ struct FleckErrorLayout: Equatable, Sendable {
   let buttonFaceY: Double
   let buttonFaceWidth: Double
   let buttonFaceHeight: Double
+  let chooserWidth: Double
+  let chooserHeight: Double
+
+  var canvasSize: CGSize { CGSize(width: canvasWidth, height: canvasHeight) }
 
   var messageTextCenterY: Double {
-    contentCenterY
+    isRouting ? 43.5 : contentCenterY
   }
 
   var actionLabelCenterY: Double {
@@ -339,33 +357,74 @@ struct FleckErrorLayout: Equatable, Sendable {
   }
 
   static let approved = Self()
-
-  private init() {
-    let scale = 44.0 / 37
-    let baseline = 52 * scale
-    let artworkWidth = 384 / scale
-    let buttonWidth = 72.0
-    let buttonHeight = 28.0
-    canvasWidth = 384 + 16 * scale
-    canvasHeight = baseline
-    visibleWidth = 384
-    visibleHeight = 44
-    self.baseline = baseline
-    self.scale = scale
-    self.artworkWidth = artworkWidth
-    centerExtension = artworkWidth - 224
-    artworkPadding = 8 * scale
-    messageCenterX = artworkPadding + 142
-    contentCenterY = baseline - 19
-    buttonX = artworkPadding + 258 - buttonWidth / 2
-    buttonY = contentCenterY - buttonHeight / 2
-    self.buttonWidth = buttonWidth
-    self.buttonHeight = buttonHeight
-    buttonFaceX = 4
-    buttonFaceY = 3
-    buttonFaceWidth = 64
-    buttonFaceHeight = 22
+  static let routing = Self(isRouting: true)
+  static func paperV6(message: String, action: String) -> Self {
+    let buttonWidth = max(
+      FleckErrorGeometry.paperTextWidth(action, font: FleckErrorGeometry.paperActionFont, tracking: -0.13)
+        + 2 * FleckErrorGeometry.paperActionPadding(light: false),
+      FleckErrorGeometry.paperTextWidth(action, font: FleckErrorGeometry.paperLightActionFont, tracking: -0.13)
+        + 2 * FleckErrorGeometry.paperActionPadding(light: true)
+    )
+    let messageWidth = max(
+      FleckErrorGeometry.paperTextWidth(message, font: FleckErrorGeometry.paperMessageFont, tracking: -0.14),
+      FleckErrorGeometry.paperTextWidth(message, font: FleckErrorGeometry.paperLightMessageFont, tracking: -0.14)
+    )
+    return Self(paperContent: (messageWidth + 12 + buttonWidth, buttonWidth))
   }
+
+  func placement(
+    messageWidth: Double,
+    trailingWidth: Double?
+  ) -> (messageCenterX: Double, trailingCenterX: Double?) {
+    guard let trailingWidth else { return (canvasWidth / 2, nil) }
+    if isRouting, trailingWidth == chooserWidth {
+      return (messageCenterX, 354)
+    }
+    let group = messageWidth + contentGap + trailingWidth
+    let left = (canvasWidth - group) / 2
+    return (left + messageWidth / 2, left + messageWidth + contentGap + trailingWidth / 2)
+  }
+
+  private init(isRouting: Bool = false, paperContent: (width: Double, buttonWidth: Double)? = nil) {
+    let usesPaperV6 = paperContent != nil
+    self.isRouting = isRouting
+    self.usesPaperV6 = usesPaperV6
+    canvasWidth = paperContent.map { 219 + $0.width } ?? (isRouting ? 550 : 404)
+    canvasHeight = usesPaperV6 ? 56 : (isRouting ? 79 : 62)
+    visibleWidth = usesPaperV6 ? canvasWidth - 12 : (isRouting ? 547.474 : 406.446)
+    visibleHeight = usesPaperV6 ? 42 : (isRouting ? 71 : 54)
+    baseline = usesPaperV6 ? 56 : (isRouting ? 78.5 : 61.5)
+    scale = visibleHeight / 40
+    verticalFactor = 1
+    topInset = usesPaperV6 ? 14 : 7.5
+    artworkWidth = canvasWidth / scale
+    centerExtension = artworkWidth - 224
+    artworkPadding = 0
+    messageCenterX = isRouting ? 209 : 155
+    contentCenterY = usesPaperV6 ? 37 : (isRouting ? 44 : 34.5)
+    contentGap = usesPaperV6 ? 12 : 14
+    trailingSpacing = 8
+    buttonWidth = paperContent?.buttonWidth ?? 78
+    buttonHeight = usesPaperV6 ? 24 : 26
+    buttonX = 230
+    buttonY = usesPaperV6 ? 25 : 21.5
+    buttonFaceX = 0
+    buttonFaceY = 0
+    buttonFaceWidth = 78
+    buttonFaceHeight = 26
+    chooserWidth = 116
+    chooserHeight = 28
+  }
+}
+
+struct FleckErrorShellOrigin: Equatable, Sendable {
+  let contour: FleckPillVectorPath
+  let width: Double
+  let height: Double
+  let canvasSize: CGSize
+  let settlesOnError: Bool
+  let initialContentOpacity: Double
+  var progress = 0.0
 }
 
 struct FleckErrorShellGeometry: Equatable, Sendable {
@@ -488,46 +547,62 @@ struct FleckErrorButtonFeedback: Equatable, Sendable {
 }
 
 enum FleckErrorGeometry {
-  static let messageSize = 10.5
-  static let actionSize = 9.5
+  static let messageSize = 13.0
+  static let actionSize = 12.0
+  static let messageGap = 14.0
   static let messageColorHex = "#c7c8ca"
   static let defaultActionColorHex = "#ced0d1"
-  static let svgMessageBaselineShift = 3.0
-  static let svgActionBaselineShift = 2.2
   static let pressDuration = 0.07
   static let buttonFillRimDuration = 0.09
   static let buttonColorReflectionDuration = 0.11
   static let retryMorphDuration = 0.32
   static let labelFadeDuration = 0.12
   static let copiedHoldDuration = 0.7
-  static let dismissalDuration = 0.24
+  static let dismissalDuration = FleckPillLivePresentationModel.closeDuration
   static let contentExitDuration = 0.11
-  static let microphoneFallbackMessageWidth = 128.421875
   static let repairProgressScale = 0.75
   static let repairProgressSourceCenterX = 112.0
   static let repairProgressSourceCenterY = 26.4
 
-  static func microphoneMessageWidth() -> Double {
-    let font = NSFont.systemFont(ofSize: CGFloat(messageSize), weight: .regular)
-    let measuredWidth = Double((FleckErrorKind.microphone.message as NSString)
-      .size(withAttributes: [.font: font]).width)
-    guard measuredWidth.isFinite, measuredWidth > 0 else {
-      return microphoneFallbackMessageWidth
-    }
-    return measuredWidth
+  static var paperMessageFont: NSFont { paperFont(size: 14, weight: 355, fallback: .regular) }
+  static var paperActionFont: NSFont { paperFont(size: 13, weight: 420, fallback: .medium) }
+  static var paperLightMessageFont: NSFont { paperFont(size: 14, weight: 390, fallback: .regular) }
+  static var paperLightActionFont: NSFont { paperFont(size: 13, weight: 450, fallback: .medium) }
+  static func paperActionPadding(light: Bool) -> Double { light ? 12 : 12.25 }
+
+  private static func paperFont(size: CGFloat, weight: Int, fallback: NSFont.Weight) -> NSFont {
+    let system = NSFont.systemFont(ofSize: size, weight: fallback)
+    let variable = system as CTFont
+    let axes = (CTFontCopyVariationAxes(variable) as? [NSDictionary]) ?? []
+    let opticalSize = 0x6f70737a
+    let weightAxis = 0x77676874
+    let widthAxis = 0x77647468
+    let identifiers = axes.compactMap { $0[kCTFontVariationAxisIdentifierKey] as? Int }
+    guard identifiers.contains(opticalSize), identifiers.contains(weightAxis) else { return system }
+    var variations: [Int: Double] = [opticalSize: 20.5, weightAxis: Double(weight)]
+    if identifiers.contains(widthAxis) { variations[widthAxis] = 102.8 }
+    let descriptor = CTFontDescriptorCreateCopyWithAttributes(
+      CTFontCopyFontDescriptor(variable),
+      [kCTFontVariationAttribute as String: variations] as CFDictionary
+    )
+    return CTFontCreateWithFontDescriptor(descriptor, size, nil) as NSFont
   }
 
-  static func microphoneContentOffset(
-    messageWidth: Double,
-    layout: FleckErrorLayout = .approved
-  ) -> Double {
-    let labelLeft = layout.messageCenterX - messageWidth / 2
-    let buttonFaceRight = layout.buttonX + layout.buttonFaceX + layout.buttonFaceWidth
-    return layout.canvasWidth / 2 - (labelLeft + buttonFaceRight) / 2
+  fileprivate static func paperTextWidth(_ text: String, font: NSFont, tracking: Double) -> Double {
+    Double(NSAttributedString(
+      string: text, attributes: [.font: font, .kern: tracking]
+    ).size().width)
+  }
+
+  static func messageWidth(_ text: String, weight: NSFont.Weight = .regular) -> Double {
+    let font = NSFont.systemFont(ofSize: CGFloat(messageSize), weight: weight)
+    let measured = Double((text as NSString).size(withAttributes: [.font: font]).width)
+    return measured.isFinite ? measured : 0
   }
 
   static func repairProgressTransform(
-    layout: FleckErrorLayout = .approved
+    layout: FleckErrorLayout = .approved,
+    centerX: Double? = nil
   ) -> CGAffineTransform {
     let scale = CGFloat(repairProgressScale)
     return CGAffineTransform(
@@ -536,7 +611,7 @@ enum FleckErrorGeometry {
       c: 0,
       d: scale,
       tx: CGFloat(
-        layout.buttonX + layout.buttonWidth / 2
+        (centerX ?? layout.buttonX + layout.buttonWidth / 2)
           - repairProgressSourceCenterX * repairProgressScale
       ),
       ty: CGFloat(
@@ -560,37 +635,57 @@ enum FleckErrorGeometry {
       a: layout.scale * scaleX,
       b: 0,
       c: 0,
-      d: layout.scale * 0.925 * scaleY,
+      d: layout.scale * layout.verticalFactor * scaleY,
       tx: layout.artworkPadding + layout.scale * layout.artworkWidth / 2 * (1 - scaleX),
-      ty: layout.scale * 15 + layout.scale * 0.925 * 40 * (1 - scaleY)
+      ty: layout.topInset + layout.scale * layout.verticalFactor * 40 * (1 - scaleY)
     )
   }
 
   static func shell(
     dismissal: Double = 0,
     target: FleckErrorShellTarget = .standby,
+    origin: FleckErrorShellOrigin? = nil,
     layout: FleckErrorLayout = .approved
   ) -> FleckErrorShellGeometry {
     let q = FleckPillGeometry.clamp(dismissal)
     let start = logicalErrorContour(layout: layout)
     let end = normalContour(target: target, layout: layout)
-    let contour = zip(start.commands, end.commands).map { first, second in
-      interpolate(first, second, progress: q)
+    let contour: [FleckPillPathCommand]
+    let width: Double
+    let height: Double
+    if let origin {
+      let anchored = map(origin.contour) { point in
+        FleckPillPoint(x: point.x + layout.canvasWidth / 2, y: point.y + layout.baseline)
+      }
+      contour = zip(anchored.commands, (origin.settlesOnError ? start : end).commands).map { first, second in
+        interpolate(first, second, progress: origin.progress)
+      }
+      width = FleckPillGeometry.mix(
+        origin.width, origin.settlesOnError ? layout.visibleWidth : target.width, origin.progress
+      )
+      height = FleckPillGeometry.mix(
+        origin.height, origin.settlesOnError ? layout.visibleHeight : target.height, origin.progress
+      )
+    } else {
+      contour = zip(start.commands, end.commands).map { first, second in
+        interpolate(first, second, progress: q)
+      }
+      width = FleckPillGeometry.mix(layout.visibleWidth, target.width, q)
+      height = FleckPillGeometry.mix(layout.visibleHeight, target.height, q)
     }
     let path = FleckPillVectorPath(commands: contour)
-    let width = FleckPillGeometry.mix(layout.visibleWidth, target.width, q)
-    let height = FleckPillGeometry.mix(layout.visibleHeight, target.height, q)
     let left = (layout.artworkWidth - width / layout.scale) / 2
     let right = left + width / layout.scale
     let artworkContour = unmapErrorContour(path, layout: layout)
+    let fillBottom = layout.usesPaperV6 ? 40 + 0.7 / layout.scale : 41
     let artworkFill = artworkContour.appending(FleckPillVectorPath(commands: [
-      .line(FleckPillPoint(x: right, y: 41)),
-      .line(FleckPillPoint(x: left, y: 41)),
+      .line(FleckPillPoint(x: right, y: fillBottom)),
+      .line(FleckPillPoint(x: left, y: fillBottom)),
       .close,
     ]))
     let fill = path.appending(FleckPillVectorPath(commands: [
-      .line(errorPoint(FleckPillPoint(x: right, y: 41), layout: layout)),
-      .line(errorPoint(FleckPillPoint(x: left, y: 41), layout: layout)),
+      .line(errorPoint(FleckPillPoint(x: right, y: fillBottom), layout: layout)),
+      .line(errorPoint(FleckPillPoint(x: left, y: fillBottom), layout: layout)),
       .close,
     ]))
     return FleckErrorShellGeometry(
@@ -606,32 +701,62 @@ enum FleckErrorGeometry {
     )
   }
 
-  static func buttonFeedback(for phase: FleckErrorButtonPhase) -> FleckErrorButtonFeedback {
+  private static func channels(_ hex: UInt32) -> [Double] {
+    [
+      Double((hex >> 16) & 0xFF) / 255,
+      Double((hex >> 8) & 0xFF) / 255,
+      Double(hex & 0xFF) / 255,
+    ]
+  }
+
+  static func buttonFeedback(
+    for phase: FleckErrorButtonPhase,
+    liquidGlass: Bool = false,
+    lightAppearance: Bool = false
+  ) -> FleckErrorButtonFeedback {
+    let feedback = buttonFeedbackForDarkSolid(phase)
+    guard lightAppearance || liquidGlass else { return feedback }
+    let solidRest = buttonFeedbackForDarkSolid(.default)
+    func flatColor(_ hex: UInt32, with phase: [Double], from rest: [Double]) -> [Double] {
+      zip(zip(channels(hex), phase), rest).map {
+        FleckPillGeometry.clamp($0.0.0 + $0.0.1 - $0.1)
+      }
+    }
+    return FleckErrorButtonFeedback(
+      fill: flatColor(lightAppearance ? 0xE3E7EA : 0x212830, with: feedback.fill, from: solidRest.fill),
+      rim: flatColor(lightAppearance ? 0xA9B3BA : 0x424E58, with: feedback.rim, from: solidRest.rim),
+      reflection: 0,
+      scale: feedback.scale,
+      colorHex: lightAppearance ? "#22282D" : "#CED0D1"
+    )
+  }
+
+  private static func buttonFeedbackForDarkSolid(_ phase: FleckErrorButtonPhase) -> FleckErrorButtonFeedback {
     switch phase {
     case .default, .copyFailed:
       FleckErrorButtonFeedback(
-        fill: [0.027, 0.011, 0.006], rim: [0.30, 0.065, 0.16],
-        reflection: 0.028, scale: 1, colorHex: defaultActionColorHex
+        fill: channels(0x141416), rim: channels(0x242426),
+        reflection: 0, scale: 1, colorHex: defaultActionColorHex
       )
     case .hover, .focus:
       FleckErrorButtonFeedback(
-        fill: [0.047, 0.019, 0.009], rim: [0.37, 0.085, 0.20],
-        reflection: 0.062, scale: 1, colorHex: "#ededee"
+        fill: channels(0x19191C), rim: channels(0x313134),
+        reflection: 0, scale: 1, colorHex: "#ededee"
       )
     case .pressed:
       FleckErrorButtonFeedback(
-        fill: [0.077, 0.025, 0.015], rim: [0.40, 0.12, 0.24],
-        reflection: 0.046, scale: 0.98, colorHex: "#e4e5e7"
+        fill: channels(0x1D1D20), rim: channels(0x38383C),
+        reflection: 0, scale: 76.0 / 78, colorHex: "#e4e5e7"
       )
     case .pending:
       FleckErrorButtonFeedback(
-        fill: [0.027, 0.011, 0.006], rim: [0.30, 0.065, 0.16],
-        reflection: 0.028, scale: 1, colorHex: "#b6b7b9"
+        fill: channels(0x141416), rim: channels(0x242426),
+        reflection: 0, scale: 1, colorHex: "#b6b7b9"
       )
     case .copied:
       FleckErrorButtonFeedback(
-        fill: [0.038, 0.015, 0.008], rim: [0.34, 0.075, 0.19],
-        reflection: 0.041, scale: 1, colorHex: "#d8dadb"
+        fill: channels(0x171719), rim: channels(0x2D2D30),
+        reflection: 0, scale: 1, colorHex: "#d8dadb"
       )
     }
   }
@@ -645,14 +770,63 @@ enum FleckErrorGeometry {
   }
 
   private static func logicalErrorContour(layout: FleckErrorLayout) -> FleckPillVectorPath {
-    let contour = FleckPillGeometry.shell(expansion: 1).contour
-    let widened = map(contour) { point in
-      FleckPillPoint(
-        x: point.x > 112 ? point.x + layout.centerExtension : point.x,
-        y: point.y
-      )
+    let center = layout.canvasWidth / 2
+    func left(_ x: Double, _ y: Double) -> FleckPillPoint {
+      FleckPillPoint(x: x, y: y)
     }
-    return map(widened) { errorPoint($0, layout: layout) }
+    func right(_ x: Double, _ y: Double) -> FleckPillPoint {
+      FleckPillPoint(x: 2 * center - x, y: y)
+    }
+    let base = layout.baseline
+    let top = layout.topInset
+    if layout.usesPaperV6 {
+      return FleckPillVectorPath(commands: [
+        .move(left(6, base)),
+        .cubic(left(33.24, base), left(43.46, 53.06), left(53.68, 36.57)),
+        .cubic(left(62.76, 21.35), left(69, top), left(93.41, top)),
+        .line(right(93.41, top)),
+        .cubic(right(69, top), right(62.76, 21.35), right(53.68, 36.57)),
+        .cubic(right(43.46, 53.06), right(33.24, base), right(6, base)),
+      ])
+    }
+    if layout.isRouting {
+      return FleckPillVectorPath(commands: [
+        .move(left(1.263, base)),
+        .cubic(left(31.541, 75.993), left(74.577, 88.927), left(100.700, 43.987)),
+        .cubic(left(126.478, -1.890), left(159.668, 9.622), left(187.197, top)),
+        .line(right(187.197, top)),
+        .cubic(right(159.668, 9.622), right(126.478, -1.890), right(100.700, 43.987)),
+        .cubic(right(74.577, 88.927), right(31.541, 75.993), right(1.263, base)),
+      ])
+    }
+    let lift = base - 61.5
+    return FleckPillVectorPath(commands: [
+      .move(left(-1.223, base)),
+      .cubic(left(30.888, base), left(57.023, base), left(67.854, 44.361 + lift)),
+      .cubic(left(89.612, 9.929 + lift), left(98.555, top), left(128.263, top)),
+      .line(right(128.263, top)),
+      .cubic(right(98.555, top), right(89.612, 9.929 + lift), right(67.854, 44.361 + lift)),
+      .cubic(right(57.023, base), right(30.888, base), right(-1.223, base)),
+    ])
+  }
+
+  static func freeze(
+    _ shell: FleckErrorShellGeometry,
+    layout: FleckErrorLayout,
+    canvasSize: CGSize,
+    settlesOnError: Bool,
+    initialContentOpacity: Double
+  ) -> FleckErrorShellOrigin {
+    FleckErrorShellOrigin(
+      contour: map(shell.contour) { point in
+        FleckPillPoint(x: point.x - layout.canvasWidth / 2, y: point.y - layout.baseline)
+      },
+      width: shell.width,
+      height: shell.height,
+      canvasSize: canvasSize,
+      settlesOnError: settlesOnError,
+      initialContentOpacity: initialContentOpacity
+    )
   }
 
   private static func normalContour(
@@ -672,7 +846,7 @@ enum FleckErrorGeometry {
   private static func errorPoint(_ point: FleckPillPoint, layout: FleckErrorLayout) -> FleckPillPoint {
     FleckPillPoint(
       x: layout.artworkPadding + point.x * layout.scale,
-      y: (point.y * 0.925 + 15) * layout.scale
+      y: layout.topInset + point.y * layout.verticalFactor * layout.scale
     )
   }
 
@@ -683,7 +857,7 @@ enum FleckErrorGeometry {
     map(path) { point in
       FleckPillPoint(
         x: (point.x - layout.artworkPadding) / layout.scale,
-        y: ((point.y / layout.scale) - 15) / 0.925
+        y: (point.y - layout.topInset) / (layout.verticalFactor * layout.scale)
       )
     }
   }

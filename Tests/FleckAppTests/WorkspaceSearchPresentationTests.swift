@@ -189,6 +189,70 @@ func WorkspaceSearchPresentationRefreshesOnlyForRelevantSnapshotChanges() async 
 }
 
 @Test @MainActor
+func WorkspaceSearchPresentationReranksAutomaticHighlightAndKeepsManualSelection() async {
+  let first = Note(title: "First", body: "")
+  let second = Note(title: "Second", body: "")
+  let controller = WorkspaceSearchController(searchOperation: { query, _, _ in
+    switch query {
+    case "f": [first, second].map(workspaceSearchTestResult)
+    case "fin": [second].map(workspaceSearchTestResult)
+    default: [second, first].map(workspaceSearchTestResult)
+    }
+  })
+  controller.present()
+
+  controller.setQuery("f", in: [first, second])
+  await settleWorkspaceSearch()
+  #expect(controller.highlightedNoteID == first.id)
+
+  controller.setQuery("fi", in: [first, second])
+  await settleWorkspaceSearch()
+  #expect(controller.highlightedNoteID == second.id)
+
+  controller.moveHighlight(.down)
+  controller.setQuery("fir", in: [first, second])
+  await settleWorkspaceSearch()
+  #expect(controller.highlightedNoteID == first.id)
+
+  controller.setQuery("fin", in: [first, second])
+  await settleWorkspaceSearch()
+  #expect(controller.highlightedNoteID == second.id)
+
+  controller.setQuery("final", in: [first, second])
+  await settleWorkspaceSearch()
+  #expect(controller.highlightedNoteID == second.id)
+
+  controller.highlight(row: first.id.uuidString)
+  controller.setQuery("finally", in: [first, second])
+  await settleWorkspaceSearch()
+  #expect(controller.highlightedNoteID == first.id)
+}
+
+@Test @MainActor
+func WorkspaceSearchPresentationDoesNotRestoreAFilteredOutFolderHighlight() async {
+  let note = Note(title: "Note", body: "")
+  let noteID = note.id.uuidString
+  let folderID = "folder:\(UUID().uuidString)"
+  let controller = WorkspaceSearchController(searchOperation: { _, notes, _ in
+    notes.map(workspaceSearchTestResult)
+  })
+  controller.present()
+  controller.setQuery("fo", in: [note])
+  await settleWorkspaceSearch()
+  controller.highlight(row: folderID)
+  #expect(controller.selection(in: [noteID, folderID]) == folderID)
+
+  controller.setQuery("fox", in: [note])
+  controller.reconcileSearchHighlight(in: [noteID])
+  await settleWorkspaceSearch()
+  controller.reconcileSearchHighlight(in: [noteID])
+
+  controller.setQuery("fo", in: [note])
+  await settleWorkspaceSearch()
+  #expect(controller.selection(in: [noteID, folderID]) == noteID)
+}
+
+@Test @MainActor
 func WorkspaceSearchPresentationNavigatesBoundariesByStableUUID() async {
   let notes = [
     workspaceSearchTestNote("00000000-0000-0000-0000-000000000001", title: "One"),
@@ -263,10 +327,7 @@ func WorkspaceSearchAnalyticsCountsResultOpenAndItsSearchExactlyOnce(
     continuation.yield(events)
   })
   defer { analytics.setEnabled(false) }
-  var iterator = batches.makeAsyncIterator()
-  analytics.setEnabled(true, on: Date(timeIntervalSince1970: 0))
-  await (try #require(analytics.flush())).value
-  #expect(await iterator.next() == [.newOptInInstall(date: "1970-01-01")])
+  analytics.setEnabled(true)
   let note = workspaceSearchTestNote("00000000-0000-0000-0000-000000000001", title: "Synthetic")
   let controller = WorkspaceSearchController(
     searchOperation: { _, notes, _ in notes.map(workspaceSearchTestResult) },
@@ -295,7 +356,7 @@ func WorkspaceSearchAnalyticsCountsResultOpenAndItsSearchExactlyOnce(
   await (try #require(analytics.flush())).value
   continuation.finish()
   var events: [UsageAnalytics.Event] = []
-  while let batch = await iterator.next() { events.append(contentsOf: batch) }
+  for await batch in batches { events.append(contentsOf: batch) }
   #expect(events.count == 3)
   #expect(events.contains(.feature(.noteSearched, count: 1)))
   #expect(events.contains(.feature(.searchResultOpened, count: 1)))

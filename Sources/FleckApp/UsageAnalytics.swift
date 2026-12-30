@@ -7,6 +7,7 @@
   final class UsageAnalytics: ObservableObject {
     typealias Event = PostHogAnalyticsTransport.Event
     typealias Upload = @Sendable (String, [Event]) async -> Void
+    typealias UploadWithReceipt = @Sendable (String, [Event]) async -> Bool
 
     struct Measurement {
       fileprivate let consent: UUID
@@ -19,16 +20,31 @@
       fileprivate var presses = 0
     }
 
-    static let preferenceKey = "FleckPostHogAnalyticsConsentV2"
-    private static let activeDayKey = "FleckAnalyticsV2LastActiveDay"
-    private static let editingDayKey = "FleckAnalyticsV2LastEditingDay"
-    private static let countedFirstOptInKey = "FleckAnalyticsV2CountedFirstOptIn"
-    private static let pendingFirstOptInDayKey = "FleckAnalyticsV2PendingFirstOptInDay"
+    private struct EditingCohort: Codable, Equatable {
+      let startedAt: Date
+      var firstEditDay: Int?
+      var milestones: Set<Event.EditingMilestone> = []
+      var attemptedMilestones: Set<Event.EditingMilestone> = []
+      var startAccepted = false
+    }
+
+    static let preferenceKey = "FleckPostHogAnalyticsConsentV1"
+    static let sharedChoiceKey = "FleckPostHogAnalyticsConsentV2"
+    static let defaultOnNoticeKey = "FleckAnalyticsDefaultOnNoticePending"
+    private static let firstSeenDayKey = "FleckAnalyticsFirstSeenDay"
+    private static let lastInstallReportDayKey = "FleckAnalyticsLastInstallReportDay"
+    private static let lastEditingInstallReportDayKey = "FleckAnalyticsLastEditingInstallReportDay"
+    private static let newOptInInstallPendingKey = "FleckAnalyticsNewOptInInstallPending"
+    private static let sharedActiveDayKey = "FleckAnalyticsV2LastActiveDay"
+    private static let sharedEditingDayKey = "FleckAnalyticsV2LastEditingDay"
+    private static let editingCohortKey = "FleckAnalyticsEditingCohort"
+    private static let secondsPerDay: TimeInterval = 86_400
     /**
-     * PostHog analytics – opt-in only.
-     * Shares allowlisted counts and timing ranges to improve Fleck, with no
-     * note content, personal identifiers, automatic capture, or session replay.
-     * Users can change their choice in Settings at any time.
+     * PostHog analytics – anonymous reports, on by default in configured builds.
+     * Shares allowlisted counts and timing ranges with a new random ID per row,
+     * with no note content, search text, file paths, persistent identifiers,
+     * automatic capture, or session replay. A stored choice always wins, and
+     * users can change it in Settings at any time.
      * See: https://posthog.com/docs/privacy/data-collection
      */
     static let shared: UsageAnalytics = {
@@ -36,102 +52,209 @@
       guard let transport = PostHogAnalyticsTransport(
         token: bundle.object(forInfoDictionaryKey: "FleckPostHogProjectToken") as? String,
         region: bundle.object(forInfoDictionaryKey: "FleckPostHogRegion") as? String,
-        appVersion: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+        appVersion: PostHogAnalyticsTransport.reportedAppVersion(
+          shortVersion: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+          channel: bundle.object(forInfoDictionaryKey: "FleckAnalyticsChannel") as? String
+        ),
         osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion
       ) else {
         return UsageAnalytics(defaults: .standard, upload: nil)
       }
-      return UsageAnalytics(defaults: .standard, upload: { date, events in
+      return UsageAnalytics(defaults: .standard, uploadWithReceipt: { date, events in
         await transport.send(date: date, events: events)
-      }, observesInput: true)
+      }, observesInput: true, enabledByDefault: true)
     }()
 
     @Published private(set) var isEnabled = false
+    @Published private(set) var showsDefaultOnNotice = false
     var isAvailable: Bool { upload != nil }
 
     private let defaults: UserDefaults
-    private let upload: Upload?
+    private let upload: UploadWithReceipt?
     private let observesInput: Bool
     private var consent: UUID?
+    private var installDateEstimate: Date?
+    private var firstSeenDay: Int?
+    private var enabledByDefaultThisLaunch = false
     private var inputMonitor: Any?
     private var inactiveObserver: AnyCancellable?
+    private var activeObserver: AnyCancellable?
+    private var hangMonitor: MainThreadHangMonitor?
     private var scheduledFlush: Task<Void, Never>?
     private var idleCheck: Task<Void, Never>?
     private var inFlight: Task<Void, Never>?
     private var features: [Event.Feature: Int] = [:]
     private var dictationFailures: [Event.FailureCategory: Int] = [:]
-    private var timings: [Event.Metric: [Event.Bucket]] = [:]
     private var dictationStarts = 0
     private var dictationOutcomes: [Event.DictationOutcome: Int] = [:]
     private var noteSaveOutcomes: [Event.NoteSaveOutcome: Int] = [:]
-    private var activeDays: Set<Int> = []
-    private var editingDays: Set<Int> = []
+    private var timings: [Event.Metric: [Event.Bucket]] = [:]
+    private var installActivityDays: Set<Int> = []
+    private var lastInstallReportDay: Int?
+    private var editingInstallDays: Set<Int> = []
+    private var lastEditingInstallReportDay: Int?
+    private var editingCohort: EditingCohort?
     private var lastInteraction: SuspendingClock.Instant?
     private var activeDuration: Duration = .zero
     private var editedThisEngagement = false
     private var reportedIdle = false
 
-    init(defaults: UserDefaults, upload: Upload?, observesInput: Bool = false) {
-      self.defaults = defaults
-      self.upload = upload
-      self.observesInput = observesInput
-      defaults.removeObject(forKey: "FleckPostHogAnalyticsConsentV1")
-      defaults.removeObject(forKey: "FleckAnalyticsEditingCohort")
-      defaults.removeObject(forKey: "FleckAnalyticsNewOptInInstallPending")
-      defaults.removeObject(forKey: "FleckAnalyticsLastInstallReportDay")
-      defaults.removeObject(forKey: "FleckAnalyticsLastEditingInstallReportDay")
-      if defaults.bool(forKey: Self.preferenceKey) {
-        applyConsent(true)
-        if isEnabled, defaults.object(forKey: Self.pendingFirstOptInDayKey) != nil {
-          scheduleFlush()
+    convenience init(defaults: UserDefaults, upload: Upload?, observesInput: Bool = false) {
+      let uploadWithReceipt: UploadWithReceipt?
+      if let upload {
+        uploadWithReceipt = { date, events in
+          await upload(date, events)
+          return true
         }
       } else {
-        defaults.removeObject(forKey: Self.pendingFirstOptInDayKey)
+        uploadWithReceipt = nil
       }
+      self.init(defaults: defaults, uploadWithReceipt: uploadWithReceipt, observesInput: observesInput)
     }
 
-    func setEnabled(_ enabled: Bool, on date: Date = .now) {
+    init(
+      defaults: UserDefaults, uploadWithReceipt: UploadWithReceipt?, observesInput: Bool = false,
+      enabledByDefault: Bool = false
+    ) {
+      self.defaults = defaults
+      upload = uploadWithReceipt
+      self.observesInput = observesInput
+      lastInstallReportDay = Self.latestDay(
+        defaults, Self.lastInstallReportDayKey, Self.sharedActiveDayKey)
+      lastEditingInstallReportDay = Self.latestDay(
+        defaults, Self.lastEditingInstallReportDayKey, Self.sharedEditingDayKey)
+      let choices = [Self.preferenceKey, Self.sharedChoiceKey].compactMap {
+        defaults.object(forKey: $0) as? Bool
+      }
+      let storedChoice = choices.isEmpty ? nil : !choices.contains(false)
+      if storedChoice == false {
+        storeChoice(false)
+        defaults.removeObject(forKey: Self.defaultOnNoticeKey)
+        defaults.removeObject(forKey: Self.editingCohortKey)
+        defaults.removeObject(forKey: Self.newOptInInstallPendingKey)
+      } else if defaults.object(forKey: Self.sharedChoiceKey) != nil {
+        defaults.removeObject(forKey: Self.defaultOnNoticeKey)
+      }
+      if storedChoice ?? (enabledByDefault && uploadWithReceipt != nil) {
+        editingCohort = defaults.data(forKey: Self.editingCohortKey).flatMap {
+          try? JSONDecoder().decode(EditingCohort.self, from: $0)
+        }
+        if storedChoice == nil {
+          defaults.set(true, forKey: Self.defaultOnNoticeKey)
+          defaults.set(true, forKey: Self.preferenceKey)
+        }
+        enabledByDefaultThisLaunch = storedChoice == nil
+        apply(true)
+        showsDefaultOnNotice = defaults.bool(forKey: Self.defaultOnNoticeKey)
+      }
+      firstSeenDay = defaults.object(forKey: Self.firstSeenDayKey) as? Int
+    }
+
+    private static func latestDay(_ defaults: UserDefaults, _ keys: String...) -> Int? {
+      keys.compactMap { defaults.object(forKey: $0) as? Int }.max()
+    }
+
+    func acknowledgeDefaultOnNotice() {
+      defaults.removeObject(forKey: Self.defaultOnNoticeKey)
+      showsDefaultOnNotice = false
+    }
+
+    func noteAppLaunch(
+      installedAt installDate: Date?, launchDuration: Duration?, now: Date = .now
+    ) {
+      installDateEstimate = installDate
+      if enabledByDefaultThisLaunch, isEnabled, let installDate,
+        now.timeIntervalSince(installDate) < Self.secondsPerDay
+      {
+        defaults.set(true, forKey: Self.newOptInInstallPendingKey)
+      }
+      enabledByDefaultThisLaunch = false
+      guard isEnabled, let launchDuration, launchDuration > .zero, launchDuration < .seconds(120)
+      else { return }
+      addTiming(.appLaunch, duration: launchDuration)
+      scheduleFlush()
+    }
+
+    static func processStartDate() -> Date? {
+      var info = kinfo_proc()
+      var size = MemoryLayout<kinfo_proc>.stride
+      var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+      guard sysctl(&name, u_int(name.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+      let start = info.kp_proc.p_un.__p_starttime
+      return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+    }
+
+    func recordMainThreadHang(_ duration: Duration) {
+      guard isEnabled else { return }
+      addTiming(.mainThreadHang, duration: duration)
+      scheduleFlush()
+    }
+
+    func setEnabled(_ enabled: Bool) {
       guard enabled != isEnabled, !enabled || isAvailable else { return }
-      defaults.set(enabled, forKey: Self.preferenceKey)
-      if enabled, !defaults.bool(forKey: Self.countedFirstOptInKey) {
-        defaults.set(Self.utcDay(date), forKey: Self.pendingFirstOptInDayKey)
-        scheduleFlush()
+      if enabled, defaults.object(forKey: Self.preferenceKey) == nil,
+        defaults.object(forKey: Self.sharedChoiceKey) == nil
+      {
+        defaults.set(true, forKey: Self.newOptInInstallPendingKey)
       }
-      applyConsent(enabled)
+      storeChoice(enabled)
+      apply(enabled)
     }
 
-    private func applyConsent(_ enabled: Bool) {
-      guard !enabled || isAvailable else { return }
+    private func storeChoice(_ enabled: Bool) {
+      defaults.set(enabled, forKey: Self.preferenceKey)
+      defaults.set(enabled, forKey: Self.sharedChoiceKey)
+    }
+
+    private func apply(_ enabled: Bool) {
+      guard enabled != isEnabled, !enabled || isAvailable else { return }
       isEnabled = enabled
       consent = enabled ? UUID() : nil
       if enabled {
         guard observesInput else { return }
+        let hangMonitor = MainThreadHangMonitor { [weak self] duration in
+          self?.recordMainThreadHang(duration)
+        }
+        self.hangMonitor = hangMonitor
+        if NSApp?.isActive == true { hangMonitor.start() }
+        activeObserver = NotificationCenter.default
+          .publisher(for: NSApplication.didBecomeActiveNotification)
+          .sink { _ in hangMonitor.start() }
         inputMonitor = NSEvent.addLocalMonitorForEvents(
           matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]
         ) { [weak self] event in
           self?.noteInteraction()
+          self?.noteInstallActivity()
           return event
         }
         inactiveObserver = NotificationCenter.default
           .publisher(for: NSApplication.didResignActiveNotification)
-          .sink { [weak self] _ in self?.endEngagement() }
+          .sink { [weak self] _ in
+            self?.hangMonitor?.stop()
+            self?.endEngagement()
+          }
       } else {
+        acknowledgeDefaultOnNotice()
         if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
         inputMonitor = nil
         inactiveObserver = nil
+        activeObserver = nil
+        hangMonitor?.stop()
+        hangMonitor = nil
         scheduledFlush?.cancel()
         scheduledFlush = nil
         inFlight?.cancel()
         inFlight = nil
         features.removeAll()
         dictationFailures.removeAll()
-        timings.removeAll()
         dictationStarts = 0
         dictationOutcomes.removeAll()
         noteSaveOutcomes.removeAll()
-        activeDays.removeAll()
-        editingDays.removeAll()
-        defaults.removeObject(forKey: Self.pendingFirstOptInDayKey)
+        timings.removeAll()
+        installActivityDays.removeAll()
+        editingInstallDays.removeAll()
+        setEditingCohort(nil)
+        defaults.removeObject(forKey: Self.newOptInInstallPendingKey)
         resetEngagement()
       }
     }
@@ -180,7 +303,7 @@
 
     func recordDictationOutcome(_ outcome: Event.DictationOutcome, during measurement: Measurement?) {
       guard let measurement, measurement.consent == consent else { return }
-      dictationOutcomes[outcome] = min(dictationOutcomes[outcome, default: 0] + 1, 10_000)
+      dictationOutcomes[outcome] = min((dictationOutcomes[outcome] ?? 0) + 1, 10_000)
       scheduleFlush()
     }
 
@@ -189,37 +312,11 @@
       endedAt: SuspendingClock.Instant = .now
     ) {
       guard let measurement, measurement.consent == consent else { return }
-      noteSaveOutcomes[outcome] = min(noteSaveOutcomes[outcome, default: 0] + 1, 10_000)
+      noteSaveOutcomes[outcome] = min((noteSaveOutcomes[outcome] ?? 0) + 1, 10_000)
       if outcome == .saved {
         addTiming(.noteSaveLatency, duration: measurement.start.duration(to: endedAt))
       }
       scheduleFlush()
-    }
-
-    func recordHumanNoteSaved(during measurement: Measurement?, on date: Date = .now) {
-      guard let measurement, measurement.consent == consent else { return }
-      recordActiveDay(on: date)
-      let day = Self.utcDay(date)
-      if (defaults.object(forKey: Self.editingDayKey) as? Int ?? Int.min) < day {
-        editingDays.insert(day)
-        scheduleFlush()
-      }
-    }
-
-    private func recordActiveDay(on date: Date) {
-      let day = Self.utcDay(date)
-      if (defaults.object(forKey: Self.activeDayKey) as? Int ?? Int.min) < day {
-        activeDays.insert(day)
-      }
-    }
-
-    private static func utcDay(_ date: Date) -> Int {
-      Int(floor(date.timeIntervalSince1970 / 86_400))
-    }
-
-    private static func dateString(for day: Int) -> String {
-      Date(timeIntervalSince1970: Double(day) * 86_400)
-        .ISO8601Format(.iso8601.year().month().day().dateSeparator(.dash))
     }
 
     func recordUnacknowledgedSearchAction(
@@ -252,9 +349,8 @@
       addTiming(metric, duration: elapsed)
     }
 
-    func noteInteraction(at instant: SuspendingClock.Instant = .now, on date: Date = .now) {
+    func noteInteraction(at instant: SuspendingClock.Instant = .now) {
       guard isEnabled else { return }
-      recordActiveDay(on: date)
       if let lastInteraction {
         let gap = lastInteraction.duration(to: instant)
         if gap >= .seconds(60) {
@@ -290,6 +386,82 @@
       increment(.foregroundIdle)
     }
 
+    func noteInstallActivity(on date: Date = .now) {
+      guard isEnabled else { return }
+      let day = Self.utcDay(date)
+      if let cohort = editingCohort, day - Self.utcDay(cohort.startedAt) >= 7,
+        pendingEditingMilestones.isEmpty, !defaults.bool(forKey: Self.newOptInInstallPendingKey)
+      {
+        setEditingCohort(nil)
+      }
+      if firstSeenDay == nil {
+        let seen = min(installDateEstimate.map(Self.utcDay) ?? day, day)
+        firstSeenDay = seen
+        defaults.set(seen, forKey: Self.firstSeenDayKey)
+      }
+      if let lastInstallReportDay, day <= lastInstallReportDay { return }
+      if installActivityDays.insert(day).inserted {
+        if editingCohort == nil, defaults.bool(forKey: Self.newOptInInstallPendingKey) {
+          setEditingCohort(EditingCohort(startedAt: date))
+        }
+        scheduleFlush()
+      }
+    }
+
+    func recordHumanNoteSaved(during measurement: Measurement?, on date: Date = .now) {
+      guard let measurement, measurement.consent == consent else { return }
+      noteInstallActivity(on: date)
+      let day = Self.utcDay(date)
+      if lastEditingInstallReportDay.map({ day > $0 }) ?? true {
+        editingInstallDays.insert(day)
+      }
+      if var cohort = editingCohort {
+        let elapsed = date.timeIntervalSince(cohort.startedAt)
+        let offset = day - Self.utcDay(cohort.startedAt)
+        if elapsed >= 0, (0...6).contains(offset) {
+          if let firstEditDay = cohort.firstEditDay {
+            if day > firstEditDay, offset >= 1 {
+              cohort.milestones.insert(.repeatEdit)
+            }
+          } else {
+            cohort.firstEditDay = day
+            if elapsed < Self.secondsPerDay {
+              cohort.milestones.insert(.firstEdit)
+            }
+          }
+          setEditingCohort(cohort)
+        }
+      }
+      if !editingInstallDays.isEmpty || !pendingEditingMilestones.isEmpty { scheduleFlush() }
+    }
+
+    private var pendingEditingMilestones: Set<Event.EditingMilestone> {
+      guard let cohort = editingCohort, cohort.startAccepted else { return [] }
+      return cohort.milestones.subtracting(cohort.attemptedMilestones)
+    }
+
+    private func setEditingCohort(_ cohort: EditingCohort?) {
+      guard editingCohort != cohort else { return }
+      editingCohort = cohort
+      if let cohort, let value = try? JSONEncoder().encode(cohort) {
+        defaults.set(value, forKey: Self.editingCohortKey)
+      } else {
+        defaults.removeObject(forKey: Self.editingCohortKey)
+      }
+    }
+
+    private static func utcDay(_ date: Date) -> Int {
+      Int(floor(date.timeIntervalSince1970 / secondsPerDay))
+    }
+
+    private static func dateString(_ date: Date) -> String {
+      date.ISO8601Format(.iso8601.year().month().day().dateSeparator(.dash))
+    }
+
+    private static func dateString(forUTCday day: Int) -> String {
+      dateString(Date(timeIntervalSince1970: Double(day) * secondsPerDay))
+    }
+
     func endEngagement() {
       guard isEnabled else { return }
       if activeDuration >= .seconds(5) {
@@ -314,7 +486,9 @@
       let ranges: [Double] = switch metric {
       case .activeSession: [5, 15, 30, 60, 120, 300, 600, 1_800, 3_600]
       case .searchLatency, .dictationFinalization: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 15, 60]
-      case .noteSaveLatency: [0.5, 2, 10]
+      case .noteSaveLatency: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 15, 60]
+      case .appLaunch: [0.25, 0.5, 1, 2, 3, 5, 10, 30]
+      case .mainThreadHang: [0.25, 0.5, 1, 2, 5, 10, 30]
       }
       guard timings[metric, default: []].count < 100 else { return }
       let bucket: Event.Bucket = if let bound = ranges.first(where: { seconds <= $0 }) {
@@ -343,9 +517,8 @@
 
     private var hasPendingReports: Bool {
       !features.isEmpty || !dictationFailures.isEmpty || !timings.isEmpty
+        || !installActivityDays.isEmpty || !editingInstallDays.isEmpty || !pendingEditingMilestones.isEmpty
         || dictationStarts > 0 || !dictationOutcomes.isEmpty || !noteSaveOutcomes.isEmpty
-        || !activeDays.isEmpty || !editingDays.isEmpty
-        || defaults.object(forKey: Self.pendingFirstOptInDayKey) != nil
     }
 
     @discardableResult
@@ -363,38 +536,108 @@
       dictationStarts = 0
       dictationOutcomes.removeAll(keepingCapacity: true)
       noteSaveOutcomes.removeAll(keepingCapacity: true)
-      let day = Self.dateString(for: Self.utcDay(date))
+      let day = Self.dateString(date)
       inFlight = Task { [weak self] in
-        guard !Task.isCancelled, let self, self.consent == consent else { return }
-        self.appendInstallReports(to: &events)
-        await upload(day, events)
-        if self.consent == consent {
+        guard !Task.isCancelled, self?.consent == consent else { return }
+        let cohortStart = self?.appendInstallReports(to: &events)
+        let accepted = await upload(day, events)
+        if let self, self.consent == consent {
+          if let cohortStart, var cohort = self.editingCohort, cohort.startedAt == cohortStart {
+            if accepted {
+              cohort.startAccepted = true
+              self.setEditingCohort(cohort)
+            } else {
+              self.setEditingCohort(nil)
+            }
+          }
           self.inFlight = nil
         }
       }
       return inFlight
     }
 
-    private func appendInstallReports(to events: inout [Event]) {
-      if let day = defaults.object(forKey: Self.pendingFirstOptInDayKey) as? Int {
-        if !defaults.bool(forKey: Self.countedFirstOptInKey) {
-          events.append(.newOptInInstall(date: Self.dateString(for: day)))
-          defaults.set(true, forKey: Self.countedFirstOptInKey)
+    private func appendInstallReports(to events: inout [Event]) -> Date? {
+      var cohortStart: Date?
+      let activityDays = installActivityDays.sorted()
+      if let lastDay = activityDays.last {
+        events += activityDays.map { day in
+          .activeInstall(
+            date: Self.dateString(forUTCday: day),
+            installAge: Event.InstallAge(days: firstSeenDay.map { day - $0 } ?? 0)
+          )
         }
-        defaults.removeObject(forKey: Self.pendingFirstOptInDayKey)
+        if let cohort = editingCohort, defaults.bool(forKey: Self.newOptInInstallPendingKey) {
+          events.append(.newOptInInstall(date: Self.dateString(cohort.startedAt)))
+          cohortStart = cohort.startedAt
+          defaults.removeObject(forKey: Self.newOptInInstallPendingKey)
+        }
+        lastInstallReportDay = lastDay
+        defaults.set(lastDay, forKey: Self.lastInstallReportDayKey)
+        installActivityDays.removeAll(keepingCapacity: true)
       }
-      let active = activeDays.sorted()
-      if let day = active.last {
-        events += active.map { .activeInstall(date: Self.dateString(for: $0)) }
-        defaults.set(day, forKey: Self.activeDayKey)
-        activeDays.removeAll(keepingCapacity: true)
+      let editingDays = editingInstallDays.sorted()
+      if let lastDay = editingDays.last {
+        events += editingDays.map { .editingInstall(date: Self.dateString(forUTCday: $0)) }
+        lastEditingInstallReportDay = lastDay
+        defaults.set(lastDay, forKey: Self.lastEditingInstallReportDayKey)
+        editingInstallDays.removeAll(keepingCapacity: true)
       }
-      let editing = editingDays.sorted()
-      if let day = editing.last {
-        events += editing.map { .editingInstall(date: Self.dateString(for: $0)) }
-        defaults.set(day, forKey: Self.editingDayKey)
-        editingDays.removeAll(keepingCapacity: true)
+      if var cohort = editingCohort, cohort.startAccepted || cohortStart != nil {
+        let cohortDate = Self.dateString(cohort.startedAt)
+        let milestones = cohort.milestones.subtracting(cohort.attemptedMilestones)
+        events += milestones.sorted { $0.rawValue < $1.rawValue }.map {
+          .editingMilestone($0, cohortDate: cohortDate)
+        }
+        cohort.attemptedMilestones.formUnion(milestones)
+        setEditingCohort(cohort)
+      }
+      return cohortStart
+    }
+  }
+
+  final class MainThreadHangMonitor: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.harryjin.fleck.analytics.hang-monitor", qos: .utility)
+    private let threshold: Duration
+    private let report: @MainActor (Duration) -> Void
+    private var timer: DispatchSourceTimer?
+    private var awaitingReply = false
+
+    init(threshold: Duration = .milliseconds(250), report: @escaping @MainActor (Duration) -> Void) {
+      self.threshold = threshold
+      self.report = report
+    }
+
+    func start() {
+      queue.async { [self] in
+        guard timer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(250))
+        timer.setEventHandler { [weak self] in self?.ping() }
+        timer.resume()
+        self.timer = timer
       }
     }
+
+    func stop() {
+      queue.async { [self] in
+        timer?.cancel()
+        timer = nil
+        awaitingReply = false
+      }
+    }
+
+    private func ping() {
+      guard !awaitingReply else { return }
+      awaitingReply = true
+      let sent = SuspendingClock.now
+      DispatchQueue.main.async { [self] in
+        let delay = sent.duration(to: .now)
+        queue.async { [self] in awaitingReply = false }
+        guard delay >= threshold, delay < .seconds(60) else { return }
+        MainActor.assumeIsolated { report(delay) }
+      }
+    }
+
+    deinit { timer?.cancel() }
   }
 #endif

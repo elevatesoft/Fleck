@@ -143,17 +143,6 @@
       return nil
     }
 
-    static func mayStartChecklist(in range: NSRange, text: NSString) -> Bool {
-      for index in range.location..<NSMaxRange(range) {
-        switch text.character(at: index) {
-        case 0x20, 0x0A...0x0D, 0x85, 0x2028, 0x2029: continue
-        case incompleteChecklistCodeUnit, completeChecklistCodeUnit: return true
-        default: return false
-        }
-      }
-      return false
-    }
-
     /// True when the paragraph's first word is plain ASCII, at least two units long and
     /// does not end like a number marker, so `parse` cannot accept the line. Anything
     /// unusual (whitespace other than spaces, non-ASCII, combining marks) answers
@@ -173,6 +162,17 @@
       if index + 1 < end, text.character(at: index + 1) >= 0x300 { return false }
       let last = text.character(at: index - 1)
       return last != 0x2E && last != 0x29
+    }
+
+    static func mayStartChecklist(in range: NSRange, text: NSString) -> Bool {
+      for index in range.location..<NSMaxRange(range) {
+        switch text.character(at: index) {
+        case 0x20, 0x0A...0x0D, 0x85, 0x2028, 0x2029: continue
+        case incompleteChecklistCodeUnit, completeChecklistCodeUnit: return true
+        default: return false
+        }
+      }
+      return false
     }
 
     static func toggle(style: EditorListStyle, in text: String) -> String {

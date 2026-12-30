@@ -28,6 +28,14 @@
   final class InlineTableCellTextField: NSTextField {
     var onAttach: (() -> Void)?
     var needsEditingSession = false
+    private let editingHistory = UndoManager()
+
+    override var undoManager: UndoManager? { editingHistory }
+
+    override func textDidEndEditing(_ notification: Notification) {
+      editingHistory.removeAllActions()
+      super.textDidEndEditing(notification)
+    }
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()

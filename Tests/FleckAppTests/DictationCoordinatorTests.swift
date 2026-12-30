@@ -35,7 +35,9 @@ private func processingResult(
     captureContext: context,
     recognitionContextAcknowledgement: .unsupported(context),
     protectedDictionaryForms: result.protectedDictionaryForms,
-    appliedDictionaryEntryIDs: result.appliedDictionaryEntryIDs
+    appliedDictionaryEntryIDs: result.appliedDictionaryEntryIDs,
+    vocabularySwaps: result.vocabularySwaps,
+    vocabularyUnavailable: result.vocabularyUnavailable
   )
 }
 
@@ -2791,12 +2793,12 @@ func focusedAndSmartSaveFailuresCarryTypedRecoveryProvenance() async throws {
   )
   #expect(persistenceCapsule.failureProvenance == .persistence)
   #expect(persistenceCapsule.failureKind == .save)
-  #expect(FleckErrorKind.resolve(context: persistenceCapsule, action: .copy) == .attention)
+  #expect(FleckErrorKind.resolve(context: persistenceCapsule, action: .copy) == .save)
   #expect(
     DictationCapsulePresentation(
       status: persistenceCapsule.status,
       context: persistenceCapsule
-    ).visibleText == "Couldn't save"
+    ).visibleText == "Couldn’t save"
   )
   #expect(persistence.coordinator.recoveryAction == .copy)
   #expect(persistence.coordinator.copyableTranscript == "Recover this save")
@@ -2815,12 +2817,12 @@ func focusedAndSmartSaveFailuresCarryTypedRecoveryProvenance() async throws {
   )
   #expect(smartSaveCapsule.failureProvenance == .persistence)
   #expect(smartSaveCapsule.failureKind == .save)
-  #expect(FleckErrorKind.resolve(context: smartSaveCapsule, action: .copy) == .attention)
+  #expect(FleckErrorKind.resolve(context: smartSaveCapsule, action: .copy) == .save)
   #expect(
     DictationCapsulePresentation(
       status: smartSaveCapsule.status,
       context: smartSaveCapsule
-    ).visibleText == "Couldn't save"
+    ).visibleText == "Couldn’t save"
   )
   #expect(smartSave.coordinator.recoveryAction == .copy)
   #expect(smartSave.coordinator.copyableTranscript == "Recover this smart save")
@@ -3559,6 +3561,45 @@ func explicitInboxRoutingSavesWithoutOfferingUnrelatedManualDestinations(_ inbox
   #expect(records[0].destination == project)
 }
 
+@Test(arguments: [false, true])
+@MainActor func dictationLocalCorrectionRequiresExplicitDurableChoiceAndIsRemovedByUndo(
+  undo: Bool
+) async throws {
+  let fixture = try Fixture()
+  let workshop = DictationDestination(noteID: UUID(), title: "Workshop")
+  let other = DictationDestination(noteID: UUID(), title: "Supplies")
+  fixture.saver.destinations += [other, workshop]
+  fixture.standard.finalText = "Replace the vise clamp before testing the workbench."
+  fixture.router.result = .ambiguous([
+    .init(destination: other, contextHint: "initial first"),
+    .init(destination: workshop, contextHint: "initial second"),
+  ])
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  let first = try #require(fixture.coordinator.routingAmbiguity)
+  #expect(first.choices.map(\.destination) == [other, workshop])
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: first.captureID, noteID: workshop.noteID
+  ) == .completed)
+  let confirmed = try await fixture.history.list()
+  #expect(confirmed.first(where: { $0.id == first.captureID })?.destination == workshop)
+  if undo {
+    #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+    #expect(try await fixture.history.list().isEmpty)
+  }
+
+  fixture.standard.finalText = "Replace the vise clamp before testing the workbench tomorrow."
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  let second = try #require(fixture.coordinator.routingAmbiguity)
+  #expect(second.captureID != first.captureID)
+  #expect(second.choices.map(\.destination) == (undo ? [other, workshop] : [workshop, other]))
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == fixture.inbox.noteID)
+  #expect(fixture.saver.destinationIDs.last == fixture.inbox.noteID)
+  #expect(fixture.saver.moveReceipts.count == 1)
+}
+
 @Test @MainActor func keepingAmbiguousCaptureInInboxClearsOnlyChooser() async throws {
   let fixture = try Fixture()
   let project = DictationDestination(noteID: UUID(), title: "Project")
@@ -3684,7 +3725,7 @@ func explicitInboxRoutingSavesWithoutOfferingUnrelatedManualDestinations(_ inbox
     noteID: project.noteID
   ) == .failed(
     status: "Project saved · retry",
-    message: "Still saved to Project. Dictation History could not be updated. Retry Project or choose another note."
+    message: "Still saved to Project. Dictation History could not be updated. Retry Project in Dictation History."
   ))
   #expect(fixture.coordinator.recoveryReceipt?.noteID == project.noteID)
   #expect(fixture.coordinator.recoveryAction == .undo)
@@ -3702,23 +3743,17 @@ func explicitInboxRoutingSavesWithoutOfferingUnrelatedManualDestinations(_ inbox
     noteID: project.noteID
   ) == .failed(
     status: "Project saved · retry",
-    message: "Still saved to Project. Dictation History could not be updated. Retry Project or choose another note."
+    message: "Still saved to Project. Dictation History could not be updated. Retry Project in Dictation History."
   ))
   #expect(fixture.saver.moveCount == 1)
 
-  fixture.saver.destinations.removeAll()
-  let unavailableResult = await fixture.coordinator.chooseDestination(
+  #expect(await fixture.coordinator.chooseDestination(
     captureID: captureID,
     noteID: personal.noteID
-  )
-  guard case .failed(let status, let message) = unavailableResult else {
-    Issue.record("Expected an actionable failure after every choice was deleted")
-    return
-  }
-  #expect(status == "Project saved · undo")
-  #expect(message.contains("Undo"))
-  #expect(!message.contains("Choose another note"))
-  #expect(fixture.coordinator.routingAmbiguity?.choices.isEmpty == true)
+  ) == nil)
+  #expect(fixture.saver.moveCount == 1)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == project.noteID)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.choices.map(\.destination) == [project])
   #expect(fixture.coordinator.recoveryAction == .undo)
 }
 
@@ -3760,7 +3795,11 @@ func explicitInboxRoutingSavesWithoutOfferingUnrelatedManualDestinations(_ inbox
 
   let record = try #require(await fixture.history.list().first)
   #expect(record.insertionOutcome == .unsaved)
-  #expect(fixture.coordinator.copyableTranscript == nil)
+  #expect(record.rawTranscript == "Keep this")
+  #expect(fixture.coordinator.recoveryAction == .openHistory)
+  #expect(fixture.coordinator.copyableTranscript(forCapture: record.id) == "Keep this")
+  #expect(fixture.coordinator.copyableTranscript(forCapture: UUID()) == nil)
+  #expect(fixture.coordinator.copyableTranscript(forCapture: nil) == nil)
 }
 
 @Test @MainActor func saveFailureExposesCopyOnlyInMemoryWhenHistoryIsOff() async throws {
@@ -3888,6 +3927,12 @@ func explicitInboxRoutingSavesWithoutOfferingUnrelatedManualDestinations(_ inbox
 
 @Test @MainActor func durableUnsavedRecoveryOpensHistoryInsteadOfCopy() async throws {
   let fixture = try Fixture()
+  var failedCaptureID: UUID?
+  fixture.coordinator.setEventObserver { event in
+    if case .failed? = event.terminal {
+      failedCaptureID = event.context?.sessionID
+    }
+  }
   fixture.standard.finalText = "History recovery"
   fixture.saver.saveError = TestError.failed
 
@@ -3895,7 +3940,11 @@ func explicitInboxRoutingSavesWithoutOfferingUnrelatedManualDestinations(_ inbox
   await fixture.coordinator.finish()
 
   #expect(fixture.coordinator.recoveryAction == .openHistory)
-  #expect(fixture.coordinator.copyableTranscript == nil)
+  #expect(fixture.coordinator.copyableTranscript == "History recovery")
+  let captureID = try #require(failedCaptureID)
+  #expect(fixture.coordinator.copyableTranscript(forCapture: captureID) == "History recovery")
+  #expect(fixture.coordinator.copyableTranscript(forCapture: UUID()) == nil)
+  #expect(fixture.coordinator.copyableTranscript(forCapture: nil) == nil)
 }
 
 @Test @MainActor func focusedCaptureSavesRawThenCleansCommitsFlushesAndUpdatesHistory() async throws {
@@ -5121,7 +5170,7 @@ func EnhancedSpeechAudioStartFailureDoesNotDowngradeValidModelFiles() async thro
 }
 
 @Test @MainActor
-func EnhancedSpeechTranscriptionFailureDowngradesTheInstalledRuntimeBeforeNextCapture()
+func EnhancedSpeechTranscriptionFailureKeepsTheInstalledRuntimeForTheNextCapture()
   async throws
 {
   let runtime = try makeInstalledEnhancedRuntime()
@@ -5143,16 +5192,15 @@ func EnhancedSpeechTranscriptionFailureDowngradesTheInstalledRuntimeBeforeNextCa
   await #expect(throws: EnhancedTestFailure.failed) {
     try await capture.finish()
   }
-  await waitForRepairPresentation(runtime.viewModel)
 
-  #expect(isRepairRequired(runtime.installer.manager.state))
-  #expect(runtime.installer.snapshot.phase != .installed)
-  #expect(!runtime.viewModel.presentation.allowsEnhancedPreference)
+  #expect(runtime.installer.manager.state == .ready)
+  #expect(runtime.installer.snapshot.phase == .installed)
+  #expect(runtime.viewModel.presentation.allowsEnhancedPreference)
   #expect(
     DictationRuntime.effectiveEngine(
       preference: .standard,
       presentation: runtime.viewModel.presentation
-    ) == .standard
+    ) == .enhancedLocal
   )
   #expect(audio.releaseCount == 1)
   #expect(inference.releaseCount == 1)
@@ -5193,10 +5241,13 @@ func EnhancedSpeechCancellationDoesNotDowngradeTheInstalledRuntime() async throw
   #expect(inference.releaseCount == 1)
 }
 
-@Test @MainActor func EnhancedSpeechMarksRepairAndRecommendsStandardAfterLoadFailure() async {
+@Test(.timeLimit(.minutes(1))) @MainActor
+func EnhancedSpeechMarksRepairAndReplaysAudioAfterLoadFailure() async throws {
   let inference = EnhancedInferenceSpy()
+  let releaseGate = Gate()
+  inference.onRelease = { await releaseGate.openGate() }
   inference.loadError = EnhancedTestFailure.failed
-  let audio = EnhancedAudioSpy(samples: [])
+  let audio = EnhancedAudioSpy(samples: [0.25])
   var repairMessages: [String] = []
   var standardRecommendations = 0
   let capture = EnhancedSpeechCapture(
@@ -5206,56 +5257,65 @@ func EnhancedSpeechCancellationDoesNotDowngradeTheInstalledRuntime() async throw
     makeInference: { inference },
     makeAudio: { _ in audio },
     markRepairRequired: { message, _ in repairMessages.append(message) },
-    recommendStandard: { standardRecommendations += 1 }
+    recommendStandard: { standardRecommendations += 1 },
+    replayWithApple: { samples, _ in
+      #expect(samples == [0.25])
+      return "Apple transcript"
+    }
   )
 
   var failures: [Error] = []
-  try? await capture.start(
+  try await capture.start(
     provisional: { _ in },
     level: { _ in },
     failure: { failures.append($0) }
   )
-  while capture.hasActiveResources { await Task.yield() }
-
-  #expect(failures.count == 1)
+  #expect(try await capture.finish() == "Apple transcript")
+  #expect(failures.isEmpty)
   #expect(repairMessages.count == 1)
-  #expect(standardRecommendations == 1)
-  #expect(inference.releaseCount == 1)
+  #expect(standardRecommendations == 0)
   #expect(audio.startCount == 1)
-  #expect(audio.cancelCount == 1)
+  #expect(audio.stopCount == 1)
   #expect(!capture.hasActiveResources)
+  await releaseGate.wait()
+  await capture.releaseResources()
+  #expect(inference.releaseCount == 1)
 }
 
-@Test @MainActor func EnhancedSpeechRecommendsStandardAfterVerifiedRepositoryChangesDuringLoad() async {
+@Test(.timeLimit(.minutes(1))) @MainActor
+func EnhancedSpeechDoesNotDecodeWithARepositoryThatChangedDuringLoad() async throws {
   let repository = URL(fileURLWithPath: "/verified/parakeet")
   var state: EnhancedModelVerifiedLoadState = .ready(repositoryURL: repository)
   let inference = EnhancedInferenceSpy()
+  let releaseGate = Gate()
+  inference.onRelease = { await releaseGate.openGate() }
   inference.onLoad = {
     state = .ready(repositoryURL: URL(fileURLWithPath: "/verified/new-parakeet"))
   }
-  let audio = EnhancedAudioSpy(samples: [])
-  var standardRecommendations = 0
+  let audio = EnhancedAudioSpy(samples: [0.25])
   let capture = EnhancedSpeechCapture(
     verifiedLoadState: { state },
     makeInference: { inference },
-    makeAudio: { _ in audio },
-    recommendStandard: { standardRecommendations += 1 }
+    makeAudio: { _ in audio }
   )
 
   var failures: [Error] = []
-  try? await capture.start(
+  try await capture.start(
     provisional: { _ in },
     level: { _ in },
     failure: { failures.append($0) }
   )
-  while capture.hasActiveResources { await Task.yield() }
-
-  #expect(failures.first as? DictationFailure == .unavailable)
-  #expect(standardRecommendations == 1)
-  #expect(inference.releaseCount == 1)
+  await #expect(throws: UntranscribedDictationRecording.self) {
+    try await capture.finish()
+  }
+  #expect(failures.isEmpty)
+  #expect(inference.transcribedSamples.isEmpty)
   #expect(audio.startCount == 1)
-  #expect(audio.cancelCount == 1)
+  #expect(audio.stopCount == 1)
   #expect(!capture.hasActiveResources)
+  await releaseGate.wait()
+  await capture.releaseResources()
+  #expect(inference.releaseCount == 1)
 }
 
 @Test @MainActor func EnhancedSpeechRecommendsStandardAfterAudioConstructionFailure() async {
@@ -5626,6 +5686,68 @@ private func isRepairRequired(_ state: EnhancedModelState) -> Bool {
   if case .repairRequired = state { return true }
   return false
 }
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+func warmTakeThatCannotBeParkedIsSavedOnceDespiteEarlierPendingWork(hasCheckpoint: Bool)
+  async throws
+{
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PendingDictationStore(
+    rootURL: root,
+    limits: PendingDictationLimits(maximumCount: 1, maximumBytes: 1_000, maximumAge: 60)
+  )
+  let first = UUID()
+  try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { false }, publish: { _ in }
+  )
+  let fixture = try Fixture(preferred: .enhancedLocal)
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let inference = EnhancedInferenceSpy()
+  let samples: [Float] = [0.5, 0.75]
+  let capture = EnhancedSpeechCapture(
+    verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+    makeInference: { inference },
+    makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+    canReplayWithApple: { _, _ in false },
+    defersColdRecording: true
+  )
+  let provider = fixture.provider
+  provider.engines[.enhancedLocal] = capture
+  var checkpointResults: [Bool] = []
+  if hasCheckpoint {
+    capture.checkpointColdRecording = { recording in
+      guard let id = provider.captureIDs.last else { return false }
+      let stored = await queue.checkpoint(recording, id: id, automaticallyFiles: true)
+      checkpointResults.append(stored)
+      return stored
+    }
+  }
+  var backlogResults: [Bool] = []
+  capture.shouldDeferRecording = {
+    guard let id = provider.captureIDs.last else { return false }
+    let waiting = await queue.hasEarlierReplayableAutomaticWork(excluding: id)
+    backlogResults.append(waiting)
+    return waiting
+  }
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  let second = try #require(provider.captureIDs.last)
+  while capture.runtimeMeasurements.modelReadyAt == nil {
+    try Task.checkCancellation()
+    await Task.yield()
+  }
+  await fixture.coordinator.finish()
+
+  #expect(backlogResults == [true])
+  #expect(checkpointResults == (hasCheckpoint ? [false] : []))
+  #expect(inference.transcribedSamples == [samples])
+  #expect(fixture.saver.savedTexts == ["Transcript"])
+  #expect(fixture.saver.savedCaptureIDs == [second])
+  #expect(!queue.isCheckpointed(second))
+  #expect(store.pending().map(\.id) == [first])
+}
 #endif
 
 @Test(arguments: [false, true]) @MainActor
@@ -5647,12 +5769,286 @@ func aggregateFilingUsesOneSaveReceiptAndPreservesHistoryPreference(_ historyEna
 }
 
 @Test(arguments: [false, true]) @MainActor
-func aggregateFilingCancellationCompensatesWholeReceiptOrPreservesRecovery(_ undoSucceeds: Bool)
+func namedAndInboxPreservesPartialSplitWithoutReview(_ hasInbox: Bool) async throws {
+  let fixture = try Fixture(offersInboxReview: false)
+  let (plan, fleck, school) = try await preparePartialFiling(fixture, hasInbox: hasInbox)
+  let inboxID = try #require(plan.reviewInboxID)
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  let records = try await fixture.history.list()
+  let record = try #require(records.first)
+  #expect(records.count == 1)
+  #expect(record.id == receipt.captureID)
+  #expect(record.requiresInboxReview == nil)
+  #expect(record.destination?.noteID == inboxID)
+  #expect(Set(record.filedDestinations?.map(\.noteID) ?? []) == [fleck.noteID, inboxID])
+  #expect(fixture.saver.savedFilingPlans == [plan])
+  #expect(fixture.saver.savedTexts.map { Array($0.utf8) } == [Array(plan.text.utf8)])
+  #expect(fixture.coordinator.routingAmbiguity == nil)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: receipt.captureID, noteID: school.noteID
+  ) == nil)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoReceipts == [receipt])
+  #expect(fixture.saver.moveReceipts.isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func namedAndInboxPreservesActualNamedAndSplitRules(_ split: Bool) async throws {
+  let fixture = try Fixture(
+    destinationRouter: TopicAwareDictationRouter(adjudicator: nil), offersInboxReview: false
+  )
+  let math = DictationDestination(noteID: UUID(), title: "Math Homework")
+  let fleck = DictationDestination(noteID: UUID(), title: "Fleck Dev")
+  fixture.saver.destinations += [math, fleck]
+  fixture.saver.semanticContexts[math.noteID] =
+    "Problem set due dates and worksheet deadlines for calculus class"
+  fixture.saver.semanticContexts[fleck.noteID] =
+    "Dictation router sends captures to inbox. Routing tests and release notes for the editor"
+  let homework = "i need to finish problem set four for math homework"
+  let software = " also the fleck dictation router sends everything to the inbox and add a test for that"
+  let text = split ? homework + software : "finish problem set four for math homework it is due friday"
+  fixture.standard.finalText = text
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(receipt.noteID == math.noteID)
+  #expect(fixture.saver.savedTexts.map { Array($0.utf8) } == [Array(text.utf8)])
+  if split {
+    let plan = try #require(fixture.saver.savedFilingPlans.first)
+    #expect(fixture.saver.savedFilingPlans.count == 1)
+    #expect(plan.outputs.map(\.destinationID) == [math.noteID, fleck.noteID])
+    #expect(plan.outputs.map { Array($0.text.utf8) } == [Array(homework.utf8), Array(software.utf8)])
+  } else {
+    #expect(fixture.saver.savedFilingPlans.isEmpty)
+  }
+  #expect(try await fixture.history.list().first?.requiresInboxReview == nil)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoReceipts == [receipt])
+}
+
+@Test(arguments: [false, true]) @MainActor
+func partialFilingReviewsTheInboxReceiptAndMovesOnlyItsReviewInsertion(_ hasInbox: Bool)
   async throws
 {
+  let advisor = InboxAdviceProbe(response: nil)
+  let fixture = try Fixture(inboxAdvisor: advisor)
+  let (plan, fleck, school) = try await preparePartialFiling(fixture, hasInbox: hasInbox)
+  let inboxID = try #require(plan.reviewInboxID)
+  #expect(plan.newInboxID == (hasInbox ? nil : inboxID))
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let chooser = try #require(fixture.coordinator.inboxDestinationMenuSnapshot())
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  let originalFiling = try #require(receipt.filing)
+  #expect(fixture.saver.savedFilingPlans == [plan])
+  #expect(chooser.inboxID == inboxID)
+  #expect(receipt.noteID == inboxID)
+  #expect(chooser.ambiguity.captureID == receipt.captureID)
+  #expect(chooser.ambiguity.choices.map(\.destination) == [school, fleck])
+  #expect(await advisor.transcripts.isEmpty)
+  let initial = try #require(await fixture.history.list().first)
+  #expect(initial.id == receipt.captureID)
+  #expect(initial.destination?.noteID == inboxID)
+  #expect(initial.requiresInboxReview == true)
+  #expect(Set(initial.filedDestinations?.map(\.noteID) ?? []) == [fleck.noteID, inboxID])
+
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: receipt.captureID, noteID: school.noteID
+  ) == .completed)
+  let moved = try #require(fixture.coordinator.recoveryReceipt)
+  let movedFiling = try #require(moved.filing)
+  #expect(fixture.saver.moveReceipts == [receipt])
+  #expect(moved.captureID == receipt.captureID)
+  #expect(moved.noteID == school.noteID)
+  #expect(movedFiling.insertions.first { $0.noteID == fleck.noteID }
+    == originalFiling.insertions.first { $0.noteID == fleck.noteID })
+  #expect(movedFiling.insertions.first { $0.noteID == school.noteID }?.digest
+    == originalFiling.insertions.first { $0.noteID == inboxID }?.digest)
+
+  let history = try await fixture.history.list()
+  let corrected = try #require(history.first)
+  #expect(history.count == 1)
+  #expect(corrected.id == initial.id)
+  #expect(corrected.rawTranscript == initial.rawTranscript)
+  #expect(corrected.destination == school)
+  #expect(corrected.requiresInboxReview == nil)
+  #expect(Set(corrected.filedDestinations?.map(\.noteID) ?? []) == [fleck.noteID, school.noteID])
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoReceipts == [moved])
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func keepingPartialFilingInInboxPreservesTheAggregateUndo(_ historyEnabled: Bool) async throws {
+  let fixture = try Fixture(historyEnabled: historyEnabled)
+  let (plan, fleck, _) = try await preparePartialFiling(fixture)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(receipt.noteID == plan.reviewInboxID)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() != nil)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: receipt.captureID, noteID: nil
+  ) == .completed)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  #expect(fixture.coordinator.recoveryReceipt == receipt)
+  #expect(fixture.saver.moveReceipts.isEmpty)
+  let history = try await fixture.history.list()
+  if historyEnabled {
+    let kept = try #require(history.first)
+    #expect(kept.id == receipt.captureID)
+    #expect(kept.requiresInboxReview == nil)
+    #expect(Set(kept.filedDestinations?.map(\.noteID) ?? []) == [fleck.noteID, fixture.inbox.noteID])
+  } else {
+    #expect(history.isEmpty)
+  }
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoReceipts == [receipt])
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test @MainActor func partialFilingHistoryRetryDoesNotMoveTheReviewInsertionTwice() async throws {
+  let fixture = try Fixture(historyMovedSaveError: TestError.failed)
+  let (_, _, school) = try await preparePartialFiling(fixture)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let original = try #require(fixture.coordinator.recoveryReceipt)
+  let failure = DictationDestinationChoiceResult.failed(
+    status: "School saved · retry",
+    message: "Still saved to School. Dictation History could not be updated. Retry School in Dictation History."
+  )
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: original.captureID, noteID: school.noteID
+  ) == failure)
+  let moved = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(moved.noteID == school.noteID)
+  #expect(moved.filing?.insertions.count == 2)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: original.captureID, noteID: school.noteID
+  ) == failure)
+  #expect(fixture.saver.moveReceipts == [original])
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoReceipts == [moved])
+}
+
+@Test @MainActor func partialFilingMakesACommittedMoveRetryableFromHistory() async throws {
+  let fault = FirstMovedHistorySaveFault()
+  let fixture = try Fixture(beforeHistorySave: { try await fault.check($0) })
+  let (_, fleck, school) = try await preparePartialFiling(fixture)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let inboxReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  let initial = try #require(await fixture.history.list().first)
+  #expect(initial.requiresInboxReview == true)
+  let attempt = await fixture.coordinator.chooseDestination(captureID: initial.id, noteID: school.noteID)
+  guard case .failed = attempt else {
+    Issue.record("Expected the note move to succeed and its first History write to fail")
+    return
+  }
+  let moved = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(moved.noteID == school.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(try await fixture.history.list() == [initial])
+
+  let retry = try #require(fixture.coordinator.inboxDestinationMenuSnapshot())
+  #expect(retry.ambiguity.captureID == initial.id)
+  #expect(retry.ambiguity.choices.map(\.destination) == [school])
+  #expect(retry.currentDestinationID == school.noteID)
+  #expect(retry.currentDestinationID != retry.inboxID)
+  let destination = try #require(retry.ambiguity.choices.first?.destination)
+  #expect(await fixture.coordinator.chooseDestination(captureID: initial.id, noteID: nil) == nil)
+  #expect(await fixture.coordinator.chooseDestination(captureID: initial.id, noteID: fleck.noteID) == nil)
+  #expect(fixture.saver.moveReceipts == [inboxReceipt])
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: retry.ambiguity.captureID, noteID: destination.noteID
+  ) == .completed)
+  #expect(fixture.saver.moveReceipts == [inboxReceipt])
+  #expect(fixture.coordinator.recoveryReceipt == moved)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+
+  let rows = try await fixture.history.list()
+  #expect(rows.count == 1)
+  let updated = try #require(rows.first)
+  #expect(updated.id == initial.id)
+  #expect(updated.destination == school)
+  #expect(updated.requiresInboxReview == nil)
+  #expect(Set(updated.filedDestinations?.map(\.noteID) ?? []) == [fleck.noteID, school.noteID])
+  let visible = fixture.historyController.records
+  #expect(visible.map(\.id) == [updated.id])
+  #expect(visible.first?.destination == updated.destination)
+  #expect(visible.first?.requiresInboxReview == updated.requiresInboxReview)
+  #expect(visible.first?.filedDestinations == updated.filedDestinations)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoReceipts == [moved])
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+private actor FirstMovedHistorySaveFault {
+  private var armed = true
+
+  func check(_ record: DictationHistoryRecord) throws {
+    if armed, record.destination?.title == "School" {
+      armed = false
+      throw TestError.failed
+    }
+  }
+}
+
+@Test @MainActor func partialFilingLearnsOnlyTheReviewedThought() async throws {
   let fixture = try Fixture()
-  let text = "Alpha task. Beta task."
-  let plan = try coordinatorFilingPlan(fixture, text: text)
+  let (plan, fleck, school) = try await preparePartialFiling(fixture)
+  let reviewText = try #require(plan.reviewText)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: receipt.captureID, noteID: school.noteID
+  ) == .completed)
+
+  fixture.router.result = .ambiguous([
+    .init(destination: fleck, contextHint: ""),
+    .init(destination: school, contextHint: ""),
+  ])
+  fixture.standard.finalText = plan.text
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.coordinator.routingAmbiguity?.choices.map(\.destination) == [fleck, school])
+
+  fixture.standard.finalText = reviewText
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.coordinator.routingAmbiguity?.choices.map(\.destination) == [school, fleck])
+}
+
+@Test(arguments: [false, true], [false, true]) @MainActor
+func aggregateFilingCancellationCompensatesWholeReceiptOrPreservesRecovery(
+  _ undoSucceeds: Bool, _ partial: Bool
+) async throws {
+  let fixture = try Fixture()
+  let plan: DictationFilingPlan
+  if partial {
+    plan = try await preparePartialFiling(fixture, hasInbox: false).0
+  } else {
+    plan = try coordinatorFilingPlan(fixture, text: "Alpha task. Beta task.")
+  }
+  let text = plan.text
   let gate = Gate()
   fixture.standard.finalText = text
   fixture.router.result = .filing(plan)
@@ -5670,6 +6066,10 @@ func aggregateFilingCancellationCompensatesWholeReceiptOrPreservesRecovery(_ und
   await finishing.value
   #expect(fixture.saver.undoCount == 1)
   #expect(fixture.saver.undoReceipts.first?.filing?.insertions.count == 2)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  if partial {
+    #expect(fixture.saver.undoReceipts.first?.noteID == plan.reviewInboxID)
+  }
   if undoSucceeds {
     #expect(fixture.saver.savedTexts.isEmpty)
     #expect(try await fixture.history.list().isEmpty)
@@ -5679,6 +6079,9 @@ func aggregateFilingCancellationCompensatesWholeReceiptOrPreservesRecovery(_ und
     #expect(fixture.coordinator.copyableTranscript == text)
     #expect(fixture.coordinator.recoveryReceipt?.filing?.insertions.count == 2)
     #expect(fixture.coordinator.phase == .failed("Dictation was saved but could not be undone."))
+    if partial {
+      #expect(try await fixture.history.list().first?.destination?.noteID == plan.reviewInboxID)
+    }
   }
 }
 
@@ -5710,6 +6113,30 @@ func aggregateFilingCancellationCompensatesWholeReceiptOrPreservesRecovery(_ und
 }
 
 @MainActor
+private func preparePartialFiling(
+  _ fixture: Fixture, hasInbox: Bool = true
+) async throws -> (DictationFilingPlan, DictationDestination, DictationDestination) {
+  let text = "For Fleck, fix recording and for botany, press leaves"
+  let fleck = DictationDestination(noteID: UUID(), title: "Fleck")
+  let school = DictationDestination(noteID: UUID(), title: "School")
+  fixture.saver.destinations = (hasInbox ? [fixture.inbox] : []) + [school, fleck]
+  fixture.saver.semanticContexts[fleck.noteID] = "Fix recording"
+  let analysis = await TopicAwareDictationRouter().analyze(
+    transcript: text,
+    candidates: fixture.saver.activeDestinations(),
+    inboxID: hasInbox ? fixture.inbox.noteID : nil
+  )
+  guard case .filing(let plan) = analysis.decision else {
+    Issue.record("Expected partial filing for the recognized Fleck topic; got \(analysis)")
+    throw TestError.failed
+  }
+  try #require(plan.reviewInboxID != nil)
+  fixture.standard.finalText = text
+  fixture.router.result = .filing(plan)
+  return (plan, fleck, school)
+}
+
+@MainActor
 private func coordinatorFilingPlan(_ fixture: Fixture, text: String) throws -> DictationFilingPlan {
   let destinations = [
     DictationDestination(noteID: UUID(), title: "Alpha"),
@@ -5727,6 +6154,32 @@ private func coordinatorFilingPlan(_ fixture: Fixture, text: String) throws -> D
   ))
 }
 
+@Test(arguments: [false, true]) @MainActor
+func untranscribedRecordingIsRecoverableWithoutPersistingAudioOrAcceptingAnotherCapture(
+  historyEnabled: Bool
+) async throws {
+  let processing = ProcessingProbe(
+    finishError: UntranscribedDictationRecording(samples: [0.25, -0.5], sampleRate: 16_000)
+  )
+  let fixture = try Fixture(processing: processing, historyEnabled: historyEnabled)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let recovery = try #require(fixture.historyController.temporaryRecoveryRecord)
+  #expect(fixture.historyController.visibleRecords.map(\.id) == [recovery.id])
+  #expect(fixture.historyController.records.isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+  #expect(fixture.coordinator.recoveryAction == .openHistory)
+  #expect(fixture.coordinator.beginShortcut(editor: nil) == nil)
+  #expect(processing.beginCount == 1)
+
+  #expect(await fixture.historyController.delete(recovery.id))
+  #expect(fixture.historyController.visibleRecords.isEmpty)
+  await fixture.coordinator.start(mode: .smartCapture)
+  #expect(processing.beginCount == 2)
+  await fixture.coordinator.cancel()
+}
+
 @MainActor
 private final class Fixture {
   private let preference: PreferenceBox
@@ -5742,12 +6195,16 @@ private final class Fixture {
   let saver: FakeSaver
   let editor = FakeEditor()
   let history: DictationHistoryStore
+  let historyController: DictationHistoryController
   let inbox = DictationDestination(noteID: UUID(), title: "Inbox")
   let coordinator: DictationCoordinator
 
   init(
     transcriptCleaner: (any TranscriptCleaning)? = nil,
     processing: (any DictationProcessing)? = nil,
+    destinationRouter: (any DestinationRouting)? = nil,
+    inboxAdvisor: (any DictationInboxAdvising)? = nil,
+    offersInboxReview: Bool = true,
     captureContextProvider: (@MainActor (
       UUID, UInt64, DictationSpeechEngine
     ) async throws -> LocalWritingCaptureContext)? = nil,
@@ -5758,6 +6215,7 @@ private final class Fixture {
     historyEnabled: Bool = true,
     historySaveError: Error? = nil,
     historyMovedSaveError: Error? = nil,
+    beforeHistorySave: (@Sendable (DictationHistoryRecord) async throws -> Void)? = nil,
     historyFinalSaveGate: Gate? = nil,
     historyDeleteError: Error? = nil,
     clock: DictationClock = .live,
@@ -5769,7 +6227,7 @@ private final class Fixture {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     history = DictationHistoryStore(rootURL: root)
-    let historyController = DictationHistoryController(
+    historyController = DictationHistoryController(
       load: { [history] in try await history.list() },
       save: { [history] record in
         if record.insertionOutcome == .saved, let historyFinalSaveGate {
@@ -5779,6 +6237,7 @@ private final class Fixture {
         if record.destination?.title != "Inbox", let historyMovedSaveError {
           throw historyMovedSaveError
         }
+        try await beforeHistorySave?(record)
         try await history.save(record)
       },
       delete: { [history] id in
@@ -5811,12 +6270,14 @@ private final class Fixture {
       engineProvider: provider,
       preferredEngine: { [preference] in preference.value },
       cleaner: transcriptCleaner ?? cleaner,
-      router: router,
+      router: destinationRouter ?? router,
       saver: saver,
       historyController: historyController,
+      offersInboxReview: offersInboxReview,
       historyEnabled: { historyEnabled },
       processing: processing,
       captureContextProvider: effectiveCaptureContextProvider,
+      inboxAdvisor: inboxAdvisor,
       clock: clock,
       holdSleeper: holdSleeper
     )
@@ -5940,7 +6401,15 @@ private final class FakeEngineProvider: SpeechEngineProviding {
   var engines: [DictationSpeechEngine: any SpeechEngine] = [:]
   var requestedKinds: [DictationSpeechEngine] = []
   var gate: Gate?
+  private(set) var captureIDs: [UUID] = []
   private var requestWaiters: [CheckedContinuation<Void, Never>] = []
+
+  func engineForCapture(
+    preferred: DictationSpeechEngine, captureID: UUID?
+  ) async throws -> any SpeechEngine {
+    if let captureID { captureIDs.append(captureID) }
+    return try await engineForCapture(preferred: preferred)
+  }
 
   func engineForCapture(preferred: DictationSpeechEngine) async throws -> any SpeechEngine {
     requestedKinds.append(preferred)
@@ -6117,7 +6586,6 @@ final class ProcessingProbe: DictationProcessing {
   ) async throws -> any DictationProcessingSession {
     configurations.append(configuration)
     captureContext = configuration.captureContext
-    result = processingResult(result, pinnedTo: captureContext)
     levelCallback = level
     if let synchronousLevel { level(synchronousLevel) }
     beginCount += 1
@@ -6127,7 +6595,7 @@ final class ProcessingProbe: DictationProcessing {
       Task { @MainActor in await beginCompletionObserver.openGate() }
     }
     let session = ProcessingSessionProbe(
-      result: result,
+      result: processingResult(result, pinnedTo: configuration.captureContext),
       finishError: finishError,
       finishBlocksUntilCancel: finishBlocksUntilCancel,
       drainGate: drainGate,
@@ -6181,9 +6649,8 @@ final class ProcessingProbe: DictationProcessing {
   }
 
   func complete(with result: DictationProcessingResult) {
-    let pinnedResult = processingResult(result, pinnedTo: captureContext)
-    self.result = pinnedResult
-    session?.setResult(pinnedResult)
+    self.result = result
+    session?.setResult(processingResult(result, pinnedTo: captureContext))
   }
 
   func waitUntilFinishStarted() async {
@@ -6356,6 +6823,7 @@ private final class FakeRouter: DestinationRouting, @unchecked Sendable {
   var cancellationProbe: CancellationProbe?
   private(set) var callCount = 0
   private(set) var candidates: [DictationRoutingCandidate] = []
+  private(set) var transcripts: [String] = []
 
   func route(
     transcript: String,
@@ -6363,6 +6831,7 @@ private final class FakeRouter: DestinationRouting, @unchecked Sendable {
     inboxID: UUID?
   ) async -> DictationRoutingDecision {
     callCount += 1
+    transcripts.append(transcript)
     self.candidates = candidates
     if let cancellationProbe {
       await cancellationProbe.routeStarted.complete()
@@ -6384,11 +6853,15 @@ private final class FakeRouter: DestinationRouting, @unchecked Sendable {
 private final class FakeSaver: DictationSaving {
   var destinations: [DictationDestination] = []
   var semanticContexts: [UUID: String] = [:]
+  var contentRevisions: [UUID: UInt64] = [:]
   var saveError: Error?
+  var deniedDeferredCaptureID: UUID?
   var saveGate: Gate?
   var flushGate: Gate?
   var flushError: Error?
   var savedTexts: [String] = []
+  var savedCaptureIDs: [UUID] = []
+  var deferredCaptureIDs: [UUID] = []
   var savedFilingPlans: [DictationFilingPlan] = []
   var undoReceipts: [DictationInsertionReceipt] = []
   var destinationIDs: [UUID?] = []
@@ -6401,13 +6874,35 @@ private final class FakeSaver: DictationSaving {
   var moveGate: Gate?
   var moveReceipts: [DictationInsertionReceipt] = []
   var moveCount = 0
+  var moveObservesCancellation = false
+  private(set) var moveCancellationObserved = false
   var createdInboxID: UUID?
+  var replaceSucceeds = true
+  var replaceGate: Gate?
+  private(set) var replaceCalls: [(receipt: DictationInsertionReceipt, old: String, new: String)] = []
+
+  func replaceSmartCapture(
+    _ receipt: DictationInsertionReceipt,
+    replacing oldText: String,
+    with newText: String
+  ) async -> DictationInsertionReceipt? {
+    replaceCalls.append((receipt, oldText, newText))
+    if let replaceGate { await replaceGate.wait() }
+    guard replaceSucceeds, receipt.insertedSuffix.hasSuffix(oldText) else { return nil }
+    if savedTexts.last == oldText { savedTexts[savedTexts.count - 1] = newText }
+    return DictationInsertionReceipt(
+      captureID: receipt.captureID,
+      noteID: receipt.noteID,
+      insertedSuffix: String(receipt.insertedSuffix.dropLast(oldText.count)) + newText
+    )
+  }
 
   func activeDestinations() -> [DictationRoutingCandidate] {
     destinations.map {
       DictationRoutingCandidate(
         destination: $0,
-        semanticContext: semanticContexts[$0.noteID] ?? ""
+        semanticContext: semanticContexts[$0.noteID] ?? "",
+        contentRevision: contentRevisions[$0.noteID] ?? 0
       )
     }
   }
@@ -6418,11 +6913,15 @@ private final class FakeSaver: DictationSaving {
     if let saveGate { await saveGate.wait() }
     if let saveError { throw saveError }
     savedFilingPlans.append(plan)
+    savedCaptureIDs.append(captureID)
     savedTexts.append(plan.text)
-    let noteID = plan.outputs[0].destinationID
+    if let newInboxID = plan.newInboxID {
+      destinations.append(DictationDestination(noteID: newInboxID, title: "Inbox"))
+    }
+    let noteID = plan.reviewInboxID ?? plan.outputs[0].destinationID
     destinationIDs.append(noteID)
     return DictationInsertionReceipt(
-      captureID: captureID, noteID: noteID, insertedSuffix: "",
+      captureID: captureID, noteID: noteID, insertedSuffix: plan.reviewText ?? "",
       filing: DictationFilingCommit(
         captureID: captureID, inputDigest: DictationFilingLedger.digest(plan.text),
         insertions: plan.outputs.map {
@@ -6438,11 +6937,20 @@ private final class FakeSaver: DictationSaving {
 
   func saveSmartCapture(text: String, captureID: UUID, destinationID: UUID?) async throws -> DictationInsertionReceipt {
     if let saveGate { await saveGate.wait() }
+    savedCaptureIDs.append(captureID)
     savedTexts.append(text)
     destinationIDs.append(destinationID)
     if let saveError { throw saveError }
     let noteID = destinationID ?? createdInboxID ?? UUID()
     return DictationInsertionReceipt(captureID: captureID, noteID: noteID, insertedSuffix: text)
+  }
+
+  func saveDeferredSmartCapture(
+    text: String, captureID: UUID, destinationID: UUID?
+  ) async throws -> DictationInsertionReceipt {
+    deferredCaptureIDs.append(captureID)
+    if captureID == deniedDeferredCaptureID { throw TestError.failed }
+    return try await saveSmartCapture(text: text, captureID: captureID, destinationID: destinationID)
   }
 
   func undoSmartCapture(_ receipt: DictationInsertionReceipt) async -> Bool {
@@ -6460,12 +6968,27 @@ private final class FakeSaver: DictationSaving {
     moveCount += 1
     moveReceipts.append(receipt)
     if let moveGate { await moveGate.wait() }
+    if moveObservesCancellation { moveCancellationObserved = Task.isCancelled }
     guard moveSucceeds else { return nil }
     if !destinationIDs.isEmpty { destinationIDs[destinationIDs.count - 1] = destinationID }
+    let filing = receipt.filing.map { original in
+      DictationFilingCommit(
+        captureID: original.captureID,
+        inputDigest: original.inputDigest,
+        insertions: original.insertions.map {
+          guard $0.noteID == receipt.noteID else { return $0 }
+          return DictationFilingInsertion(
+            noteID: destinationID, noteRevision: $0.noteRevision, location: $0.location,
+            length: $0.length, digest: $0.digest
+          )
+        }
+      )
+    }
     return DictationInsertionReceipt(
       captureID: receipt.captureID,
       noteID: destinationID,
-      insertedSuffix: receipt.insertedSuffix
+      insertedSuffix: receipt.insertedSuffix,
+      filing: filing
     )
   }
   func flushFocusedDictationSave(
@@ -6598,6 +7121,7 @@ final class EnhancedInferenceSpy: EnhancedSpeechInferring {
   var loadGate: Gate?
   var transcriptionGate: Gate?
   var onLoad: (() -> Void)?
+  var onRelease: (() async -> Void)?
   var ignoresCancellation = false
   private let lifetime: EnhancedLifetimeTracker?
   private var isCancelled = false
@@ -6637,6 +7161,7 @@ final class EnhancedInferenceSpy: EnhancedSpeechInferring {
   func releaseResources() async {
     releaseCount += 1
     lifetime?.recordRelease()
+    await onRelease?()
   }
 
   deinit {
@@ -6843,4 +7368,2342 @@ private actor CompletionProbe {
   func complete() {
     isComplete = true
   }
+}
+
+private struct ReplayBaselineCleaner: IncrementalDictationCleaning {
+  func clean(_ request: IncrementalCleanupRequest) async throws -> IncrementalCleanupDecision {
+    .accepted(request.baseline)
+  }
+}
+
+@Test @MainActor
+func dictationReplayBadDictionaryTapAndAcceptedHoldRecoverToInbox() async throws {
+  let text = "First word, don't change APP-42, last word."
+  let tappedSource = StreamingSpeechSourceProbe(finalText: "Discard this tap")
+  let heldSource = StreamingSpeechSourceProbe(finalText: text, synchronousProvisional: "First word")
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let folder = root.appendingPathComponent("PersonalDictionary", isDirectory: true)
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let dictionary = folder.appendingPathComponent("dictionary-v1.json")
+  let brokenDictionary = Data("not a dictionary".utf8)
+  try brokenDictionary.write(to: dictionary)
+  let store = PersonalDictionaryStore(rootURL: root)
+  var sources = [tappedSource, heldSource]
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in sources.removeFirst() },
+    dictionaryResolver: PersonalDictionaryTranscriptResolver(),
+    cleaner: ReplayBaselineCleaner(),
+    runtime: nil,
+    dictionarySnapshot: { try await store.snapshotForCapture() }
+  )
+  let threshold = Gate()
+  let fixture = try Fixture(
+    processing: processor,
+    providesCaptureContext: false,
+    holdSleeper: { _ in await threshold.wait() }
+  )
+  fixture.router.result = .ambiguous([])
+
+  let firstPress = ContinuousClock().now
+  let tap = try #require(fixture.coordinator.beginShortcut(
+    editor: nil,
+    physicalGesture: .init(pressedAt: firstPress)
+  ))
+  let armDeadline = ContinuousClock().now.advanced(by: .seconds(1))
+  while tappedSource.startCount == 0, ContinuousClock().now < armDeadline { await Task.yield() }
+  try #require(tappedSource.startCount == 1)
+  await fixture.coordinator.endShortcut(
+    tap,
+    physicalGesture: .init(pressedAt: firstPress, releasedAt: firstPress.advanced(by: .milliseconds(30)))
+  )
+  await fixture.coordinator.waitForShortcutTerminal(tap)
+  #expect(tappedSource.finishCount == 0)
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+
+  let secondPress = ContinuousClock().now
+  let held = try #require(fixture.coordinator.beginShortcut(
+    editor: nil,
+    physicalGesture: .init(pressedAt: secondPress)
+  ))
+  await threshold.openGate()
+  try #require(await waitForListening(fixture.coordinator, timeout: .seconds(1)))
+  await fixture.coordinator.endShortcut(
+    held,
+    physicalGesture: .init(pressedAt: secondPress, releasedAt: secondPress.advanced(by: .milliseconds(200)))
+  )
+  await fixture.coordinator.waitForShortcutTerminal(held)
+  #expect(heldSource.finishCount == 1)
+  #expect(fixture.saver.savedTexts == [text])
+  let record = try #require(try await fixture.history.list().first)
+  #expect(record.id == held.id)
+  #expect(record.destination == fixture.inbox)
+  #expect(record.requiresInboxReview == true)
+  #expect(record.vocabularyUnavailable == true)
+  #expect(try Data(contentsOf: dictionary) == brokenDictionary)
+  #expect(fixture.coordinator.inboxDestinationReview?.ambiguity.captureID == held.id)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(await fixture.coordinator.performRecoveryAction() == nil)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test @MainActor
+func dictationReplayFinalizationTimeoutCannotSaveLateSpeech() async throws {
+  let source = StreamingSpeechSourceProbe(
+    finalText: "Too late",
+    finishBlocksUntilRelease: true,
+    synchronousProvisional: "Recover the opening words"
+  )
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in source },
+    dictionaryResolver: PersonalDictionaryTranscriptResolver(),
+    cleaner: ReplayBaselineCleaner(),
+    runtime: nil,
+    dictionarySnapshot: { throw TestError.failed },
+    budget: .init(insertion: .milliseconds(100), cleanup: .milliseconds(90),
+      recognitionOverride: .milliseconds(100))
+  )
+  let fixture = try Fixture(processing: processor, providesCaptureContext: false)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.coordinator.phase == .failed(
+    "Transcription is incomplete. Copy the draft or dictate again; nothing was saved."
+  ))
+  #expect(await fixture.coordinator.performRecoveryAction() == .copy("Recover the opening words"))
+  source.releaseFinish()
+  let lateResultDeadline = ContinuousClock().now.advanced(by: .seconds(1))
+  while !source.finishCompleted, ContinuousClock().now < lateResultDeadline { await Task.yield() }
+  #expect(source.finishCompleted)
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(fixture.router.callCount == 0)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+
+@Test func dictationReplayTentativeAudioRequiresAnAcceptedHold() async {
+  let accepted = DictationHoldAuthorization()
+  let cancelled = DictationHoldAuthorization()
+  let pending = Task { await accepted.waitForAcceptance() }
+  let discarded = Task { await cancelled.waitForAcceptance() }
+  #expect(accepted.isAudioOpen)
+  cancelled.cancel()
+  cancelled.accept()
+  accepted.accept()
+  accepted.stopAudio()
+  #expect(await pending.value)
+  #expect(await discarded.value == false)
+  #expect(await accepted.waitForAudioStop())
+  #expect(!accepted.isAudioOpen)
+  #expect(!cancelled.isAudioOpen)
+}
+
+
+@MainActor
+private final class ReplayIncompleteSource: StreamingSpeechSource {
+  let recoverableTranscript: String? = "First confirmed words"
+
+  func start(
+    provisional: @escaping @MainActor @Sendable (String) -> Void,
+    level: @escaping @MainActor @Sendable (Float) -> Void
+  ) async throws {}
+
+  func finish() async throws -> String? { throw StreamingDictationProcessorError.incompleteTranscript }
+  func cancel() async {}
+  func releaseResources() async {}
+}
+
+@Test @MainActor
+func dictationReplayIncompleteDraftCanBeCopiedButNeverFiles() async throws {
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in ReplayIncompleteSource() },
+    dictionaryResolver: PersonalDictionaryTranscriptResolver(),
+    cleaner: ReplayBaselineCleaner(),
+    runtime: nil,
+    dictionarySnapshot: { throw TestError.failed }
+  )
+  let fixture = try Fixture(processing: processor, providesCaptureContext: false)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.coordinator.recoveryAction == .copy)
+  #expect(await fixture.coordinator.performRecoveryAction() == .copy("First confirmed words"))
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(fixture.router.callCount == 0)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+
+@Test func dictationReplayRecognitionBudgetAccommodatesColdLoadAndLongBatch() {
+  let budget = DictationProcessingBudget.production
+  #expect(budget.recognitionTimeout(engine: .enhancedLocal, captureDuration: .seconds(1)) > .seconds(15))
+  #expect(budget.recognitionTimeout(engine: .enhancedLocal, captureDuration: .seconds(600)) == .seconds(330))
+  #expect(budget.recognitionTimeout(engine: .enhancedLocal, captureDuration: .seconds(5_000)) == .seconds(1_200))
+  #expect(budget.recognitionTimeout(engine: .standard, captureDuration: .seconds(15)) > budget.insertion)
+}
+
+
+@MainActor
+private final class ReplayRetrySpeech: StreamingSpeechSource {
+  let audio: DictationAudioRetry
+  var finishGate: Gate?
+  var releaseRetry: Gate?
+  var replayReady = true
+  var attempts = 0
+  private var retryOffered = false
+
+  init(clock: DictationClock = .live) {
+    audio = DictationAudioRetry(samples: [0.1, 0.2], clock: clock)
+  }
+
+  func takeRecognitionRetry() -> DictationRecognitionRetry? {
+    guard !retryOffered else { return nil }
+    retryOffered = true
+    return DictationRecognitionRetry(audio: audio, isReady: { [self] in replayReady }) { [self] buffered in
+      guard buffered.take() == [0.1, 0.2] else { return nil }
+      attempts += 1
+      await releaseRetry?.wait()
+      return "Recovered audio text"
+    }
+  }
+
+  func start(
+    provisional: @escaping @MainActor @Sendable (String) -> Void,
+    level: @escaping @MainActor @Sendable (Float) -> Void
+  ) async throws {}
+
+  func finish() async throws -> String? {
+    await finishGate?.wait()
+    throw StreamingDictationProcessorError.finalizationTimedOut
+  }
+
+  func cancel() async { await finishGate?.openGate() }
+  func releaseResources() async {}
+}
+
+@Test @MainActor func dictationReplayOldCaptureCannotConsumeSingleUseAudioRetry() async throws {
+  let source = ReplayRetrySpeech()
+  source.finishGate = Gate()
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in source },
+    dictionaryResolver: PersonalDictionaryTranscriptResolver(),
+    cleaner: ReplayBaselineCleaner(), runtime: nil,
+    dictionarySnapshot: { throw TestError.failed },
+    budget: .init(insertion: .seconds(4), cleanup: .seconds(1), recognitionOverride: .milliseconds(350))
+  )
+  let fixture = try Fixture(processing: processor, providesCaptureContext: false)
+  let session = try #require(fixture.coordinator.beginHandsFreeShortcut(editor: nil))
+  try #require(await waitForListening(fixture.coordinator, timeout: .seconds(1)))
+  await fixture.coordinator.finishHandsFreeShortcut(session)
+  await fixture.coordinator.waitForShortcutTerminal(session)
+  #expect(source.audio.isAvailable)
+  #expect(await fixture.coordinator.retryRecognition(captureID: UUID()) == false)
+  source.replayReady = false
+  #expect(await fixture.coordinator.retryRecognition(captureID: session.id))
+  #expect(source.audio.isAvailable)
+  #expect(source.attempts == 0)
+  #expect(fixture.coordinator.canConfigureShortcut)
+  source.replayReady = true
+  #expect(await fixture.coordinator.retryRecognition(captureID: session.id))
+  #expect(await fixture.coordinator.retryRecognition(captureID: session.id) == false)
+  #expect(source.attempts == 1)
+  #expect(!source.audio.isAvailable)
+  #expect(await fixture.coordinator.performRecoveryAction() == .copy("Recovered audio text"))
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test(arguments: [true, false])
+@MainActor func dictationReplayBusyAttemptStillHonorsCancellationAndExpiry(cancel: Bool) async throws {
+  let clock = ManualDictationClock()
+  let source = ReplayRetrySpeech(clock: clock.clock)
+  source.replayReady = false
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in source },
+    dictionaryResolver: PersonalDictionaryTranscriptResolver(),
+    cleaner: ReplayBaselineCleaner(), runtime: nil,
+    dictionarySnapshot: { throw TestError.failed }
+  )
+  let fixture = try Fixture(processing: processor, providesCaptureContext: false)
+  let session = try #require(fixture.coordinator.beginHandsFreeShortcut(editor: nil))
+  try #require(await waitForListening(fixture.coordinator, timeout: .seconds(1)))
+  await fixture.coordinator.finishHandsFreeShortcut(session)
+  await fixture.coordinator.waitForShortcutTerminal(session)
+  #expect(await fixture.coordinator.retryRecognition(captureID: session.id))
+  #expect(source.audio.isAvailable)
+
+  if cancel {
+    await fixture.coordinator.cancel()
+  } else {
+    clock.advance(by: .seconds(46))
+  }
+  source.replayReady = true
+  #expect(await fixture.coordinator.retryRecognition(captureID: session.id) == false)
+  #expect(!source.audio.isAvailable)
+  #expect(source.attempts == 0)
+  #expect(fixture.saver.savedTexts.isEmpty)
+}
+
+@Test @MainActor func dictationReplayCancelsRetryAndRejectsLateRecoveredText() async throws {
+  let source = ReplayRetrySpeech()
+  let retryGate = Gate()
+  source.releaseRetry = retryGate
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in source },
+    dictionaryResolver: PersonalDictionaryTranscriptResolver(),
+    cleaner: ReplayBaselineCleaner(), runtime: nil,
+    dictionarySnapshot: { throw TestError.failed }
+  )
+  let fixture = try Fixture(processing: processor, providesCaptureContext: false)
+  let session = try #require(fixture.coordinator.beginHandsFreeShortcut(editor: nil))
+  try #require(await waitForListening(fixture.coordinator, timeout: .seconds(1)))
+  await fixture.coordinator.finishHandsFreeShortcut(session)
+  await fixture.coordinator.waitForShortcutTerminal(session)
+  let retry = Task { await fixture.coordinator.retryRecognition(captureID: session.id) }
+  await retryGate.waitUntilWaiting()
+  await fixture.coordinator.cancel()
+  await retryGate.openGate()
+  #expect(await retry.value)
+  #expect(!source.audio.isAvailable)
+  #expect(fixture.coordinator.copyableTranscript == nil)
+  #expect(fixture.saver.savedTexts.isEmpty)
+}
+
+@Test @MainActor func dictationReplayDoesNotReadExpiredRetryAudio() {
+  let clock = ManualDictationClock()
+  let buffer = DictationAudioRetry(samples: [0.3], lifetime: .seconds(1), clock: clock.clock)
+  #expect(buffer.isAvailable)
+  clock.advance(by: .seconds(1))
+  #expect(!buffer.isAvailable)
+  #expect(buffer.take() == nil)
+}
+
+@Test @MainActor func dictationReplayLiveSourceFailureKeepsViableDraftForCopyOnly() async throws {
+  let speech = StreamingSpeechSourceProbe(synchronousProvisional: "Speech before interruption")
+  let processor = StreamingDictationProcessor(
+    makeSource: { _ in speech },
+    dictionaryResolver: PersonalDictionaryTranscriptResolver(),
+    cleaner: ReplayBaselineCleaner(), runtime: nil,
+    dictionarySnapshot: { throw TestError.failed }
+  )
+  let fixture = try Fixture(processing: processor, providesCaptureContext: false)
+  await fixture.coordinator.start(mode: .smartCapture)
+  speech.emitFailure(StreamingSpeechSourceProbeError.failed)
+  await fixture.coordinator.waitForTerminal()
+  #expect(await fixture.coordinator.performRecoveryAction() == .copy("Speech before interruption"))
+  #expect(fixture.router.callCount == 0)
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+private struct ReplaySlowSemanticRouter: DestinationRouting {
+  let choice: DictationRoutingChoice
+
+  func route(transcript: String, candidates: [DictationRoutingCandidate], inboxID: UUID?) async
+    -> DictationRoutingDecision { .resolved(choice.destination.noteID) }
+
+  func route(transcript: String, candidates: [DictationRoutingCandidate], inboxID: UUID?,
+    onShortlist: @escaping @MainActor @Sendable ([DictationRoutingChoice]) -> Void
+  ) async -> DictationRoutingDecision {
+    await onShortlist([choice])
+    try? await Task.sleep(for: .seconds(10))
+    return .resolved(choice.destination.noteID)
+  }
+}
+
+@Test @MainActor func dictationReplayTimedOutSemanticRoutePreservesComputedChoices() async throws {
+  let note = DictationDestination(noteID: UUID(), title: "Homework")
+  let router = ReplaySlowSemanticRouter(choice: .init(destination: note, contextHint: "Calculus"))
+  let fixture = try Fixture(destinationRouter: router)
+  fixture.saver.destinations.append(note)
+  fixture.standard.finalText = "The whole capture goes to Inbox"
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(fixture.saver.savedTexts == ["The whole capture goes to Inbox"])
+  #expect(fixture.coordinator.routingAmbiguity?.choices.first?.destination == note)
+}
+
+private actor InboxAdviceProbe: DictationInboxAdvising {
+  let gate = Gate()
+  let response: UUID?
+  private(set) var transcripts: [String] = []
+  private(set) var shortlists: [[DictationInboxAdviceCandidate]] = []
+
+  init(response: UUID?) { self.response = response }
+
+  func suggest(
+    transcript: String,
+    candidates: [DictationInboxAdviceCandidate],
+    deadline _: ContinuousClock.Instant
+  ) async -> UUID? {
+    transcripts.append(transcript)
+    shortlists.append(candidates)
+    await gate.wait()
+    return response
+  }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func namedAndInboxSavesAmbiguousTextOnceWithoutReviewOrAdvice(_ hasInbox: Bool) async throws {
+  let first = DictationDestination(noteID: UUID(), title: "Projects")
+  let second = DictationDestination(noteID: UUID(), title: "Homework")
+  let advisor = InboxAdviceProbe(response: first.noteID)
+  await advisor.gate.openGate()
+  let fixture = try Fixture(inboxAdvisor: advisor, offersInboxReview: false)
+  fixture.saver.destinations = (hasInbox ? [fixture.inbox] : []) + [first, second]
+  fixture.saver.createdInboxID = hasInbox ? nil : fixture.inbox.noteID
+  fixture.coordinator.automaticallyMovesInboxAdvice = true
+  fixture.coordinator.automaticallyMovesImplicitInboxAdvice = true
+  fixture.router.result = .ambiguous([
+    .init(destination: first, contextHint: "Project deadline"),
+    .init(destination: second, contextHint: "Homework deadline"),
+  ])
+  let text = "For Projects, keep the café deadline and the 🧭 note."
+  fixture.standard.finalText = text
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  await fixture.coordinator.waitForTerminal()
+
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  let records = try await fixture.history.list()
+  let record = try #require(records.first)
+  #expect(records.count == 1)
+  #expect(record.id == receipt.captureID)
+  #expect(record.destination == fixture.inbox)
+  #expect(record.requiresInboxReview == nil)
+  #expect(fixture.saver.destinationIDs == [hasInbox ? fixture.inbox.noteID : nil])
+  #expect(fixture.saver.savedTexts.map { Array($0.utf8) } == [Array(text.utf8)])
+  #expect(Array(receipt.insertedSuffix.utf8) == Array(text.utf8))
+  #expect(!fixture.coordinator.canProvideInboxAdvice)
+  #expect(await advisor.transcripts.isEmpty)
+  #expect(fixture.coordinator.routingAmbiguity == nil)
+  #expect(fixture.coordinator.inboxDestinationReview == nil)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: receipt.captureID, noteID: first.noteID
+  ) == nil)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoReceipts == [receipt])
+  #expect(fixture.saver.moveReceipts.isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test @MainActor func dictationInboxAdviceOnlyReordersANewSnapshotAfterDurableInboxSave() async throws {
+  let first = DictationDestination(noteID: UUID(), title: "Projects")
+  let second = DictationDestination(noteID: UUID(), title: "Homework")
+  let unrelated = DictationDestination(noteID: UUID(), title: "Other notes")
+  let probe = InboxAdviceProbe(response: second.noteID)
+  let fixture = try Fixture(inboxAdvisor: probe)
+  let observed = CompletionProbe()
+  fixture.coordinator.setInboxAdviceObserver { Task { await observed.complete() } }
+  fixture.router.result = .ambiguous([
+    .init(destination: first, contextHint: ""),
+    .init(destination: second, contextHint: "Synthetic calculus"),
+  ])
+  fixture.saver.destinations += [first, second, unrelated]
+  fixture.standard.finalText = "Keep this synthetic capture intact."
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.saver.savedTexts == ["Keep this synthetic capture intact."])
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  let savedReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  let openMenu = try #require(fixture.coordinator.inboxDestinationMenuSnapshot())
+  #expect(openMenu.ambiguity.choices.first?.destination == first)
+
+  await probe.gate.waitUntilWaiting()
+  #expect(await probe.shortlists.map { $0.map(\.destination) } == [[first, second]])
+  await probe.gate.openGate()
+  #expect(await waitForCompletion(observed, timeout: .seconds(1)))
+  #expect(openMenu.ambiguity.choices.first?.destination == first)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.choices.first?.destination == second)
+  #expect(fixture.coordinator.recoveryReceipt == savedReceipt)
+  #expect(fixture.saver.moveCount == 0)
+  #expect(try await fixture.history.list().first?.destination == fixture.inbox)
+
+  fixture.saver.contentRevisions[second.noteID] = 1
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.choices.first?.destination == first)
+}
+
+@Test @MainActor func dictationInboxAdviceBypassesDeterministicLocalMatch() async throws {
+  let destination = DictationDestination(noteID: UUID(), title: "Projects")
+  let probe = InboxAdviceProbe(response: destination.noteID)
+  let fixture = try Fixture(inboxAdvisor: probe)
+  fixture.router.result = .resolved(destination.noteID)
+  fixture.saver.destinations.append(destination)
+  fixture.standard.finalText = "Synthetic projects update."
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.saver.destinationIDs == [destination.noteID])
+  #expect(await probe.transcripts.isEmpty)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+}
+
+@Test(arguments: [true, false])
+@MainActor func dictationInboxAdviceDoesNotOutliveChoiceOrDeadline(expire: Bool) async throws {
+  let first = DictationDestination(noteID: UUID(), title: "Projects")
+  let second = DictationDestination(noteID: UUID(), title: "Homework")
+  let probe = InboxAdviceProbe(response: second.noteID)
+  let clock = ManualDictationClock()
+  let fixture = try Fixture(inboxAdvisor: probe, clock: clock.clock)
+  let observed = CompletionProbe()
+  fixture.coordinator.setInboxAdviceObserver { Task { await observed.complete() } }
+  fixture.router.result = .ambiguous([
+    .init(destination: first, contextHint: ""),
+    .init(destination: second, contextHint: ""),
+  ])
+  fixture.saver.destinations += [first, second]
+  fixture.standard.finalText = "Keep the complete synthetic transcript."
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  let captureID = try #require(fixture.coordinator.recoveryReceipt?.captureID)
+  await probe.gate.waitUntilWaiting()
+  if expire {
+    clock.advance(by: .seconds(9))
+  } else {
+    _ = await fixture.coordinator.chooseDestination(captureID: captureID, noteID: nil)
+  }
+  await probe.gate.openGate()
+  #expect(!(await waitForCompletion(observed, timeout: .milliseconds(100))))
+  if expire {
+    #expect(fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.choices.first?.destination == first)
+  } else {
+    #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  }
+  #expect(fixture.saver.savedTexts == ["Keep the complete synthetic transcript."])
+  #expect(fixture.saver.moveCount == 0)
+}
+
+@MainActor
+private struct AutomaticInboxAdviceFixture {
+  let fixture: Fixture
+  let probe: InboxAdviceProbe
+  let observed: CompletionProbe
+  let prep: DictationDestination
+  let study: DictationDestination
+}
+
+private let automaticAdviceSpoken =
+  "For the BAT, I need to reserve a timed bench slot."
+
+@MainActor
+private func makeAutomaticInboxAdviceFixture(
+  spoken: String = automaticAdviceSpoken,
+  cleaned: String = automaticAdviceSpoken,
+  advice: (UUID) -> UUID?,
+  extraDestinations: Int = 1,
+  holdSleeper: @escaping @Sendable (Duration) async -> Void = { _ in }
+) throws -> AutomaticInboxAdviceFixture {
+  let prep = DictationDestination(noteID: UUID(), title: "BAT Prep")
+  let study = DictationDestination(noteID: UUID(), title: "BAT Study")
+  let probe = InboxAdviceProbe(response: advice(study.noteID))
+  let fixture = try Fixture(inboxAdvisor: probe, holdSleeper: holdSleeper)
+  let observed = CompletionProbe()
+  fixture.coordinator.setInboxAdviceObserver { Task { await observed.complete() } }
+  fixture.coordinator.automaticallyMovesInboxAdvice = true
+  fixture.saver.destinations += extraDestinations == 1 ? [prep, study] : [study]
+  fixture.router.result = .ambiguous(
+    extraDestinations == 1
+      ? [
+        .init(destination: prep, contextHint: ""),
+        .init(destination: study, contextHint: "Synthetic calculus"),
+      ]
+      : [.init(destination: study, contextHint: "Synthetic calculus")]
+  )
+  fixture.standard.finalText = spoken
+  fixture.cleaner.result = cleaned
+  return AutomaticInboxAdviceFixture(
+    fixture: fixture, probe: probe, observed: observed, prep: prep, study: study
+  )
+}
+
+@Test @MainActor
+func automaticInboxAdviceMoveSavesToInboxBeforeItMovesOnce() async throws {
+  let prepared = try makeAutomaticInboxAdviceFixture(advice: { $0 })
+  let fixture = prepared.fixture
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let savedReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(fixture.saver.savedTexts == [automaticAdviceSpoken])
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(fixture.saver.moveCount == 0)
+  let savedRows = try await fixture.history.list()
+  #expect(savedRows.count == 1)
+  let savedRow = try #require(savedRows.first)
+  #expect(savedRow.destination?.noteID == fixture.inbox.noteID)
+  #expect(savedRow.requiresInboxReview == true)
+
+  await prepared.probe.gate.waitUntilWaiting()
+  #expect(await prepared.probe.shortlists.map { $0.map(\.destination) } == [[prepared.prep, prepared.study]])
+  await prepared.probe.gate.openGate()
+  #expect(await waitForCompletion(prepared.observed, timeout: .seconds(1)))
+  #expect(fixture.saver.moveReceipts == [savedReceipt])
+  #expect(fixture.saver.destinationIDs == [prepared.study.noteID])
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == prepared.study.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(fixture.coordinator.phase == .saved(prepared.study))
+  let movedRows = try await fixture.history.list()
+  #expect(movedRows.count == 1)
+  let movedRow = try #require(movedRows.first)
+  #expect(movedRow.id == savedRow.id)
+  #expect(movedRow.destination == prepared.study)
+  #expect(movedRow.requiresInboxReview == nil)
+  #expect(movedRow.rawTranscript == automaticAdviceSpoken)
+  #expect(movedRow.cleanedTranscript == automaticAdviceSpoken)
+}
+
+@Test @MainActor
+func automaticInboxAdviceMoveUndoReturnsTheCaptureToInboxWithItsCleanedText() async throws {
+  let prepared = try makeAutomaticInboxAdviceFixture(advice: { $0 })
+  let fixture = prepared.fixture
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  let inboxReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  await prepared.probe.gate.waitUntilWaiting()
+  await prepared.probe.gate.openGate()
+  #expect(await waitForCompletion(prepared.observed, timeout: .seconds(1)))
+  let movedReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(movedReceipt.noteID == prepared.study.noteID)
+
+  #expect(await fixture.coordinator.performRecoveryAction() == nil)
+  #expect(fixture.saver.undoReceipts.isEmpty)
+  #expect(fixture.saver.savedTexts == [automaticAdviceSpoken])
+  #expect(fixture.saver.moveReceipts == [inboxReceipt, movedReceipt])
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == fixture.inbox.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(fixture.coordinator.phase == .saved(fixture.inbox))
+  let restore = try #require(fixture.coordinator.inboxDestinationMenuSnapshot())
+  #expect(restore.currentDestinationID == fixture.inbox.noteID)
+  #expect(restore.ambiguity.choices.map(\.destination) == [prepared.prep, prepared.study])
+  let rows = try await fixture.history.list()
+  #expect(rows.count == 1)
+  let restoredRow = try #require(rows.first)
+  #expect(restoredRow.destination?.noteID == fixture.inbox.noteID)
+  #expect(restoredRow.requiresInboxReview == true)
+  #expect(restoredRow.cleanedTranscript == automaticAdviceSpoken)
+
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: restoredRow.id, noteID: prepared.study.noteID
+  ) == .completed)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == prepared.study.noteID)
+}
+
+@Test @MainActor
+func automaticInboxAdviceMoveReversalFailureKeepsUndoWithoutDeletingTheCapture() async throws {
+  let prepared = try makeAutomaticInboxAdviceFixture(advice: { $0 })
+  let fixture = prepared.fixture
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  await prepared.probe.gate.waitUntilWaiting()
+  await prepared.probe.gate.openGate()
+  #expect(await waitForCompletion(prepared.observed, timeout: .seconds(1)))
+  let movedReceipt = try #require(fixture.coordinator.recoveryReceipt)
+
+  fixture.saver.moveSucceeds = false
+  #expect(await fixture.coordinator.performRecoveryAction() == nil)
+  #expect(fixture.saver.undoReceipts.isEmpty)
+  #expect(fixture.saver.savedTexts == [automaticAdviceSpoken])
+  #expect(fixture.coordinator.recoveryReceipt == movedReceipt)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(try await fixture.history.list().first?.destination == prepared.study)
+
+  fixture.saver.moveSucceeds = true
+  #expect(await fixture.coordinator.performRecoveryAction() == nil)
+  #expect(fixture.saver.undoReceipts.isEmpty)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == fixture.inbox.noteID)
+  #expect(try await fixture.history.list().first?.destination?.noteID == fixture.inbox.noteID)
+}
+
+@Test @MainActor
+func automaticInboxAdviceMoveHoldsUnsupportedAndSingleOptionAmbiguity() async throws {
+  let noCue = try makeAutomaticInboxAdviceFixture(
+    spoken: "The calculus proof is due Friday.",
+    cleaned: "The calculus proof is due Friday.",
+    advice: { $0 }
+  )
+  await noCue.fixture.coordinator.start(mode: .smartCapture)
+  await noCue.fixture.coordinator.finish()
+  await noCue.probe.gate.waitUntilWaiting()
+  await noCue.probe.gate.openGate()
+  #expect(await waitForCompletion(noCue.observed, timeout: .seconds(1)))
+  #expect(noCue.fixture.saver.moveCount == 0)
+  #expect(noCue.fixture.saver.destinationIDs == [noCue.fixture.inbox.noteID])
+  #expect(
+    noCue.fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.choices.first?.destination
+      == noCue.study
+  )
+
+  let singleOption = try makeAutomaticInboxAdviceFixture(advice: { $0 }, extraDestinations: 0)
+  await singleOption.fixture.coordinator.start(mode: .smartCapture)
+  await singleOption.fixture.coordinator.finish()
+  await singleOption.probe.gate.waitUntilWaiting()
+  await singleOption.probe.gate.openGate()
+  #expect(await waitForCompletion(singleOption.observed, timeout: .seconds(1)))
+  #expect(singleOption.fixture.saver.moveCount == 0)
+  #expect(singleOption.fixture.saver.destinationIDs == [singleOption.fixture.inbox.noteID])
+  #expect(singleOption.fixture.coordinator.recoveryReceipt?.noteID == singleOption.fixture.inbox.noteID)
+}
+
+@Test(arguments: ["supported", "review-only", "near-tie", "second-topic", "unknown-clause", "stale-library"])
+@MainActor
+func implicitInboxAdviceNeedsIndependentUncontestedSingleTopicSupport(scenario: String) async throws {
+  let spoken = scenario == "second-topic"
+    ? "The calculus proof is due Friday. Renew the vehicle registration."
+    : scenario == "unknown-clause"
+      ? "The calculus proof is due Friday, and call the pediatrician."
+      : "The calculus proof is due Friday."
+  let prepared = try makeAutomaticInboxAdviceFixture(
+    spoken: spoken, cleaned: spoken, advice: { $0 }
+  )
+  let fixture = prepared.fixture
+  if scenario != "review-only" {
+    fixture.coordinator.automaticallyMovesImplicitInboxAdvice = true
+  }
+  fixture.saver.semanticContexts[prepared.study.noteID] = "The calculus proof is due Friday."
+  fixture.saver.semanticContexts[prepared.prep.noteID] = "BAT soldering diagrams"
+  if scenario == "near-tie" {
+    let sibling = DictationDestination(noteID: UUID(), title: "Calculus Homework")
+    fixture.saver.destinations.append(sibling)
+    fixture.saver.semanticContexts[sibling.noteID] = "The calculus proof is due Friday."
+  }
+  if scenario == "second-topic" {
+    let vehicle = DictationDestination(noteID: UUID(), title: "Vehicle Registration")
+    fixture.saver.destinations.append(vehicle)
+    fixture.saver.semanticContexts[vehicle.noteID] = "Renew the vehicle registration."
+  }
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(fixture.saver.savedTexts == [spoken])
+  await prepared.probe.gate.waitUntilWaiting()
+  if scenario == "stale-library" {
+    let added = DictationDestination(noteID: UUID(), title: "Calculus Homework")
+    fixture.saver.destinations.append(added)
+    fixture.saver.semanticContexts[added.noteID] = "The calculus proof is due Friday."
+  }
+  await prepared.probe.gate.openGate()
+  #expect(await waitForCompletion(prepared.observed, timeout: .seconds(2)))
+  if scenario == "supported" {
+    #expect(fixture.saver.destinationIDs == [prepared.study.noteID])
+    #expect(try await fixture.history.list().first?.destination == prepared.study)
+    #expect(await fixture.coordinator.performRecoveryAction() == nil)
+    #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+    #expect(fixture.saver.savedTexts == [spoken])
+    #expect(try await fixture.history.list().first?.destination == fixture.inbox)
+  } else {
+    #expect(fixture.saver.moveCount == 0)
+    #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+    #expect(fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.choices.first?.destination
+      == prepared.study)
+    if scenario == "review-only" {
+      let row = try #require(try await fixture.history.list().first)
+      #expect(row.destination == fixture.inbox)
+      #expect(row.cleanedTranscript == spoken)
+      #expect(row.requiresInboxReview == true)
+    }
+  }
+}
+
+@Test @MainActor
+func automaticInboxAdviceMoveHoldsWhileTheReviewMenuIsOpen() async throws {
+  let prepared = try makeAutomaticInboxAdviceFixture(advice: { $0 })
+  let fixture = prepared.fixture
+  fixture.coordinator.setInboxReviewPresented(true)
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  await prepared.probe.gate.waitUntilWaiting()
+  await prepared.probe.gate.openGate()
+  #expect(await waitForCompletion(prepared.observed, timeout: .seconds(1)))
+  #expect(fixture.saver.moveCount == 0)
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(try await fixture.history.list().first?.requiresInboxReview == true)
+}
+
+@Test @MainActor
+func automaticInboxAdviceMoveDoesNotTeachLocalCorrections() async throws {
+  let prepared = try makeAutomaticInboxAdviceFixture(advice: { $0 })
+  let fixture = prepared.fixture
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  await prepared.probe.gate.waitUntilWaiting()
+  await prepared.probe.gate.openGate()
+  #expect(await waitForCompletion(prepared.observed, timeout: .seconds(1)))
+  #expect(fixture.saver.moveCount == 1)
+
+  fixture.coordinator.automaticallyMovesInboxAdvice = false
+  fixture.router.result = .ambiguous([
+    .init(destination: prepared.prep, contextHint: ""),
+    .init(destination: prepared.study, contextHint: "Synthetic calculus"),
+  ])
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  #expect(
+    fixture.coordinator.routingAmbiguity?.choices.map(\.destination)
+      == [prepared.prep, prepared.study]
+  )
+}
+
+@Test @MainActor
+func dictationReservationCancelsAnInFlightInboxAdviceMove() async throws {
+  let holdGate = Gate()
+  let prepared = try makeAutomaticInboxAdviceFixture(
+    advice: { $0 },
+    holdSleeper: { _ in await holdGate.wait() }
+  )
+  let fixture = prepared.fixture
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  await prepared.probe.gate.waitUntilWaiting()
+
+  let session = try #require(fixture.coordinator.beginShortcut(editor: nil))
+  await prepared.probe.gate.openGate()
+  try await Task.sleep(for: .milliseconds(100))
+  #expect(fixture.saver.moveCount == 0)
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(try await fixture.history.list().first?.requiresInboxReview == true)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == fixture.inbox.noteID)
+
+  await fixture.coordinator.cancelShortcut(session)
+  await fixture.coordinator.waitForShortcutTerminal(session)
+  #expect(fixture.saver.moveCount == 0)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() != nil)
+}
+
+@Test @MainActor
+func parkedReplayAdviceMoveSurvivesTheNextReplayTakingPresentation() async throws {
+  let prep = DictationDestination(noteID: UUID(), title: "BAT Prep")
+  let study = DictationDestination(noteID: UUID(), title: "BAT Study")
+  let cleaned = "I need to reserve a timed bench slot for the BAT."
+  let probe = InboxAdviceProbe(response: study.noteID)
+  let cleaner = FakeNoteCleaner(.accepted(cleaned))
+  let fixture = try Fixture(inboxAdvisor: probe)
+  fixture.coordinator.setNoteCleaner(cleaner)
+  fixture.coordinator.automaticallyMovesInboxAdvice = true
+  let observed = CompletionProbe()
+  fixture.coordinator.setInboxAdviceObserver { Task { await observed.complete() } }
+  fixture.saver.destinations += [prep, study]
+  fixture.router.result = .ambiguous([
+    .init(destination: prep, contextHint: ""),
+    .init(destination: study, contextHint: "Synthetic calculus"),
+  ])
+  fixture.enhanced.finalText = automaticAdviceSpoken
+
+  let replay = await fixture.coordinator.replayPendingDictation(
+    id: UUID(), audioDuration: .seconds(2)
+  )
+  guard case .finished(let replayOutcome) = replay else {
+    Issue.record("The parked capture never finished replaying")
+    return
+  }
+  #expect(replayOutcome == .saved(mode: .smartCapture, cleanup: .cleaned, destination: fixture.inbox))
+  let inboxReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(fixture.saver.deferredCaptureIDs.count == 1)
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(fixture.saver.moveCount == 0)
+  let savedRow = try #require(try await fixture.history.list().first)
+  #expect(savedRow.destination == fixture.inbox)
+  #expect(savedRow.requiresInboxReview == true)
+
+  await probe.gate.waitUntilWaiting()
+  #expect(fixture.saver.replaceCalls.map(\.old) == [automaticAdviceSpoken])
+  #expect(fixture.saver.replaceCalls.map(\.new) == [cleaned])
+
+  let nextGate = Gate()
+  fixture.enhanced.finishGate = nextGate
+  fixture.enhanced.finalText = nil
+  let nextReplay = Task { @MainActor in
+    _ = await fixture.coordinator.replayPendingDictation(id: UUID(), audioDuration: .seconds(1))
+  }
+  try await Task.sleep(for: .milliseconds(100))
+  await probe.gate.openGate()
+  #expect(await waitForCompletion(observed, timeout: .seconds(2)))
+
+  #expect(fixture.saver.moveReceipts.map(\.captureID) == [inboxReceipt.captureID])
+  #expect(fixture.saver.moveReceipts.map(\.insertedSuffix) == [cleaned])
+  #expect(fixture.saver.destinationIDs == [study.noteID])
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == study.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() == nil)
+  let movedRow = try #require(try await fixture.history.list().first)
+  #expect(movedRow.destination == study)
+  #expect(movedRow.requiresInboxReview == nil)
+  #expect(movedRow.cleanedTranscript == cleaned)
+
+  await nextGate.openGate()
+  await nextReplay.value
+  #expect(try await fixture.history.list().count == 1)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == study.noteID)
+
+  #expect(await fixture.coordinator.performRecoveryAction() == nil)
+  #expect(fixture.saver.undoReceipts.isEmpty)
+  #expect(fixture.saver.moveReceipts.count == 2)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == fixture.inbox.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(fixture.coordinator.phase == .saved(fixture.inbox))
+  let restoredRow = try #require(try await fixture.history.list().first)
+  #expect(restoredRow.destination == fixture.inbox)
+  #expect(restoredRow.requiresInboxReview == true)
+  #expect(restoredRow.cleanedTranscript == cleaned)
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() != nil)
+}
+
+@Test(arguments: [false, true])
+@MainActor
+func inboxAdviceMoveNeedsASpokenCueThatTheVocabularySwapDidNotCreate(swapped: Bool) async throws {
+  let prep = DictationDestination(noteID: UUID(), title: "BAT Prep")
+  let study = DictationDestination(noteID: UUID(), title: "BAT Study")
+  let probe = InboxAdviceProbe(response: study.noteID)
+  let processing = ProcessingProbe(result: DictationProcessingResult(
+    rawTranscript: "for the batty I need to reserve a timed bench slot",
+    dictionaryBaseline: "for the batty I need to reserve a timed bench slot",
+    cleanedTranscript: nil,
+    insertedText: automaticAdviceSpoken,
+    cleanupOutcome: .cleaned,
+    measurements: .empty,
+    vocabularySwaps: swapped
+      ? [VocabularySwap(term: "BAT", spoken: "batty", occurrence: 0, termOccurrences: 1)]
+      : []
+  ))
+  let fixture = try Fixture(processing: processing, inboxAdvisor: probe)
+  fixture.coordinator.automaticallyMovesInboxAdvice = true
+  let observed = CompletionProbe()
+  fixture.coordinator.setInboxAdviceObserver { Task { await observed.complete() } }
+  fixture.saver.destinations += [prep, study]
+  fixture.router.result = .ambiguous([
+    .init(destination: prep, contextHint: ""),
+    .init(destination: study, contextHint: "Synthetic calculus"),
+  ])
+
+  await dictate(fixture)
+  #expect(fixture.saver.savedTexts == [automaticAdviceSpoken])
+  await probe.gate.waitUntilWaiting()
+  await probe.gate.openGate()
+  #expect(await waitForCompletion(observed, timeout: .seconds(2)))
+
+  let expectedNoteID = swapped ? fixture.inbox.noteID : study.noteID
+  #expect(fixture.saver.moveCount == (swapped ? 0 : 1))
+  #expect(fixture.saver.destinationIDs == [expectedNoteID])
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == expectedNoteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(
+    fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.choices.first?.destination
+      == (swapped ? study : nil)
+  )
+  #expect(try await fixture.history.list().first?.requiresInboxReview == (swapped ? true : nil))
+}
+
+@Test @MainActor
+func automaticInboxAdviceMoveWriteSurvivesAForegroundPress() async throws {
+  let holdGate = Gate()
+  let prepared = try makeAutomaticInboxAdviceFixture(
+    advice: { $0 },
+    holdSleeper: { _ in await holdGate.wait() }
+  )
+  let fixture = prepared.fixture
+  let moveGate = Gate()
+  fixture.saver.moveGate = moveGate
+  fixture.saver.moveObservesCancellation = true
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  await prepared.probe.gate.waitUntilWaiting()
+  await prepared.probe.gate.openGate()
+  await moveGate.waitUntilWaiting()
+
+  let press = ContinuousClock().now
+  let session = try #require(fixture.coordinator.beginShortcut(
+    editor: nil, physicalGesture: .init(pressedAt: press)
+  ))
+  try await Task.sleep(for: .milliseconds(100))
+  await moveGate.openGate()
+  try await Task.sleep(for: .milliseconds(100))
+
+  #expect(!fixture.saver.moveCancellationObserved)
+  #expect(fixture.saver.moveReceipts.count == 1)
+  #expect(fixture.saver.destinationIDs == [prepared.study.noteID])
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == prepared.study.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+
+  await fixture.coordinator.endShortcut(
+    session,
+    physicalGesture: .init(pressedAt: press, releasedAt: press.advanced(by: .milliseconds(50)))
+  )
+  await fixture.coordinator.waitForShortcutTerminal(session)
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == prepared.study.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(await fixture.coordinator.performRecoveryAction() == nil)
+  #expect(fixture.saver.undoReceipts.isEmpty)
+  #expect(fixture.saver.moveReceipts.count == 2)
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+}
+
+@Test @MainActor
+func parkedReplayMovesWithAnImmediateAdvisorAndNoNoteClean() async throws {
+  let prep = DictationDestination(noteID: UUID(), title: "BAT Prep")
+  let study = DictationDestination(noteID: UUID(), title: "BAT Study")
+  let probe = InboxAdviceProbe(response: study.noteID)
+  await probe.gate.openGate()
+  let fixture = try Fixture(inboxAdvisor: probe)
+  fixture.coordinator.automaticallyMovesInboxAdvice = true
+  let observed = CompletionProbe()
+  fixture.coordinator.setInboxAdviceObserver { Task { await observed.complete() } }
+  fixture.saver.destinations += [prep, study]
+  fixture.router.result = .ambiguous([
+    .init(destination: prep, contextHint: ""),
+    .init(destination: study, contextHint: "Synthetic calculus"),
+  ])
+  fixture.enhanced.finalText = automaticAdviceSpoken
+
+  let replay = await fixture.coordinator.replayPendingDictation(
+    id: UUID(), audioDuration: .seconds(2)
+  )
+  guard case .finished = replay else {
+    Issue.record("The parked capture never finished replaying")
+    return
+  }
+  #expect(await waitForCompletion(observed, timeout: .seconds(2)))
+
+  #expect(fixture.saver.moveReceipts.map(\.insertedSuffix) == [automaticAdviceSpoken])
+  #expect(fixture.saver.destinationIDs == [study.noteID])
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == study.noteID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  let movedRow = try #require(try await fixture.history.list().first)
+  #expect(movedRow.destination == study)
+  #expect(movedRow.requiresInboxReview == nil)
+}
+
+@Test @MainActor
+func parkedReplayWaitsForTheMoveItWouldOtherwiseOverlap() async throws {
+  let prep = DictationDestination(noteID: UUID(), title: "BAT Prep")
+  let study = DictationDestination(noteID: UUID(), title: "BAT Study")
+  let cleaned = "I need to reserve a timed bench slot for the BAT."
+  let probe = InboxAdviceProbe(response: study.noteID)
+  let cleaner = FakeNoteCleaner(.accepted(cleaned))
+  let fixture = try Fixture(inboxAdvisor: probe)
+  fixture.coordinator.setNoteCleaner(cleaner)
+  fixture.coordinator.automaticallyMovesInboxAdvice = true
+  let observed = CompletionProbe()
+  fixture.coordinator.setInboxAdviceObserver { Task { await observed.complete() } }
+  fixture.saver.destinations += [prep, study]
+  fixture.router.result = .ambiguous([
+    .init(destination: prep, contextHint: ""),
+    .init(destination: study, contextHint: "Synthetic calculus"),
+  ])
+  fixture.enhanced.finalText = automaticAdviceSpoken
+
+  let replay = await fixture.coordinator.replayPendingDictation(
+    id: UUID(), audioDuration: .seconds(2)
+  )
+  guard case .finished(let replayOutcome) = replay else {
+    Issue.record("The parked capture never finished replaying")
+    return
+  }
+  #expect(replayOutcome == .saved(mode: .smartCapture, cleanup: .cleaned, destination: fixture.inbox))
+  let inboxReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  await probe.gate.waitUntilWaiting()
+
+  let moveGate = Gate()
+  fixture.saver.moveGate = moveGate
+  fixture.router.result = .inbox
+  fixture.enhanced.finalText = "um call the dentist"
+  await probe.gate.openGate()
+  await moveGate.waitUntilWaiting()
+  #expect(fixture.saver.moveCount == 1)
+
+  let nextReplay = Task { @MainActor in
+    _ = await fixture.coordinator.replayPendingDictation(id: UUID(), audioDuration: .seconds(1))
+  }
+  try await Task.sleep(for: .milliseconds(300))
+  #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+  #expect(fixture.coordinator.recoveryReceipt?.noteID == fixture.inbox.noteID)
+
+  await moveGate.openGate()
+  #expect(await waitForCompletion(observed, timeout: .seconds(2)))
+  await nextReplay.value
+
+  #expect(fixture.saver.moveReceipts.count == 1)
+  #expect(fixture.saver.moveReceipts.first?.insertedSuffix == cleaned)
+  #expect(fixture.saver.destinationIDs.count == 2)
+  #expect(fixture.saver.destinationIDs.last == fixture.inbox.noteID)
+  let movedRow = try #require(
+    try await fixture.history.list().first(where: { $0.id == inboxReceipt.captureID })
+  )
+  #expect(movedRow.destination == study)
+  #expect(movedRow.requiresInboxReview == nil)
+}
+
+@Test @MainActor
+func untranscribedRecordingIsPersistedAndQueuedInsteadOfFailing() async throws {
+  let processing = ProcessingProbe(
+    finishError: UntranscribedDictationRecording(samples: [0.25, -0.5], sampleRate: 16_000)
+  )
+  let fixture = try Fixture(processing: processing)
+  let store = PendingDictationStore(rootURL: pendingCoordinatorRoot())
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { _ in false },
+    canReplay: { false },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+
+  let pending = try #require(store.pending().first)
+  #expect(try store.samples(for: pending.id) == [0.25, -0.5])
+  #expect(fixture.historyController.temporaryRecoveryRecord == nil)
+  #expect(fixture.historyController.visibleRecords.map(\.id) == [pending.id])
+  #expect(fixture.historyController.canExportRecording(pending.id))
+  #expect(fixture.coordinator.phase == .idle)
+  #expect(fixture.coordinator.recoveryAction == nil)
+  #expect(try await fixture.history.list().isEmpty)
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  #expect(processing.beginCount == 2)
+  await fixture.coordinator.cancel()
+  #expect(store.pending().map(\.id) == [pending.id])
+}
+
+@Test @MainActor
+func parkedReplayWithTheRealRouterFilesASpokenCueToItsNoteWithoutReview() async throws {
+  let root = pendingCoordinatorRoot()
+  let id = UUID()
+  try PendingDictationStore(rootURL: root).persist(
+    id: id, samples: [0.25, -0.5], sampleRate: 16_000, capturedAt: Date()
+  )
+  let spoken = "For BAT I wanna start working upon more sanding and sealing"
+  let processing = ProcessingProbe(result: processingResult(spoken))
+  let fixture = try Fixture(processing: processing, destinationRouter: TopicAwareDictationRouter())
+  let bat = DictationDestination(noteID: UUID(), title: "BAT")
+  let school = DictationDestination(noteID: UUID(), title: "School")
+  fixture.saver.destinations += [bat, school]
+  fixture.saver.semanticContexts[bat.noteID] = "BAT\nwood filler\nfinish samples every Sunday\nsanding and sealing practice\n"
+  fixture.saver.semanticContexts[school.noteID] = "School\nchemistry lab\nhistory essay\ncalculus study group\n"
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+  await queue.refresh()
+  await queue.drain()
+
+  #expect(fixture.saver.savedTexts == ["I wanna start working upon more sanding and sealing"])
+  #expect(fixture.saver.destinationIDs == [bat.noteID])
+  let record = try #require(await fixture.history.list().first)
+  #expect(record.destination == bat)
+  #expect(record.requiresInboxReview == nil)
+  #expect(fixture.coordinator.routingAmbiguity == nil)
+}
+
+@Test func routingDiagnosticsNameWhyADecisionFellBackWithoutLoggingContent() {
+  let expired = DictationRoutingDiagnostics.summary(
+    decision: nil, candidates: 4, hasInbox: true, elapsed: .milliseconds(7), failure: DictationDeadlineExceeded.expired
+  )
+  #expect(expired == "routing outcome=failed reason=deadline-expired candidates=4 inbox=true elapsed_ms=7")
+  let cancelled = DictationRoutingDiagnostics.summary(
+    decision: nil, candidates: 0, hasInbox: false, elapsed: .zero, failure: CancellationError()
+  )
+  #expect(cancelled.contains("reason=cancelled"))
+  let ambiguous = DictationRoutingDiagnostics.summary(
+    decision: .ambiguous([]), candidates: 4, hasInbox: true, elapsed: .milliseconds(270), failure: nil
+  )
+  #expect(ambiguous == "routing outcome=ambiguous choices=0 reason=- candidates=4 inbox=true elapsed_ms=270")
+}
+
+@Test @MainActor
+func pendingDictationAfterRelaunchIsTranscribedAndFiledOnceThroughTheNormalPath() async throws {
+  let root = pendingCoordinatorRoot()
+  let id = UUID()
+  try PendingDictationStore(rootURL: root).persist(
+    id: id,
+    samples: [0.25, -0.5],
+    sampleRate: 16_000,
+    capturedAt: Date()
+  )
+  let processing = ProcessingProbe(result: processingResult("Recovered thought"))
+  let fixture = try Fixture(processing: processing)
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+  await queue.refresh()
+  #expect(fixture.historyController.pendingRecords.map(\.id) == [id])
+
+  await queue.drain()
+
+  #expect(replayer.consumedSamples == [[0.25, -0.5]])
+  #expect(processing.beginCount == 1)
+  #expect(processing.configurations.first?.engine == .enhancedLocal)
+  #expect(fixture.saver.savedTexts == ["Recovered thought"])
+  let record = try #require(await fixture.history.list().first)
+  #expect(record.id == id)
+  #expect(record.insertionOutcome == .saved)
+  #expect(store.pending().isEmpty)
+  #expect(fixture.historyController.pendingRecords.isEmpty)
+
+  try store.persist(id: id, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  await queue.drain()
+  #expect(processing.beginCount == 1)
+  #expect(fixture.saver.savedTexts == ["Recovered thought"])
+  #expect(store.pending().isEmpty)
+}
+
+@Test @MainActor
+func pendingDictationsReplayAndFileEvenWhileAnotherCapturesInboxReviewIsPending() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe(result: processingResult("Long multi topic capture"))
+  let fixture = try Fixture(processing: processing)
+  let project = DictationDestination(noteID: UUID(), title: "Project")
+  let personal = DictationDestination(noteID: UUID(), title: "Personal")
+  fixture.saver.destinations += [project, personal]
+  fixture.router.result = .ambiguous([
+    .init(destination: project, contextHint: "project"),
+    .init(destination: personal, contextHint: "personal"),
+  ])
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  let liveReview = try #require(fixture.coordinator.routingAmbiguity)
+  let first = UUID()
+  let second = UUID()
+  let now = Date()
+  try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+  try store.persist(id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1))
+  await queue.refresh()
+
+  await queue.drain()
+
+  #expect(replayer.consumedSamples == [[0.25], [0.5]])
+  #expect(processing.beginCount == 3)
+  #expect(fixture.saver.savedTexts.count == 3)
+  #expect(store.pending().isEmpty)
+  let saved = Set(try await fixture.history.list().filter { $0.insertionOutcome == .saved }.map(\.id))
+  #expect(saved.isSuperset(of: [liveReview.captureID, first, second]))
+  let onScreenReview = try #require(fixture.coordinator.routingAmbiguity)
+  #expect(onScreenReview.captureID == liveReview.captureID)
+  #expect(fixture.coordinator.recoveryReceipt?.captureID == liveReview.captureID)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+}
+
+@Test @MainActor
+func pendingDictationShutdownKeepsReleasedSmartAudioReplayableAfterRelaunch() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe(finishBlocksUntilCancel: true)
+  let fixture = try Fixture(processing: processing, historyEnabled: false)
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { false }, publish: { _ in }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  await fixture.coordinator.start(mode: .smartCapture)
+  let id = try #require(processing.configurations.first?.captureID)
+  let finish = Task { await fixture.coordinator.finish() }
+  await processing.waitUntilFinishStarted()
+  let samples: [Float] = [0.25, -0.5]
+  let didCheckpoint = await queue.checkpoint(
+    .init(samples: samples, sampleRate: 16_000), id: id, automaticallyFiles: true
+  )
+  #expect(didCheckpoint)
+
+  await fixture.coordinator.cancelForShutdown()
+  await finish.value
+
+  #expect(processing.sessionCancelCount == 1)
+  #expect(fixture.coordinator.phase == .idle)
+  #expect(fixture.saver.savedTexts.isEmpty)
+  let reopened = PendingDictationStore(rootURL: root)
+  #expect(reopened.pending().map(\.id) == [id])
+  #expect(reopened.pending().first?.canReplay == true)
+  #expect(try reopened.samples(for: id) == samples)
+
+  let restarted = try Fixture(
+    processing: ProcessingProbe(result: processingResult("Recovered after Quit")),
+    historyEnabled: false
+  )
+  let restartedQueue = PendingDictationQueue(
+    store: reopened, isFiled: { _ in false }, canReplay: { true }, publish: { _ in }
+  )
+  restarted.coordinator.setPendingDictationQueue(restartedQueue)
+  let replayer = ConsumingPendingReplayer(queue: restartedQueue, coordinator: restarted.coordinator)
+  restartedQueue.replayer = replayer
+  await restartedQueue.drain()
+
+  #expect(restarted.saver.deferredCaptureIDs == [id])
+  #expect(restarted.saver.savedTexts == ["Recovered after Quit"])
+  #expect(reopened.pending().isEmpty)
+  #expect(try await restarted.history.list().isEmpty)
+}
+
+@Test @MainActor
+func pendingDictationExplicitCancelRemainsExportOnlyEvenWhenShutdownOverlaps() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let drain = Gate()
+  let processing = ProcessingProbe(finishBlocksUntilCancel: true, drainGate: drain)
+  let fixture = try Fixture(processing: processing)
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { false }, publish: { _ in }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  await fixture.coordinator.start(mode: .smartCapture)
+  let id = try #require(processing.configurations.first?.captureID)
+  let finish = Task { await fixture.coordinator.finish() }
+  await processing.waitUntilFinishStarted()
+  let didCheckpoint = await queue.checkpoint(
+    .init(samples: [0.25], sampleRate: 16_000), id: id, automaticallyFiles: true
+  )
+  #expect(didCheckpoint)
+
+  let cancel = Task { await fixture.coordinator.cancel() }
+  await drain.waitUntilWaiting()
+  await fixture.coordinator.cancelForShutdown()
+  await drain.openGate()
+  await cancel.value
+  await finish.value
+
+  let reopened = PendingDictationStore(rootURL: root)
+  #expect(reopened.pending().first?.exportReason == .cancelled)
+  #expect(reopened.pending().first?.canReplay == false)
+  #expect(try reopened.samples(for: id) == [0.25])
+  #expect(fixture.saver.savedTexts.isEmpty)
+}
+
+@Test @MainActor
+func pendingDictationShutdownDoesNotFinalizeAnUnreleasedRecording() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe()
+  let fixture = try Fixture(processing: processing)
+  let store = PendingDictationStore(rootURL: root)
+  fixture.coordinator.setPendingDictationQueue(PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { false }, publish: { _ in }
+  ))
+  await fixture.coordinator.start(mode: .smartCapture)
+  #expect(fixture.coordinator.phase == .listening(mode: .smartCapture, engine: .standard))
+
+  await fixture.coordinator.cancelForShutdown()
+
+  #expect(fixture.coordinator.phase == .idle)
+  #expect(processing.stopOrigins.isEmpty)
+  #expect(processing.sessionCancelCount == 1)
+  #expect(store.pending().isEmpty)
+}
+
+@Test @MainActor
+func pendingDictationCheckpointUsesDeferredFilingAndClearsAfterSuccessWithHistoryOff() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PendingDictationStore(rootURL: root)
+  let processing = ProcessingProbe(result: processingResult("Transcribed by Apple"))
+  let fixture = try Fixture(processing: processing, historyEnabled: false)
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { false },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  await fixture.coordinator.start(mode: .smartCapture)
+  let id = try #require(processing.configurations.first?.captureID)
+  await queue.checkpoint(.init(samples: [0.25], sampleRate: 16_000), id: id, automaticallyFiles: true)
+  #expect(store.pending().map(\.id) == [id])
+
+  await fixture.coordinator.finish()
+
+  #expect(fixture.saver.deferredCaptureIDs == [id])
+  #expect(fixture.saver.savedTexts == ["Transcribed by Apple"])
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(store.pending().isEmpty)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+private enum PendingDictationReviewHistory: CaseIterable {
+  case disabled, writeFails, saved, secondFilingFails
+}
+
+@Test(arguments: PendingDictationReviewHistory.allCases)
+@MainActor
+private func pendingDictationQueueDrainsEveryParkedCaptureWhateverTheHistoryReviewState(
+  _ history: PendingDictationReviewHistory
+) async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PendingDictationStore(rootURL: root)
+  let first = UUID()
+  let second = UUID()
+  let now = Date()
+  try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+  try store.persist(
+    id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+  )
+  let fixture = try Fixture(
+    processing: ProcessingProbe(result: processingResult("Ambiguous recovered speech")),
+    historyEnabled: history == .saved || history == .writeFails,
+    historySaveError: history == .writeFails ? TestError.failed : nil
+  )
+  let project = DictationDestination(noteID: UUID(), title: "Project")
+  fixture.saver.destinations.append(project)
+  fixture.router.result = .ambiguous([.init(destination: project, contextHint: "")])
+  if history == .secondFilingFails { fixture.saver.deniedDeferredCaptureID = second }
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { true },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+
+  await queue.drain()
+
+  if history == .saved {
+    #expect(fixture.saver.deferredCaptureIDs == [first, second])
+    #expect(store.pending().isEmpty)
+    #expect(fixture.coordinator.inboxDestinationMenuSnapshot()?.ambiguity.captureID == first)
+    let reviewed = fixture.historyController.records.filter { $0.requiresInboxReview == true }
+    #expect(Set(reviewed.map(\.id)) == [first, second])
+    #expect(fixture.saver.moveCount == 0)
+  } else if history == .secondFilingFails {
+    #expect(fixture.saver.deferredCaptureIDs == [first, second])
+    #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID])
+    #expect(store.pending().map(\.id) == [second])
+    #expect(try store.samples(for: second) == [0.5])
+    #expect(try await fixture.history.list().isEmpty)
+    #expect(fixture.coordinator.recoveryAction == .undo)
+    #expect(fixture.coordinator.recoveryReceipt?.captureID == first)
+    #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+    #expect(fixture.saver.undoReceipts.map(\.captureID) == [first])
+    #expect(fixture.saver.savedTexts.isEmpty)
+    #expect(store.pending().map(\.id) == [second])
+  } else {
+    #expect(fixture.saver.deferredCaptureIDs == [first, second])
+    #expect(fixture.saver.destinationIDs == [fixture.inbox.noteID, fixture.inbox.noteID])
+    #expect(fixture.saver.moveCount == 0)
+    #expect(store.pending().isEmpty)
+    #expect(try await fixture.history.list().isEmpty)
+    #expect(fixture.coordinator.recoveryAction == .undo)
+    #expect(fixture.coordinator.recoveryReceipt?.captureID == first)
+    #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+    #expect(fixture.saver.undoReceipts.map(\.captureID) == [first])
+  }
+}
+
+@Test @MainActor
+func pendingDictationFilingFailureKeepsTranscriptAndRecordingAccessibleInHistory() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let id = UUID()
+  let store = PendingDictationStore(rootURL: root)
+  try store.persist(id: id, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  let processing = ProcessingProbe(result: processingResult("Recovered but not filed"))
+  let fixture = try Fixture(processing: processing)
+  fixture.saver.saveError = CocoaError(.fileWriteUnknown)
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { true },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.historyController.configurePendingRecordings(
+    recording: { await queue.recording(for: $0) },
+    discard: { await queue.discard($0) },
+    discardAll: { await queue.discardAll() }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+  await queue.refresh()
+
+  await queue.drain()
+
+  let records = fixture.historyController.visibleRecords
+  #expect(records.map(\.id) == [id])
+  #expect(records.first?.rawTranscript == "Recovered but not filed")
+  #expect(fixture.historyController.canExportRecording(id))
+  #expect(try store.samples(for: id) == [0.25])
+  #expect(await fixture.historyController.delete(id))
+  #expect(fixture.historyController.visibleRecords.isEmpty)
+  #expect(store.pending().isEmpty)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func pendingDictationReplayThatCannotFileDoesNotHoldTheNextOne(historyEnabled: Bool) async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = PendingDictationStore(rootURL: root)
+  let first = UUID()
+  let second = UUID()
+  let now = Date()
+  try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+  try store.persist(
+    id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+  )
+  let fixture = try Fixture(
+    processing: ProcessingProbe(result: processingResult("Recovered speech")),
+    historyEnabled: historyEnabled
+  )
+  fixture.saver.deniedDeferredCaptureID = first
+  let queue = PendingDictationQueue(
+    store: store, isFiled: { _ in false }, canReplay: { true },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+
+  await queue.drain()
+
+  #expect(fixture.saver.deferredCaptureIDs == [first, first, first, second])
+  #expect(store.pending().map(\.id) == [first])
+  #expect(try store.samples(for: first) == [0.25])
+}
+
+@MainActor
+private final class ConsumingPendingReplayer: PendingDictationReplaying {
+  private let queue: PendingDictationQueue
+  private let coordinator: DictationCoordinator
+  private(set) var consumedSamples: [[Float]] = []
+
+  init(queue: PendingDictationQueue, coordinator: DictationCoordinator) {
+    self.queue = queue
+    self.coordinator = coordinator
+  }
+
+  func replayPendingDictation(id: UUID, audioDuration: Duration) async -> PendingDictationReplayResult {
+    if let samples = queue.takeReplaySamples() { consumedSamples.append(samples) }
+    return await coordinator.replayPendingDictation(id: id, audioDuration: audioDuration)
+  }
+}
+
+private func pendingCoordinatorRoot() -> URL {
+  FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+}
+
+
+private final class FakeNoteCleaner: NoteCleaning, @unchecked Sendable {
+  private let lock = NSLock()
+  private var released: Bool
+  private var storedRequests: [NoteCleanupRequest] = []
+  private var storedCancelled = false
+  private let cooperative: Bool
+  var decision: NoteCleanupDecision
+  var error: Error?
+
+  init(_ decision: NoteCleanupDecision, held: Bool = false, cooperative: Bool = true) {
+    self.decision = decision
+    released = !held
+    self.cooperative = cooperative
+  }
+
+  private var storedPrewarms = 0
+
+  var prewarms: Int { lock.withLock { storedPrewarms } }
+  func prewarm() { lock.withLock { storedPrewarms += 1 } }
+
+  var requests: [NoteCleanupRequest] { lock.withLock { storedRequests } }
+
+  func waitUntilRequested() async {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while requests.isEmpty, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+  }
+
+  var wasCancelled: Bool { lock.withLock { storedCancelled } }
+  func release() { lock.withLock { released = true } }
+
+  func clean(_ request: NoteCleanupRequest) async throws -> NoteCleanupDecision {
+    lock.withLock { storedRequests.append(request) }
+    do {
+      while !lock.withLock({ released }) {
+        if cooperative { try Task.checkCancellation() }
+        try? await Task.sleep(for: .milliseconds(5))
+      }
+      if cooperative { try Task.checkCancellation() }
+    } catch {
+      lock.withLock { storedCancelled = true }
+      throw error
+    }
+    if let error { throw error }
+    return decision
+  }
+}
+
+@MainActor
+private final class NoteCleanLog {
+  private(set) var outcomes: [NoteCleanOutcome] = []
+
+  init(_ coordinator: DictationCoordinator) {
+    coordinator.setNoteCleanObserver { [weak self] in self?.outcomes.append($0) }
+  }
+
+  func wait(for count: Int = 1) async -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while outcomes.count < count, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    return outcomes.count >= count
+  }
+}
+
+@MainActor
+private func noteCleanFixture(
+  _ cleaner: FakeNoteCleaner?,
+  text: String = "um buy tea tomorrow",
+  timeout: Duration = .seconds(8),
+  inboxAdvisor: (any DictationInboxAdvising)? = nil
+) throws -> (fixture: Fixture, log: NoteCleanLog) {
+  let fixture = try Fixture(inboxAdvisor: inboxAdvisor)
+  fixture.coordinator.setNoteCleaner(cleaner)
+  fixture.coordinator.noteCleanTimeout = timeout
+  fixture.standard.finalText = text
+  return (fixture, NoteCleanLog(fixture.coordinator))
+}
+
+@MainActor
+private func dictate(_ fixture: Fixture) async {
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+}
+
+@Test @MainActor
+func noteCleanSavesAndRoutesRawFirstThenReplacesInPlaceAndOneUndoRemovesIt() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  await dictate(fixture)
+
+  let rawReceipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(fixture.saver.savedTexts == ["um buy tea tomorrow"])
+  #expect(fixture.router.transcripts == ["um buy tea tomorrow"])
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(fixture.saver.replaceCalls.isEmpty)
+  #expect(log.outcomes.isEmpty)
+
+  cleaner.release()
+  #expect(await log.wait())
+  #expect(cleaner.requests == [.init(rawText: "um buy tea tomorrow", protectedForms: [])])
+  #expect(log.outcomes.map(\.reason) == [.accepted])
+  #expect(log.outcomes.first?.replaced == true)
+  #expect(log.outcomes.first?.line.hasPrefix("Fleck note-clean outcome=replaced reason=accepted ms=") == true)
+  #expect(fixture.saver.replaceCalls.count == 1)
+  #expect(fixture.saver.replaceCalls[0].receipt == rawReceipt)
+  #expect(fixture.saver.replaceCalls[0].old == "um buy tea tomorrow")
+  #expect(fixture.saver.replaceCalls[0].new == "Buy tea tomorrow.")
+  #expect(fixture.coordinator.recoveryReceipt?.insertedSuffix == "Buy tea tomorrow.")
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  let cleaned = try #require(try await fixture.history.list().first)
+  #expect(cleaned.rawTranscript == "um buy tea tomorrow")
+  #expect(cleaned.cleanedTranscript == "Buy tea tomorrow.")
+  #expect(cleaned.cleanupOutcome == .cleaned)
+
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(fixture.saver.replaceCalls.count == 1)
+  #expect(log.outcomes.count == 1)
+  #expect(fixture.coordinator.recoveryAction == nil)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test(arguments: [
+  (NoteCleanupDecision.rejected, NoteCleanOutcome.Reason.rejected),
+  (NoteCleanupDecision.helperCold, NoteCleanOutcome.Reason.cold),
+  (NoteCleanupDecision.accepted("um buy tea tomorrow"), NoteCleanOutcome.Reason.identical),
+  (NoteCleanupDecision.accepted("  \n"), NoteCleanOutcome.Reason.rejected),
+]) @MainActor
+func noteCleanKeepsRawWithoutAnUndoEntryWhenNothingChanges(
+  decision: NoteCleanupDecision, reason: NoteCleanOutcome.Reason
+) async throws {
+  let (fixture, log) = try noteCleanFixture(FakeNoteCleaner(decision))
+  await dictate(fixture)
+  #expect(await log.wait())
+  #expect(log.outcomes.map(\.reason) == [reason])
+  #expect(log.outcomes.first?.replaced == false)
+  #expect(fixture.saver.replaceCalls.isEmpty)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(fixture.saver.savedTexts.isEmpty)
+}
+
+@Test @MainActor
+func noteCleanKeepsRawOnThrownErrorAndOnTheTimeoutBackstop() async throws {
+  let failing = FakeNoteCleaner(.rejected)
+  failing.error = TestError.failed
+  let (errored, errorLog) = try noteCleanFixture(failing)
+  await dictate(errored)
+  #expect(await errorLog.wait())
+  #expect(errorLog.outcomes.map(\.reason) == [.error])
+  #expect(errored.saver.replaceCalls.isEmpty)
+
+  let stuck = FakeNoteCleaner(.accepted("Buy tea."), held: true)
+  let (slow, slowLog) = try noteCleanFixture(stuck, timeout: .milliseconds(60))
+  await dictate(slow)
+  #expect(await slowLog.wait())
+  #expect(slowLog.outcomes.map(\.reason) == [.timeout])
+  #expect(slowLog.outcomes.first?.replaced == false)
+  #expect(stuck.wasCancelled)
+  #expect(slow.saver.replaceCalls.isEmpty)
+  #expect(slow.saver.savedTexts == ["um buy tea tomorrow"])
+  #expect(slow.coordinator.recoveryAction == .undo)
+}
+
+@Test @MainActor
+func noteCleanKeepsTheUsersEditWhenTheSpanChangedBeforeTheCleanedTextArrives() async throws {
+  let (fixture, log) = try noteCleanFixture(FakeNoteCleaner(.accepted("Buy tea tomorrow.")))
+  fixture.saver.replaceSucceeds = false
+  await dictate(fixture)
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(await log.wait())
+  #expect(log.outcomes.map(\.reason) == [.edited])
+  #expect(log.outcomes.first?.replaced == false)
+  #expect(fixture.saver.replaceCalls.count == 1)
+  #expect(fixture.coordinator.recoveryReceipt == receipt)
+  #expect(fixture.saver.savedTexts == ["um buy tea tomorrow"])
+  #expect(try await fixture.history.list().first?.cleanedTranscript == "um buy tea tomorrow")
+}
+
+@Test @MainActor
+func noteCleanWaitsForEachParkedReplayInOneDrainSoEveryCaptureIsCleaned() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe(result: processingResult("um buy tea tomorrow"))
+  let fixture = try Fixture(processing: processing)
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  fixture.coordinator.setNoteCleaner(cleaner)
+  let log = NoteCleanLog(fixture.coordinator)
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+  let first = UUID()
+  let second = UUID()
+  let now = Date()
+  try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+  try store.persist(id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1))
+  await queue.refresh()
+
+  let drain = Task { @MainActor in await queue.drain() }
+  await cleaner.waitUntilRequested()
+  try await Task.sleep(for: .milliseconds(150))
+  #expect(processing.beginCount == 1)
+  #expect(fixture.saver.savedTexts == ["um buy tea tomorrow"])
+  #expect(log.outcomes.isEmpty)
+
+  cleaner.release()
+  await drain.value
+  #expect(await log.wait(for: 2))
+  #expect(replayer.consumedSamples == [[0.25], [0.5]])
+  #expect(log.outcomes.map(\.reason) == [.accepted, .accepted])
+  #expect(log.outcomes.map(\.captureID) == [first, second])
+  #expect(fixture.saver.replaceCalls.map(\.receipt.captureID) == [first, second])
+  #expect(fixture.saver.replaceCalls.map(\.new) == ["Buy tea tomorrow.", "Buy tea tomorrow."])
+  #expect(store.pending().isEmpty)
+}
+
+@Test @MainActor
+func noteCleanWarmsUpAtTheStartAndSeesWhatWasHeardAsWellAsTheRulesText() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."))
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  fixture.cleaner.result = "Um, buy tea tomorrow."
+  await fixture.coordinator.start(mode: .smartCapture)
+  #expect(cleaner.prewarms == 1)
+  await fixture.coordinator.finish()
+  #expect(await log.wait())
+  #expect(cleaner.requests == [
+    .init(rawText: "Um, buy tea tomorrow.", protectedForms: [], dictatedText: "um buy tea tomorrow")
+  ])
+  #expect(fixture.router.transcripts == ["Um, buy tea tomorrow."])
+  let record = try #require(try await fixture.history.list().first)
+  #expect(record.rawTranscript == "um buy tea tomorrow")
+}
+
+@Test @MainActor
+func noteCleanDropsAPendingCleanWhenANewCaptureBeginsAndDiscardsTheLateResult() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  await dictate(fixture)
+  #expect(log.outcomes.isEmpty)
+  await cleaner.waitUntilRequested()
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  #expect(await log.wait())
+  #expect(log.outcomes.map(\.reason) == [.superseded])
+  #expect(fixture.coordinator.recoveryReceipt == nil)
+  cleaner.release()
+  try await Task.sleep(for: .milliseconds(60))
+  #expect(cleaner.wasCancelled)
+  #expect(fixture.saver.replaceCalls.isEmpty)
+  #expect(log.outcomes.count == 1)
+  await fixture.coordinator.cancel()
+}
+
+@Test @MainActor
+func noteCleanPressDuringADrainingHelperStartsTheNewCaptureAtOnce() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true, cooperative: false)
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  await dictate(fixture)
+  await cleaner.waitUntilRequested()
+  #expect(log.outcomes.isEmpty)
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  #expect(fixture.coordinator.phase == .listening(mode: .smartCapture, engine: .standard))
+  #expect(log.outcomes.map(\.reason) == [.superseded])
+  #expect(fixture.coordinator.recoveryReceipt == nil)
+
+  cleaner.release()
+  try await Task.sleep(for: .milliseconds(60))
+  #expect(fixture.saver.replaceCalls.isEmpty)
+  #expect(log.outcomes.count == 1)
+  await fixture.coordinator.cancel()
+}
+
+@Test @MainActor
+func noteCleanUndoBeforeArrivalRemovesTheDictationAndDiscardsTheLateResult() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  await dictate(fixture)
+  await cleaner.waitUntilRequested()
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(fixture.saver.savedTexts.isEmpty)
+  #expect(log.outcomes.map(\.reason) == [.undone])
+  cleaner.release()
+  try await Task.sleep(for: .milliseconds(60))
+  #expect(cleaner.wasCancelled)
+  #expect(fixture.saver.replaceCalls.isEmpty)
+  #expect(log.outcomes.count == 1)
+  #expect(fixture.coordinator.recoveryReceipt == nil)
+}
+
+@Test @MainActor
+func noteCleanShutdownDropsThePendingCleanAndKeepsTheSavedRaw() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  await dictate(fixture)
+  await cleaner.waitUntilRequested()
+  await fixture.coordinator.cancelForShutdown()
+  #expect(log.outcomes.map(\.reason) == [.superseded])
+  cleaner.release()
+  try await Task.sleep(for: .milliseconds(60))
+  #expect(fixture.saver.replaceCalls.isEmpty)
+  #expect(fixture.saver.savedTexts == ["um buy tea tomorrow"])
+}
+
+@Test @MainActor
+func noteCleanNeverRunsForAMultiNoteFilingPlan() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Cleaned."))
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  let (plan, _, _) = try await preparePartialFiling(fixture)
+  await dictate(fixture)
+  #expect(fixture.saver.savedFilingPlans == [plan])
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(log.outcomes.map(\.reason) == [.unsupported])
+  #expect(cleaner.requests.isEmpty)
+  #expect(fixture.saver.replaceCalls.isEmpty)
+}
+
+@Test @MainActor
+func noteCleanRunsForAParkedReplayAndKeepsOneUndo() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let id = UUID()
+  let store = PendingDictationStore(rootURL: root)
+  try store.persist(id: id, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  let processing = ProcessingProbe(result: processingResult("um recovered thought"))
+  let fixture = try Fixture(processing: processing)
+  let cleaner = FakeNoteCleaner(.accepted("Recovered thought."))
+  fixture.coordinator.setNoteCleaner(cleaner)
+  let log = NoteCleanLog(fixture.coordinator)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+  await queue.refresh()
+
+  await queue.drain()
+  #expect(await log.wait())
+
+  #expect(log.outcomes.map(\.reason) == [.accepted])
+  #expect(log.outcomes.first?.captureID == id)
+  #expect(cleaner.requests.map(\.rawText) == ["um recovered thought"])
+  #expect(fixture.saver.replaceCalls.count == 1)
+  #expect(fixture.saver.replaceCalls[0].new == "Recovered thought.")
+  #expect(fixture.coordinator.recoveryReceipt?.captureID == id)
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  let record = try #require(await fixture.history.list().first { $0.id == id })
+  #expect(record.cleanupOutcome == .cleaned)
+  #expect(record.cleanedTranscript == "Recovered thought.")
+}
+
+@Test @MainActor
+func noteCleanCleansAParkedReplayWithoutTakingOverTheReviewOnScreen() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe(result: processingResult("Long multi topic capture"))
+  let fixture = try Fixture(processing: processing)
+  let project = DictationDestination(noteID: UUID(), title: "Project")
+  let personal = DictationDestination(noteID: UUID(), title: "Personal")
+  fixture.saver.destinations += [project, personal]
+  fixture.router.result = .ambiguous([
+    .init(destination: project, contextHint: "project"),
+    .init(destination: personal, contextHint: "personal"),
+  ])
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+  await fixture.coordinator.start(mode: .smartCapture)
+  await fixture.coordinator.finish()
+  let liveReview = try #require(fixture.coordinator.routingAmbiguity)
+  let liveReceipt = try #require(fixture.coordinator.recoveryReceipt)
+
+  let cleaner = FakeNoteCleaner(.accepted("Long multi topic capture."))
+  fixture.coordinator.setNoteCleaner(cleaner)
+  let log = NoteCleanLog(fixture.coordinator)
+  let parked = UUID()
+  try store.persist(id: parked, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  await queue.refresh()
+
+  await queue.drain()
+  #expect(await log.wait())
+
+  #expect(log.outcomes.map(\.reason) == [.accepted])
+  #expect(log.outcomes.first?.captureID == parked)
+  #expect(fixture.saver.replaceCalls.count == 1)
+  #expect(fixture.saver.replaceCalls[0].receipt.captureID == parked)
+  #expect(fixture.coordinator.routingAmbiguity?.captureID == liveReview.captureID)
+  #expect(fixture.coordinator.recoveryReceipt == liveReceipt)
+  let record = try #require(await fixture.history.list().first { $0.id == parked })
+  #expect(record.cleanupOutcome == .cleaned)
+}
+
+@Test @MainActor
+func noteCleanParkedReplayWaitsForTheLiveCaptureCleanInsteadOfCancellingIt() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe(result: processingResult("um buy tea tomorrow"))
+  let fixture = try Fixture(processing: processing)
+  let project = DictationDestination(noteID: UUID(), title: "Project")
+  let personal = DictationDestination(noteID: UUID(), title: "Personal")
+  fixture.saver.destinations += [project, personal]
+  fixture.router.result = .ambiguous([
+    .init(destination: project, contextHint: "project"),
+    .init(destination: personal, contextHint: "personal"),
+  ])
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  fixture.coordinator.setNoteCleaner(cleaner)
+  let log = NoteCleanLog(fixture.coordinator)
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  let replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  queue.replayer = replayer
+  await dictate(fixture)
+  await cleaner.waitUntilRequested()
+  let liveReceipt = try #require(fixture.coordinator.recoveryReceipt)
+
+  let parked = UUID()
+  try store.persist(id: parked, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  await queue.refresh()
+  let drain = Task { @MainActor in await queue.drain() }
+  try await Task.sleep(for: .milliseconds(150))
+
+  #expect(processing.beginCount == 1)
+  #expect(log.outcomes.isEmpty)
+  #expect(cleaner.requests.count == 1)
+  #expect(cleaner.wasCancelled == false)
+  #expect(fixture.coordinator.recoveryReceipt == liveReceipt)
+
+  cleaner.release()
+  await drain.value
+  #expect(await log.wait(for: 2))
+  #expect(processing.beginCount == 2)
+  #expect(log.outcomes.first?.captureID == liveReceipt.captureID)
+  #expect(log.outcomes.first?.reason == .accepted)
+  #expect(log.outcomes.last?.captureID == parked)
+  #expect(log.outcomes.map(\.reason) == [.accepted, .accepted])
+  #expect(fixture.saver.replaceCalls.map(\.receipt.captureID) == [liveReceipt.captureID, parked])
+  #expect(cleaner.requests.count == 2)
+  #expect(cleaner.wasCancelled == false)
+}
+
+@MainActor
+private func parkedReplayBehindALiveClean(
+  _ fixture: Fixture, cleaner: FakeNoteCleaner, root: URL
+) async throws -> (queue: PendingDictationQueue, store: PendingDictationStore, parked: UUID) {
+  let store = PendingDictationStore(rootURL: root)
+  let queue = PendingDictationQueue(
+    store: store,
+    isFiled: { id in
+      fixture.historyController.records.contains { $0.id == id && $0.insertionOutcome == .saved }
+    },
+    canReplay: { true },
+    prepare: { await fixture.historyController.load() },
+    publish: { fixture.historyController.setPendingDictations($0) }
+  )
+  fixture.coordinator.setPendingDictationQueue(queue)
+  queue.replayer = ConsumingPendingReplayer(queue: queue, coordinator: fixture.coordinator)
+  await dictate(fixture)
+  await cleaner.waitUntilRequested()
+  let parked = UUID()
+  try store.persist(id: parked, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+  await queue.refresh()
+  return (queue, store, parked)
+}
+
+@Test @MainActor
+func noteCleanParkedReplayWaitingBehindACleanDoesNotStartAfterShutdown() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe(result: processingResult("um buy tea tomorrow"))
+  let fixture = try Fixture(processing: processing)
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  fixture.coordinator.setNoteCleaner(cleaner)
+  let (queue, store, parked) = try await parkedReplayBehindALiveClean(
+    fixture, cleaner: cleaner, root: root
+  )
+  let drain = Task { @MainActor in await queue.drain() }
+  try await Task.sleep(for: .milliseconds(150))
+  #expect(processing.beginCount == 1)
+
+  await fixture.coordinator.cancelForShutdown()
+  await drain.value
+  cleaner.release()
+
+  #expect(processing.beginCount == 1)
+  #expect(fixture.saver.savedTexts == ["um buy tea tomorrow"])
+  #expect(store.pending().map(\.id) == [parked])
+}
+
+@Test @MainActor
+func noteCleanParkedReplayWaitingBehindACleanYieldsToANewPressAndStaysQueued() async throws {
+  let root = pendingCoordinatorRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let processing = ProcessingProbe(result: processingResult("um buy tea tomorrow"))
+  let fixture = try Fixture(processing: processing)
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  fixture.coordinator.setNoteCleaner(cleaner)
+  let (queue, store, parked) = try await parkedReplayBehindALiveClean(
+    fixture, cleaner: cleaner, root: root
+  )
+  let drain = Task { @MainActor in await queue.drain() }
+  try await Task.sleep(for: .milliseconds(150))
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await drain.value
+  #expect(processing.beginCount == 2)
+  #expect(store.pending().map(\.id) == [parked])
+  await fixture.coordinator.cancel()
+  cleaner.release()
+  #expect(store.pending().map(\.id) == [parked])
+  #expect(processing.beginCount == 2)
+}
+
+@Test @MainActor
+func noteCleanRequestCarriesTheDestinationTitleOnlyWhenTheCaptureFiledToThatNote() async throws {
+  let destination = DictationDestination(noteID: UUID(), title: "Fleck")
+  let cleaner = FakeNoteCleaner(.rejected)
+  let (fixture, log) = try noteCleanFixture(cleaner, text: "um for Fleck I wanna label the controls")
+  fixture.router.result = .resolved(destination.noteID)
+  fixture.saver.destinations.append(destination)
+  await dictate(fixture)
+  #expect(await log.wait())
+  #expect(cleaner.requests.first?.destinationTitle == "Fleck")
+
+  let inboxCleaner = FakeNoteCleaner(.rejected)
+  let (inboxFixture, inboxLog) = try noteCleanFixture(inboxCleaner, text: "um for Fleck I wanna label the controls")
+  inboxFixture.router.result = .inbox
+  inboxFixture.saver.destinations.append(destination)
+  await dictate(inboxFixture)
+  #expect(await inboxLog.wait())
+  #expect(inboxCleaner.requests.first?.destinationTitle == nil)
+
+  let other = DictationDestination(noteID: UUID(), title: "Fleck notes")
+  let reviewCleaner = FakeNoteCleaner(.rejected)
+  let (reviewFixture, reviewLog) = try noteCleanFixture(reviewCleaner, text: "um for Fleck I wanna label the controls")
+  reviewFixture.router.result = .ambiguous([
+    .init(destination: destination, contextHint: ""),
+    .init(destination: other, contextHint: ""),
+  ])
+  reviewFixture.saver.destinations += [destination, other]
+  await dictate(reviewFixture)
+  #expect(await reviewLog.wait())
+  #expect(reviewCleaner.requests.first?.destinationTitle == nil)
+}
+
+@Test @MainActor
+func noteCleanIsInertWithoutACleaner() async throws {
+  let (fixture, log) = try noteCleanFixture(nil)
+  await dictate(fixture)
+  try await Task.sleep(for: .milliseconds(30))
+  #expect(log.outcomes.isEmpty)
+  #expect(fixture.saver.replaceCalls.isEmpty)
+  #expect(fixture.saver.savedTexts == ["um buy tea tomorrow"])
+}
+
+@Test(arguments: [
+  NoteCleanupDecision.accepted("Garden cover the lettuce with paper."),
+  .rejected, .helperCold, nil,
+]) @MainActor
+func filedCaptureWordingReplacesOnlyTheFiledSpanAndKeepsOneUndo(answer: NoteCleanupDecision?) async throws {
+  let raw = "Garden cover the lettuce before lunch"
+  let target = DictationDestination(noteID: UUID(), title: "Garden")
+  let (fixture, log) = try noteCleanFixture(answer.map { FakeNoteCleaner($0) }, text: raw)
+  fixture.saver.destinations.append(target)
+  fixture.router.result = .resolved(target.noteID)
+
+  await dictate(fixture)
+  #expect(await log.wait())
+  let replacement = try #require(fixture.saver.replaceCalls.first)
+  #expect(replacement.receipt.noteID == target.noteID)
+  #expect(replacement.old == raw)
+  let expected = answer == .accepted("Garden cover the lettuce with paper.")
+    ? "Cover the lettuce with paper." : "Cover the lettuce before lunch"
+  #expect(replacement.new == expected)
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(fixture.saver.savedTexts.isEmpty)
+}
+
+@Test @MainActor
+func filedCaptureWordingDoesNotRemoveATitleWhenRoutingStayedInInbox() async throws {
+  let raw = "Garden cover the lettuce before lunch"
+  let (fixture, log) = try noteCleanFixture(FakeNoteCleaner(.accepted(raw)), text: raw)
+  fixture.saver.destinations.append(.init(noteID: UUID(), title: "Garden"))
+  fixture.router.result = .inbox
+  await dictate(fixture)
+  #expect(await log.wait())
+  #expect(fixture.saver.replaceCalls.isEmpty)
+}
+
+@Test @MainActor
+func noteCleanSequencesInboxAdviceAfterTheCleanAndKeepsReviewOnTheReplacedReceipt() async throws {
+  let first = DictationDestination(noteID: UUID(), title: "Projects")
+  let second = DictationDestination(noteID: UUID(), title: "Homework")
+  let probe = InboxAdviceProbe(response: second.noteID)
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  let (fixture, log) = try noteCleanFixture(cleaner, inboxAdvisor: probe)
+  fixture.router.result = .ambiguous([
+    .init(destination: first, contextHint: ""),
+    .init(destination: second, contextHint: ""),
+  ])
+  fixture.saver.destinations += [first, second]
+  await dictate(fixture)
+  try await Task.sleep(for: .milliseconds(60))
+  #expect(await probe.transcripts.isEmpty)
+
+  cleaner.release()
+  #expect(await log.wait())
+  await probe.gate.waitUntilWaiting()
+  #expect(await probe.transcripts == ["um buy tea tomorrow"])
+  await probe.gate.openGate()
+
+  let replaced = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(replaced.insertedSuffix == "Buy tea tomorrow.")
+  #expect(fixture.coordinator.inboxDestinationMenuSnapshot() != nil)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: replaced.captureID, noteID: first.noteID
+  ) == .completed)
+  #expect(fixture.saver.moveReceipts == [replaced])
+  let record = try #require(try await fixture.history.list().first)
+  #expect(record.cleanedTranscript == "Buy tea tomorrow.")
+  #expect(record.destination == first)
+}
+
+@Test @MainActor
+func noteCleanSecondCaptureSupersedesTheFirstCleanAndReplacesOnlyItsOwnSpan() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  await dictate(fixture)
+  await cleaner.waitUntilRequested()
+  fixture.standard.finalText = "um call mum"
+  cleaner.decision = .accepted("Call Mum.")
+  await dictate(fixture)
+  cleaner.release()
+  #expect(await log.wait(for: 2))
+  #expect(log.outcomes.map(\.reason) == [.superseded, .accepted])
+  #expect(fixture.saver.replaceCalls.map(\.old) == ["um call mum"])
+  #expect(fixture.saver.replaceCalls.map(\.new) == ["Call Mum."])
+  #expect(fixture.saver.undoCount == 0)
+}
+
+@Test @MainActor
+func noteCleanDestinationChosenBeforeArrivalSurvivesTheHistoryUpdate() async throws {
+  let first = DictationDestination(noteID: UUID(), title: "Projects")
+  let second = DictationDestination(noteID: UUID(), title: "Homework")
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."), held: true)
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  fixture.router.result = .ambiguous([
+    .init(destination: first, contextHint: ""),
+    .init(destination: second, contextHint: ""),
+  ])
+  fixture.saver.destinations += [first, second]
+  await dictate(fixture)
+  let receipt = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: receipt.captureID, noteID: first.noteID
+  ) == .completed)
+  let moved = try #require(fixture.coordinator.recoveryReceipt)
+  #expect(moved.noteID == first.noteID)
+
+  cleaner.release()
+  #expect(await log.wait())
+  #expect(log.outcomes.map(\.reason) == [.accepted])
+  #expect(fixture.saver.replaceCalls.map(\.receipt) == [moved])
+  let record = try #require(try await fixture.history.list().first)
+  #expect(record.destination == first)
+  #expect(record.requiresInboxReview == nil)
+  #expect(record.cleanedTranscript == "Buy tea tomorrow.")
+
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(try await fixture.history.list().isEmpty)
+}
+
+@Test @MainActor
+func noteCleanLeavesTheCorrectionMemoryOnTheTextFilingSaw() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Fix it first."))
+  let (fixture, log) = try noteCleanFixture(
+    cleaner, text: "Replace the vise clamp before testing the workbench.")
+  let workshop = DictationDestination(noteID: UUID(), title: "Workshop")
+  let other = DictationDestination(noteID: UUID(), title: "Supplies")
+  fixture.saver.destinations += [other, workshop]
+  fixture.router.result = .ambiguous([
+    .init(destination: other, contextHint: ""), .init(destination: workshop, contextHint: ""),
+  ])
+  await dictate(fixture)
+  #expect(await log.wait())
+  #expect(log.outcomes.map(\.reason) == [.accepted])
+  let first = try #require(fixture.coordinator.routingAmbiguity)
+  #expect(await fixture.coordinator.chooseDestination(
+    captureID: first.captureID, noteID: workshop.noteID
+  ) == .completed)
+
+  fixture.standard.finalText = "Replace the vise clamp before testing the workbench tomorrow."
+  await dictate(fixture)
+  let second = try #require(fixture.coordinator.routingAmbiguity)
+  #expect(second.choices.map(\.destination) == [workshop, other])
+}
+
+@Test @MainActor
+func noteCleanSwapInFlightRefusesUndoButNeverDropsANewCapture() async throws {
+  let cleaner = FakeNoteCleaner(.accepted("Buy tea tomorrow."))
+  let (fixture, log) = try noteCleanFixture(cleaner)
+  let gate = Gate()
+  fixture.saver.replaceGate = gate
+  await dictate(fixture)
+  await gate.waitUntilWaiting()
+  #expect(fixture.saver.replaceCalls.count == 1)
+  #expect(!fixture.coordinator.canConfigureShortcut)
+  #expect(await fixture.coordinator.performRecoveryAction() == nil)
+  #expect(fixture.saver.undoCount == 0)
+
+  await fixture.coordinator.start(mode: .smartCapture)
+  await gate.openGate()
+  #expect(await log.wait())
+  #expect(log.outcomes.map(\.reason) == [.accepted])
+  #expect(log.outcomes.first?.replaced == true)
+  #expect(fixture.coordinator.recoveryReceipt == nil)
+  #expect(try await fixture.history.list().first?.cleanedTranscript == "Buy tea tomorrow.")
+  await fixture.coordinator.cancel()
+}
+
+@Test @MainActor
+func noteCleanShortTapDuringTheSwapRestoresTheReplacedReceiptAndOneUndoRemovesIt() async throws {
+  let threshold = Gate()
+  let fixture = try Fixture(holdSleeper: { _ in await threshold.wait() })
+  fixture.coordinator.setNoteCleaner(FakeNoteCleaner(.accepted("Buy tea tomorrow.")))
+  let log = NoteCleanLog(fixture.coordinator)
+  fixture.standard.finalText = "um buy tea tomorrow"
+  let replaceGate = Gate()
+  fixture.saver.replaceGate = replaceGate
+  await dictate(fixture)
+  await replaceGate.waitUntilWaiting()
+
+  let press = ContinuousClock().now
+  let session = try #require(fixture.coordinator.beginShortcut(
+    editor: nil, physicalGesture: .init(pressedAt: press)
+  ))
+  await replaceGate.openGate()
+  #expect(await log.wait())
+  #expect(log.outcomes.map(\.reason) == [.accepted])
+
+  await fixture.coordinator.endShortcut(
+    session,
+    physicalGesture: .init(pressedAt: press, releasedAt: press.advanced(by: .milliseconds(50)))
+  )
+  #expect(fixture.coordinator.recoveryAction == .undo)
+  #expect(fixture.coordinator.recoveryReceipt?.insertedSuffix == "Buy tea tomorrow.")
+  #expect(await fixture.coordinator.performRecoveryAction() == .completed)
+  #expect(fixture.saver.undoCount == 1)
+  #expect(fixture.saver.replaceCalls.count == 1)
+  #expect(fixture.coordinator.recoveryReceipt == nil)
 }

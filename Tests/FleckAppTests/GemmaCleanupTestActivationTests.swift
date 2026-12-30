@@ -14,17 +14,26 @@ private actor GemmaActivationProbe {
   private var waiters: [CheckedContinuation<Void, Never>] = []
   var error: Error?
   var blocksUntilCancelled = false
+  var blockedCallCount = 0
+  private(set) var cancelledCalls = 0
 
   func run(helper: URL, repository: URL) async throws {
     calls.append((helper, repository))
     let pending = waiters
     waiters.removeAll()
     pending.forEach { $0.resume() }
-    if blocksUntilCancelled {
-      try await Task.sleep(for: .seconds(30))
+    if blocksUntilCancelled || calls.count <= blockedCallCount {
+      do {
+        try await Task.sleep(for: .seconds(30))
+      } catch {
+        cancelledCalls += 1
+        throw error
+      }
     }
     if let error { throw error }
   }
+
+  func setBlockedCallCount(_ count: Int) { blockedCallCount = count }
 
   func waitUntilCalled() async {
     guard calls.isEmpty else { return }
@@ -94,7 +103,16 @@ func gemmaActivationUsesCleanupRootRoleAndCanonicalPackagedHelper() throws {
 
   let activation = GemmaCleanupTestActivation.make(
     applicationSupportURL: root,
-    bundleURL: bundle
+    bundleURL: bundle,
+    configurationFactory: { baseRoot, hooks in
+      try GemmaCleanupTestConfiguration.make(
+        admittedBaseRoot: baseRoot,
+        capacityProvider: { 64 << 30 },
+        modelMutationWillBegin: hooks.modelMutationWillBegin,
+        startup: hooks.startup,
+        calibrate: hooks.calibrate
+      )
+    }
   )
   let installer = try #require(
     activation.installer as? EnhancedModelManagerInstaller
@@ -267,4 +285,78 @@ private extension GemmaActivationProbe {
     blocksUntilCancelled = value
   }
 }
+@MainActor
+private func restoreSpeechYield() {
+  GemmaCleanupTestActivation.yieldsToSpeech = {
+    !GemmaCleanupCandidateComposition.canCoexistWithSpeech
+  }
+  GemmaCleanupTestActivation.speechIsBusy = nil
+  GemmaCleanupTestActivation.retryQuietPeriod = .seconds(60)
+}
+
+@Test @MainActor
+func gemmaProbeYieldsToADictationPressAndRetriesWhenIdle() async throws {
+  let test = try makeCleanupFixture(ready: true)
+  defer { test.fixture.cleanup() }
+  final class Busy { var value = false }
+  let busy = Busy()
+  GemmaCleanupTestActivation.yieldsToSpeech = { true }
+  GemmaCleanupTestActivation.speechIsBusy = { busy.value }
+  GemmaCleanupTestActivation.retryQuietPeriod = .milliseconds(600)
+  defer { restoreSpeechYield() }
+  let probe = GemmaActivationProbe()
+  await probe.setBlockedCallCount(1)
+  let activation = makeActivation(
+    fixture: test.fixture,
+    descriptor: test.descriptor,
+    bundleURL: test.fixture.root.appendingPathComponent("Fleck.app"),
+    probe: probe
+  )
+
+  let refresh = Task { @MainActor in await activation.installer.refresh() }
+  await probe.waitUntilCalled()
+  busy.value = true
+  var waited = 0
+  while await probe.cancelledCalls == 0, waited < 40 {
+    try await Task.sleep(for: .milliseconds(100))
+    waited += 1
+  }
+
+  #expect(await probe.cancelledCalls == 1)
+  #expect(await probe.calls.count == 1)
+  #expect(activation.installer.snapshot.phase != .installed)
+  #expect(test.fixture.manager.state == .ready)
+
+  let idleAt = ContinuousClock.now
+  busy.value = false
+  try await Task.sleep(for: .milliseconds(200))
+  #expect(await probe.calls.count == 1)
+  await refresh.value
+
+  #expect(ContinuousClock.now - idleAt >= .milliseconds(600))
+  #expect(await probe.calls.count == 2)
+  #expect(activation.installer.snapshot.phase == .installed)
+}
+
+@Test @MainActor
+func gemmaProbeRunsOnceWithoutASpeechBusyHook() async throws {
+  let test = try makeCleanupFixture(ready: true)
+  defer { test.fixture.cleanup() }
+  GemmaCleanupTestActivation.yieldsToSpeech = { true }
+  GemmaCleanupTestActivation.speechIsBusy = nil
+  defer { restoreSpeechYield() }
+  let probe = GemmaActivationProbe()
+  let activation = makeActivation(
+    fixture: test.fixture,
+    descriptor: test.descriptor,
+    bundleURL: test.fixture.root.appendingPathComponent("Fleck.app"),
+    probe: probe
+  )
+
+  await activation.installer.refresh()
+
+  #expect(await probe.calls.count == 1)
+  #expect(activation.installer.snapshot.phase == .installed)
+}
+
 #endif

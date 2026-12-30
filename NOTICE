@@ -37,5 +37,21 @@ CODE_OF_CONDUCT.md is adapted from Contributor Covenant 3.0 and is licensed
 under Creative Commons Attribution-ShareAlike 4.0, not the MPL. Its source,
 adaptation statement, attribution, and license link appear in that file.
 
-The repository contains no model weights. Model downloads and distribution
-remain subject to their model-specific terms and release gates.
+The repository contains no model weights. The app's native code, helper
+executables and frameworks require the license and NOTICE texts for the
+exact distributed link graph, in addition to this file. See
+THIRD_PARTY_NOTICES.md and docs/licenses/native/ for the component inventory
+and pinned texts. Repository copies do not substitute for notices accompanying
+the actual distributed binaries.
+
+The Parakeet model manifest describes separate upstream downloads,
+not weights distributed by Fleck. Builds with content filing bundle the model
+graphs and vocabulary for E5-small-v2 and ms-marco-MiniLM-L6-v2 under
+`Contents/Resources/FilingModelSource`, with their license texts in
+`Contents/Resources/Licenses`; their weight files are downloaded from their
+publishers on the user's Mac and are not distributed by Fleck. Those models are
+not MPL-covered. Credit for the NVIDIA Parakeet base model and FluidInference's
+Core ML conversion, is in THIRD_PARTY_NOTICES.md and the app's
+ThirdPartyNotices.md. Model terms are separate from Fleck's MPL grant. Nothing
+in this notice authorizes Fleck to mirror, modify, bundle, or redistribute
+other model files.

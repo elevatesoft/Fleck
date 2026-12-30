@@ -55,7 +55,7 @@ func FocusEffectSuppressionDisablesProductHostingRoots() throws {
 
   let historyRoot = try focusSection(
     of: app,
-    from: "let view = DictationHistoryView(",
+    from: "let view = DictationHistoryWindowContent(",
     to: "NSHostingController(rootView: view)"
   )
   #expect(historyRoot.contains(".focusEffectDisabled()"))

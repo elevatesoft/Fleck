@@ -8,7 +8,7 @@ readonly test_only="${FLECK_PRE_ASTRA_TEST_ONLY:-}"
 readonly launcher_case="${FLECK_PRE_ASTRA_LAUNCHER_CASE:-all}"
 
 case "$test_only" in
-  ''|first-run|launcher|lock-owner|requirement|manifest|after-final-source|after-swap|legacy-zip|publication)
+  ''|first-run|launcher|lock-owner|requirement|manifest|release|no-cleanup-runtime|after-final-source|after-swap|legacy-zip|publication)
     ;;
   *)
     printf 'FAIL: unknown FLECK_PRE_ASTRA_TEST_ONLY selector: %s\n' "$test_only" >&2
@@ -94,9 +94,21 @@ readonly build_root="$repo_root/.build"
 readonly identity_tool="$script_dir/fleck-build-identity.py"
 readonly identity_capture="$build_root/.fixture-parakeet-identity.$$.json"
 result_file=''
-if [[ $# -gt 0 ]]; then
-  [[ $# -eq 2 && "$1" == '--result-file' ]] || exit 2
-  result_file="$2"
+configuration='Debug'
+cleanup_runtime=''
+while (( $# > 0 )); do
+  [[ $# -ge 2 ]] || exit 2
+  case "$1" in
+    --result-file) result_file="$2" ;;
+    --configuration) configuration="$2" ;;
+    --cleanup-runtime) cleanup_runtime="$2" ;;
+    *) exit 2 ;;
+  esac
+  shift 2
+done
+printf '%s\n' "$configuration" >> "$build_root/fixture-input-configurations"
+if [[ -f "$build_root/fixture-ignore-configuration" ]]; then
+  configuration='Debug'
 fi
 if [[ -f "$build_root/fixture-noop-build" ]]; then
   exit 0
@@ -118,7 +130,7 @@ trap cleanup_identity EXIT
 "$identity_tool" begin \
   --repo "$repo_root" \
   --flavor parakeet \
-  --configuration Debug \
+  --configuration "$configuration" \
   --capture "$identity_capture" \
   --test-accepted-root "$FLECK_BUILD_IDENTITY_TEST_ACCEPTED_ROOT" \
   --test-database "$FLECK_BUILD_IDENTITY_TEST_DATABASE" \
@@ -153,7 +165,11 @@ PLIST
 PLIST
 /usr/bin/xcrun clang -arch arm64 "$build_root/fixture-main.c" -o "$app/Contents/MacOS/Fleck"
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/Fleck"
-for helper_name in fleck-agent gemma-cleanup-helper; do
+helper_names=(fleck-agent)
+if [[ "$cleanup_runtime" != none ]]; then
+  helper_names+=(gemma-cleanup-helper)
+fi
+for helper_name in "${helper_names[@]}"; do
   helper_identifier="com.harryjin.fleck.$helper_name"
   helper_path="$app/Contents/SharedSupport/$helper_name"
   /usr/bin/xcrun clang -arch arm64 "$build_root/fixture-main.c" -o "$helper_path"
@@ -179,6 +195,9 @@ PLIST
 printf '%s\n' "$version" > "$app/Contents/Resources/fixture-build-version.txt"
 if [[ -f "$build_root/fixture-with-weight" ]]; then
   /usr/bin/touch "$app/Contents/Resources/forbidden.onnx"
+fi
+if [[ -f "$build_root/fixture-with-cleanup-manifest" ]]; then
+  /usr/bin/touch "$app/Contents/Resources/GemmaCleanupModelManifest.json"
 fi
 if [[ -f "$build_root/fixture-wrong-requirement" ]]; then
   /usr/bin/codesign --force --sign - -r '=designated => true' "$app"
@@ -684,6 +703,106 @@ if [[ "$test_only" == 'manifest' ]]; then
   /usr/bin/grep -Fq "Input app manifest SHA-256: $published_input_manifest_hash" \
     "$manifest_handoff/BUILD-PROVENANCE.txt"
   exit 0
+fi
+
+if [[ "$test_only" == 'release' ]]; then
+  if "$fixture_root/Scripts/build-pre-astra-corrected-build.sh" \
+    --configuration Profile \
+    >"$test_root/release-invalid.out" 2>"$test_root/release-invalid.err"; then
+    printf '%s\n' 'FAIL: packager accepted an unsupported build configuration' >&2
+    exit 1
+  fi
+  /usr/bin/grep -Fq 'usage:' "$test_root/release-invalid.err"
+
+  printf '%s\n' 'release-build' > "$fixture_root/.build/fixture-build-version"
+  readonly release_result="$fixture_root/.build/release-result.json"
+  if ! "$fixture_root/Scripts/build-pre-astra-corrected-build.sh" \
+    --configuration Release \
+    --result-file "$release_result" \
+    >"$test_root/release.out" 2>"$test_root/release.err"; then
+    /bin/cat "$test_root/release.err" >&2
+    exit 1
+  fi
+  readonly release_app="$(result_app "$release_result")"
+  readonly release_handoff="${release_app%/*}"
+  readonly release_input_app="$(input_app_for_id "$(
+    /usr/bin/plutil -extract FleckInputBuildID raw -o - "$release_app/Contents/Info.plist"
+  )")"
+  test "$(/usr/bin/plutil -extract FleckBuildConfiguration raw -o - \
+    "$release_app/Contents/Info.plist")" = 'Release'
+  test "$(/usr/bin/plutil -extract FleckBuildConfiguration raw -o - \
+    "$release_input_app/Contents/Info.plist")" = 'Release'
+  /usr/bin/grep -Fq 'Configuration: Release' "$release_handoff/BUILD-PROVENANCE.txt"
+  /usr/bin/grep -Fq 'Configuration: Release' "$test_root/release.out"
+  test "$(/usr/bin/tail -n 1 "$fixture_root/.build/fixture-input-configurations")" = 'Release'
+
+  printf '%s\n' 'debug-default-build' > "$fixture_root/.build/fixture-build-version"
+  readonly debug_default_result="$fixture_root/.build/debug-default-result.json"
+  "$fixture_root/Scripts/build-pre-astra-corrected-build.sh" \
+    --result-file "$debug_default_result" >"$test_root/debug-default.out"
+  readonly debug_default_app="$(result_app "$debug_default_result")"
+  test "$(/usr/bin/plutil -extract FleckBuildConfiguration raw -o - \
+    "$debug_default_app/Contents/Info.plist")" = 'Debug'
+  test "$(/usr/bin/tail -n 1 "$fixture_root/.build/fixture-input-configurations")" = 'Debug'
+  /usr/bin/grep -Fq 'Configuration: Debug' \
+    "${debug_default_app%/*}/BUILD-PROVENANCE.txt"
+
+  /usr/bin/touch "$fixture_root/.build/fixture-ignore-configuration"
+  printf '%s\n' 'release-mismatch-build' > "$fixture_root/.build/fixture-build-version"
+  readonly release_mismatch_result="$fixture_root/.build/release-mismatch-result.json"
+  if "$fixture_root/Scripts/build-pre-astra-corrected-build.sh" \
+    --configuration Release \
+    --result-file "$release_mismatch_result" \
+    >"$test_root/release-mismatch.out" 2>"$test_root/release-mismatch.err"; then
+    printf '%s\n' 'FAIL: packager accepted an input app built in another configuration' >&2
+    exit 1
+  fi
+  /usr/bin/grep -Fq 'Parakeet identity metadata do not agree' \
+    "$test_root/release-mismatch.err"
+  test ! -e "$release_mismatch_result"
+  /usr/bin/find "$fixture_root/.build/fixture-ignore-configuration" -maxdepth 0 -type f -delete
+  printf '%s\n' \
+    'PASS: an explicit Release opt-in threads one build configuration through identity, the nested input build, and provenance while the default stays Debug'
+  exit 0
+fi
+
+if [[ -z "$test_only" || "$test_only" == 'no-cleanup-runtime' ]]; then
+  packager="$fixture_root/Scripts/build-pre-astra-corrected-build.sh"
+  result="$fixture_root/.build/no-cleanup-runtime.json"
+  if "$packager" --cleanup-runtime none >"$test_root/invalid-profile.out" 2>"$test_root/invalid-profile.err"; then
+    printf '%s\n' 'FAIL: cleanup runtime omission was accepted for Debug' >&2
+    exit 1
+  fi
+  /usr/bin/grep -Fq 'requires local Release packaging' "$test_root/invalid-profile.err"
+  if "$packager" --configuration Release --cleanup-runtime none --prebuilt-native-runtime "$test_root/donor.zip" \
+    >"$test_root/invalid-donor.out" 2>"$test_root/invalid-donor.err"; then
+    printf '%s\n' 'FAIL: cleanup runtime omission accepted a NativeRuntime donor' >&2
+    exit 1
+  fi
+  /usr/bin/grep -Fq 'without a NativeRuntime donor' "$test_root/invalid-donor.err"
+
+  "$packager" --configuration Release --cleanup-runtime none --result-file "$result" \
+    >"$test_root/no-cleanup-runtime.out" 2>"$test_root/no-cleanup-runtime.err"
+  app="$(/usr/bin/plutil -extract appPath raw -o - "$result")"
+  test -x "$app/Contents/SharedSupport/fleck-agent"
+  test ! -e "$app/Contents/SharedSupport/gemma-cleanup-helper"
+  /usr/bin/grep -Fxq 'Cleanup runtime: none' "${app%/*}/BUILD-PROVENANCE.txt"
+  /usr/bin/codesign --verify --deep --strict "$app"
+
+  /usr/bin/touch "$fixture_root/.build/fixture-with-cleanup-manifest"
+  rejected_result="$fixture_root/.build/rejected-cleanup-runtime.json"
+  if "$packager" --configuration Release --cleanup-runtime none --result-file "$rejected_result" \
+    >"$test_root/contaminated-input.out" 2>"$test_root/contaminated-input.err"; then
+    printf '%s\n' 'FAIL: speech-only packager accepted a Gemma model manifest' >&2
+    exit 1
+  fi
+  /usr/bin/grep -Fq 'app contains cleanup runtime payload' "$test_root/contaminated-input.err"
+  test ! -e "$rejected_result"
+  /usr/bin/find "$fixture_root/.build/fixture-with-cleanup-manifest" -maxdepth 0 -type f -delete
+  printf '%s\n' 'PASS: Release without a cleanup runtime preserves speech packaging and rejects unexpected cleanup payloads'
+  if [[ "$test_only" == 'no-cleanup-runtime' ]]; then
+    exit 0
+  fi
 fi
 
 if [[ "$test_only" == 'after-final-source' || "$test_only" == 'after-swap' \

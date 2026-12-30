@@ -19,6 +19,7 @@ enum AdmittedModelInstallPhase: Equatable, Sendable {
   case removing
   case cancelled
   case failed(message: String)
+  case unsupported(summary: String, message: String)
 }
 
 enum AdmittedModelInstallationOperation: Equatable, Sendable {
@@ -93,12 +94,14 @@ final class FailedAdmittedModelInstaller: AdmittedModelInstalling {
 
   init(
     recommendation: AdmittedModelRecommendation,
-    message: String
+    message: String,
+    unsupportedSummary: String? = nil
   ) {
     self.recommendation = recommendation
     let initial = AdmittedModelInstallationSnapshot(
       recommendation: recommendation,
-      phase: .failed(message: message),
+      phase: unsupportedSummary.map { .unsupported(summary: $0, message: message) }
+        ?? .failed(message: message),
       lastError: message
     )
     snapshot = initial
@@ -248,6 +251,8 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
   let descriptor: AdmittedModelDescriptor
   private let startup: @MainActor () async throws -> Void
   private let calibrate: @MainActor () async throws -> Void
+  private let refreshRunsStartupAndCalibration: Bool
+  private let companion: (any AdmittedModelCompanion)?
   private(set) var snapshot: AdmittedModelInstallationSnapshot
   private(set) var phaseHistory: [AdmittedModelInstallPhase] = []
   let updates: AsyncStream<AdmittedModelInstallationSnapshot>
@@ -267,7 +272,9 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
     descriptor: AdmittedModelDescriptor,
     expectedRole: AdmittedModelRole = .asr,
     startup: @escaping @MainActor () async throws -> Void,
-    calibrate: @escaping @MainActor () async throws -> Void
+    calibrate: @escaping @MainActor () async throws -> Void,
+    refreshRunsStartupAndCalibration: Bool = true,
+    companion: (any AdmittedModelCompanion)? = nil
   ) throws {
     guard descriptor.role == expectedRole,
           manager.admittedArtifactIdentity.role == expectedRole else {
@@ -290,6 +297,8 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
     self.descriptor = descriptor
     self.startup = startup
     self.calibrate = calibrate
+    self.refreshRunsStartupAndCalibration = refreshRunsStartupAndCalibration
+    self.companion = companion
     self.snapshot = .init(
       recommendation: .recommended(descriptor),
       phase: .notInstalled,
@@ -317,6 +326,42 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
     continuation.yield(snapshot)
   }
 
+  /// The voice model's download plus whatever comes with it, which is what progress counts.
+  private var totalDownloadBytes: Int64 {
+    descriptor.downloadBytes + (companion?.downloadBytes ?? 0)
+  }
+
+  private func publishReceived(_ received: Int64) {
+    guard operationID != nil, !cancellationRequested,
+          received <= totalDownloadBytes, received > lastReceivedBytes else { return }
+    lastReceivedBytes = received
+    publish(.init(
+      recommendation: .recommended(descriptor),
+      phase: .downloading(receivedBytes: received, totalBytes: totalDownloadBytes),
+      lastError: nil
+    ))
+  }
+
+  /// Runs before the voice model so that dictation is ready the moment this operation ends. A failure
+  /// other than cancellation leaves the companion to its own retries and lets the voice model install.
+  private func installCompanion() async throws {
+    guard let companion else { return }
+    let operation = operationID
+    do {
+      try await companion.install(reserve: descriptor.requiredCapacityBytes) { [weak self] received in
+        Task { @MainActor in
+          guard let self, self.operationID == operation else { return }
+          self.publishReceived(received)
+        }
+      }
+      publishReceived(companion.downloadBytes)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      try Task.checkCancellation()
+    }
+  }
+
   private func beginOperationSubscriptions() {
     operationID = UUID()
     managerReady = false
@@ -326,20 +371,10 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       .compactMap { $0 }
       .sink { [weak self] progress in
         guard let self,
-              self.operationID != nil, !self.cancellationRequested,
               progress.totalBytes == self.descriptor.downloadBytes,
               progress.receivedBytes >= 0,
-              progress.receivedBytes <= progress.totalBytes,
-              progress.receivedBytes > self.lastReceivedBytes else { return }
-        self.lastReceivedBytes = progress.receivedBytes
-        self.publish(.init(
-          recommendation: .recommended(self.descriptor),
-          phase: .downloading(
-            receivedBytes: progress.receivedBytes,
-            totalBytes: progress.totalBytes
-          ),
-          lastError: nil
-        ))
+              progress.receivedBytes <= progress.totalBytes else { return }
+        self.publishReceived((self.companion?.downloadBytes ?? 0) + progress.receivedBytes)
       }
     stateSubscription = manager.$state
       .sink { [weak self] state in
@@ -376,6 +411,7 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       ))
     case .ready:
       managerReady = true
+      guard activeOperation != nil || snapshot.phase != .installed else { return }
       publish(.init(
         recommendation: .recommended(descriptor),
         phase: .ready,
@@ -440,13 +476,17 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
     ))
     try await calibrate()
     guard checkCancellation() else { return false }
+    publishInstalled()
+    return true
+  }
+
+  private func publishInstalled() {
     activeOperation = nil
     publish(.init(
       recommendation: .recommended(descriptor),
       phase: .installed,
       lastError: nil
     ))
-    return true
   }
 
   private func runManagerOperation(
@@ -477,6 +517,8 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       }
     }
     activeOperation = operationKind
+    companion?.setInstallerActive(true)
+    defer { companion?.setInstallerActive(false) }
     beginOperationSubscriptions()
     publish(.init(
       recommendation: .recommended(descriptor),
@@ -536,8 +578,8 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
         } else {
           self.publish(.init(
             recommendation: .recommended(self.descriptor),
-            phase: .failed(message: String(describing: error)),
-            lastError: String(describing: error)
+            phase: .failed(message: error.localizedDescription),
+            lastError: error.localizedDescription
           ))
         }
       }
@@ -552,11 +594,14 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       operationKind: .install,
       initialPhase: .downloading(
         receivedBytes: 0,
-        totalBytes: descriptor.downloadBytes
+        totalBytes: totalDownloadBytes
       ),
       runsStartupAndCalibration: true,
       requiresTransferCapacityPreflight: true
-    ) { try await self.manager.download() }
+    ) {
+      try await self.installCompanion()
+      try await self.manager.download()
+    }
   }
 
   func repair() async {
@@ -564,11 +609,14 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       operationKind: .repair,
       initialPhase: .downloading(
         receivedBytes: 0,
-        totalBytes: descriptor.downloadBytes
+        totalBytes: totalDownloadBytes
       ),
       runsStartupAndCalibration: true,
       requiresTransferCapacityPreflight: true
-    ) { try await self.manager.repair() }
+    ) {
+      try await self.installCompanion()
+      try await self.manager.repair()
+    }
   }
 
   func update() async {
@@ -576,11 +624,14 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       operationKind: .update,
       initialPhase: .downloading(
         receivedBytes: 0,
-        totalBytes: descriptor.downloadBytes
+        totalBytes: totalDownloadBytes
       ),
       runsStartupAndCalibration: true,
       requiresTransferCapacityPreflight: true
-    ) { try await self.manager.update() }
+    ) {
+      try await self.installCompanion()
+      try await self.manager.update()
+    }
   }
 
   func refresh() async {
@@ -591,7 +642,11 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       defer { self.endOperation() }
       await self.manager.refreshState()
       guard self.checkCancellation() else { return }
-      guard self.manager.state == .ready else { return }
+      guard self.manager.state == .ready, self.snapshot.phase != .installed else { return }
+      guard self.refreshRunsStartupAndCalibration else {
+        self.publishInstalled()
+        return
+      }
       do {
         _ = try await self.runStartupAndCalibration()
       } catch is CancellationError {
@@ -608,8 +663,8 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
         } else {
           self.publish(.init(
             recommendation: .recommended(self.descriptor),
-            phase: .failed(message: String(describing: error)),
-            lastError: String(describing: error)
+            phase: .failed(message: error.localizedDescription),
+            lastError: error.localizedDescription
           ))
         }
       }
@@ -631,7 +686,10 @@ final class EnhancedModelManagerInstaller: AdmittedModelInstalling {
       initialPhase: .removing,
       runsStartupAndCalibration: false,
       requiresTransferCapacityPreflight: false
-    ) { try await self.manager.deleteModel() }
+    ) {
+      try await self.manager.deleteModel()
+      await self.companion?.remove()
+    }
   }
 }
 #endif

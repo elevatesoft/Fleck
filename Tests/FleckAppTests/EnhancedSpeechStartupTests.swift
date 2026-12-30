@@ -5,6 +5,457 @@ import Testing
 @testable import FleckApp
 
 #if CLEAN_DICTATION_ENHANCED_CANDIDATE
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+  func pendingDictationCheckpointPrecedesViableAppleFallback(appleSucceeds: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = UUID()
+    let samples: [Float] = [0.25, -0.5]
+    let load = Gate()
+    let fallback = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: load)
+    let audio = EnhancedAudioSpy(samples: samples)
+    let queue = PendingDictationQueue(
+      store: PendingDictationStore(rootURL: root),
+      isFiled: { _ in false }, canReplay: { false }, publish: { _ in }
+    )
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in audio },
+      appleFallbackReadinessBound: .zero,
+      replayWithApple: { _, _ in
+        await fallback.wait()
+        if appleSucceeds { return "Apple transcript" }
+        throw DictationDeadlineExceeded.expired
+      },
+      canReplayWithApple: { _, _ in true },
+      defersColdRecording: true
+    )
+    capture.checkpointColdRecording = {
+      await queue.checkpoint($0, id: id, automaticallyFiles: true)
+    }
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    await load.waitUntilWaiting()
+    let finish = Task { @MainActor in try await capture.finish() }
+    await fallback.waitUntilWaiting()
+
+    let reopened = PendingDictationStore(rootURL: root)
+    #expect(reopened.pending().first?.canReplay == true)
+    #expect(try reopened.samples(for: id) == samples)
+    await fallback.openGate()
+    await load.openGate()
+
+    if appleSucceeds {
+      #expect(try await finish.value == "Apple transcript")
+      #expect(try reopened.samples(for: id) == samples)
+    } else {
+      await #expect(throws: UntranscribedDictationRecording.self) {
+        try await finish.value
+      }
+      await queue.releaseCheckpoint(id, outcome: nil)
+      #expect(reopened.pending().map(\.id) == [id])
+      #expect(try reopened.samples(for: id) == samples)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func pendingDictationCheckpointFailureReturnsTheRecordingWithoutStartingApple() async throws {
+    let gate = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: gate)
+    let samples: [Float] = [0.25]
+    let audio = EnhancedAudioSpy(samples: samples)
+    var appleAttempts = 0
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in audio },
+      appleFallbackReadinessBound: .zero,
+      replayWithApple: { _, _ in
+        appleAttempts += 1
+        return "Must not start Apple"
+      },
+      canReplayWithApple: { _, _ in true },
+      defersColdRecording: true
+    )
+    capture.checkpointColdRecording = { _ in false }
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    await gate.waitUntilWaiting()
+
+    do {
+      _ = try await capture.finish()
+      Issue.record("Expected exportable memory recovery after a checkpoint failure")
+    } catch let recording as UntranscribedDictationRecording {
+      #expect(recording.samples == samples)
+    }
+    #expect(appleAttempts == 0)
+    await gate.openGate()
+  }
+
+  @Test @MainActor
+  func enhancedSpeechStartupDefersColdAudioWithoutAppleOrAReadinessTimeout() async throws {
+    let gate = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: gate)
+    let samples: [Float] = [0.25, -0.5]
+    let audio = EnhancedAudioSpy(samples: samples)
+    var appleAttempts = 0
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in audio },
+      replayWithApple: { _, _ in appleAttempts += 1; return nil },
+      defersColdRecording: true
+    )
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    await gate.waitUntilWaiting()
+
+    do {
+      _ = try await capture.finish()
+      Issue.record("Expected the cold recording to be handed back for durable queuing")
+    } catch let recording as UntranscribedDictationRecording {
+      #expect(recording.samples == samples)
+      #expect(recording.sampleRate == 16_000)
+    }
+    #expect(appleAttempts == 0)
+    #expect(capture.runtimeMeasurements.failure == nil)
+    await gate.openGate()
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func warmSmartTakeParksBehindEarlierPendingAutomaticWorkAndReplaysInSpokenOrder() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    var ready = false
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { ready },
+      publish: { _ in }
+    )
+    let loadGate = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: loadGate)
+    let samplesA: [Float] = [0.25, -0.5]
+    let samplesB: [Float] = [0.5, 0.75]
+    let idA = UUID()
+    let idB = UUID()
+
+    let makeCapture: @MainActor (UUID, [Float]) -> EnhancedSpeechCapture = { id, samples in
+      let capture = EnhancedSpeechCapture(
+        verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+        makeInference: { inference },
+        makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+        canReplayWithApple: { _, _ in false },
+        defersColdRecording: true
+      )
+      capture.checkpointColdRecording = { recording in
+        await queue.checkpoint(recording, id: id, automaticallyFiles: true)
+      }
+      capture.shouldDeferRecording = {
+        await queue.hasEarlierReplayableAutomaticWork(excluding: id)
+      }
+      return capture
+    }
+
+    let captureA = makeCapture(idA, samplesA)
+    try await captureA.start(provisional: { _ in }, level: { _ in })
+    await loadGate.waitUntilWaiting()
+    do {
+      _ = try await captureA.finish()
+      Issue.record("Expected cold A to hand back its recording")
+    } catch let recording as UntranscribedDictationRecording {
+      #expect(recording.samples == samplesA)
+    }
+    await queue.releaseCheckpoint(idA, outcome: nil)
+    #expect(store.pending().map(\.id) == [idA])
+    for _ in 0..<100 where inference.abandonCount == 0 {
+      await Task.yield()
+    }
+    #expect(inference.abandonCount == 1)
+    #expect(inference.cancelCount == 1)
+
+    await loadGate.openGate()
+    let captureB = makeCapture(idB, samplesB)
+    try await captureB.start(provisional: { _ in }, level: { _ in })
+    for _ in 0..<100 where captureB.runtimeMeasurements.modelReadyAt == nil {
+      await Task.yield()
+    }
+    #expect(captureB.runtimeMeasurements.modelReadyAt != nil)
+    do {
+      _ = try await captureB.finish()
+      Issue.record("Expected warm B to park behind earlier pending A")
+    } catch let recording as UntranscribedDictationRecording {
+      #expect(recording.samples == samplesB)
+    }
+    #expect(queue.isCheckpointed(idB))
+    for _ in 0..<20 { await Task.yield() }
+    #expect(inference.abandonCount == 1)
+    #expect(inference.cancelCount == 1)
+    await queue.releaseCheckpoint(idB, outcome: nil)
+    #expect(store.pending().map(\.id) == [idA, idB])
+
+    ready = true
+    let replayer = OrderedPendingReplaySpy(queue: queue)
+    queue.replayer = replayer
+    await queue.drain()
+
+    #expect(replayer.replayed == [idA, idB])
+    #expect(replayer.consumedSamples == [samplesA, samplesB])
+    #expect(!replayer.consumedSamplesForAnotherID)
+    #expect(store.pending().isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func warmSmartTakeSavesDirectlyWithoutEarlierPendingWork() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { true },
+      publish: { _ in }
+    )
+    let inference = AudioFirstInferenceSpy()
+    let samples: [Float] = [0.25, -0.5]
+    let id = UUID()
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+      canReplayWithApple: { _, _ in false },
+      defersColdRecording: true
+    )
+    capture.checkpointColdRecording = { recording in
+      await queue.checkpoint(recording, id: id, automaticallyFiles: true)
+    }
+    capture.shouldDeferRecording = {
+      await queue.hasEarlierReplayableAutomaticWork(excluding: id)
+    }
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    for _ in 0..<100 where capture.runtimeMeasurements.modelReadyAt == nil {
+      await Task.yield()
+    }
+    #expect(capture.runtimeMeasurements.modelReadyAt != nil)
+    #expect(try await capture.finish() == "Transcript")
+    #expect(inference.transcribedSamples == [samples])
+    #expect(!queue.isCheckpointed(id))
+    #expect(store.pending().isEmpty)
+  }
+
+  @Test @MainActor
+  func earlierPendingWorkPredicateIgnoresExportOnlyAndOwnCheckpoint() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { true },
+      publish: { _ in }
+    )
+    let exportOnly = UUID()
+    let automatic = UUID()
+    try store.persist(
+      id: exportOnly, samples: [0.25], sampleRate: 16_000, capturedAt: Date(),
+      automaticallyFiles: false
+    )
+    try store.persist(
+      id: automatic, samples: [0.5], sampleRate: 16_000,
+      capturedAt: Date().addingTimeInterval(1)
+    )
+    await queue.refresh()
+
+    #expect(await queue.hasEarlierReplayableAutomaticWork(excluding: UUID()))
+    let excludingOwn = await queue.hasEarlierReplayableAutomaticWork(excluding: automatic)
+    #expect(!excludingOwn)
+
+    await queue.checkpoint(
+      .init(samples: [0.75], sampleRate: 16_000), id: automatic, automaticallyFiles: true
+    )
+    let excludingLiveCheckpoint = await queue.hasEarlierReplayableAutomaticWork(excluding: UUID())
+    #expect(!excludingLiveCheckpoint)
+    await queue.releaseCheckpoint(automatic, outcome: nil)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func earlierPendingWorkStopsDeferringAfterFailedReplayAttemptsExhaust() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingDictationStore(rootURL: root)
+    let first = UUID()
+    let second = UUID()
+    try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: Date())
+    try store.persist(
+      id: second, samples: [0.5], sampleRate: 16_000,
+      capturedAt: Date().addingTimeInterval(1)
+    )
+    let queue = PendingDictationQueue(
+      store: store,
+      isFiled: { _ in false },
+      canReplay: { true },
+      publish: { _ in }
+    )
+    let replayer = FailingFirstPendingReplaySpy(failing: first)
+    queue.replayer = replayer
+
+    await queue.drain()
+    #expect(replayer.replayed == [first, first, first, second])
+    let stillEligible = await queue.hasEarlierReplayableAutomaticWork(excluding: UUID())
+    #expect(!stillEligible)
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+  func coldSmartTakeBehindBacklogParksBeforeAppleFallbackUnlessEmpty(empty: Bool) async throws {
+    let loadGate = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: loadGate)
+    let samples: [Float] = empty ? [] : [0.25, -0.5]
+    var appleAttempts = 0
+    var checkpoints: [[Float]] = []
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in EnhancedAudioSpy(samples: samples) },
+      appleFallbackReadinessBound: .zero,
+      replayWithApple: { _, _ in
+        appleAttempts += 1
+        return "Apple transcript"
+      },
+      canReplayWithApple: { _, _ in true },
+      defersColdRecording: true
+    )
+    capture.shouldDeferRecording = { true }
+    capture.checkpointColdRecording = {
+      checkpoints.append($0.samples)
+      return true
+    }
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    await loadGate.waitUntilWaiting()
+    let finish = Task { @MainActor in try await capture.finish() }
+    for _ in 0..<100 where inference.abandonCount == 0 { await Task.yield() }
+    await loadGate.openGate()
+
+    if empty {
+      #expect(try await finish.value == nil)
+      #expect(checkpoints.isEmpty)
+    } else {
+      await #expect(throws: UntranscribedDictationRecording.self) { try await finish.value }
+      #expect(checkpoints == [samples])
+      #expect(inference.abandonCount == 1)
+    }
+    #expect(appleAttempts == 0)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func exhaustedTakeIsPassedThenSavesLateAfterRetryResetAcrossReopen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = UUID()
+    let second = UUID()
+    let now = Date()
+    let writer = PendingDictationStore(rootURL: root)
+    try writer.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+    try writer.persist(
+      id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+    )
+    let store = PendingDictationStore(rootURL: root)
+    let queue = PendingDictationQueue(
+      store: store, isFiled: { _ in false }, canReplay: { true }, publish: { _ in }
+    )
+    let replayer = ScriptedPendingReplaySpy()
+    replayer.result = { id in
+      id == first
+        ? .finished(.failed("engine"))
+        : .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+    queue.replayer = replayer
+
+    await queue.drain()
+    #expect(replayer.replayed == [first, first, first, second])
+    #expect(store.pending().map(\.id) == [first])
+    #expect(try store.samples(for: first) == [0.25])
+    let reopened = PendingDictationStore(rootURL: root)
+    #expect(reopened.pending().map(\.id) == [first])
+    #expect(try reopened.samples(for: first) == [0.25])
+
+    replayer.result = { _ in
+      .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+    queue.resetReplayFailures()
+    await queue.drain()
+    #expect(replayer.replayed == [first, first, first, second, first])
+    #expect(store.pending().isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func silentTakeIsPassedAndItsAudioSurvivesReopen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = UUID()
+    let second = UUID()
+    let now = Date()
+    let store = PendingDictationStore(rootURL: root)
+    try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+    try store.persist(
+      id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+    )
+    let queue = PendingDictationQueue(
+      store: store, isFiled: { _ in false }, canReplay: { true }, publish: { _ in }
+    )
+    let replayer = ScriptedPendingReplaySpy()
+    replayer.result = { id in
+      id == first
+        ? .finished(.noSpeech)
+        : .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+    queue.replayer = replayer
+
+    await queue.drain()
+    #expect(replayer.replayed == [first, second])
+    let reopened = PendingDictationStore(rootURL: root)
+    #expect(reopened.pending().map(\.id) == [first])
+    #expect(try reopened.samples(for: first) == [0.25])
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func waitingForTheModelNeverCountsAsAFailedAttempt() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = UUID()
+    let second = UUID()
+    let now = Date()
+    let store = PendingDictationStore(rootURL: root)
+    try store.persist(id: first, samples: [0.25], sampleRate: 16_000, capturedAt: now)
+    try store.persist(
+      id: second, samples: [0.5], sampleRate: 16_000, capturedAt: now.addingTimeInterval(1)
+    )
+    let queue = PendingDictationQueue(
+      store: store, isFiled: { _ in false }, canReplay: { true }, publish: { _ in }
+    )
+    defer { queue.stop() }
+    let replayer = ScriptedPendingReplaySpy()
+    replayer.result = { _ in .awaitingModel }
+    queue.replayer = replayer
+
+    for _ in 0..<5 { await queue.drain() }
+
+    #expect(replayer.replayed == Array(repeating: first, count: 5))
+    #expect(store.pending().map(\.id) == [first, second])
+  }
+
+  @MainActor
+  private final class ScriptedPendingReplaySpy: PendingDictationReplaying {
+    var replayed: [UUID] = []
+    var result: (UUID) -> PendingDictationReplayResult = { _ in .notStarted }
+
+    func replayPendingDictation(
+      id: UUID, audioDuration _: Duration
+    ) async -> PendingDictationReplayResult {
+      replayed.append(id)
+      return result(id)
+    }
+  }
+
   @Test @MainActor
   func enhancedSpeechStartupReturnsWithAudioActiveWhileModelLoadIsSuspended() async throws {
     let loadGate = Gate()
@@ -43,7 +494,8 @@ import Testing
       inputFormat: format,
       outputFormat: format,
       level: { _ in },
-      failure: { failures.append($0) }
+      failure: { failures.append($0) },
+      maximumSampleCount: 4_800_000
     )
     let full = try enhancedStartupBuffer(format: format, frameCount: 4_800_000)
     let overflow = try enhancedStartupBuffer(format: format, frameCount: 1)
@@ -176,7 +628,7 @@ import Testing
   }
 
   @Test @MainActor
-  func enhancedSpeechStartupUnownedLoadCancellationStopsAudioWithoutCorruptingModel() async throws {
+  func enhancedSpeechStartupUnownedLoadCancellationPreservesRecordingUntilRelease() async throws {
     let inference = AudioFirstInferenceSpy()
     inference.loadError = CancellationError()
     let audio = EnhancedAudioSpy(samples: [0.25])
@@ -196,11 +648,12 @@ import Testing
       level: { _ in },
       failure: { failures.append($0) }
     )
-    for _ in 0..<20 { await Task.yield() }
-
-    #expect(failures.count == 1)
-    #expect(failures.first is CancellationError)
-    #expect(audio.cancelCount == 1)
+    await #expect(throws: UntranscribedDictationRecording.self) {
+      try await capture.finish()
+    }
+    #expect(failures.isEmpty)
+    #expect(audio.stopCount == 1)
+    #expect(audio.cancelCount == 0)
     #expect(repairCount == 0)
     #expect(!capture.hasActiveResources)
   }
@@ -299,13 +752,15 @@ import Testing
     #expect(!capture.hasActiveResources)
   }
 
-  @Test @MainActor
-  func enhancedSpeechStartupWatchdogStopsAudioButWaitsForIgnoringLoadToDrain() async throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+  func enhancedSpeechStartupReplaysWholeCaptureAfterFormerWatchdogCutoff(
+    releasedBeforeCutoff: Bool
+  ) async throws {
     let loadGate = Gate()
-    let timeoutGate = Gate()
-    let instant = ContinuousClock().now
+    let now = EnhancedStartupInstantBox()
     let inference = AudioFirstInferenceSpy(loadGate: loadGate)
-    let audio = EnhancedAudioSpy(samples: [0.25])
+    let samples: [Float] = [0.25, -0.5, 0.75]
+    let audio = EnhancedAudioSpy(samples: samples)
     var failures: [Error] = []
     var repairCount = 0
     let capture = EnhancedSpeechCapture(
@@ -315,68 +770,185 @@ import Testing
       makeInference: { inference },
       makeAudio: { _ in audio },
       markRepairRequired: { _, _ in repairCount += 1 },
-      startupNow: { instant },
-      startupSleeper: { duration in
-        #expect(duration == .seconds(15))
-        await timeoutGate.wait()
-      }
+      startupNow: { now.value }
     )
+    let source = AppleSpeechStreamingAdapter(engine: capture)
 
-    try await capture.start(
+    try await source.start(
       provisional: { _ in },
       level: { _ in },
       failure: { failures.append($0) }
     )
     await loadGate.waitUntilWaiting()
-    await timeoutGate.waitUntilWaiting()
-    await timeoutGate.openGate()
-    while failures.isEmpty { await Task.yield() }
-
-    #expect(failures.count == 1)
-    #expect(failures.first as? EnhancedSpeechCaptureError == .startupTimedOut)
-    #expect(audio.cancelCount == 1)
-    #expect(capture.hasActiveResources)
+    if !releasedBeforeCutoff {
+      now.advance(by: .seconds(16))
+      #expect(audio.stopCount == 0)
+      #expect(audio.cancelCount == 0)
+    }
+    let stopOrigin = DictationStopOrigin.toolbarAction(now.value)
+    let finish = Task { @MainActor in
+      let preparationDelay = try await source.prepareToFinish()
+      let transcript = try await source.finish(stopOrigin: stopOrigin)
+      return (preparationDelay, transcript)
+    }
+    while audio.stopCount == 0 { await Task.yield() }
+    #expect(inference.transcribedSamples.isEmpty)
     #expect(inference.releaseCount == 0)
-    #expect(repairCount == 0)
-
+    now.advance(by: .seconds(180))
     await loadGate.openGate()
-    while capture.hasActiveResources { await Task.yield() }
+    let (preparationDelay, transcript) = try await finish.value
+    #expect(preparationDelay == .seconds(180))
+    #expect(transcript == "Transcript")
+    #expect(inference.transcribedSamples == [samples])
+    #expect(inference.loadCount == 1)
     #expect(inference.releaseCount == 1)
+    #expect(audio.stopCount == 1)
+    #expect(audio.cancelCount == 0)
+    #expect(failures.isEmpty)
+    #expect(repairCount == 0)
   }
 
-  @Test @MainActor
-  func enhancedSpeechStartupRejectsLoadCompletingAfterAbsoluteWatchdogDeadline() async throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false]) @MainActor
+  func enhancedSpeechStartupBoundCompletesWithoutWaitingForHungModel(
+    appleCanTranscribe: Bool
+  ) async throws {
     let loadGate = Gate()
-    let sleeperGate = Gate()
-    let now = EnhancedStartupInstantBox()
     let inference = AudioFirstInferenceSpy(loadGate: loadGate)
-    let audio = EnhancedAudioSpy(samples: [0.25])
-    var failures: [Error] = []
+    let samples: [Float] = [0.25, -0.5, 0.75]
+    let audio = EnhancedAudioSpy(samples: samples)
+    var appleBuffers: [[Float]] = []
     let capture = EnhancedSpeechCapture(
-      verifiedLoadState: {
-        .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet"))
-      },
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
       makeInference: { inference },
       makeAudio: { _ in audio },
-      startupNow: { now.value },
-      startupSleeper: { _ in await sleeperGate.wait() }
+      readinessTimeout: .milliseconds(1),
+      replayWithApple: { samples, rate in
+        #expect(rate == 16_000)
+        appleBuffers.append(samples)
+        return appleCanTranscribe ? "Apple transcript" : nil
+      }
     )
-
-    try await capture.start(
-      provisional: { _ in },
-      level: { _ in },
-      failure: { failures.append($0) }
-    )
+    try await capture.start(provisional: { _ in }, level: { _ in })
     await loadGate.waitUntilWaiting()
-    now.advance(by: .seconds(16))
-    await loadGate.openGate()
-    while failures.isEmpty { await Task.yield() }
-
-    #expect(failures.first as? EnhancedSpeechCaptureError == .startupTimedOut)
+    if appleCanTranscribe {
+      #expect(try await capture.finish() == "Apple transcript")
+    } else {
+      do {
+        _ = try await capture.finish()
+        Issue.record("Expected the original recording to remain recoverable")
+      } catch let recording as UntranscribedDictationRecording {
+        #expect(recording.samples == samples)
+        #expect(recording.sampleRate == 16_000)
+      }
+    }
+    #expect(!capture.hasActiveResources)
+    #expect(appleBuffers == [samples])
+    #expect(audio.stopCount == 1)
     #expect(inference.transcribedSamples.isEmpty)
-    #expect(audio.cancelCount == 1)
-    await sleeperGate.openGate()
-    while capture.hasActiveResources { await Task.yield() }
+    await loadGate.openGate()
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func enhancedSpeechColdModelPressUsesAppleWithinShortBoundAndKeepsCompiling() async throws {
+    let gib: UInt64 = 1_024 * 1_024 * 1_024
+    let repository = URL(fileURLWithPath: "/verified/parakeet")
+    let loadGate = Gate()
+    let model = AudioFirstInferenceSpy(loadGate: loadGate)
+    let profile = DictationResourceProfile(installedMemoryBytes: 24 * gib, activeProcessorCount: 10)
+    let adaptive = AdaptiveEnhancedSpeechInference(
+      inference: model,
+      profile: profile,
+      policy: .policy(memoryBytes: profile.installedMemoryBytes),
+      snapshot: { DictationResourceSnapshot(reclaimableMemoryBytes: 18 * gib) },
+      sleeper: { _ in try await Task.sleep(for: .seconds(3_600)) }
+    )
+    let samples: [Float] = [0.25, -0.5, 0.75]
+    let audio = EnhancedAudioSpy(samples: samples)
+    var appleBuffers: [[Float]] = []
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: repository) },
+      makeInference: { adaptive },
+      makeAudio: { _ in audio },
+      readinessTimeout: .seconds(45),
+      appleFallbackReadinessBound: .milliseconds(50),
+      replayWithApple: { samples, _ in
+        appleBuffers.append(samples)
+        return "Apple transcript"
+      },
+      canReplayWithApple: { count, rate in count <= 60 * rate }
+    )
+
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    await loadGate.waitUntilWaiting()
+    let releasedAt = ContinuousClock.now
+    #expect(try await capture.finish() == "Apple transcript")
+    #expect(releasedAt.duration(to: .now) < .seconds(10))
+    #expect(appleBuffers == [samples])
+    #expect(!capture.hasActiveResources)
+
+    for _ in 0..<20 { await Task.yield() }
+    #expect(model.cancelCount == 0)
+    #expect(model.releaseCount == 0)
+
+    await loadGate.openGate()
+    while adaptive.loadDisposition(for: repository) != .warm { await Task.yield() }
+    #expect(model.loadCount == 1)
+    #expect(model.cancelCount == 0)
+    #expect(model.releaseCount == 0)
+    await adaptive.forceCold()
+  }
+
+  @Test(arguments: [
+    (true, 960_000, true, true),
+    (true, 80_000, false, false),
+    (false, 80_000, true, false),
+    (true, 960_001, true, false),
+  ] as [(Bool, Int, Bool, Bool)]) @MainActor
+  func enhancedSpeechShortReadinessBoundRequiresAReadyOnDeviceAppleRecognizer(
+    authorized: Bool,
+    sampleCount: Int,
+    recognizerReady: Bool,
+    expected: Bool
+  ) {
+    #expect(
+      DictationEnhancedCandidateComposition.appleReplayIsViable(
+        speechAuthorized: authorized,
+        sampleCount: sampleCount,
+        sampleRate: 16_000,
+        recognizerReady: { recognizerReady }
+      ) == expected
+    )
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func enhancedSpeechColdModelPressKeepsWaitingWhenAppleCannotTranscribe() async throws {
+    let loadGate = Gate()
+    let inference = AudioFirstInferenceSpy(loadGate: loadGate)
+    let samples: [Float] = [0.25, -0.5, 0.75]
+    let audio = EnhancedAudioSpy(samples: samples)
+    var appleCalls = 0
+    let capture = EnhancedSpeechCapture(
+      verifiedLoadState: { .ready(repositoryURL: URL(fileURLWithPath: "/verified/parakeet")) },
+      makeInference: { inference },
+      makeAudio: { _ in audio },
+      readinessTimeout: .seconds(45),
+      appleFallbackReadinessBound: .milliseconds(1),
+      replayWithApple: { _, _ in
+        appleCalls += 1
+        return "Apple transcript"
+      },
+      canReplayWithApple: { _, _ in false }
+    )
+
+    try await capture.start(provisional: { _ in }, level: { _ in })
+    await loadGate.waitUntilWaiting()
+    let finish = Task { @MainActor in try await capture.finish() }
+    try await Task.sleep(for: .milliseconds(50))
+    await loadGate.openGate()
+
+    #expect(try await finish.value == "Transcript")
+    #expect(appleCalls == 0)
+    #expect(inference.transcribedSamples == [samples])
   }
 
   @Test @MainActor
@@ -451,7 +1023,9 @@ import Testing
       makeAudio: { _ in DiagnosticsAudioSpy() }
     )
     try await loadCapture.start(provisional: { _ in }, level: { _ in })
-    while loadCapture.hasActiveResources { await Task.yield() }
+    await #expect(throws: UntranscribedDictationRecording.self) {
+      try await loadCapture.finish()
+    }
     #expect(loadCapture.runtimeMeasurements.failure == .modelLoadFailure)
     #expect(loadCapture.runtimeMeasurements.loadDisposition == .cold)
     #expect(loadCapture.runtimeMeasurements.modelLoadRequestedAt != nil)
@@ -474,32 +1048,29 @@ import Testing
   }
 
   @Test @MainActor
-  func dictationDiagnosticsEnhancedTimeoutAndReleasedFirstBufferRemainContentFree() async throws {
+  func dictationDiagnosticsEnhancedSlowLoadAndReleasedFirstBufferRemainContentFree() async throws {
     let loadGate = Gate()
-    let timeoutGate = Gate()
     let repository = URL(fileURLWithPath: "/verified/parakeet")
     let inference = AudioFirstInferenceSpy(loadGate: loadGate)
-    let observed = ContinuousClock().now
+    let now = EnhancedStartupInstantBox()
+    let observed = now.value
     let audio = DiagnosticsAudioSpy(firstInputBufferAt: observed)
     let capture = EnhancedSpeechCapture(
       verifiedLoadState: { .ready(repositoryURL: repository) },
       makeInference: { inference },
       makeAudio: { _ in audio },
-      startupNow: { observed },
-      startupSleeper: { _ in await timeoutGate.wait() }
+      startupNow: { now.value }
     )
 
     try await capture.start(provisional: { _ in }, level: { _ in })
     await loadGate.waitUntilWaiting()
-    await timeoutGate.openGate()
-    while capture.runtimeMeasurements.failure == nil { await Task.yield() }
-    #expect(capture.runtimeMeasurements.failure == .startupTimeout)
-
+    now.advance(by: .seconds(180))
     await loadGate.openGate()
-    while capture.hasActiveResources { await Task.yield() }
+    #expect(try await capture.finish() == "Transcript")
     #expect(audio.firstInputBufferAt == nil)
     #expect(capture.runtimeMeasurements.firstInputBufferAt == observed)
-    #expect(capture.runtimeMeasurements.failure == .startupTimeout)
+    #expect(capture.runtimeMeasurements.modelReadyAt == now.value)
+    #expect(capture.runtimeMeasurements.failure == nil)
   }
 
   @MainActor
@@ -524,6 +1095,7 @@ import Testing
     private(set) var loadCount = 0
     private(set) var cancelCount = 0
     private(set) var releaseCount = 0
+    private(set) var abandonCount = 0
     var loadError: Error?
 
     func loadDisposition(for _: URL) -> DictationRuntimeMeasurements.LoadDisposition? {
@@ -553,6 +1125,56 @@ import Testing
     func releaseResources() async {
       releaseCount += 1
       await releaseGate?.wait()
+    }
+
+    func abandonPendingLoad() async {
+      abandonCount += 1
+      await cancel()
+      await releaseResources()
+    }
+  }
+
+  @MainActor
+  private final class OrderedPendingReplaySpy: PendingDictationReplaying {
+    private let queue: PendingDictationQueue
+    private(set) var replayed: [UUID] = []
+    private(set) var consumedSamples: [[Float]] = []
+    private(set) var consumedSamplesForAnotherID = false
+
+    init(queue: PendingDictationQueue) {
+      self.queue = queue
+    }
+
+    func replayPendingDictation(
+      id: UUID, audioDuration _: Duration
+    ) async -> PendingDictationReplayResult {
+      replayed.append(id)
+      if queue.takeReplaySamples(for: UUID()) != nil {
+        consumedSamplesForAnotherID = true
+      }
+      if let samples = queue.takeReplaySamples(for: id) {
+        consumedSamples.append(samples)
+      }
+      return .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
+    }
+  }
+
+  @MainActor
+  private final class FailingFirstPendingReplaySpy: PendingDictationReplaying {
+    private let failing: UUID
+    private(set) var replayed: [UUID] = []
+
+    init(failing: UUID) {
+      self.failing = failing
+    }
+
+    func replayPendingDictation(
+      id: UUID, audioDuration _: Duration
+    ) async -> PendingDictationReplayResult {
+      replayed.append(id)
+      return id == failing
+        ? .finished(.failed("engine"))
+        : .finished(.saved(mode: .smartCapture, cleanup: .cleaned, destination: nil))
     }
   }
 

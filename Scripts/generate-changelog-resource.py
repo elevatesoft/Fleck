@@ -38,6 +38,7 @@ COMPARE = re.compile(r"\[Compare[^\]]*\]\((https://github\.com/[^)\s]+)\)")
 NOTE_DATE = re.compile(r"(?:\*\*(?:Published|Build date):\*\*|Published|Build date)\s*:?\s*(\d{4}-\d{2}-\d{2})")
 LEAD = re.compile(r"^\*\*(?P<lead>[^*]+)\*\*\s*(?P<rest>.*\S)?\s*$")
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
+KEEP_PARAGRAPHS = "<!-- in-app: keep paragraphs -->"
 
 
 def read(path: Path) -> str:
@@ -104,7 +105,7 @@ def image_item(match: re.Match, notes_path: Path) -> dict:
     }
 
 
-def parse_items(lines: list[str], notes_path: Path) -> list[dict]:
+def parse_items(lines: list[str], notes_path: Path, keep_paragraphs: bool = False) -> list[dict]:
     items: list[dict] = []
     current: list[str] | None = None
 
@@ -143,6 +144,8 @@ def parse_items(lines: list[str], notes_path: Path) -> list[dict]:
                 flush()
             elif current is not None:
                 current.append(line)
+            elif keep_paragraphs and not line.startswith("<!--"):
+                current = [line]
         index += 1
     flush()
     return items
@@ -264,10 +267,11 @@ def parse_notes(path: Path) -> dict | None:
         if key in TECHNICAL_HEADINGS:
             technical = parse_plain_bullets(block, path)
             continue
+        keep_paragraphs = any(line.strip() == KEEP_PARAGRAPHS for line in block)
         for subheading, sublines in split_subsections(block):
             if subheading is not None and subheading.lower() in STOP_HEADINGS:
                 continue
-            items = parse_items(sublines, path)
+            items = parse_items(sublines, path, keep_paragraphs)
             heading_name = (subheading or name).strip()
             if items:
                 sections.append({"heading": heading_name, "items": items})

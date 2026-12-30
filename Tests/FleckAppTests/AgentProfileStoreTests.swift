@@ -7,6 +7,35 @@ import Testing
 
 @Suite(.serialized)
 struct AgentProfileStoreTests {
+  @Test(arguments: ["isRemoteConnection", "remoteRelayURL", "managedAgent"])
+  func heldPreviewProfilesStayInactiveAndSurviveLocalWrites(marker: String) async throws {
+    let fixture = try ProfileFixture(randomBytes: Data(repeating: 0x34, count: 32))
+    defer { fixture.remove() }
+    let held = try await fixture.store.create(name: "Preview")
+    let data = try Data(contentsOf: fixture.profilesURL)
+    let rows = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+    var heldRow = try #require(rows.first)
+    switch marker {
+    case "isRemoteConnection": heldRow[marker] = true
+    case "remoteRelayURL": heldRow[marker] = "https://example.invalid/mcp"
+    default: heldRow[marker] = ["accountID": "preview", "extensionData": ["schema": 2]]
+    }
+    try JSONSerialization.data(withJSONObject: [heldRow]).write(to: fixture.profilesURL)
+
+    #expect(try await fixture.store.activeProfiles().isEmpty)
+    _ = await permissionRevokedError {
+      _ = try await fixture.store.authorize(profileID: held.profile.id, credential: held.credential)
+    }
+
+    let local = try await fixture.store.create(name: "Local")
+    let renamed = try await fixture.store.rename(profileID: local.profile.id, name: "Renamed")
+    #expect(try await fixture.store.activeProfiles() == [renamed])
+    let saved = try Data(contentsOf: fixture.profilesURL)
+    let savedRows = try #require(try JSONSerialization.jsonObject(with: saved) as? [[String: Any]])
+    let savedHeld = try #require(savedRows.first { $0[marker] != nil })
+    #expect(NSDictionary(dictionary: savedHeld).isEqual(to: heldRow))
+  }
+
   @Test func unsignedDevelopmentKeychainQueryUsesLoginKeychain() {
     let query = AgentKeychainSecretStore.baseQuery(
       service: "service",

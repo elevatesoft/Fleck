@@ -723,6 +723,38 @@ func checksumFailureBecomesActionableRepairState() async {
   #expect(message.contains("checksum"))
 }
 
+private struct FailingModelTransport: ModelDownloading {
+  let error: ModelDownloadError
+
+  func sessionProducedResumeToken(for data: Data, remoteURL: URL) -> ModelResumeToken? { nil }
+
+  func download(
+    from remoteURL: URL,
+    resumeToken: ModelResumeToken?,
+    progress: @escaping @Sendable (Int64, Int64) -> Void
+  ) async throws -> ModelDownloadResult {
+    throw error
+  }
+}
+
+@Test @MainActor
+func failedDownloadShowsItsOwnMessage() async throws {
+  let descriptor = TestDescriptors.tinyAdmittedASR
+  let fixture = try TestManagers.manager(
+    descriptor: descriptor,
+    artifactIdentity: TestArtifacts.identity(matching: descriptor),
+    manifest: TestManifests.tiny,
+    transport: FailingModelTransport(error: .failed("Offline."))
+  )
+  defer { fixture.cleanup() }
+  let installer = try EnhancedModelManagerInstaller(
+    manager: fixture.manager, descriptor: descriptor, startup: {}, calibrate: {}
+  )
+  await installer.install()
+  #expect(installer.snapshot.phase == .failed(message: "Offline."))
+  #expect(installer.snapshot.lastError == "Offline.")
+}
+
 @Test @MainActor
 func refreshReadyStateRunsStartupAndCalibrationBeforeInstalled() async throws {
   let cases: [TestRefreshFixture] = [
@@ -778,6 +810,45 @@ func refreshReadyStateRunsStartupAndCalibrationBeforeInstalled() async throws {
       return false
     })
   }
+}
+
+@Test @MainActor
+func refreshingAnInstalledModelKeepsItStartedWhileHealthy() async throws {
+  let descriptor = TestDescriptors.tinyAdmittedASR
+  let fixture = try TestManagers.manager(
+    descriptor: descriptor,
+    artifactIdentity: TestArtifacts.identity(matching: descriptor),
+    manifest: TestManifests.tiny,
+    transport: ModelDownloadingProbe(bytes: TestFixtures.tinyBytes),
+    refreshFixture: .ready
+  )
+  defer { fixture.cleanup() }
+  let lifecycle = PhaseRecorder()
+  let installer = try EnhancedModelManagerInstaller(
+    manager: fixture.manager,
+    descriptor: descriptor,
+    startup: { await lifecycle.append("startup") },
+    calibrate: { await lifecycle.append("calibration") }
+  )
+
+  await installer.refresh()
+  #expect(installer.snapshot.phase == .installed)
+  let initialPhases = installer.phaseHistory
+
+  await installer.refresh()
+  #expect(installer.snapshot.phase == .installed)
+  #expect(installer.phaseHistory == initialPhases)
+  #expect(await lifecycle.values == ["startup", "calibration"])
+
+  let repository = try #require(fixture.manager.verifiedRepositoryURL)
+  let modelFile = try #require(TestManifests.tiny.files.first)
+  try FileManager.default.removeItem(at: repository.appendingPathComponent(modelFile.path))
+  await installer.refresh()
+  guard case .repairRequired = installer.snapshot.phase else {
+    Issue.record("Expected missing model data to require repair")
+    return
+  }
+  #expect(await lifecycle.values == ["startup", "calibration"])
 }
 
 @Test @MainActor
