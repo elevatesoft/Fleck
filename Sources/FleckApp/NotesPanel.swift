@@ -1182,6 +1182,10 @@
 
           if let whatsNewNotes {
             AppWhatsNewPanelOverlay(notes: whatsNewNotes, onDone: { self.whatsNewNotes = nil })
+              .transition(
+                .asymmetric(insertion: reduceMotion ? .identity : .opacity.animation(motion.standard),
+                  removal: .identity)
+              )
           }
         }
         .animation(motion.standard, value: folderPendingDeletion?.id)
@@ -1829,7 +1833,6 @@
             },
             onDismiss: { dismissBanner(occurrence) }
           )
-          .animation(motion.quick, value: banner)
         }
       }
     }
