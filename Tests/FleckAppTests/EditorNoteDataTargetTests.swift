@@ -615,6 +615,80 @@
       }
     }
 
+    @Test(arguments: ["→", "漢字", "🚀", "🧑🏽‍💻"])
+    func automaticFallbackFontsKeepTheTableEditable(_ glyph: String) throws {
+      let source = "\(glyph) | Count\n--- | ---\nJune | 4"
+      try withEditor(source) { view, commands in
+        let storage = try #require(view.textStorage)
+        let font = try #require(NSFont(name: "AvenirNext-Regular", size: 17))
+        let full = NSRange(location: 0, length: storage.length)
+        storage.addAttribute(.font, value: font, range: full)
+        storage.ensureAttributesAreFixed(in: full)
+        let original = NSAttributedString(attributedString: storage)
+        let block = try #require(NoteMarkdownTable.blocks(in: source).first)
+        let note = Note(title: "Fixture", body: source)
+        let target = try #require(EditorNoteDataTarget(
+          action: .edit, note: note, commands: commands, sourceBlock: block))
+        #expect(target.canEditTable)
+        for direct in [true, false] {
+          #expect(EditorNoteDataTarget.inlineDisplayRange(
+            for: block, in: storage, source: source, sourceIsDisplay: direct) == block.sourceRange)
+        }
+        #expect(storage.isEqual(to: original))
+        #expect(view.undoManager?.canUndo != true)
+        var changed = block.table
+        changed.rows[0][1] = "5"
+        try #require(target.applyTable(changed, note: note, commands: commands))
+        #expect(NoteMarkdownTable.blocks(in: view.string).first?.table == changed)
+        let body = (view.string as NSString).range(of: "June")
+        #expect(storage.attribute(.font, at: body.location, effectiveRange: nil) as? NSFont == font)
+        view.undoManager?.undo()
+        #expect(view.string.utf8.elementsEqual(source.utf8))
+        #expect(storage.isEqual(to: original))
+      }
+    }
+
+    @Test func explicitFormattingMixedWithFallbackIsNotFlattened() throws {
+      let source = "| Place | Count |\n| --- | --- |\n| June → | 4 |"
+      let font = try #require(NSFont(name: "AvenirNext-Regular", size: 17))
+      let block = try #require(NoteMarkdownTable.blocks(in: source).first)
+      let text = source as NSString
+      let arrow = text.range(of: "→")
+      try withEditor(source) { view, commands in
+        let storage = try #require(view.textStorage)
+        let full = NSRange(location: 0, length: storage.length)
+        storage.addAttribute(.font, value: font, range: full)
+        storage.ensureAttributesAreFixed(in: full)
+        let original = NSAttributedString(attributedString: storage)
+        let substitute = try #require(
+          storage.attribute(.font, at: arrow.location, effectiveRange: nil) as? NSFont)
+        let alternatives = ["AppleSymbols", "LucidaGrande"].compactMap { NSFont(name: $0, size: 17) }
+        let other = try #require(alternatives.first { $0 != substitute && $0.coveredCharacterSet.contains("→") })
+        let mono = NSFont.monospacedSystemFont(ofSize: 17, weight: .regular)
+        let changes: [(NSAttributedString.Key, Any, NSRange)] = [
+          (.link, URL(string: "https://example.org")!, arrow),
+          (.underlineStyle, NSUnderlineStyle.single.rawValue, arrow),
+          (.font, NSFont.boldSystemFont(ofSize: 17), text.range(of: "June")),
+          (.font, mono, text.range(of: "June")),
+          (.font, other, arrow),
+          (.font, NSFontManager.shared.convert(substitute, toSize: 22), arrow),
+          (.font, mono, text.range(of: "June →")),
+        ]
+        for (key, value, range) in changes {
+          storage.setAttributedString(original)
+          storage.addAttribute(key, value: value, range: range)
+          let before = NSAttributedString(attributedString: storage)
+          let note = Note(title: "Fixture", body: source)
+          let target = try #require(EditorNoteDataTarget(
+            action: .edit, note: note, commands: commands, sourceBlock: block))
+          #expect(!target.canEditTable)
+          #expect(EditorNoteDataTarget.inlineDisplayRange(
+            for: block, in: storage, source: source, sourceIsDisplay: true) == nil)
+          #expect(storage.isEqual(to: before))
+        }
+      }
+    }
+
     private func withEditor(
       _ source: String, perform: (ListAwareTextView, EditorCommands) throws -> Void
     ) throws {

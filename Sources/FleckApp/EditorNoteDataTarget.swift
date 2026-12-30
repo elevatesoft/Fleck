@@ -61,7 +61,7 @@
       if let block, !NoteDataPanel.canEdit(block.table) {
         tableEditGuidance = "This table is too large for the grid. Edit its Markdown in the note."
       } else if let block,
-        Self.uniformEditableRange(in: storage, source: note.body, range: block.sourceRange) == nil
+        Self.editableTableRange(for: block, in: storage, source: note.body) == nil
       {
         tableEditGuidance = "Edit this table in the note to preserve its rich formatting or images."
       } else {
@@ -91,8 +91,7 @@
         if table == block.table { return true }
         guard let updated = table.markdown(lineEnding: block.lineEnding),
           let persisted = NoteMarkdownTable.blocks(in: updated).first?.table,
-          let editableTable = Self.uniformEditableRange(
-            in: storage, source: source, range: block.sourceRange)
+          let editableTable = Self.editableTableRange(for: block, in: storage, source: source)
         else { return false }
         let expectedTable = NSRange(
           location: block.sourceRange.location, length: updated.utf16.count)
@@ -247,12 +246,9 @@
       for block: NoteMarkdownTable.Block, in storage: NSTextStorage, source: String,
       sourceIsDisplay: Bool
     ) -> NSRange? {
-      guard NoteDataPanel.canEdit(block.table),
-        let display = displayRange(
-          for: block.sourceRange, source: source, in: storage, sourceIsDisplay: sourceIsDisplay),
-        hasUniformEditableAttributes(in: display, storage: storage)
-      else { return nil }
-      return display
+      guard NoteDataPanel.canEdit(block.table) else { return nil }
+      return editableTableRange(
+        for: block, in: storage, source: source, sourceIsDisplay: sourceIsDisplay)?.display
     }
 
     private enum ChartBinding {
@@ -420,30 +416,59 @@
       let attributes: [NSAttributedString.Key: Any]
     }
 
-    private static func uniformEditableRange(
-      in storage: NSTextStorage, source: String, range: NSRange
+    private static func editableTableRange(
+      for block: NoteMarkdownTable.Block, in storage: NSTextStorage, source: String,
+      sourceIsDisplay: Bool = false
     ) -> EditableRange? {
-      guard let display = displayRange(for: range, source: source, in: storage),
-        hasUniformEditableAttributes(in: display, storage: storage)
-      else { return nil }
-      return EditableRange(
-        display: display, attributes: storage.attributes(at: display.location, effectiveRange: nil))
+      uniformEditableRange(
+        in: storage, source: source, range: block.sourceRange,
+        sourceIsDisplay: sourceIsDisplay, allowingFontFallback: true)
     }
 
-    private static func hasUniformEditableAttributes(
-      in display: NSRange, storage: NSTextStorage
-    ) -> Bool {
-      guard display.length > 0 else { return false }
-      let attributes = storage.attributes(at: display.location, effectiveRange: nil)
-      guard attributes[.link] == nil else { return false }
-      var uniform = true
-      storage.enumerateAttributes(in: display) { run, _, stop in
-        if !NSDictionary(dictionary: attributes).isEqual(to: run) {
-          uniform = false
+    private static func uniformEditableRange(
+      in storage: NSTextStorage, source: String, range: NSRange,
+      sourceIsDisplay: Bool = false, allowingFontFallback: Bool = false
+    ) -> EditableRange? {
+      guard let display = displayRange(
+        for: range, source: source, in: storage, sourceIsDisplay: sourceIsDisplay
+      ), display.length > 0 else { return nil }
+      var span = NSRange()
+      let first = storage.attributes(at: display.location, longestEffectiveRange: &span, in: display)
+      guard first[.link] == nil else { return nil }
+      if span == display { return EditableRange(display: display, attributes: first) }
+      guard allowingFontFallback else { return nil }
+      let text = storage.string as NSString
+      let pipe = text.range(of: "|", options: .literal, range: display)
+      guard pipe.location != NSNotFound else { return nil }
+      let attributes = storage.attributes(at: pipe.location, effectiveRange: nil)
+      guard attributes[.link] == nil, let font = attributes[.font] as? NSFont else { return nil }
+      let expected = NSDictionary(dictionary: attributes)
+      var editable = true
+      storage.enumerateAttributes(in: display) { run, range, stop in
+        if expected.isEqual(to: run) { return }
+        var normalized = run
+        normalized[.font] = font
+        guard expected.isEqual(to: normalized), let substitute = run[.font] as? NSFont,
+          substitute.pointSize == font.pointSize,
+          isAutomaticFallback(substitute, for: text.substring(with: range), from: font)
+        else {
+          editable = false
           stop.pointee = true
+          return
         }
       }
-      return uniform
+      return editable ? EditableRange(display: display, attributes: attributes) : nil
+    }
+
+    private static func isAutomaticFallback(
+      _ substitute: NSFont, for text: String, from font: NSFont
+    ) -> Bool {
+      let sample = NSMutableAttributedString(string: text, attributes: [.font: font])
+      let full = NSRange(location: 0, length: sample.length)
+      sample.fixFontAttribute(in: full)
+      var span = NSRange()
+      let resolved = sample.attribute(.font, at: 0, longestEffectiveRange: &span, in: full) as? NSFont
+      return span == full && resolved == substitute
     }
 
     private static func lineEnding(in source: NSString, near contentEnd: Int, lineEnd: Int) -> String {
