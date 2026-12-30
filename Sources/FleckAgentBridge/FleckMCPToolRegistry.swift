@@ -29,7 +29,7 @@
         capability: .readNotes,
         tool: tool(
           "read_note",
-          "Read a shared note, optionally using one-based line windows.",
+          "Read a shared note, optionally using one-based line windows. When present, webLinks gives destinations and zero-based UTF-16 ranges in the returned body.",
           properties: [
             "note_id": uuid("Stable note ID."),
             "start_line": positiveInteger("First one-based line to return."),

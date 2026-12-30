@@ -70,7 +70,7 @@ LIBRARIES = {
 }
 FIRST_PARTY_MODULES = {
     "Fleck", "FleckApp", "FleckCore", "FleckAgentProtocol", "FleckAgentBridge",
-    "fleck-agent", "CFleckEventHTTP", "FleckFiling", "FleckCleanup",
+    "fleck-agent", "CFleckEventHTTP", "FleckFiling", "FleckCleanup", "FleckNext",
 }
 # FleckFiling is the local package Packages/FleckFiling, with no dependencies of its own
 FILING_OBJECTS = frozenset(name + ".swift.o" for name in (
@@ -81,6 +81,9 @@ FILING_OBJECTS = frozenset(name + ".swift.o" for name in (
 CLEANUP_OBJECTS = frozenset(name + ".swift.o" for name in (
     "Alignment", "Checker", "CleanupEngine", "CleanupPrompt", "Corrections", "HelperJob",
     "HelperProcess", "Pattern", "Polish", "Repair", "Values", "Words",
+))
+FLECK_NEXT_OBJECTS = frozenset(name + ".swift.o" for name in (
+    "PDFPageLayout", "RGBHex", "WebLinkDestination",
 ))
 EDITIONS = {"apple-speech": True, "full": False}
 ENHANCED_MODULES = (
@@ -303,7 +306,8 @@ def check_link_maps(maps, build_dir, sdk, toolchain, names, sparkle_link=None):
                 require(len(parts) > 1 and parts[0].endswith(".build")
                         and parts[0][:-6] in allowed and path.suffix == ".o"
                         and (parts[0] != "FleckFiling.build" or path.name in FILING_OBJECTS)
-                        and (parts[0] != "FleckCleanup.build" or path.name in CLEANUP_OBJECTS),
+                        and (parts[0] != "FleckCleanup.build" or path.name in CLEANUP_OBJECTS)
+                        and (parts[0] != "FleckNext.build" or path.name in FLECK_NEXT_OBJECTS),
                         f"unaudited module or object in release link map: {item}")
                 linked.add(parts[0][:-6])
                 continue

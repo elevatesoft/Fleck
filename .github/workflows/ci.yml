@@ -159,6 +159,8 @@ jobs:
         run: |
           unset FLECK_ENHANCED_CANDIDATE
           Scripts/run-nonempty-swift-tests.sh '^.+$'
+      - name: Test standalone FleckNext package
+        run: swift test --package-path Packages/FleckNext
       - name: Declare native capture boundary (ordinary graph)
         if: always()
         run: |

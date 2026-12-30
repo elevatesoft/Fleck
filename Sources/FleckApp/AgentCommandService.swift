@@ -491,7 +491,7 @@
         )
         beginRequest()
         return try await checkedRead(
-          .note(page: try notePage(note, request: request)),
+          .note(page: try await notePage(note, request: request)),
           profileID: profileID,
           snapshot: snapshot,
           requestContext: requestContext
@@ -1219,20 +1219,30 @@
     private func notePage(
       _ note: Note,
       request: AgentWorkspaceCommand.ReadNoteRequest
-    ) throws -> AgentNotePage {
+    ) async throws -> AgentNotePage {
       let lines = bodyLines(note.body)
       let start = request.startLine ?? 1
       let maximum = request.maxLines ?? lines.count
       guard start > 0, maximum > 0, start <= lines.count else {
         throw AgentWorkspaceError(code: .invalidPayload)
       }
-      let end = min(lines.count, start + maximum - 1)
+      let end = start - 1 + min(maximum, lines.count - start + 1)
       var pageBody = ""
       for index in (start - 1)..<end {
         pageBody += lines[index].text
         if index < end - 1 {
           pageBody += lines[index].delimiter
         }
+      }
+      var links: [AgentNoteWebLink] = []
+      if request.includeWebLinks == true, note.richTextRTF != nil, !pageBody.isEmpty {
+        let pageStart = lines.prefix(start - 1).reduce(0) {
+          $0 + $1.text.utf16.count + $1.delimiter.utf16.count
+        }
+        let range = NSRange(location: pageStart, length: pageBody.utf16.count)
+        links = await Task.detached {
+          NoteWebLinkProjection.links(in: note, pageRange: range)
+        }.value
       }
       return AgentNotePage(
         noteID: note.id,
@@ -1243,7 +1253,8 @@
         endLine: end,
         totalLineCount: lines.count,
         nextLine: end < lines.count ? end + 1 : nil,
-        modifiedAt: note.modifiedAt
+        modifiedAt: note.modifiedAt,
+        webLinks: links.isEmpty ? nil : links
       )
     }
 

@@ -458,6 +458,16 @@
         )
       }
       guard let frame = try? AgentWireFraming.encode(response) else {
+        if case .note(let page)? = response.result, page.webLinks != nil {
+          let bodyOnly = AgentWireResponse.success(
+            protocolVersion: request.protocolVersion,
+            requestID: request.requestID,
+            result: .note(page: page.withoutWebLinks())
+          )
+          if let frame = try? AgentWireFraming.encode(bodyOnly) {
+            return PreparedResponse(response: bodyOnly, frame: frame, disposition: responseDisposition)
+          }
+        }
         await responseDisposition?(false)
         return PreparedResponse(
           response: .failure(

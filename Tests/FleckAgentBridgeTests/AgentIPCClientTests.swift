@@ -63,6 +63,41 @@ private let clientProfileID = UUID(
   #expect(attempts == 11)
 }
 
+@Test func readRetriesWithoutWebLinkOptInWhenOlderAppClosesConnection() throws {
+  let request = AgentWireRequest(
+    requestID: requestID, profileID: clientProfileID, credentialBase64: "",
+    command: .readNote(request: .init(noteID: UUID(), startLine: 2, maxLines: 3))
+  )
+  let page = AgentNotePage(
+    noteID: UUID(), title: "Legacy", revision: 1, body: "Body",
+    startLine: 2, endLine: 2, totalLineCount: 2, nextLine: nil, modifiedAt: Date()
+  )
+  let response = AgentWorkspaceResponse.note(page: page)
+  let frame = try AgentWireFraming.encode(AgentWireResponse.success(
+    protocolVersion: request.protocolVersion, requestID: request.requestID, result: response
+  ))
+  var reads = [Data(), frame]
+  var written: [AgentWireRequest] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    write: { data, _ in
+      var buffer = data
+      written.append(try #require(AgentWireFraming.decodeFrame(AgentWireRequest.self, from: &buffer)))
+    },
+    read: { _, _ in reads.removeFirst() },
+    close: { _ in }
+  )
+  #expect(try client.send(request) == response)
+  #expect(written.count == 2)
+  let optedIn = try #require(written.first)
+  guard case .readNote(let read) = optedIn.command else {
+    Issue.record("Expected an opted-in note read")
+    return
+  }
+  #expect(read.includeWebLinks == true)
+  #expect(written.last == request)
+}
+
 @Test func missingSocketLaunchesThenConnectsWhenReady() throws {
   var attempts = 0
   var launches = 0

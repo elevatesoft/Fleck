@@ -368,12 +368,18 @@
       {
         var attributes = expectedStorage.attributes(at: range.location, effectiveRange: nil)
         attributes[.link] = url
-        return replaceAttributedRange(
+        let replaced = replaceAttributedRange(
           range,
           in: expectedTextView,
           with: NSAttributedString(string: displayText, attributes: attributes),
-          selection: NSRange(location: range.location, length: displayText.utf16.count)
+          selection: NSRange(location: range.location + displayText.utf16.count, length: 0)
         )
+        if replaced {
+          var typing = expectedTextView.typingAttributes
+          typing.removeValue(forKey: .link)
+          expectedTextView.typingAttributes = typing
+        }
+        return replaced
       }
       return mutateAttributedRange(range, in: expectedTextView) { replacement in
         replacement.addAttribute(

@@ -79,6 +79,27 @@ func agentWireRequestCarriesUnsupportedVersionsForServerRejection(
   #expect(failure.error?.code == .invalidPayload)
 }
 
+@Test func agentWebLinkPageRoundTripsWithStrictPageRelativeRanges() throws {
+  let noteID = UUID()
+  let request = AgentWireRequest(
+    requestID: UUID(), profileID: UUID(), credentialBase64: "",
+    command: .readNote(request: .init(noteID: noteID, startLine: 2, maxLines: 1, includeWebLinks: true))
+  )
+  var requestFrame = try AgentWireFraming.encode(request)
+  #expect(try AgentWireFraming.decodeFrame(AgentWireRequest.self, from: &requestFrame) == request)
+
+  let response = AgentWireResponse.success(
+    protocolVersion: request.protocolVersion, requestID: request.requestID,
+    result: .note(page: AgentNotePage(
+      noteID: noteID, title: "Note", revision: 3, body: "🌿 Source",
+      startLine: 2, endLine: 2, totalLineCount: 2, nextLine: nil, modifiedAt: Date(timeIntervalSince1970: 0),
+      webLinks: [AgentNoteWebLink(title: "Source", destination: "https://example.com", utf16Start: 3, utf16Length: 6)]
+    ))
+  )
+  var responseFrame = try AgentWireFraming.encode(response)
+  #expect(try AgentWireFraming.decodeFrame(AgentWireResponse.self, from: &responseFrame) == response)
+}
+
 @Test func agentWireFramingCanonicalizesEquivalentFailureBytes() async throws {
   let response = AgentWireResponse.failure(
     protocolVersion: 1,

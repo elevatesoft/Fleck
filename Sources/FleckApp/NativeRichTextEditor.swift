@@ -2145,6 +2145,9 @@
       textView.onRequestNoteLink = nil
       textView.onOpenNoteLink = nil
       textView.onUnavailableNoteLink = nil
+      textView.closeWebLinkCard()
+      textView.webLinkNote = nil
+      textView.webLinkCommands = nil
       textView.cancelDeferredHistoryPresentation()
       textView.clearExpectedDictationBodies()
       textView.clearDictationMarkerTargets()
@@ -2298,6 +2301,20 @@
       textView.onRequestNoteLink = onRequestNoteLink
       textView.onOpenNoteLink = onOpenNoteLink
       textView.onUnavailableNoteLink = onUnavailableNoteLink
+      textView.webLinkNote = isVisible && isEnabled ? noteDataContext : nil
+      textView.webLinkCommands = commands
+      if !isVisible || !isEnabled || textView.webLinkTheme != theme {
+        textView.closeWebLinkCard()
+      }
+      textView.webLinkTheme = theme
+      let linkInk = theme.nsColor(.link)
+      if textView.linkTextAttributes?[.foregroundColor] as? NSColor != linkInk {
+        textView.linkTextAttributes = [
+          .foregroundColor: linkInk,
+          .underlineStyle: NSUnderlineStyle.single.rawValue,
+          .cursor: NSCursor.pointingHand,
+        ]
+      }
       if refresh {
         textView.refreshNoteLinks(
           accentColorHex: theme.palette[.accent],
@@ -2838,10 +2855,21 @@
 
       func undoManager(for view: NSTextView) -> UndoManager? { history }
 
+      func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let editor = textView as? ListAwareTextView, EditorWebLink.url(from: link) != nil else {
+          return false
+        }
+        if let target = editor.webLinkTarget(at: charIndex) {
+          editor.presentWebLink(target, mode: .card)
+        }
+        return true
+      }
+
       func textDidChange(_ notification: Notification) {
         guard !isApplyingExternalContent, let textView = notification.object as? NSTextView else {
           return
         }
+        (textView as? ListAwareTextView)?.closeWebLinkCard()
         let signpostState = FleckPerformanceSignposts.signposter.beginInterval(
           FleckPerformanceSignposts.editorChange
         )
@@ -2983,6 +3011,7 @@
     func setApplyingExternalContent(_ applying: Bool) {
       isApplyingExternalContent = applying
       if applying {
+        closeWebLinkCard()
         cancelDeferredHistoryPresentation()
         return
       }
@@ -3133,6 +3162,10 @@
     var onRequestNoteLink: ((NSRange) -> Void)?
     var onOpenNoteLink: ((UUID) -> Void)?
     var onUnavailableNoteLink: (() -> Void)?
+    var webLinkNote: (() -> Note?)?
+    weak var webLinkCommands: EditorCommands?
+    var webLinkTheme = FleckThemeSnapshot.initial
+    var webLinkPopover: NSPopover?
     var inlineImageStore: InlineNoteImageStore?
     var onInlineImageError: ((String) -> Void)?
     var checklistAccentColor = FleckThemeSnapshot.initial.nsColor(.accent) {
@@ -6049,6 +6082,7 @@
       let hasRichFormatting = pasteboard.data(forType: .rtf) != nil
         || pasteboard.data(forType: .rtfd) != nil
         || pasteboard.data(forType: .html) != nil
+      if !hasRichFormatting, !hasMarkedText(), let plainText, pasteWebLink(plainText) { return }
 
       performPaste(
         context: context,
@@ -6811,6 +6845,10 @@
           relabelItem.target = self
         }
       }
+      appendWebLinkMenuItems(
+        to: menu,
+        at: characterIndex(atViewPoint: convert(event.locationInWindow, from: nil))
+      )
       return menu
     }
 
@@ -7283,6 +7321,7 @@
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       if newWindow == nil {
+        closeWebLinkCard()
         removePasteOptionsBoundsObserver()
         removePasteOptionsFocusObservers()
         cancelPasteOptions()
@@ -7415,6 +7454,11 @@
     }
 
     func noteLinkTarget(atViewPoint point: NSPoint) -> UUID? {
+      guard let character = characterIndex(atViewPoint: point) else { return nil }
+      return NoteLinkParser.link(atUTF16Location: character, in: string)?.targetNoteID
+    }
+
+    private func characterIndex(atViewPoint point: NSPoint) -> Int? {
       guard let layoutManager, let textContainer,
         point.x >= textContainerOrigin.x,
         point.y >= textContainerOrigin.y,
@@ -7439,7 +7483,7 @@
       }
       let characterIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
       guard characterIndex < (string as NSString).length else { return nil }
-      return NoteLinkParser.link(atUTF16Location: characterIndex, in: string)?.targetNoteID
+      return characterIndex
     }
 
     override func mouseDown(with event: NSEvent) {

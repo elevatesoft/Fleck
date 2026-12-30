@@ -1330,9 +1330,57 @@ private func markerPrefixRange(in text: NSString) -> NSRange {
   #expect(EditorWebLink.validatedURL("https://.") == nil)
   #expect(EditorWebLink.validatedURL("https://-invalid.example") == nil)
   #expect(EditorWebLink.validatedURL("https://invalid-.example") == nil)
-  #expect(EditorWebLink.validatedURL("https://invalid_host.example") == nil)
+  #expect(EditorWebLink.validatedURL("https://my_site.example")?.host() == "my_site.example")
+  #expect(EditorWebLink.validatedURL("https://example.com./")?.host() == "example.com.")
+  #expect(EditorWebLink.validatedURL("https://example.com../") == nil)
   #expect(EditorWebLink.validatedURL("https://[::::]/") == nil)
   #expect(EditorWebLink.validatedURL("https://example.com/\u{0007}") == nil)
+}
+
+@Test @MainActor func plainURLPasteUsesSelectedTitleOrInsertsUntitledLink() throws {
+  let (window, textView, commands) = expansionEditor("Selected")
+  defer { window.close() }
+  let note = Note(title: "Note", body: "Selected")
+  textView.webLinkCommands = commands
+  textView.webLinkNote = { note }
+  textView.setSelectedRange(NSRange(location: 0, length: 8))
+  let storage = try #require(textView.textStorage)
+  let address = "https://example.com/path"
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == "Selected")
+  #expect(EditorWebLink.url(from: storage.attribute(.link, at: 0, effectiveRange: nil))?.absoluteString == address)
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == "Selected")
+
+  textView.string = "Whole line\n"
+  textView.setSelectedRange(NSRange(location: 0, length: 11))
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == "Whole line\n")
+  #expect(storage.attribute(.link, at: 10, effectiveRange: nil) == nil)
+
+  textView.string = ""
+  textView.setSelectedRange(NSRange(location: 0, length: 0))
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == address)
+  #expect(textView.selectedRange() == NSRange(location: address.utf16.count, length: 0))
+  #expect(textView.typingAttributes[.link] == nil)
+}
+
+@Test(arguments: [false, true])
+@MainActor func renamingWebLinkPlacesCaretAfterTitleWithoutLinkTyping(isUntitled: Bool) throws {
+  let address = "https://example.com/"
+  let old = isUntitled ? address : "Source"
+  let (window, textView, commands) = expansionEditor(old)
+  defer { window.close() }
+  let storage = try #require(textView.textStorage)
+  storage.addAttribute(.link, value: address, range: NSRange(location: 0, length: storage.length))
+  textView.setSelectedRange(NSRange(location: 1, length: 0))
+  let note = Note(title: "Note", body: old)
+  let target = try #require(EditorWebLinkTarget(note: note, commands: commands, linkAt: 0))
+  #expect(target.apply(urlText: address, displayText: "New title", note: note, isEditorVisible: true, commands: commands))
+  #expect(textView.string == "New title")
+  #expect(textView.selectedRange() == NSRange(location: 9, length: 0))
+  #expect(textView.typingAttributes[.link] == nil)
 }
 
 @Test @MainActor func webLinkTargetRejectsSelectionMovementEditsAndEditorSwitches() throws {
