@@ -8,7 +8,6 @@
     var isSelected = false
     var isEnabled = true
     var help: String? = nil
-    var isHighlighted = false
     let action: () -> Void
   }
 
@@ -73,8 +72,7 @@
         }
         return
       }
-      let selectedIndex = items.firstIndex { $0.isHighlighted }
-        ?? items.firstIndex { $0.isSelected }
+      let selectedIndex = items.firstIndex { $0.isSelected }
       let reveal = SettingsDropdownReveal()
       func makeHost(maxHeight: CGFloat?, exactWidth: CGFloat?) -> NSHostingController<AnyView> {
         let list = SettingsDropdownList(

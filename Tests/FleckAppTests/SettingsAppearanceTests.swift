@@ -790,10 +790,9 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
     contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesSearchPanel.swift"),
     encoding: .utf8
   )
-  let dictionaryEmptyState = try component(
-    vocabularySource,
-    from: "private func emptyState(",
-    until: "private func isActive("
+  let settingsEmptyState = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsEmptyState.swift"),
+    encoding: .utf8
   )
   let notesHelpRow = try component(
     notesSource,
@@ -819,11 +818,12 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
   #expect(settingsHeader.contains("theme.color(.textSecondary)"))
   #expect(settingsRow.contains("theme.color(.caption)"))
   #expect(settingsToggle.contains("theme.color(.textSecondary)"))
-  #expect(dictionaryEmptyState.contains(".foregroundStyle(ink.secondary)"))
+  #expect(vocabularySource.contains("SettingsEmptyState("))
+  #expect(settingsEmptyState.contains(".foregroundStyle(theme.color(.textSecondary))"))
   #expect(panelSource.contains("let secondaryToken = theme.nsColor(.textSecondary)"))
   #expect(panelSource.contains("Tone.ink(secondaryToken,"))
   #expect(panelSource.contains("secondary: color(secondary),"))
-  #expect(!dictionaryEmptyState.contains("foregroundStyle(.secondary)"))
+  #expect(!settingsEmptyState.contains("foregroundStyle(.secondary)"))
   #expect(notesHelpRow.contains("theme.color(.caption)"))
   #expect(notesHelpRow.contains("theme.color(.textSecondary)"))
   #expect(saveFeedback.contains("theme.color(.caption)"))
