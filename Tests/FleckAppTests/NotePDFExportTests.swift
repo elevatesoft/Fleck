@@ -58,11 +58,16 @@ import Testing
   #expect(abs(page.bounds(for: .mediaBox).width - 595.28) < 0.02)
   #expect(page.annotations.contains { ($0.action as? PDFActionURL)?.url?.absoluteString == "https://example.com/west" })
   let pageRef = try #require(page.pageRef)
+  let pageDictionary = try #require(pageRef.dictionary)
   var resources: CGPDFDictionaryRef?
+  let hasResources = CGPDFDictionaryGetDictionary(pageDictionary, "Resources", &resources)
+  try #require(hasResources)
+  let resourceDictionary = try #require(resources)
   var objects: CGPDFDictionaryRef?
-  #expect(CGPDFDictionaryGetDictionary(pageRef.dictionary, "Resources", &resources))
-  #expect(CGPDFDictionaryGetDictionary(resources, "XObject", &objects))
-  #expect(CGPDFDictionaryGetCount(objects) >= 2)
+  let hasObjects = CGPDFDictionaryGetDictionary(resourceDictionary, "XObject", &objects)
+  try #require(hasObjects)
+  let objectDictionary = try #require(objects)
+  #expect(CGPDFDictionaryGetCount(objectDictionary) >= 2)
 }
 
 @Test @MainActor func notePDFKeepsOversizedTableContentAndOmitsInternalDestinations() throws {
