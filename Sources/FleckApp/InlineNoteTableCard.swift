@@ -34,6 +34,52 @@
     var metrics = InlineNoteTableMetrics.Cache()
   }
 
+  struct InlineNoteTableRowLayout: Layout {
+    let metrics: InlineNoteTableMetrics
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      CGSize(width: metrics.tableWidth, height: height)
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      var x = bounds.minX
+      for (cell, width) in zip(subviews, metrics.columnWidths) {
+        cell.place(
+          at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+          proposal: ProposedViewSize(width: width, height: height)
+        )
+        x += width
+      }
+    }
+  }
+
+  struct InlineNoteTableGridLayout: Layout {
+    let width: CGFloat
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      var y = bounds.minY
+      for (index, row) in subviews.enumerated() {
+        let rowHeight = index == 0
+          ? InlineNoteTableLayoutMetrics.headerHeight : InlineNoteTableLayoutMetrics.rowHeight
+        row.place(
+          at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
+          proposal: ProposedViewSize(width: width, height: rowHeight)
+        )
+        y += rowHeight
+      }
+    }
+  }
+
   @MainActor
   struct InlineNoteTableCard: View {
     let table: NoteMarkdownTable
@@ -251,7 +297,7 @@
     private func tableGrid(
       _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
     ) -> some View {
-      let grid = VStack(alignment: .leading, spacing: 0) {
+      let grid = InlineNoteTableGridLayout(width: metrics.tableWidth, height: tableHeight) {
         headerRow(style, metrics)
         ForEach(displayed.rows.indices, id: \.self) { row in
           bodyRow(row, style, metrics)
@@ -283,7 +329,9 @@
     private func headerRow(
       _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
     ) -> some View {
-      HStack(spacing: 0) {
+      InlineNoteTableRowLayout(
+        metrics: metrics, height: InlineNoteTableLayoutMetrics.headerHeight
+      ) {
         ForEach(displayed.headers.indices, id: \.self) { column in
           headerCell(column, style, metrics)
         }
@@ -376,7 +424,9 @@
       _ row: Int, _ style: InlineNoteTableStyle, _ metrics: InlineNoteTableMetrics
     ) -> some View {
       let hovered = hoverRow == row
-      return HStack(spacing: 0) {
+      return InlineNoteTableRowLayout(
+        metrics: metrics, height: InlineNoteTableLayoutMetrics.rowHeight
+      ) {
         ForEach(displayed.headers.indices, id: \.self) { column in
           bodyCell(row: row, column: column, style, metrics)
         }
