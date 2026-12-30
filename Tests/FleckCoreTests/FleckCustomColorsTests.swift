@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @Test func customColorsAreOptionalInExistingPreferences() throws {
-  let legacy = Data(#"{"accentHex":"#123456"}"#.utf8)
+  let legacy = Data(##"{"accentHex":"#123456"}"##.utf8)
   let preferences = try JSONDecoder().decode(AppPreferences.self, from: legacy)
   #expect(preferences.customColors == nil)
   #expect(preferences.accentHex == "#123456")
