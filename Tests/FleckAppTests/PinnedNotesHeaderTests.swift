@@ -97,7 +97,7 @@ import Testing
 }
 
 private func matchesPinnedHeaderColor(_ pixel: NSColor?, _ expected: NSColor) -> Bool {
-  guard let pixel = pixel?.usingColorSpace(.sRGB) else { return false }
+  guard let pixel, pixel.numberOfComponents == 4 else { return false }
   let tolerance: CGFloat = 2.0 / 255
   return abs(pixel.redComponent - expected.redComponent) <= tolerance
     && abs(pixel.greenComponent - expected.greenComponent) <= tolerance
@@ -144,7 +144,12 @@ private func matchesPinnedHeaderColor(_ pixel: NSColor?, _ expected: NSColor) ->
   }
   do {
     let rect = NSRect(x: 0, y: host.isFlipped ? 0 : host.bounds.height - 60, width: host.bounds.width, height: 60)
-    let image = try #require(host.bitmapImageRepForCachingDisplay(in: rect))
+    let image = try #require(NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: Int(rect.width) * 2, pixelsHigh: Int(rect.height) * 2,
+      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    )?.retagging(with: .sRGB))
+    image.size = rect.size
     host.cacheDisplay(in: rect, to: image)
     await runtime.shutdown()
     return image

@@ -58,16 +58,39 @@ import Testing
   #expect(abs(page.bounds(for: .mediaBox).width - 595.28) < 0.02)
   #expect(page.annotations.contains { ($0.action as? PDFActionURL)?.url?.absoluteString == "https://example.com/west" })
   let pageRef = try #require(page.pageRef)
-  let pageDictionary = try #require(pageRef.dictionary)
-  var resources: CGPDFDictionaryRef?
-  let hasResources = CGPDFDictionaryGetDictionary(pageDictionary, "Resources", &resources)
-  try #require(hasResources)
-  let resourceDictionary = try #require(resources)
-  var objects: CGPDFDictionaryRef?
-  let hasObjects = CGPDFDictionaryGetDictionary(resourceDictionary, "XObject", &objects)
-  try #require(hasObjects)
-  let objectDictionary = try #require(objects)
-  #expect(CGPDFDictionaryGetCount(objectDictionary) >= 2)
+  let text = doc.string ?? ""
+  #expect(!text.contains("Image unavailable"))
+  #expect(!text.contains("Chart unavailable"))
+  let width = Int(page.bounds(for: .mediaBox).width)
+  let height = Int(page.bounds(for: .mediaBox).height)
+  var pixels = [UInt8](repeating: 255, count: width * height * 4)
+  try pixels.withUnsafeMutableBytes { bytes in
+    let context = try #require(CGContext(
+      data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+      space: try #require(CGColorSpace(name: CGColorSpace.sRGB)),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    context.drawPDFPage(pageRef)
+  }
+  func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
+    let start = (y * width + x) * 4
+    return pixels[start..<start + 3]
+  }
+  var redPixels = 0
+  var darkRuns = [Int](repeating: 0, count: height)
+  var barHeight = 0
+  for x in 0..<width - 10 {
+    var run = 0
+    for y in 0..<height {
+      let color = Array(pixel(x, y))
+      if color[0] > 200, color[1] < 80, color[2] < 80 { redPixels += 1 }
+      darkRuns[y] = color.allSatisfy { $0 < 90 } ? darkRuns[y] + 1 : 0
+      run = darkRuns[y] >= 10 ? run + 1 : 0
+      barHeight = max(barHeight, run)
+    }
+  }
+  #expect(redPixels > 500, "Expected the note image on page 1 of \(doc.pageCount)")
+  #expect(barHeight >= 40, "Expected the filled chart bar on page 1 of \(doc.pageCount)")
 }
 
 @Test @MainActor func notePDFKeepsOversizedTableContentAndOmitsInternalDestinations() throws {

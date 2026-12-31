@@ -10402,9 +10402,10 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
     let open = try #require(findOpen())
     #expect(settingsAccessibilityAttribute(open, "accessibilityLabel") as? String == "Open Dictation History")
     let openFrame = try #require(settingsAccessibilityFrame(open))
-    let clear = try #require(settingsAccessibilityElements(
-      in: host, identifier: "Clear History…", attribute: "accessibilityLabel"
-    ).first { settingsAccessibilityRole($0) == "AXButton" })
+    let clearLabels = ["Clear History…", SettingsSearchTarget.dictationClearHistory.focusLabel]
+    let clear = try #require(clearLabels.flatMap {
+      settingsAccessibilityElements(in: host, identifier: $0, attribute: "accessibilityLabel")
+    }.first { settingsAccessibilityRole($0) == "AXButton" })
     let clearButtonFrame = try #require(settingsAccessibilityFrame(clear))
     #expect(abs(openFrame.width - clearButtonFrame.width) < 0.5)
     #expect(abs(openFrame.maxX - clearButtonFrame.maxX) < 0.5)
