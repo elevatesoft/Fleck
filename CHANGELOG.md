@@ -20,6 +20,7 @@ add a changelog entry.
 - In Monochrome, the top bar matches the pinned Notes window. The pin uses the active theme's accent color, including custom accents.
 - Star words directly in Vocabulary. Vocabulary, Models, and Dictation Settings have clearer controls and empty states.
 - Dictation History groups dictations by day and lets you open saved notes or reveal your exact words.
+- Dictation matches note titles whether their numbers are spoken or written, such as 'Phase 21' and 'Phase twenty-one'. If similar titles are unclear, it goes to Inbox.
 
 ## [2.0.1] - 2026-12-31
 
