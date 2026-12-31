@@ -95,7 +95,8 @@
       var start = range.location
       var end = NSMaxRange(range)
       func lineEnding(_ offset: Int) -> Bool {
-        Unicode.Scalar(body.character(at: offset)).map(CharacterSet.newlines.contains) ?? false
+        guard let scalar = Unicode.Scalar(body.character(at: offset)) else { return false }
+        return CharacterSet.newlines.contains(scalar)
       }
       while start < end, lineEnding(start) { start += 1 }
       while end > start, lineEnding(end - 1) { end -= 1 }
