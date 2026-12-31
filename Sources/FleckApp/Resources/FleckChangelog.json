@@ -29,6 +29,11 @@
               "type": "text",
               "lead": "",
               "text": "Settings dropdowns near the bottom of the window open above the field when needed."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Dictation finishes instead of being cancelled if macOS stops listening for the shortcut while you speak."
             }
           ]
         }
