@@ -3005,6 +3005,52 @@
     private var dictationMarkerTargets: [UUID: DictationMarkerTarget] = [:]
     private var isRestoringDictationMarker = false
 
+    override func setSpellingState(_ value: Int, range: NSRange) {
+      let spelling = NSAttributedString.SpellingState.spelling.rawValue
+      guard value & spelling != 0, let storage = textStorage,
+        range.location != NSNotFound, range.length > 0, NSMaxRange(range) <= storage.length
+      else {
+        super.setSpellingState(value, range: range)
+        return
+      }
+
+      let withoutSpelling = value & ~spelling
+      let end = NSMaxRange(range)
+      var cursor = range.location
+      let links = noteLinkPresentationLinks
+      var first = 0
+      var limit = links.count
+      while first < limit {
+        let middle = first + (limit - first) / 2
+        if NSMaxRange(links[middle].range) <= cursor {
+          first = middle + 1
+        } else {
+          limit = middle
+        }
+      }
+      while first < links.count, links[first].range.location < end {
+        let link = links[first].range
+        if cursor < link.location {
+          setWebAwareSpellingState(value, in: cursor..<link.location, storage: storage)
+        }
+        let start = max(cursor, link.location)
+        cursor = min(end, NSMaxRange(link))
+        super.setSpellingState(withoutSpelling, range: NSRange(start..<cursor))
+        first += 1
+      }
+      if cursor < end {
+        setWebAwareSpellingState(value, in: cursor..<end, storage: storage)
+      }
+    }
+
+    private func setWebAwareSpellingState(_ value: Int, in range: Range<Int>, storage: NSTextStorage) {
+      let withoutSpelling = value & ~NSAttributedString.SpellingState.spelling.rawValue
+      storage.enumerateAttribute(.link, in: NSRange(range), options: .longestEffectiveRangeNotRequired) {
+        link, run, _ in
+        super.setSpellingState(link == nil ? value : withoutSpelling, range: run)
+      }
+    }
+
     func performAfterExternalContent(_ work: @escaping () -> Void) {
       guard isApplyingExternalContent else { return work() }
       afterExternalContentWork.append(work)
