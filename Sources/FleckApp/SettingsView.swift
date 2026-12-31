@@ -3828,6 +3828,7 @@
           let clear = Button(usesPaperPane ? "Clear History…" : "Clear History", role: .destructive) {
             showsHistoryClearConfirmation = true
           }
+          .accessibilityLabel(usesPaperPane ? "Clear History…" : "Clear History")
           if usesPaperPane {
             clear.buttonStyle(historyButtonStyle)
           } else {
