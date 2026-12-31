@@ -25,6 +25,11 @@ COMMIT = "a" * 40
 TREE = "b" * 40
 BUILD_ID = "730d6db4-a83b-4b29-ab77-2beb8a60ac8c"
 BUILD_DATE = "2026-12-23T15:00:00Z"
+STABLE_FIXTURE_VERSION = "2.0.0"
+
+
+def stable_fixture_version(_root):
+    return STABLE_FIXTURE_VERSION, STABLE_FIXTURE_VERSION
 
 
 def stable_stamp(**overrides):
@@ -330,7 +335,10 @@ class ManualEditionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Apple Speech-only flag"):
                 build(args, output, scratch)
         with patch.dict("os.environ", {}, clear=True), \
-                patch.dict(build.__globals__, {"FILING_SOURCE": Path("/nonexistent")}):
+                patch.dict(build.__globals__, {
+                    "FILING_SOURCE": Path("/nonexistent"), "VERSION": STABLE_FIXTURE_VERSION,
+                    "IDENTITY": MANUAL["IDENTITY"] | {"product_version": stable_fixture_version},
+                }):
             with self.assertRaisesRegex(ValueError, "filing model source"):
                 build(args, output, scratch)
         args = types.SimpleNamespace(edition="apple-speech", stage_sparkle=False,
@@ -338,6 +346,17 @@ class ManualEditionTests(unittest.TestCase):
         with patch.dict("os.environ", {"FLECK_ENHANCED_CANDIDATE": "1"}, clear=True):
             with self.assertRaisesRegex(ValueError, "Enhanced graph flag"):
                 build(args, output, scratch)
+
+    def test_public_build_rejects_beta_before_checkout_or_ci_checks(self):
+        build = MANUAL["build"]
+        args = types.SimpleNamespace(edition="apple-speech", stage_sparkle=True,
+                                     source_commit=COMMIT, ci_run=1)
+        with patch.dict("os.environ", {}, clear=True), patch.dict(build.__globals__, {
+            "VERSION": f"{STABLE_FIXTURE_VERSION}-beta.1",
+            "IDENTITY": {"source_state": lambda *_: self.fail("accessed checkout")},
+            "run": lambda *_: self.fail("ran external command"),
+        }), self.assertRaisesRegex(ValueError, "unsuffixed stable VERSION"):
+            build(args, Path("/unused"), Path("/unused"))
 
     def test_committed_filing_model_source_matches_the_pins(self):
         pins = (REPO / "Scripts/filing-models.SHA256SUMS").read_text().split()
@@ -424,14 +443,15 @@ class ManualEditionTests(unittest.TestCase):
                 "DEFAULT_DATABASE": database,
                 "allocate": lambda *_: (10204, BUILD_ID),
                 "bundle_version": lambda number: "1.5.43",
-                "product_version": lambda *_: (MANUAL["VERSION"], MANUAL["VERSION"]),
+                "product_version": stable_fixture_version,
                 "IdentityError": MANUAL["IDENTITY"]["IdentityError"],
             }
             args = types.SimpleNamespace(edition="full", stage_sparkle=False,
                                          source_commit=COMMIT, ci_run=1,
                                          cleanup_engine=None, vocabulary_joint=None)
             with patch.dict("os.environ", {}, clear=True), patch.dict(build.__globals__, {
-                "run": run, "IDENTITY": identity, "split_symbols": lambda *_: None,
+                "run": run, "VERSION": STABLE_FIXTURE_VERSION, "IDENTITY": identity,
+                "split_symbols": lambda *_: None,
                 "check_link_maps": lambda *_, **__: None,
                 "verify_library_notices": lambda *_, **__: {},
                 # the pinned engine and joint files are not in the repository
@@ -453,7 +473,7 @@ class ManualEditionTests(unittest.TestCase):
             self.assertIn("--product fleck-agent", script)
             self.assertIn("--show-bin-path", script)
             self.assertIn(("archive", "full"), calls)
-            staged = final.parent / f"Fleck {MANUAL['VERSION']} Build 10204.app/Contents/Resources"
+            staged = final.parent / f"Fleck {STABLE_FIXTURE_VERSION} Build 10204.app/Contents/Resources"
             self.assertTrue((staged / "Fleck_FleckApp.bundle/EnhancedModelManifest.json").is_file())
             self.assertTrue((staged / "FilingModelSource/recipe.json").is_file())
             self.assertFalse((staged / "FilingModels").exists())
@@ -514,13 +534,14 @@ class ManualEditionTests(unittest.TestCase):
                 "DEFAULT_DATABASE": database,
                 "allocate": lambda *_: (10204, BUILD_ID),
                 "bundle_version": lambda number: "1.5.43",
-                "product_version": lambda *_: (MANUAL["VERSION"], MANUAL["VERSION"]),
+                "product_version": stable_fixture_version,
                 "IdentityError": MANUAL["IDENTITY"]["IdentityError"],
             }
             args = types.SimpleNamespace(edition="apple-speech", stage_sparkle=False,
                                          source_commit=COMMIT, ci_run=1)
             with patch.dict("os.environ", {}, clear=True), patch.dict(build.__globals__, {
-                "run": run, "IDENTITY": identity, "split_symbols": lambda *_: None,
+                "run": run, "VERSION": STABLE_FIXTURE_VERSION, "IDENTITY": identity,
+                "split_symbols": lambda *_: None,
                 "check_link_maps": lambda *_, **__: None,
                 "verify_library_notices": lambda *_, **__: {},
                 "verify_bundle": lambda *_, **__: None,
@@ -532,7 +553,7 @@ class ManualEditionTests(unittest.TestCase):
             for command in commands:
                 self.assertNotIn("--build-system", command)
             self.assertIn(("archive", "apple-speech"), calls)
-            staged = final.parent / f"Fleck {MANUAL['VERSION']} Build 10204.app/Contents/Resources"
+            staged = final.parent / f"Fleck {STABLE_FIXTURE_VERSION} Build 10204.app/Contents/Resources"
             self.assertFalse((staged / "Fleck_FleckApp.bundle").exists())
 
 
