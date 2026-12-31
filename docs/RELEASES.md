@@ -236,6 +236,23 @@ and adds the update's permission facts:
 > dictation shortcut needs Input Monitoring enabled in System Settings →
 > Privacy & Security.
 
+## 2.0.1 release: app-signing exception
+
+On 2026-12-31 the owner approved releasing 2.0.1 without Apple Developer ID or
+notarization, signed the same way as 2.0.0. This exception covers the 2.0.1
+full edition only and doesn't extend to later releases.
+
+Follow the 2.0.0 steps above with `Scripts/build-public-release.sh`, which uses
+the same designated requirement and Ed25519 update signing. The owner tries the
+packaged ZIP before anything is published. Publish that exact ZIP, without
+rebuilding it, and change the stable feed only after the owner confirms it works.
+
+2.0.0 and 2.0.1 share the designated requirement
+`identifier "com.harryjin.fleck"`, so expect permissions given to 2.0.0 to
+carry over. Before the feed changes, test an in-app update from the published
+2.0.0 ZIP and record what actually happens. 1.15.1's permissions don't carry
+over.
+
 ## First public Developer Preview: 1.1.2-beta.2 (historical)
 
 On 2026-09-18 the owner decided to publish the first public **Developer Preview**
