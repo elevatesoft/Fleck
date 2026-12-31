@@ -286,7 +286,7 @@
         onCompletedResize: @escaping (NSSize) -> Void,
         to window: NSWindow?,
         isRestored: Bool = false,
-        onCompletedWindow: (NSWindow) -> Void = { _ in }
+        onCompletedWindow: @escaping (NSWindow) -> Void = { _ in }
       ) {
         guard let window else { return }
         window.isRestorable = false
