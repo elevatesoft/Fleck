@@ -241,20 +241,34 @@
       Coordinator()
     }
 
-    func makeNSView(context _: Context) -> NSView {
-      NSView(frame: .zero)
+    func makeNSView(context _: Context) -> AttachmentView {
+      AttachmentView(frame: .zero)
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-      DispatchQueue.main.async {
-        context.coordinator.apply(
-          gateState: gateState,
-          completedSize: completedSize,
-          onCompletedResize: onCompletedResize,
-          to: view.window,
-          isRestored: isRestored,
-          onCompletedWindow: onCompletedWindow
-        )
+    func updateNSView(_ view: AttachmentView, context: Context) {
+      let coordinator = context.coordinator
+      let apply = { [weak view] in
+        DispatchQueue.main.async {
+          coordinator.apply(
+            gateState: gateState,
+            completedSize: completedSize,
+            onCompletedResize: onCompletedResize,
+            to: view?.window,
+            isRestored: isRestored,
+            onCompletedWindow: onCompletedWindow
+          )
+        }
+      }
+      view.onAttach = apply
+      apply()
+    }
+
+    final class AttachmentView: NSView {
+      var onAttach: (() -> Void)?
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onAttach?() }
       }
     }
 
@@ -265,6 +279,7 @@
       private weak var observedWindow: NSWindow?
       private var onCompletedResize: ((NSSize) -> Void)?
       private var onCompletedWindow: ((NSWindow) -> Void)?
+      private var visibilityObservation: NSKeyValueObservation?
       private var isTitlebarReconcileScheduled = false
 
       init(
@@ -294,7 +309,6 @@
         observe(window: window, onCompletedResize: onCompletedResize)
         guard appliedState != gateState else {
           reconcileTitlebar()
-          if gateState == .complete, window.isVisible { onCompletedWindow(window) }
           return
         }
         appliedState = gateState
@@ -403,14 +417,12 @@
           name: NSWindow.didChangeScreenNotification,
           object: window
         )
-        NotificationCenter.default.addObserver(
-          self, selector: #selector(handleWindowBecomesKey(_:)),
-          name: NSWindow.didBecomeKeyNotification, object: window)
-      }
-
-      @objc private func handleWindowBecomesKey(_ notification: Notification) {
-        guard appliedState == .complete, let window = notification.object as? NSWindow else { return }
-        onCompletedWindow?(window)
+        visibilityObservation = window.observe(\.isVisible) { [weak self] window, _ in
+          MainActor.assumeIsolated {
+            guard let self, self.appliedState == .complete, window.isVisible else { return }
+            self.onCompletedWindow?(window)
+          }
+        }
       }
 
       @objc private func scheduleTitlebarReconcile(_: Notification) {
