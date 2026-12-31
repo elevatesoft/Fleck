@@ -1,0 +1,264 @@
+{
+  "schema": 1,
+  "models": {
+    "parakeet-v2": {
+      "repository": "FluidInference/parakeet-tdt-0.6b-v2-coreml",
+      "revision": "ee09c569f73759e6d44c9bd16766f477b2b36d39",
+      "license": "CC-BY-4.0",
+      "runtimeRevision": "19600a485baa4998812e4654b70d2bab8f2c9949",
+      "releaseManifest": "Sources/FleckApp/Resources/EnhancedModelManifest.json",
+      "mirror": {
+        "host": "https://modelscope.cn",
+        "repository": "Norton0924/parakeet-tdt-0.6b-v2-coreml",
+        "revision": "fc6d67c3c18ea9325ca655b9edd466c5e58a4fbb"
+      },
+      "bundledVocabularyJoint": {
+        "path": "Contents/Resources/VocabularyJoint",
+        "sha256sums": "Scripts/vocabulary-joint.SHA256SUMS",
+        "bytes": 3459462
+      },
+      "bytes": 464413247
+    },
+    "cohere-nano": {
+      "repository": "FluidInference/cohere-transcribe-2.0-nano-coreml",
+      "revision": "e7abe35295a4d6e7cea3d8c81655f7223f10b31f",
+      "license": "Apache-2.0",
+      "runtimeRevision": "7e73ea3099706a21cf06e478c4440d1e9cdd0830",
+      "mirror": {
+        "host": "https://hf-mirror.com"
+      },
+      "bytes": 454448193,
+      "files": [
+        {
+          "path": "q8/cohere_cross_kv.mlmodelc/analytics/coremldata.bin",
+          "bytes": 243,
+          "sha256": "d0a57fa09e967b8dc6cf4c7eee3f18573851e5fad59f88ec8d9342c87e544393"
+        },
+        {
+          "path": "q8/cohere_cross_kv.mlmodelc/coremldata.bin",
+          "bytes": 708,
+          "sha256": "31d91870cebca71a254aaac74d610a9bfb5255a69e35314b0c4acaf1979fdf56"
+        },
+        {
+          "path": "q8/cohere_cross_kv.mlmodelc/metadata.json",
+          "bytes": 4245,
+          "gitBlobSha1": "0afe6f5b39fcde525c9ab1150e46d6b6d06eebc6"
+        },
+        {
+          "path": "q8/cohere_cross_kv.mlmodelc/model.mil",
+          "bytes": 22127,
+          "gitBlobSha1": "048e9b6f6ce3a8181d11c75cf76d18667453eb7c"
+        },
+        {
+          "path": "q8/cohere_cross_kv.mlmodelc/weights/weight.bin",
+          "bytes": 16781184,
+          "sha256": "9bb78b81803bcbf2e4d194dfebf2e84a96359fc56d94404bab3a80b661d328d7"
+        },
+        {
+          "path": "q8/cohere_decoder_cache_external_v5_int8.mlmodelc/analytics/coremldata.bin",
+          "bytes": 243,
+          "sha256": "d2db31cba9f1bce69328b494634b0e600c0d3edd6839821d4a143357711fafd3"
+        },
+        {
+          "path": "q8/cohere_decoder_cache_external_v5_int8.mlmodelc/coremldata.bin",
+          "bytes": 1351,
+          "sha256": "a9135d4ea66cc3b0458b91426fd82e574e973ce25ffeb974c14db90043fe8725"
+        },
+        {
+          "path": "q8/cohere_decoder_cache_external_v5_int8.mlmodelc/metadata.json",
+          "bytes": 11006,
+          "gitBlobSha1": "07e772d3e8710a6390eb7223be73392dd10fe5ef"
+        },
+        {
+          "path": "q8/cohere_decoder_cache_external_v5_int8.mlmodelc/model.mil",
+          "bytes": 186523,
+          "gitBlobSha1": "826d604815072756a17672b18baed1f1efc43571"
+        },
+        {
+          "path": "q8/cohere_decoder_cache_external_v5_int8.mlmodelc/weights/weight.bin",
+          "bytes": 75859328,
+          "sha256": "1151b9245a6a68e1fd2479805e6032943ba20e9903d53ec54442602010cf728b"
+        },
+        {
+          "path": "q8/cohere_encoder_v3.mlmodelc/analytics/coremldata.bin",
+          "bytes": 243,
+          "sha256": "c467108ec9242bedfdc18019cd433fd7af1aeaeee579b1ca7282f7cb78cc0287"
+        },
+        {
+          "path": "q8/cohere_encoder_v3.mlmodelc/coremldata.bin",
+          "bytes": 758,
+          "sha256": "a8a91233101c67e7cf5b20651960075b78cb84ddfefe5ddcbf2ff364c1505192"
+        },
+        {
+          "path": "q8/cohere_encoder_v3.mlmodelc/metadata.json",
+          "bytes": 3600,
+          "gitBlobSha1": "328abf9517b200afc48fd468287e640dd9cf0700"
+        },
+        {
+          "path": "q8/cohere_encoder_v3.mlmodelc/model.mil",
+          "bytes": 1276775,
+          "gitBlobSha1": "441fb11941de499ccd9363c15f3a47f1fbba28dc"
+        },
+        {
+          "path": "q8/cohere_encoder_v3.mlmodelc/weights/weight.bin",
+          "bytes": 359977728,
+          "sha256": "6c7432dab450c7ada136c3b7efaceaac68cbddfba32c0cf664b07e79c8229475"
+        },
+        {
+          "path": "q8/vocab.json",
+          "bytes": 322131,
+          "gitBlobSha1": "fc627b9ed1759b38fa65b18ac01be88ef9c35bcc"
+        }
+      ],
+      "optionalAlignment": {
+        "bytes": 55495807,
+        "files": [
+          {
+            "path": "q8/cohere_alignment_head.mlmodelc/analytics/coremldata.bin",
+            "bytes": 243,
+            "sha256": "80194757ad5bf93ade57a102ee9c1dd9af4537eb0d7090d47fcd88b0c2100f4f"
+          },
+          {
+            "path": "q8/cohere_alignment_head.mlmodelc/coremldata.bin",
+            "bytes": 738,
+            "sha256": "3477c0b78200a83872070a506e9dd0ab75118866750d23a3dccd5e35e4960abe"
+          },
+          {
+            "path": "q8/cohere_alignment_head.mlmodelc/metadata.json",
+            "bytes": 3485,
+            "gitBlobSha1": "ab1eb70afefa8e4c0490191dc8a8af4df50ec8fb"
+          },
+          {
+            "path": "q8/cohere_alignment_head.mlmodelc/model.mil",
+            "bytes": 55308,
+            "gitBlobSha1": "e24439b81a5cf315601c65c0e28db87ed3ccfd8c"
+          },
+          {
+            "path": "q8/cohere_alignment_head.mlmodelc/weights/weight.bin",
+            "bytes": 53796416,
+            "sha256": "f7d7d7f7b0554a406c1955d85b8a018df8e9460b08c18aae1d60f19a93540f2e"
+          },
+          {
+            "path": "q8/alignment_tokenizer.json",
+            "bytes": 1639617,
+            "gitBlobSha1": "6945f556ff731cf5188098aaefa083aac70f6ad3"
+          }
+        ]
+      }
+    },
+    "transcribepsy2": {
+      "repository": "Landgrafchik/transcribepsy2-0.6b-coreml",
+      "revision": "be00a1bf4fd43cc1d06683f3c58bbcca62de0a7b",
+      "license": "Apache-2.0 (Tether); retain CC-BY-4.0 notices and changes for underlying weights and encoder graph",
+      "runtimeRevision": "7e73ea3099706a21cf06e478c4440d1e9cdd0830",
+      "mirror": {
+        "host": "https://hf-mirror.com"
+      },
+      "bytes": 633818155,
+      "files": [
+        {
+          "path": "Decoder.mlmodelc/analytics/coremldata.bin",
+          "bytes": 243,
+          "sha256": "3f4fdf35c7523899e0ab37213bee5173439fa553f2a20c2e3a7fc4cabf5f7c53"
+        },
+        {
+          "path": "Decoder.mlmodelc/coremldata.bin",
+          "bytes": 491,
+          "sha256": "58c6d530d2062e9a1998df3ead2d246e8ad770891845b67a034296714d7e61e8"
+        },
+        {
+          "path": "Decoder.mlmodelc/model.mil",
+          "bytes": 14334,
+          "gitBlobSha1": "e21f9955b63edeb76f06d0069d5b7b96c3747f28"
+        },
+        {
+          "path": "Decoder.mlmodelc/weights/weight.bin",
+          "bytes": 23617792,
+          "sha256": "424ab5c9d21485c96a371da53a773673d312f5f2497b33cdf9c669b1b3fe7a47"
+        },
+        {
+          "path": "Encoder.mlmodelc/analytics/coremldata.bin",
+          "bytes": 243,
+          "sha256": "d87101d824d6723cf95304da33755c3c60e762663b9ef2b0c4bd0aa166a09a0d"
+        },
+        {
+          "path": "Encoder.mlmodelc/coremldata.bin",
+          "bytes": 514,
+          "sha256": "397a84a4062f563cbc5f56077c674f09a61d85be5090f61d2f1932afb92ac0fe"
+        },
+        {
+          "path": "Encoder.mlmodelc/model.mil",
+          "bytes": 1002653,
+          "gitBlobSha1": "8c5c9915fc71bb7e9b0be1e7b55e38ec6a007e7f"
+        },
+        {
+          "path": "Encoder.mlmodelc/weights/weight.bin",
+          "bytes": 594211328,
+          "sha256": "e958e5312cd625aa655b750f39c91b78e03a21ff0baa796a403a5d372395861a"
+        },
+        {
+          "path": "JointDecisionv3.mlmodelc/analytics/coremldata.bin",
+          "bytes": 243,
+          "sha256": "43aa62d293e1b57389f777b484f7340d0c4fc5e49228b366c55cfe7adcbbf2a2"
+        },
+        {
+          "path": "JointDecisionv3.mlmodelc/coremldata.bin",
+          "bytes": 519,
+          "sha256": "b43219b1abba09cbe511cdb37143f9d04747ebd17c95e389cb8fb39f3b0e8073"
+        },
+        {
+          "path": "JointDecisionv3.mlmodelc/model.mil",
+          "bytes": 14469,
+          "gitBlobSha1": "bb737239995852d9f1f25612aeaa7f19bb66ea42"
+        },
+        {
+          "path": "JointDecisionv3.mlmodelc/weights/weight.bin",
+          "bytes": 12655584,
+          "sha256": "bec194a53a9f76b33c029710e3f67ed18ee6a1e453746503baf81b0eef4f6b05"
+        },
+        {
+          "path": "Preprocessor.mlmodelc/analytics/coremldata.bin",
+          "bytes": 243,
+          "sha256": "8051c10fe45aaf3deeaa98b72e9eabdadcbad893e27f066238ee8bde807475d3"
+        },
+        {
+          "path": "Preprocessor.mlmodelc/coremldata.bin",
+          "bytes": 429,
+          "sha256": "21360433f4edf10eaa5aeb919a8eb2ffe9b32f2fb416bd5dcd6f9a59d5575237"
+        },
+        {
+          "path": "Preprocessor.mlmodelc/model.mil",
+          "bytes": 13539,
+          "gitBlobSha1": "b986ede8a81f9595a566f6548b89943e43a41699"
+        },
+        {
+          "path": "Preprocessor.mlmodelc/weights/weight.bin",
+          "bytes": 2150656,
+          "sha256": "2c79581c85649825b0e3d6c826a2cb10ef000738126964221f4e9e6e62c460e9"
+        },
+        {
+          "path": "parakeet_vocab.json",
+          "bytes": 134875,
+          "gitBlobSha1": "1db64af0e406c0191db5f48f0aa877a38efd9b79"
+        }
+      ]
+    },
+    "nemotron-streaming": {
+      "repository": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+      "revision": "1c8deaecc64b91f034d73e08dd8b64625eb3395d",
+      "license": "OpenMDW-1.1",
+      "runtimeRevision": "5be7bfb104802131e61fe679b3f1401b27270216",
+      "mirror": {
+        "host": "https://hf-mirror.com"
+      },
+      "bytes": 741548352,
+      "files": [
+        {
+          "path": "nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+          "bytes": 741548352,
+          "sha256": "a5c435f294eea8f88ce68dd27b8c3bfea7f777cb2fbba04fcd30eaa555f429ae"
+        }
+      ]
+    }
+  }
+}
