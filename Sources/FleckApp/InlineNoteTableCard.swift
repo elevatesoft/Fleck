@@ -140,6 +140,7 @@
           if draft == next || draft == session.flushedTable {
             setDraft(nil)
           } else {
+            session.flushedTable = nil
             scheduleFlush(after: 0.05)
           }
         }
@@ -895,6 +896,7 @@
 
     private func setDraft(_ updated: NoteMarkdownTable?) {
       draft = updated
+      if updated == nil { session.flushedTable = nil }
       session.hasDraft = updated != nil
       session.shownTable = updated ?? table
     }
@@ -1120,7 +1122,6 @@
         return
       }
       setDraft(nil)
-      session.flushedTable = nil
     }
 
     private func showMarkdown() {

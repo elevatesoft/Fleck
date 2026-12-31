@@ -179,13 +179,19 @@
     }
 
     private static func launchFleck() throws {
-      guard
-        let applicationURL = NSWorkspace.shared.urlForApplication(
-          withBundleIdentifier: "com.harryjin.fleck"
+      let bundleIdentifier = "com.harryjin.fleck"
+      guard let applicationURL = try launchApplicationURL(
+        isRunning: NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+          .contains { !$0.isTerminated },
+        installedApplicationURL: Bundle.main.executableURL.flatMap {
+          AgentBridgeInstallationReceipt.installedApplicationURL(
+            for: $0, bundleIdentifier: bundleIdentifier
+          )
+        },
+        registeredApplicationURL: NSWorkspace.shared.urlForApplication(
+          withBundleIdentifier: bundleIdentifier
         )
-      else {
-        throw AgentIPCClientError.fleckUnavailable
-      }
+      ) else { return }
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = false
       configuration.addsToRecentItems = false
@@ -193,6 +199,18 @@
         at: applicationURL,
         configuration: configuration
       ) { _, _ in }
+    }
+
+    static func launchApplicationURL(
+      isRunning: Bool,
+      installedApplicationURL: @autoclosure () -> URL?,
+      registeredApplicationURL: @autoclosure () -> URL?
+    ) throws -> URL? {
+      guard !isRunning else { return nil }
+      guard let url = installedApplicationURL() ?? registeredApplicationURL() else {
+        throw AgentIPCClientError.fleckUnavailable
+      }
+      return url
     }
 
     private static func connectSocket(to endpointURL: URL) throws -> Int32 {

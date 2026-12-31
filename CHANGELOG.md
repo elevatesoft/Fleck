@@ -4,6 +4,17 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [2.0.1] - 2026-12-31
+
+### Fixed
+
+- The anonymous usage notice appears after setup. Fleck waits until the notice is shown before sending usage reports.
+- The `fleck` command opens the copy that installed it, unless Fleck is already running or that copy is no longer available.
+- The dictation pill closes sooner after saving, and messages such as 'No speech heard' close on time.
+- Retyping the same text in a table cell after undoing it now saves the change.
+- Settings dropdowns open above the field when there isn't enough room below.
+- Dictation finishes instead of being cancelled if macOS stops listening for the shortcut while you speak.
+
 ## [2.0.0] - 2026-12-29
 
 ### Made for every Apple silicon Mac

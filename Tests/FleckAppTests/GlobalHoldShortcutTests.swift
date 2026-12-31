@@ -213,7 +213,7 @@ func physicalGestureReceiptReachesHandlerBeforeQueuedEndDelivery() async throws 
   #expect(fixture.handler.cancelCount == 1)
 }
 
-@Test @MainActor func monitorFailureClearsTapAndCancelsOnlyOwnedSession() async throws {
+@Test @MainActor func monitorFailureClearsTapAndEndsOnlyOwnedSession() async throws {
   let fixture = ShortcutFixture()
   try fixture.shortcut.configure(.rightOption)
 
@@ -231,12 +231,14 @@ func physicalGestureReceiptReachesHandlerBeforeQueuedEndDelivery() async throws 
   #expect(fixture.handler.beginCount == 2)
   #expect(fixture.handler.handsFreeBeginCount == 0)
 
+  fixture.clock.advance(by: .seconds(2))
   fixture.monitor.publish(.failed)
   await fixture.shortcut.drainEvents()
-  #expect(fixture.handler.cancelCount == 1)
+  #expect(fixture.handler.endCount == 2)
+  #expect(fixture.handler.cancelCount == 0)
 }
 
-@Test @MainActor func unexpectedMonitorStopCancelsOwnedHandsFreeSession() async throws {
+@Test @MainActor func unexpectedMonitorStopFinishesOwnedHandsFreeSession() async throws {
   let fixture = ShortcutFixture()
   try fixture.shortcut.configure(.rightOption)
   await fixture.startHandsFree()
@@ -244,29 +246,31 @@ func physicalGestureReceiptReachesHandlerBeforeQueuedEndDelivery() async throws 
   fixture.monitor.publish(.stopped)
   await fixture.shortcut.drainEvents()
 
-  #expect(fixture.handler.cancelCount == 1)
+  #expect(fixture.handler.handsFreeFinishCount == 1)
+  #expect(fixture.handler.cancelCount == 0)
 }
 
-@Test @MainActor func successfulTapRecoveryCancelsOwnedHoldAndSuppressesRelease()
+@Test @MainActor func successfulTapRecoveryEndsOwnedHoldAndSuppressesRelease()
   async throws
 {
   let fixture = ShortcutFixture()
   try fixture.shortcut.configure(.rightOption)
   fixture.monitor.emit(.pressed(.rightOption))
   await fixture.shortcut.drainEvents()
+  fixture.clock.advance(by: .seconds(2))
 
   #expect(fixture.monitor.recoverDisabledTap())
   await fixture.shortcut.drainEvents()
   fixture.monitor.emit(.released(.rightOption))
   await fixture.shortcut.drainEvents()
 
-  #expect(fixture.handler.cancelCount == 1)
-  #expect(fixture.handler.endCount == 0)
+  #expect(fixture.handler.cancelCount == 0)
+  #expect(fixture.handler.endCount == 1)
   #expect(fixture.shortcut.registeredModifier == .rightOption)
   #expect(fixture.shortcut.monitorState == .running)
 }
 
-@Test @MainActor func successfulTapRecoveryCancelsOwnedHandsFreeSession() async throws {
+@Test @MainActor func successfulTapRecoveryFinishesOwnedHandsFreeSession() async throws {
   let fixture = ShortcutFixture()
   try fixture.shortcut.configure(.rightOption)
   await fixture.startHandsFree()
@@ -274,8 +278,8 @@ func physicalGestureReceiptReachesHandlerBeforeQueuedEndDelivery() async throws 
   #expect(fixture.monitor.recoverDisabledTap())
   await fixture.shortcut.drainEvents()
 
-  #expect(fixture.handler.cancelCount == 1)
-  #expect(fixture.handler.handsFreeFinishCount == 0)
+  #expect(fixture.handler.cancelCount == 0)
+  #expect(fixture.handler.handsFreeFinishCount == 1)
   #expect(fixture.shortcut.registeredModifier == .rightOption)
   #expect(fixture.shortcut.monitorState == .running)
 }
@@ -832,7 +836,7 @@ private final class SystemEventSpy: DictationSystemEventObserving {
   fixture.system.emit(.audioInputInterrupted)
   await fixture.shortcut.drainEvents()
 
-  #expect(fixture.handler.handsFreeStopOrigins == [.toolbarAction(interruptedAt)])
+  #expect(fixture.handler.handsFreeStopOrigins == [.interruption(interruptedAt)])
   #expect(fixture.handler.cancelCount == 0)
 }
 
@@ -891,6 +895,151 @@ private final class SystemEventSpy: DictationSystemEventObserving {
 
   await fixture.shortcut.drainEvents()
   #expect(fixture.handler.endCount == 1)
+}
+
+@Test @MainActor func tapRecoveryAtSleepFinishesHandsFreeWithoutCancelling() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  await fixture.startHandsFree()
+  fixture.clock.advance(by: .seconds(2))
+
+  #expect(fixture.monitor.recoverDisabledTap())
+  fixture.system.emit(.willSleep)
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.handsFreeFinishCount == 1)
+  #expect(fixture.handler.cancelCount == 0)
+}
+
+@Test @MainActor func tapRecoveryAtWakeKeepsTheHoldWithNoKeyUp() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  fixture.clock.advance(by: .seconds(2))
+
+  #expect(fixture.monitor.recoverDisabledTap())
+  fixture.system.emit(.didWake)
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.endCount == 1)
+  #expect(fixture.handler.cancelCount == 0)
+  #expect(fixture.handler.beginCount == 2)
+}
+
+@Test @MainActor func wakeRestartsAFailedTapWithoutChangingTheShortcut() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  fixture.clock.advance(by: .seconds(2))
+
+  #expect(!fixture.monitor.recoverDisabledTap(succeeds: false))
+  fixture.system.emit(.didWake)
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+
+  #expect(fixture.monitor.startCount == 2)
+  #expect(fixture.shortcut.monitorState == .running)
+  #expect(fixture.shortcut.registeredModifier == .rightOption)
+  #expect(fixture.handler.endCount == 1)
+  #expect(fixture.handler.cancelCount == 0)
+}
+
+@Test @MainActor func lostKeyUpWithoutSleepEndsTheHoldAndAcceptsTheNextPress() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.physicalKeyDown = true
+  let tap = ModifierKeyEventTap { [monitor = fixture.monitor] _ in monitor.physicalKeyDown }
+  tap.trackRelease(of: .rightOption)
+  tap.transitionHandler = fixture.monitor.emit
+  let down = CGEventFlags(rawValue: 0x40 | CGEventFlags.maskAlternate.rawValue)
+  tap.receive(type: .flagsChanged, keyCode: 0x3D, flags: down)
+  await fixture.shortcut.drainEvents()
+  fixture.clock.advance(by: .seconds(2))
+
+  tap.reconcileMissedRelease()
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.endCount == 0)
+
+  fixture.monitor.physicalKeyDown = false
+  tap.reconcileMissedRelease()
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.endCount == 0)
+  tap.reconcileMissedRelease()
+  tap.receive(type: .flagsChanged, keyCode: 0x3D, flags: [])
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+  #expect(fixture.handler.events == [.begin, .releaseReceipt, .end])
+  #expect(fixture.shortcut.canChangeModifier)
+
+  fixture.monitor.physicalKeyDown = true
+  tap.receive(type: .flagsChanged, keyCode: 0x3D, flags: down)
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.beginCount == 2)
+  #expect(fixture.handler.cancelCount == 0)
+  await fixture.shortcut.cancelOwnedSession()
+}
+
+@Test @MainActor func queuedKeyUpAfterOneCheckStillAllowsDoubleTap() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.physicalKeyDown = true
+  let tap = ModifierKeyEventTap { [monitor = fixture.monitor] _ in monitor.physicalKeyDown }
+  tap.trackRelease(of: .rightOption)
+  tap.transitionHandler = fixture.monitor.emit
+  let down = CGEventFlags(rawValue: 0x40 | CGEventFlags.maskAlternate.rawValue)
+  tap.receive(type: .flagsChanged, keyCode: 0x3D, flags: down)
+  await fixture.shortcut.drainEvents()
+  fixture.clock.advance(by: .milliseconds(120))
+
+  fixture.monitor.physicalKeyDown = false
+  tap.reconcileMissedRelease()
+  tap.receive(type: .flagsChanged, keyCode: 0x3D, flags: [])
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+  fixture.clock.advance(by: .milliseconds(50))
+  fixture.monitor.physicalKeyDown = true
+  tap.receive(type: .flagsChanged, keyCode: 0x3D, flags: down)
+  await fixture.shortcut.drainEvents()
+
+  #expect(fixture.handler.handsFreeBeginCount == 1)
+  await fixture.shortcut.cancelOwnedSession()
+}
+
+@Test @MainActor func aKeyNeverReportedDownByPhysicalStateDoesNotGetARecoveredRelease() {
+  let tap = ModifierKeyEventTap { _ in false }
+  tap.trackRelease(of: .function)
+  var transitions: [ModifierKeyTransition] = []
+  tap.transitionHandler = { transitions.append($0) }
+
+  tap.receive(type: .flagsChanged, keyCode: 0x3F, flags: .maskSecondaryFn)
+  tap.reconcileMissedRelease()
+  tap.reconcileMissedRelease()
+  #expect(transitions == [.pressed(.function)])
+  tap.receive(type: .flagsChanged, keyCode: 0x3F, flags: [])
+  #expect(transitions == [.pressed(.function), .released(.function)])
+}
+
+@Test @MainActor func recoveredShortReleaseIsNotADoubleTap() async throws {
+  let fixture = ShortcutFixture()
+  try fixture.shortcut.configure(.rightOption)
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  fixture.clock.advance(by: .milliseconds(100))
+  fixture.monitor.emit(.recoveredRelease(.rightOption))
+  await fixture.shortcut.drainEvents()
+  await fixture.shortcut.waitForTerminalObservation()
+
+  fixture.clock.advance(by: .milliseconds(50))
+  fixture.monitor.emit(.pressed(.rightOption))
+  await fixture.shortcut.drainEvents()
+  #expect(fixture.handler.beginCount == 2)
+  #expect(fixture.handler.handsFreeBeginCount == 0)
+  await fixture.shortcut.cancelOwnedSession()
 }
 
 @Test @MainActor func wakeResynchronizationRestoresTheNextRealPressAtTheEventTapDecoder()
@@ -1093,6 +1242,7 @@ private final class ModifierMonitorSpy: ModifierKeyMonitoring {
   var transitionHandler: ((ModifierKeyTransition) -> Void)?
   var stateHandler: ((ModifierMonitorState) -> Void)?
   var accessGranted = true
+  var physicalKeyDown = false
   var startError: Error?
   private(set) var startCount = 0
   private(set) var stopCount = 0

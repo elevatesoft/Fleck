@@ -10,8 +10,14 @@ import FleckFiling
   struct FleckStartupContext {
     let applicationSupportURL: URL
     let migrationError: FleckProductMigrationError?
+    let isFreshInstall: Bool
 
     init(outcome: FleckProductMigrationOutcome) {
+      if case .freshInstall = outcome {
+        isFreshInstall = true
+      } else {
+        isFreshInstall = false
+      }
       switch outcome {
       case .freshInstall(let url), .migrated(let url), .alreadyMigrated(let url):
         applicationSupportURL = url
@@ -200,7 +206,8 @@ import FleckFiling
       _dictationRuntime = StateObject(wrappedValue: dictationRuntime)
       _onboarding = StateObject(wrappedValue: onboarding)
       #endif
-      _ = UsageAnalytics.shared
+      let analytics = UsageAnalytics.shared
+      if startup.isFreshInstall { analytics.noteFreshInstall() }
       let installDate = try? appSupport.resourceValues(forKeys: [.creationDateKey]).creationDate
       let processStart = UsageAnalytics.processStartDate()
       DispatchQueue.main.async {
@@ -815,7 +822,11 @@ import FleckFiling
     private let permissionController: DictationPermissionController
     private let editorRegistry: DictationEditorRegistry
     private let availabilityProvider:
-      @MainActor (AdmittedModelSettingsPresentation?) -> DictationAvailability
+      @MainActor (
+        AdmittedModelSettingsPresentation?, DictationPermissionStatuses?
+      ) -> DictationAvailability
+    private let readPermissionStatuses: (@MainActor () async -> DictationPermissionStatuses)?
+    private var availabilityRevision: UInt64 = 0
     private let capsuleSleeper: @MainActor (Duration) async -> Void
     private let stopResourceMonitoring: @MainActor () -> Void
     private let forceEnhancedInferenceCold: @MainActor () async -> Void
@@ -1239,8 +1250,9 @@ import FleckFiling
       personalDictionaryStore: PersonalDictionaryStore? = nil,
       personalDictionarySettingsViewModel: PersonalDictionarySettingsViewModel? = nil,
       availabilityProvider: (@MainActor () -> DictationAvailability)? = nil,
+      readPermissionStatuses: (@MainActor () async -> DictationPermissionStatuses)? = nil,
       capsuleSleeper: @escaping @MainActor (Duration) async -> Void = { duration in
-        try? await Task.sleep(for: duration)
+        try? await Task.sleep(for: duration, tolerance: .zero)
       },
       scheduleEscapeCancellation: @escaping @MainActor (
         @escaping @MainActor () async -> Void
@@ -1311,30 +1323,34 @@ import FleckFiling
       self.forceEnhancedInferenceCold = forceEnhancedInferenceCold
       let settingsViewModel = self.admittedModelSettingsViewModel
       let resolvedAvailabilityProvider: @MainActor (
-        AdmittedModelSettingsPresentation?
+        AdmittedModelSettingsPresentation?, DictationPermissionStatuses?
       ) -> DictationAvailability
+      self.readPermissionStatuses = readPermissionStatuses
+        ?? (availabilityProvider == nil ? permissionController.readStatuses : nil)
       if let availabilityProvider {
-        resolvedAvailabilityProvider = { _ in availabilityProvider() }
+        resolvedAvailabilityProvider = { _, _ in availabilityProvider() }
       } else {
-        resolvedAvailabilityProvider = { cleanupPresentation in
+        resolvedAvailabilityProvider = { cleanupPresentation, permissionStatuses in
           guard let cleanupPresentation else {
             return DictationAvailability.current(
               permissions: permissionController,
               enhancedModelReady: settingsViewModel.presentation.allowsEnhancedPreference,
-              usesCleanupRules: true
+              usesCleanupRules: true,
+              permissionStatuses: permissionStatuses
             )
           }
           return DictationAvailability.current(
             permissions: permissionController,
             enhancedModelReady: settingsViewModel.presentation.allowsEnhancedPreference,
             cleanupModelReady: cleanupModelReady(cleanupPresentation),
-            localRoutingModelReady: localRoutingModelReady(cleanupPresentation)
+            localRoutingModelReady: localRoutingModelReady(cleanupPresentation),
+            permissionStatuses: permissionStatuses
           )
         }
       }
       self.availabilityProvider = resolvedAvailabilityProvider
       availability = resolvedAvailabilityProvider(
-        self.cleanupAdmittedModelSettingsViewModel?.presentation
+        self.cleanupAdmittedModelSettingsViewModel?.presentation, nil
       )
       phase = coordinator.phase
       modifierMonitorState = shortcutController.monitorState
@@ -2000,10 +2016,14 @@ import FleckFiling
       await task.value
     }
 
-    private func synchronizePreferences(applyModifier: Bool = true) {
+    private func synchronizePreferences(applyModifier: Bool = true, pollAvailability: Bool = true) {
       guard let appState else { return }
       coordinator.discardLocalCorrectionsIfHistoryDisabled()
-      refreshAvailability()
+      if pollAvailability {
+        refreshAvailability()
+      } else {
+        objectWillChange.send()
+      }
       if !CleanDictationFeatures.enhancedLocalCandidateEnabled,
         appState.preferences.dictationSpeechEngine != .standard
       {
@@ -2441,7 +2461,8 @@ import FleckFiling
         synchronizePreferences()
         return
       }
-      synchronizePreferences(applyModifier: false)
+      let pollAvailability = if case .saved? = event.terminal { false } else { true }
+      synchronizePreferences(applyModifier: false, pollAvailability: pollAvailability)
       terminalSynchronizationTask?.cancel()
       let shortcutController = shortcutController
       terminalSynchronizationTask = Task { @MainActor [weak self] in
@@ -2452,7 +2473,8 @@ import FleckFiling
         {
           self.needsModifierApplication = true
         }
-        self.synchronizePreferences()
+        self.synchronizePreferences(pollAvailability: pollAvailability)
+        if !pollAvailability { await self.refreshAvailabilityAfterSave() }
       }
     }
 
@@ -3078,11 +3100,21 @@ import FleckFiling
     }
 
     private func refreshAvailability(
-      cleanupPresentation: AdmittedModelSettingsPresentation? = nil
+      cleanupPresentation: AdmittedModelSettingsPresentation? = nil,
+      permissionStatuses: DictationPermissionStatuses? = nil
     ) {
+      availabilityRevision &+= 1
       availability = availabilityProvider(
-        cleanupPresentation ?? cleanupAdmittedModelSettingsViewModel?.presentation
+        cleanupPresentation ?? cleanupAdmittedModelSettingsViewModel?.presentation,
+        permissionStatuses
       )
+    }
+
+    private func refreshAvailabilityAfterSave() async {
+      let revision = availabilityRevision
+      let statuses = await readPermissionStatuses?()
+      guard !Task.isCancelled, revision == availabilityRevision else { return }
+      refreshAvailability(permissionStatuses: statuses)
     }
 
     isolated deinit {

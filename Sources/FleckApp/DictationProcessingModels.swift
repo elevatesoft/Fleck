@@ -233,6 +233,7 @@ enum DictationStopOrigin: Equatable, Sendable {
   case physicalRelease(ContinuousClock.Instant)
   case handsFreeKeyPress(ContinuousClock.Instant)
   case toolbarAction(ContinuousClock.Instant)
+  case interruption(ContinuousClock.Instant)
   case storedAudio(ContinuousClock.Instant, duration: Duration)
 
   var instant: ContinuousClock.Instant {
@@ -240,6 +241,7 @@ enum DictationStopOrigin: Equatable, Sendable {
     case .physicalRelease(let instant),
       .handsFreeKeyPress(let instant),
       .toolbarAction(let instant),
+      .interruption(let instant),
       .storedAudio(let instant, _):
       instant
     }
@@ -248,6 +250,11 @@ enum DictationStopOrigin: Equatable, Sendable {
   var physicalReleaseAt: ContinuousClock.Instant? {
     guard case .physicalRelease(let instant) = self else { return nil }
     return instant
+  }
+
+  var isInterruption: Bool {
+    if case .interruption = self { return true }
+    return false
   }
 
   var storedAudioDuration: Duration? {

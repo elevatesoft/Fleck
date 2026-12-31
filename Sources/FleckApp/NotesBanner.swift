@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Combine
   import FleckCore
   import IOKit.hidsystem
   import SwiftUI
@@ -99,10 +100,10 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     @ObservedObject var usageAnalytics: UsageAnalytics
     let isSolid: Bool
+    let canReportPresentation: Bool
     let edgePadding: EdgeInsets
     let openSettings: () -> Void
 
-    private static let message = "Fleck now shares anonymous usage counts and speed."
     private static let detail = "No notes, search text, or fixed ID. You can turn this off in Settings."
 
     var body: some View {
@@ -111,7 +112,7 @@
           if isSolid {
             NotesBannerNotice(
               icon: .system("chart.bar"),
-              message: Self.message,
+              message: usageAnalytics.defaultOnNoticeMessage,
               detail: Self.detail,
               actions: [.init(title: "Settings…", identifier: "usage-reports-notice-settings") { showSettings() }],
               onDismiss: .init(title: "Dismiss usage reports notice") {
@@ -122,7 +123,7 @@
             .padding(.vertical, 7)
           } else {
             HStack(spacing: 8) {
-              Label(Self.message, systemImage: "chart.bar")
+              Label(usageAnalytics.defaultOnNoticeMessage, systemImage: "chart.bar")
                 .fleckUIFont(.caption)
                 .help(Self.detail)
               Spacer()
@@ -141,12 +142,64 @@
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Usage reports are on")
+        .background {
+          if canReportPresentation {
+            UsageNoticeVisibilityProbe(onVisible: usageAnalytics.noteDefaultOnNoticePresented)
+              .accessibilityHidden(true)
+              .allowsHitTesting(false)
+          }
+        }
       }
     }
 
     private func showSettings() {
       usageAnalytics.acknowledgeDefaultOnNotice()
       openSettings()
+    }
+  }
+
+  private struct UsageNoticeVisibilityProbe: NSViewRepresentable {
+    let onVisible: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ view: Probe, context: Context) {
+      view.onVisible = onVisible
+      view.checkVisibility()
+    }
+
+    final class Probe: NSView {
+      var onVisible: (@MainActor () -> Void)?
+      private var observation: AnyCancellable?
+      private var reported = false
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observation = nil
+        guard !reported, let window else { return }
+        observation = NotificationCenter.default
+          .publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window)
+          .sink { [weak self] _ in self?.checkVisibility() }
+        checkVisibility()
+      }
+
+      override func layout() {
+        super.layout()
+        checkVisibility()
+      }
+
+      func checkVisibility() {
+        guard !reported else { return }
+        DispatchQueue.main.async { [weak self] in
+          guard let self, !reported, let onVisible, let window,
+            window.isVisible, window.occlusionState.contains(.visible),
+            !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty
+          else { return }
+          reported = true
+          observation = nil
+          onVisible()
+        }
+      }
     }
   }
 

@@ -1,6 +1,7 @@
 #if os(macOS)
   import CryptoKit
   import Darwin
+  import FleckAgentProtocol
   import Foundation
   import FleckCore
 
@@ -42,13 +43,6 @@
     }
   }
 
-  struct AgentBridgeInstallationReceipt: Codable, Equatable {
-    let destination: String
-    let sha256: String
-    let installedVersion: String
-    let bundleIdentifier: String
-  }
-
   struct AgentBridgeCompatibilityReceipt: Codable, Equatable {
     let schemaVersion: Int
     let canonicalDestination: String
@@ -83,6 +77,7 @@
     private let fileSystem: any AgentBridgeInstallerFileSystem
     private let processRunner: any AgentBridgeProcessRunning
     private let installedVersion: String
+    private let applicationURL: URL?
     private let transactionAttemptObserver: @Sendable () -> Void
 
     init(
@@ -93,6 +88,7 @@
       installedVersion: String = Bundle.main.object(
         forInfoDictionaryKey: "CFBundleShortVersionString"
       ) as? String ?? "development",
+      applicationURL: URL? = nil,
       transactionAttemptObserver: @escaping @Sendable () -> Void = {}
     ) {
       self.bundledHelperURL = bundledHelperURL
@@ -100,6 +96,7 @@
       self.fileSystem = fileSystem
       self.processRunner = processRunner
       self.installedVersion = installedVersion
+      self.applicationURL = applicationURL
       self.transactionAttemptObserver = transactionAttemptObserver
     }
 
@@ -116,7 +113,8 @@
       )
       return Self(
         bundledHelperURL: sharedSupportURL.appendingPathComponent("fleck-agent"),
-        applicationSupportURL: applicationSupportURL
+        applicationSupportURL: applicationSupportURL,
+        applicationURL: Bundle.main.bundleURL
       )
     }
 
@@ -151,7 +149,7 @@
     var installationReceiptURL: URL {
       applicationSupportURL
         .appendingPathComponent("AgentBridge", isDirectory: true)
-        .appendingPathComponent("install-receipt.json")
+        .appendingPathComponent(AgentBridgeInstallationReceipt.fileName)
     }
 
     var compatibilityReceiptURL: URL {
@@ -244,7 +242,8 @@
           destination: installedHelperURL.path,
           sha256: installedHash,
           installedVersion: installedVersion,
-          bundleIdentifier: Self.ownerBundleIdentifier
+          bundleIdentifier: Self.ownerBundleIdentifier,
+          applicationLocation: applicationURL.map(AgentBridgeApplicationLocation.init)
         )
         try fileSystem.write(
           try JSONEncoder().encode(receipt),
@@ -287,7 +286,10 @@
         verifiedLegacyLauncherURL(verifiedCanonicalSHA256: installedReceipt.sha256)
           == legacyLauncherURL,
         let bundledData = try? fileSystem.data(at: bundledHelperURL),
-        sha256(bundledData) == installedReceipt.sha256
+        sha256(bundledData) == installedReceipt.sha256,
+        applicationURL == nil
+          || installedReceipt.applicationLocation?.resolve(bundleIdentifier: Self.ownerBundleIdentifier)
+            != nil
       else { return false }
       return true
     }

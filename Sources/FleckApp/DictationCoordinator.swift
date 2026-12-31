@@ -595,7 +595,7 @@ final class DictationCoordinator {
     guard activeShortcutSessions.contains(session.id), capture?.id == session.id else {
       return
     }
-    if capture?.isStarting == true {
+    if capture?.isStarting == true, !stopOrigin.isInterruption {
       await cancelActiveCapture(session.id)
       return
     }

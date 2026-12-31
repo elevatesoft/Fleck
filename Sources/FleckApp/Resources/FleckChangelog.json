@@ -2,6 +2,52 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "2.0.1",
+      "date": "2026-12-31",
+      "title": "Fixes for dictation, tables and Settings",
+      "intro": "This update fixes problems in Fleck 2.0.0. It adds no new features.",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "Dictation pill.",
+              "text": "The pill closes sooner after saving, and messages such as 'No speech heard' close on time."
+            },
+            {
+              "type": "text",
+              "lead": "Dictation shortcut.",
+              "text": "Dictation finishes instead of being cancelled if macOS stops listening for the shortcut while you speak."
+            },
+            {
+              "type": "text",
+              "lead": "Tables.",
+              "text": "Retyping the same text in a table cell after undoing it now saves the change."
+            },
+            {
+              "type": "text",
+              "lead": "Settings dropdowns.",
+              "text": "Settings dropdowns open above the field when there isn't enough room below."
+            },
+            {
+              "type": "text",
+              "lead": "Usage notice.",
+              "text": "The anonymous usage notice appears after setup. Fleck waits until the notice is shown before sending usage reports. To turn reports off, open **Settings → General → Privacy** and switch off **Share anonymous usage reports**."
+            },
+            {
+              "type": "text",
+              "lead": "The `fleck` command.",
+              "text": "It opens the copy of Fleck that installed it, unless Fleck is already running or that copy is no longer available."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
       "version": "2.0.0",
       "date": "2026-12-29",
       "title": "Hold a key and talk",

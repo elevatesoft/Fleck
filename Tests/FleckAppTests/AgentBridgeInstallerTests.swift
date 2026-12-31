@@ -1,4 +1,5 @@
 import CryptoKit
+import FleckAgentProtocol
 import FleckCore
 import Foundation
 import Testing
@@ -36,7 +37,8 @@ struct AgentBridgeInstallerTests {
 
   @Test func installWritesVerifiedFleckHelperAndMotesCompatibilityLauncher() throws {
     let fileSystem = FakeInstallerFileSystem()
-    let bundle = URL(fileURLWithPath: "/Fleck.app/Contents/SharedSupport/fleck-agent")
+    let app = URL(fileURLWithPath: "/Fleck.app", isDirectory: true)
+    let bundle = app.appendingPathComponent("Contents/SharedSupport/fleck-agent")
     let support = URL(fileURLWithPath: "/Users/test/Library/Application Support/Fleck")
     let helper = Data("verified helper".utf8)
     fileSystem.files[bundle.path] = helper
@@ -44,7 +46,8 @@ struct AgentBridgeInstallerTests {
       bundledHelperURL: bundle,
       applicationSupportURL: support,
       fileSystem: fileSystem,
-      processRunner: RecordingAgentProcessRunner()
+      processRunner: RecordingAgentProcessRunner(),
+      applicationURL: app
     )
 
     let installed = try installer.install()
@@ -58,6 +61,7 @@ struct AgentBridgeInstallerTests {
     #expect(installed.path.hasPrefix("/"))
     #expect(fileSystem.files[expected.path] == helper)
     #expect(try installer.receipt().sha256 == SHA256.hash(data: helper).hexString)
+    #expect(try installer.receipt().applicationLocation?.path == app.path)
     #expect(installer.verifiedInstalledHelperURL() == expected)
     #expect(
       fileSystem.files[legacyLauncher.path]
@@ -158,6 +162,45 @@ struct AgentBridgeInstallerTests {
       fixture.installer.verifiedLegacyLauncherURL()
         == fixture.installer.legacyLauncherURL
     )
+  }
+
+  @Test(arguments: [false, true])
+  func prepareRepairsMissingOrUnusableApplicationLocation(hasDeadLocation: Bool) throws {
+    let missing = URL(fileURLWithPath: "/\(UUID()).app", isDirectory: true)
+    let fixture = try InstalledHelperFixture(applicationURL: hasDeadLocation ? missing : nil)
+    let current = URL(fileURLWithPath: "/\(UUID()).app", isDirectory: true)
+
+    let installer = fixture.installerForApplication(at: current)
+    #expect(try installer.prepare() == fixture.installer.installedHelperURL)
+    #expect(try installer.receipt().applicationLocation?.path == current.path)
+  }
+
+  @Test func preparePreservesAUsableLocationFromAnotherCopy() throws {
+    let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let original = directory.appendingPathComponent("Installed.app", isDirectory: true)
+    let contents = original.appendingPathComponent("Contents", isDirectory: true)
+    let executable = contents.appendingPathComponent("MacOS/Fixture")
+    try FileManager.default.createDirectory(
+      at: executable.deletingLastPathComponent(), withIntermediateDirectories: true
+    )
+    try Data().write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    let info = [
+      "CFBundleIdentifier": AgentBridgeInstaller.ownerBundleIdentifier,
+      "CFBundleExecutable": "Fixture",
+      "CFBundlePackageType": "APPL",
+    ]
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+      .write(to: contents.appendingPathComponent("Info.plist"))
+    let fixture = try InstalledHelperFixture(applicationURL: original)
+    let other = directory.appendingPathComponent("Other.app", isDirectory: true)
+    try FileManager.default.copyItem(at: original, to: other)
+
+    let installer = fixture.installerForApplication(at: other)
+    #expect(try installer.prepare() == fixture.installer.installedHelperURL)
+    #expect(try installer.receipt().applicationLocation?.path == original.path)
   }
 
   @Test func provisioningSendsTokenOnlyThroughStdin() throws {
@@ -575,7 +618,7 @@ private struct InstalledHelperFixture {
   let runner = RecordingAgentProcessRunner()
   let installer: AgentBridgeInstaller
 
-  init() throws {
+  init(applicationURL: URL? = nil) throws {
     let bundle = URL(fileURLWithPath: "/bundle/\(UUID().uuidString)/fleck-agent")
     let support = URL(fileURLWithPath: "/support/\(UUID().uuidString)")
     installer = AgentBridgeInstaller(
@@ -583,10 +626,22 @@ private struct InstalledHelperFixture {
       applicationSupportURL: support,
       fileSystem: fileSystem,
       processRunner: runner,
-      installedVersion: "1.2.3"
+      installedVersion: "1.2.3",
+      applicationURL: applicationURL
     )
     fileSystem.files[bundle.path] = Data("helper".utf8)
     _ = try installer.install()
+  }
+
+  func installerForApplication(at applicationURL: URL) -> AgentBridgeInstaller {
+    AgentBridgeInstaller(
+      bundledHelperURL: installer.bundledHelperURL,
+      applicationSupportURL: installer.applicationSupportURL,
+      fileSystem: fileSystem,
+      processRunner: runner,
+      installedVersion: "1.2.3",
+      applicationURL: applicationURL
+    )
   }
 }
 

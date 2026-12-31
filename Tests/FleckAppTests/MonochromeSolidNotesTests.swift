@@ -876,6 +876,50 @@
       #expect(firstField.string == "42")
       try #require(window.makeFirstResponder(editor))
       try await waitForBody(body42, in: state)
+
+      enum CellExit { case escape, tab, clickAway }
+      for exit in [CellExit.escape, .tab, .clickAway] {
+        try #require(window.makeFirstResponder(editor))
+        try await Self.settle(host)
+        commands.undo()
+        try await waitForBody(expectedBody, in: state)
+        if exit == .tab {
+          commands.redo()
+          try await waitForBody(body42, in: state)
+          try await Self.settle(host)
+          commands.undo()
+          try await waitForBody(expectedBody, in: state)
+        }
+        try await Self.settle(host)
+        let revision = try #require(state.selectedNote?.revision)
+        try clickCell(row: 0, column: 0)
+        let repeated = try await fieldEditor(show: "", in: window)
+        append("42", to: repeated)
+        switch exit {
+        case .escape:
+          try Self.postKey("\u{1B}", code: 53, in: window)
+        case .tab:
+          try Self.postKey("\t", code: 48, in: window)
+          _ = try await fieldEditor(show: "", in: window)
+          #expect(state.selectedNote?.revision == revision)
+          try #require(window.makeFirstResponder(editor))
+        case .clickAway:
+          let line = try lineRect(opening, in: editor, of: document)
+          let target = CGPoint(x: line.midX, y: line.midY)
+          _ = document.scrollToVisible(line)
+          try await Self.settle(host)
+          try #require(scrollView.documentVisibleRect.contains(target))
+          let point = document.convert(target, to: nil)
+          try Self.click(at: window.convertPoint(toScreen: point), in: window)
+        }
+        try await waitForBody(body42, in: state)
+        try await Self.settle(host)
+        #expect(window.firstResponder === editor)
+        try await Task.sleep(for: .milliseconds(1_300))
+        #expect(state.selectedNote?.revision == revision + 1)
+        #expect(editor.string == body42)
+      }
+
       editor.setSelectedRange(NSRange(location: 0, length: 0))
       try #require(commands.beginFocusedDictation())
       commands.updateFocusedDictation(provisionalText: "Temporary dictation")

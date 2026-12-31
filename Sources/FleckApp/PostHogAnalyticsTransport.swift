@@ -2,7 +2,7 @@ import Foundation
 
 struct PostHogAnalyticsTransport: Sendable {
   enum Event: Equatable, Sendable {
-    enum Feature: String, Sendable {
+    enum Feature: String, Codable, Sendable {
       case noteCreated = "note_created"
       case noteOpened = "note_opened"
       case noteEdited = "note_edited"
@@ -21,11 +21,11 @@ struct PostHogAnalyticsTransport: Sendable {
       case dictationNoSpeech = "dictation_no_speech"
     }
 
-    enum FailureCategory: String, Sendable {
+    enum FailureCategory: String, Codable, Sendable {
       case capture, save
     }
 
-    enum DictationOutcome: String, Sendable {
+    enum DictationOutcome: String, Codable, Sendable {
       case inserted
       case cancelled
       case noSpeech = "no_speech"
@@ -33,7 +33,7 @@ struct PostHogAnalyticsTransport: Sendable {
       case insertionFailed = "insertion_failed"
     }
 
-    enum NoteSaveOutcome: String, Sendable {
+    enum NoteSaveOutcome: String, Codable, Sendable {
       case saved, failed
     }
 
@@ -42,7 +42,7 @@ struct PostHogAnalyticsTransport: Sendable {
       case repeatEdit = "repeat_edit_days_2_to_7"
     }
 
-    enum Metric: String, Sendable {
+    enum Metric: String, Codable, Sendable {
       case activeSession = "active_session"
       case searchLatency = "search_latency"
       case dictationFinalization = "dictation_finalization"
@@ -67,7 +67,7 @@ struct PostHogAnalyticsTransport: Sendable {
       }
     }
 
-    enum Bucket: Hashable, Sendable {
+    enum Bucket: Hashable, Codable, Sendable {
       case atMost(Double)
       case above(Double)
     }

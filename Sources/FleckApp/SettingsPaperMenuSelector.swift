@@ -66,8 +66,9 @@
       let screenMargin: CGFloat = 8
       let visible = screen.visibleFrame
       let roomBelow = anchorRect.minY - gap - screenMargin - visible.minY
-      let minimumRoom = SettingsDropdownMetrics.stackMinimumHeight(count: 1, typeSize: typeSize)
-      guard roomBelow >= minimumRoom else {
+      let roomAbove = visible.maxY - screenMargin - gap - anchorRect.maxY
+      let largestRoom = max(roomBelow, roomAbove)
+      guard largestRoom > 0 else {
         if owner.isKeyWindow, let pressedField {
           restoreFocus(to: pressedField, selection: pressedSelection, in: owner)
         }
@@ -95,20 +96,23 @@
       var host: NSHostingController<AnyView>
       var size: NSSize
       var isCapped = false
+      let opensAbove: Bool
       if let pinnedWidth,
         SettingsDropdownMetrics.stackMinimumHeight(count: items.count, typeSize: typeSize)
-          > roomBelow
+          > largestRoom
       {
-        host = makeHost(maxHeight: roomBelow, exactWidth: pinnedWidth)
-        size = NSSize(width: pinnedWidth, height: roomBelow)
+        opensAbove = roomAbove > roomBelow
+        host = makeHost(maxHeight: largestRoom, exactWidth: pinnedWidth)
+        size = NSSize(width: pinnedWidth, height: largestRoom)
         isCapped = true
       } else {
         host = makeHost(maxHeight: nil, exactWidth: nil)
         size = host.view.fittingSize
         guard size.width > 0, size.height > 0 else { return }
-        if size.height > roomBelow {
-          host = makeHost(maxHeight: roomBelow, exactWidth: size.width)
-          size = NSSize(width: size.width, height: roomBelow)
+        opensAbove = size.height > roomBelow && roomAbove > roomBelow
+        if size.height > largestRoom {
+          host = makeHost(maxHeight: largestRoom, exactWidth: size.width)
+          size.height = largestRoom
           isCapped = true
         }
       }
@@ -129,7 +133,7 @@
 
       var x = edge == .trailing ? anchorRect.maxX - size.width : anchorRect.minX
       x = min(max(x, visible.minX), visible.maxX - size.width)
-      let y = anchorRect.minY - gap - size.height
+      let y = opensAbove ? anchorRect.maxY + gap : anchorRect.minY - gap - size.height
       panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
       if let field = pressedField, field.window === owner, !field.isHiddenOrHasHiddenAncestor {
         previousResponder = field

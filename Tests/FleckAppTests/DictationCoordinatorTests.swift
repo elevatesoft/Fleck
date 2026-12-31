@@ -4841,7 +4841,7 @@ func shortcutReleaseAfterAcceptedThresholdDuringSuspendedStartCancelsUntilStartR
   await shortcut.uninstall()
 }
 
-@Test @MainActor func handsFreeStartupMonitorLossCancelsBeforeProviderReturns()
+@Test @MainActor func handsFreeStartupMonitorLossFinishesAfterProviderReturns()
   async throws
 {
   let holdGate = Gate()
@@ -4860,6 +4860,7 @@ func shortcutReleaseAfterAcceptedThresholdDuringSuspendedStartCancelsUntilStartR
   monitor.emit(.released(.rightOption))
   await shortcut.drainEvents()
   let startCountAfterFirstTap = fixture.standard.startCount
+  fixture.standard.finalText = "The yellow lamp is on."
   fixture.provider.gate = providerGate
   monitor.emit(.pressed(.rightOption))
   await providerGate.waitUntilWaiting()
@@ -4875,8 +4876,9 @@ func shortcutReleaseAfterAcceptedThresholdDuringSuspendedStartCancelsUntilStartR
   await providerGate.openGate()
   await drain.value
   await shortcut.waitForTerminalObservation()
-  #expect(fixture.coordinator.phase == .idle)
-  #expect(fixture.standard.startCount == startCountAfterFirstTap)
+  #expect(fixture.standard.startCount == startCountAfterFirstTap + 1)
+  #expect(fixture.standard.finishCount == 1)
+  #expect(fixture.saver.savedTexts == ["The yellow lamp is on."])
   await holdGate.openGate()
   await shortcut.uninstall()
 }

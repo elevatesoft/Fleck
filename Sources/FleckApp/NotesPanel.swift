@@ -1182,14 +1182,18 @@
               horizontal: 10, after: menuPanelResizePaintInsets
             ))
         }
-        UsageReportsDefaultOnNotice(
-          usageAnalytics: .shared,
-          isSolid: solidChrome.isActive,
-          edgePadding: solidChrome.windowEdgePadding(
-            horizontal: 11, after: menuPanelResizePaintInsets
-          ),
-          openSettings: { presentPersistentWindow { openSettings() } }
-        )
+        if !isEmbedded {
+          UsageReportsDefaultOnNotice(
+            usageAnalytics: .shared,
+            isSolid: solidChrome.isActive,
+            canReportPresentation: menuPanelBodyIsPainted && !isBlockingOverlayPresented
+              && updateController?.hasPendingWhatsNew != true,
+            edgePadding: solidChrome.windowEdgePadding(
+              horizontal: 11, after: menuPanelResizePaintInsets
+            ),
+            openSettings: { presentPersistentWindow { openSettings() } }
+          )
+        }
         #if !FLECK_APPLE_DICTATION_ONLY
         if let failure = dictationRuntime.captureFailure {
           let occurrence = NotesPanelBannerOccurrence.captureFailure(

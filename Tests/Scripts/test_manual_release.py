@@ -56,9 +56,16 @@ class ManualReleaseTests(unittest.TestCase):
                 MANUAL["verify_ci"](self.commit, {**self.ci_run, **changes}, self.jobs)
 
     def test_release_guard_matches_the_approved_stable_source_version(self):
-        self.assertEqual(MANUAL["VERSION"], (MANUAL["ROOT"] / "VERSION").read_text(encoding="utf-8").strip())
-        self.assertEqual(MANUAL["IDENTITY"]["product_version"](MANUAL["ROOT"]),
-                         (MANUAL["VERSION"], MANUAL["VERSION"]))
+        checkout_version = (MANUAL["ROOT"] / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(MANUAL["VERSION"], checkout_version)
+        product_version = MANUAL["IDENTITY"]["product_version"]
+        self.assertEqual(product_version(MANUAL["ROOT"]), (checkout_version, checkout_version.split("-", 1)[0]))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for value, stable in (("2.0.0", "2.0.0"), ("2.0.0-beta.1", "2.0.0")):
+                with self.subTest(value=value):
+                    (root / "VERSION").write_text(value + "\n", encoding="utf-8")
+                    self.assertEqual(product_version(root), (value, stable))
 
     def test_manual_plist_disables_updater_and_development_without_losing_identity(self):
         plist = MANUAL["manual_plist"](self.plist, self.identity)

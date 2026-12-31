@@ -141,8 +141,7 @@
     private enum Delivery {
       case transition(ModifierKeyTransition, ContinuousClock.Instant)
       case escape(DictationShortcutSession)
-      case monitorLost
-      case system(DictationSystemEvent, ContinuousClock.Instant)
+      case interruption(ContinuousClock.Instant)
     }
 
     private struct NormalizedShortcutContext {
@@ -231,9 +230,15 @@
         self.enqueue(.escape(session))
       }
       systemEvents.start { [weak self] event in
-        guard let self else { return }
+        guard let self, !self.isUninstalled else { return }
+        let instant = self.clock.now
+        if event == .didWake, self.monitorState == .failed,
+          self.registeredModifier != nil, self.monitor.accessGranted
+        {
+          try? self.monitor.start()
+        }
         self.monitor.resynchronizePhysicalState()
-        self.enqueue(.system(event, self.clock.now))
+        self.enqueue(.interruption(instant))
       }
     }
 
@@ -256,12 +261,14 @@
       clearTapState()
       if monitorState == .running {
         registeredModifier = modifier
+        monitor.trackRelease(of: modifier)
         return
       }
       let previousModifier = registeredModifier
       do {
         try monitor.start()
         registeredModifier = modifier
+        monitor.trackRelease(of: modifier)
       } catch {
         registeredModifier = previousModifier
         if monitorState != .unauthorized {
@@ -381,7 +388,7 @@
     /// Ends an owned capture the way sleep does, so what was said is kept.
     func finishActiveDictation() -> Bool {
       guard activeOwnership != nil else { return false }
-      enqueue(.system(.willSleep, clock.now))
+      enqueue(.interruption(clock.now))
       return true
     }
 
@@ -399,8 +406,12 @@
       _ transition: ModifierKeyTransition,
       at instant: ContinuousClock.Instant
     ) {
-      guard case .released(let modifier) = transition,
-        modifier == registeredModifier,
+      let modifier: DictationModifierKey
+      switch transition {
+      case .released(let key), .recoveredRelease(let key): modifier = key
+      case .pressed: return
+      }
+      guard modifier == registeredModifier,
         physicalPrimaryDown,
         !cancelRequested,
         activeOwnership?.isHandsFree == false,
@@ -421,9 +432,7 @@
         await receive(transition, at: instant)
       case .escape(let session):
         await receiveEscape(session)
-      case .monitorLost:
-        await receiveMonitorLoss()
-      case .system(_, let instant):
+      case .interruption(let instant):
         guard !isUninstalled else { return }
         await receiveSystemInterruption(at: instant)
       }
@@ -437,9 +446,9 @@
       physicalPrimaryDown = false
       if let ownership = activeOwnership {
         if ownership.isHandsFree {
-          await requestFinish(ownership, stopOrigin: .toolbarAction(now))
+          await requestFinish(ownership, stopOrigin: .interruption(now))
         } else if heldModifier != nil {
-          await receiveSelectedRelease(at: now)
+          await receiveSelectedRelease(at: now, allowsDoubleTap: false)
         }
       }
       clearTapState()
@@ -455,10 +464,10 @@
         guard modifier == registeredModifier, !physicalPrimaryDown else { return }
         physicalPrimaryDown = true
         await receiveSelectedPress(at: instant)
-      case .released(let modifier):
+      case .released(let modifier), .recoveredRelease(let modifier):
         guard modifier == registeredModifier, physicalPrimaryDown else { return }
         physicalPrimaryDown = false
-        await receiveSelectedRelease(at: instant)
+        await receiveSelectedRelease(at: instant, allowsDoubleTap: transition == .released(modifier))
       }
     }
 
@@ -506,7 +515,9 @@
       }
     }
 
-    private func receiveSelectedRelease(at now: ContinuousClock.Instant) async {
+    private func receiveSelectedRelease(
+      at now: ContinuousClock.Instant, allowsDoubleTap: Bool = true
+    ) async {
       guard !cancelRequested else {
         clearTapState()
         return
@@ -531,7 +542,7 @@
       )
       pressStartedAt = nil
       acceptedPressAt = nil
-      lastShortRelease = isShort ? now : nil
+      lastShortRelease = isShort && allowsDoubleTap ? now : nil
       await requestFinish(ownership, physicalGesture: physicalGesture)
     }
 
@@ -544,13 +555,6 @@
       await requestCancel(ownership, allowAfterFinish: true)
     }
 
-    private func receiveMonitorLoss() async {
-      physicalPrimaryDown = false
-      clearTapState()
-      guard let ownership = activeOwnership else { return }
-      await requestCancel(ownership)
-    }
-
     private func monitorDidChange(_ state: ModifierMonitorState) {
       publishMonitorState(state)
       guard
@@ -558,7 +562,7 @@
         !monitorStopExpected,
         state == .failed || state == .unauthorized || state == .stopped
       else { return }
-      enqueue(.monitorLost)
+      enqueue(.interruption(clock.now))
     }
 
     private func publishMonitorState(_ state: ModifierMonitorState) {

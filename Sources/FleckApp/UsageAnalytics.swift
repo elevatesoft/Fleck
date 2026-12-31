@@ -28,9 +28,29 @@
       var startAccepted = false
     }
 
+    private struct PendingReports: Codable {
+      var features: [Event.Feature: Int] = [:]
+      var dictationFailures: [Event.FailureCategory: Int] = [:]
+      var dictationStarts = 0
+      var dictationOutcomes: [Event.DictationOutcome: Int] = [:]
+      var noteSaveOutcomes: [Event.NoteSaveOutcome: Int] = [:]
+      var timings: [Event.Metric: [Event.Bucket]] = [:]
+      var installActivityDays: Set<Int> = []
+      var editingInstallDays: Set<Int> = []
+
+      var isEmpty: Bool {
+        features.isEmpty && dictationFailures.isEmpty && dictationStarts == 0
+          && dictationOutcomes.isEmpty && noteSaveOutcomes.isEmpty && timings.isEmpty
+          && installActivityDays.isEmpty && editingInstallDays.isEmpty
+      }
+    }
+
     static let preferenceKey = "FleckPostHogAnalyticsConsentV1"
     static let sharedChoiceKey = "FleckPostHogAnalyticsConsentV2"
     static let defaultOnNoticeKey = "FleckAnalyticsDefaultOnNoticePending"
+    private static let freshInstallNoticeKey = "FleckAnalyticsFreshInstallNotice"
+    private static let defaultOnNoticePresentedKey = "FleckAnalyticsDefaultOnNoticePresented"
+    private static let heldReportsKey = "FleckAnalyticsHeldReports"
     private static let firstSeenDayKey = "FleckAnalyticsFirstSeenDay"
     private static let lastInstallReportDayKey = "FleckAnalyticsLastInstallReportDay"
     private static let lastEditingInstallReportDayKey = "FleckAnalyticsLastEditingInstallReportDay"
@@ -68,6 +88,14 @@
     @Published private(set) var isEnabled = false
     @Published private(set) var showsDefaultOnNotice = false
     var isAvailable: Bool { upload != nil }
+    var defaultOnNoticeMessage: String {
+      defaults.bool(forKey: Self.freshInstallNoticeKey)
+        ? "Fleck shares anonymous usage counts and speed."
+        : "Fleck now shares anonymous usage counts and speed."
+    }
+    private var waitsForDefaultOnNotice: Bool {
+      showsDefaultOnNotice && !defaults.bool(forKey: Self.defaultOnNoticePresentedKey)
+    }
 
     private let defaults: UserDefaults
     private let upload: UploadWithReceipt?
@@ -79,19 +107,14 @@
     private var inputMonitor: Any?
     private var inactiveObserver: AnyCancellable?
     private var activeObserver: AnyCancellable?
+    private var terminationObserver: AnyCancellable?
     private var hangMonitor: MainThreadHangMonitor?
     private var scheduledFlush: Task<Void, Never>?
     private var idleCheck: Task<Void, Never>?
     private var inFlight: Task<Void, Never>?
-    private var features: [Event.Feature: Int] = [:]
-    private var dictationFailures: [Event.FailureCategory: Int] = [:]
-    private var dictationStarts = 0
-    private var dictationOutcomes: [Event.DictationOutcome: Int] = [:]
-    private var noteSaveOutcomes: [Event.NoteSaveOutcome: Int] = [:]
-    private var timings: [Event.Metric: [Event.Bucket]] = [:]
-    private var installActivityDays: Set<Int> = []
+    private var pending = PendingReports()
+    private var shouldCheckpointHeldReports = false
     private var lastInstallReportDay: Int?
-    private var editingInstallDays: Set<Int> = []
     private var lastEditingInstallReportDay: Int?
     private var editingCohort: EditingCohort?
     private var lastInteraction: SuspendingClock.Instant?
@@ -132,6 +155,7 @@
         defaults.removeObject(forKey: Self.defaultOnNoticeKey)
         defaults.removeObject(forKey: Self.editingCohortKey)
         defaults.removeObject(forKey: Self.newOptInInstallPendingKey)
+        defaults.removeObject(forKey: Self.heldReportsKey)
       } else if defaults.object(forKey: Self.sharedChoiceKey) != nil {
         defaults.removeObject(forKey: Self.defaultOnNoticeKey)
       }
@@ -146,6 +170,20 @@
         enabledByDefaultThisLaunch = storedChoice == nil
         apply(true)
         showsDefaultOnNotice = defaults.bool(forKey: Self.defaultOnNoticeKey)
+        if isEnabled {
+          if let data = defaults.data(forKey: Self.heldReportsKey),
+            let restored = try? JSONDecoder().decode(PendingReports.self, from: data)
+          {
+            pending = restored
+            scheduleFlush()
+          }
+          shouldCheckpointHeldReports = waitsForDefaultOnNotice || !pending.isEmpty
+          if shouldCheckpointHeldReports, observesInput {
+            terminationObserver = NotificationCenter.default
+              .publisher(for: NSApplication.willTerminateNotification)
+              .sink { [weak self] _ in self?.checkpointHeldReports() }
+          }
+        }
       }
       firstSeenDay = defaults.object(forKey: Self.firstSeenDayKey) as? Int
     }
@@ -154,9 +192,28 @@
       keys.compactMap { defaults.object(forKey: $0) as? Int }.max()
     }
 
+    func noteFreshInstall() {
+      guard showsDefaultOnNotice else { return }
+      defaults.set(true, forKey: Self.freshInstallNoticeKey)
+    }
+
     func acknowledgeDefaultOnNotice() {
       defaults.removeObject(forKey: Self.defaultOnNoticeKey)
+      defaults.removeObject(forKey: Self.freshInstallNoticeKey)
+      defaults.removeObject(forKey: Self.defaultOnNoticePresentedKey)
       showsDefaultOnNotice = false
+    }
+
+    func noteDefaultOnNoticePresented() {
+      guard isEnabled, waitsForDefaultOnNotice else { return }
+      defaults.set(true, forKey: Self.defaultOnNoticePresentedKey)
+    }
+
+    func checkpointHeldReports() {
+      guard isEnabled, shouldCheckpointHeldReports else { return }
+      endEngagement()
+      guard !pending.isEmpty, let data = try? JSONEncoder().encode(pending) else { return }
+      defaults.set(data, forKey: Self.heldReportsKey)
     }
 
     func noteAppLaunch(
@@ -239,20 +296,16 @@
         inputMonitor = nil
         inactiveObserver = nil
         activeObserver = nil
+        terminationObserver = nil
         hangMonitor?.stop()
         hangMonitor = nil
         scheduledFlush?.cancel()
         scheduledFlush = nil
         inFlight?.cancel()
         inFlight = nil
-        features.removeAll()
-        dictationFailures.removeAll()
-        dictationStarts = 0
-        dictationOutcomes.removeAll()
-        noteSaveOutcomes.removeAll()
-        timings.removeAll()
-        installActivityDays.removeAll()
-        editingInstallDays.removeAll()
+        pending = PendingReports()
+        shouldCheckpointHeldReports = false
+        defaults.removeObject(forKey: Self.heldReportsKey)
         setEditingCohort(nil)
         defaults.removeObject(forKey: Self.newOptInInstallPendingKey)
         resetEngagement()
@@ -269,7 +322,7 @@
     }
 
     private func increment(_ feature: Event.Feature) {
-      features[feature] = min((features[feature] ?? 0) + 1, 10_000)
+      pending.features[feature] = min((pending.features[feature] ?? 0) + 1, 10_000)
       scheduleFlush()
     }
 
@@ -291,19 +344,19 @@
       _ category: Event.FailureCategory, during measurement: Measurement?
     ) {
       guard let measurement, measurement.consent == consent else { return }
-      dictationFailures[category] = min((dictationFailures[category] ?? 0) + 1, 10_000)
+      pending.dictationFailures[category] = min((pending.dictationFailures[category] ?? 0) + 1, 10_000)
       scheduleFlush()
     }
 
     func recordDictationAttemptStarted(during measurement: Measurement?) {
       guard let measurement, measurement.consent == consent else { return }
-      dictationStarts = min(dictationStarts + 1, 10_000)
+      pending.dictationStarts = min(pending.dictationStarts + 1, 10_000)
       scheduleFlush()
     }
 
     func recordDictationOutcome(_ outcome: Event.DictationOutcome, during measurement: Measurement?) {
       guard let measurement, measurement.consent == consent else { return }
-      dictationOutcomes[outcome] = min((dictationOutcomes[outcome] ?? 0) + 1, 10_000)
+      pending.dictationOutcomes[outcome] = min((pending.dictationOutcomes[outcome] ?? 0) + 1, 10_000)
       scheduleFlush()
     }
 
@@ -312,7 +365,7 @@
       endedAt: SuspendingClock.Instant = .now
     ) {
       guard let measurement, measurement.consent == consent else { return }
-      noteSaveOutcomes[outcome] = min((noteSaveOutcomes[outcome] ?? 0) + 1, 10_000)
+      pending.noteSaveOutcomes[outcome] = min((pending.noteSaveOutcomes[outcome] ?? 0) + 1, 10_000)
       if outcome == .saved {
         addTiming(.noteSaveLatency, duration: measurement.start.duration(to: endedAt))
       }
@@ -400,7 +453,7 @@
         defaults.set(seen, forKey: Self.firstSeenDayKey)
       }
       if let lastInstallReportDay, day <= lastInstallReportDay { return }
-      if installActivityDays.insert(day).inserted {
+      if pending.installActivityDays.insert(day).inserted {
         if editingCohort == nil, defaults.bool(forKey: Self.newOptInInstallPendingKey) {
           setEditingCohort(EditingCohort(startedAt: date))
         }
@@ -413,7 +466,7 @@
       noteInstallActivity(on: date)
       let day = Self.utcDay(date)
       if lastEditingInstallReportDay.map({ day > $0 }) ?? true {
-        editingInstallDays.insert(day)
+        pending.editingInstallDays.insert(day)
       }
       if var cohort = editingCohort {
         let elapsed = date.timeIntervalSince(cohort.startedAt)
@@ -432,7 +485,7 @@
           setEditingCohort(cohort)
         }
       }
-      if !editingInstallDays.isEmpty || !pendingEditingMilestones.isEmpty { scheduleFlush() }
+      if !pending.editingInstallDays.isEmpty || !pendingEditingMilestones.isEmpty { scheduleFlush() }
     }
 
     private var pendingEditingMilestones: Set<Event.EditingMilestone> {
@@ -490,13 +543,13 @@
       case .appLaunch: [0.25, 0.5, 1, 2, 3, 5, 10, 30]
       case .mainThreadHang: [0.25, 0.5, 1, 2, 5, 10, 30]
       }
-      guard timings[metric, default: []].count < 100 else { return }
+      guard pending.timings[metric, default: []].count < 100 else { return }
       let bucket: Event.Bucket = if let bound = ranges.first(where: { seconds <= $0 }) {
         .atMost(bound)
       } else {
         .above(ranges[ranges.count - 1])
       }
-      timings[metric, default: []].append(bucket)
+      pending.timings[metric, default: []].append(bucket)
     }
 
     private func scheduleFlush() {
@@ -516,26 +569,30 @@
     }
 
     private var hasPendingReports: Bool {
-      !features.isEmpty || !dictationFailures.isEmpty || !timings.isEmpty
-        || !installActivityDays.isEmpty || !editingInstallDays.isEmpty || !pendingEditingMilestones.isEmpty
-        || dictationStarts > 0 || !dictationOutcomes.isEmpty || !noteSaveOutcomes.isEmpty
+      !pending.isEmpty || !pendingEditingMilestones.isEmpty
     }
 
     @discardableResult
     func flush(on date: Date = .now) -> Task<Void, Never>? {
-      guard let consent, let upload, inFlight == nil, hasPendingReports else { return nil }
-      var events = features.map { Event.feature($0.key, count: $0.value) }
-        + dictationFailures.map { Event.dictationFailure($0.key, count: $0.value) }
-        + timings.map { Event.performance($0.key, buckets: $0.value) }
-        + dictationOutcomes.map { Event.dictationOutcome($0.key, count: $0.value) }
-        + noteSaveOutcomes.map { Event.noteSaveOutcome($0.key, count: $0.value) }
-      if dictationStarts > 0 { events.append(.dictationAttemptStarted(count: dictationStarts)) }
-      features.removeAll(keepingCapacity: true)
-      dictationFailures.removeAll(keepingCapacity: true)
-      timings.removeAll(keepingCapacity: true)
-      dictationStarts = 0
-      dictationOutcomes.removeAll(keepingCapacity: true)
-      noteSaveOutcomes.removeAll(keepingCapacity: true)
+      guard let consent, let upload, inFlight == nil, hasPendingReports, !waitsForDefaultOnNotice
+      else { return nil }
+      if shouldCheckpointHeldReports {
+        shouldCheckpointHeldReports = false
+        terminationObserver = nil
+        defaults.removeObject(forKey: Self.heldReportsKey)
+      }
+      var events = pending.features.map { Event.feature($0.key, count: $0.value) }
+        + pending.dictationFailures.map { Event.dictationFailure($0.key, count: $0.value) }
+        + pending.timings.map { Event.performance($0.key, buckets: $0.value) }
+        + pending.dictationOutcomes.map { Event.dictationOutcome($0.key, count: $0.value) }
+        + pending.noteSaveOutcomes.map { Event.noteSaveOutcome($0.key, count: $0.value) }
+      if pending.dictationStarts > 0 { events.append(.dictationAttemptStarted(count: pending.dictationStarts)) }
+      pending.features.removeAll(keepingCapacity: true)
+      pending.dictationFailures.removeAll(keepingCapacity: true)
+      pending.timings.removeAll(keepingCapacity: true)
+      pending.dictationStarts = 0
+      pending.dictationOutcomes.removeAll(keepingCapacity: true)
+      pending.noteSaveOutcomes.removeAll(keepingCapacity: true)
       let day = Self.dateString(date)
       inFlight = Task { [weak self] in
         guard !Task.isCancelled, self?.consent == consent else { return }
@@ -558,7 +615,7 @@
 
     private func appendInstallReports(to events: inout [Event]) -> Date? {
       var cohortStart: Date?
-      let activityDays = installActivityDays.sorted()
+      let activityDays = pending.installActivityDays.sorted()
       if let lastDay = activityDays.last {
         events += activityDays.map { day in
           .activeInstall(
@@ -573,14 +630,14 @@
         }
         lastInstallReportDay = lastDay
         defaults.set(lastDay, forKey: Self.lastInstallReportDayKey)
-        installActivityDays.removeAll(keepingCapacity: true)
+        pending.installActivityDays.removeAll(keepingCapacity: true)
       }
-      let editingDays = editingInstallDays.sorted()
+      let editingDays = pending.editingInstallDays.sorted()
       if let lastDay = editingDays.last {
         events += editingDays.map { .editingInstall(date: Self.dateString(forUTCday: $0)) }
         lastEditingInstallReportDay = lastDay
         defaults.set(lastDay, forKey: Self.lastEditingInstallReportDayKey)
-        editingInstallDays.removeAll(keepingCapacity: true)
+        pending.editingInstallDays.removeAll(keepingCapacity: true)
       }
       if var cohort = editingCohort, cohort.startAccepted || cohortStart != nil {
         let cohortDate = Self.dateString(cohort.startedAt)
