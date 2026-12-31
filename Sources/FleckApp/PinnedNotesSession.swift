@@ -55,7 +55,6 @@ final class PinnedNotesSession: NSObject {
   private var normalFrame: NSRect?
   private var normalDisplayID: String?
   private var enteringFullScreen = false
-  private var interactionMonitor: Any?
   private var pendingSave: Task<Void, Never>?
   private var attempted = false
   private var armed = false
@@ -67,7 +66,6 @@ final class PinnedNotesSession: NSObject {
 
   isolated deinit {
     NotificationCenter.default.removeObserver(self)
-    if let interactionMonitor { NSEvent.removeMonitor(interactionMonitor) }
   }
 
   func restore<Content: View>(
@@ -107,14 +105,11 @@ final class PinnedNotesSession: NSObject {
     window.setFrame(frame, display: false)
     restoredWindow = window
     track(window, selectedNoteID: selectedNoteID)
-    interactionMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
-      [weak self, weak window] event in
-      MainActor.assumeIsolated {
-        if let self, let window, event.window === window { self.armRestoredWindow() }
-      }
-      return event
-    }
     window.orderFrontRegardless()
+    Task { [weak self, weak window] in
+      try? await Task.sleep(for: .seconds(10))
+      if let self, let window, self.window === window { armRestoredWindow() }
+    }
   }
 
   func track(_ window: NSWindow, selectedNoteID: @escaping () -> UUID?) {
@@ -135,6 +130,9 @@ final class PinnedNotesSession: NSObject {
     ] {
       notifications.addObserver(self, selector: action, name: name, object: window)
     }
+    notifications.addObserver(
+      self, selector: #selector(prepareForTermination),
+      name: NSApplication.willTerminateNotification, object: nil)
     save()
   }
 
@@ -180,21 +178,12 @@ final class PinnedNotesSession: NSObject {
   }
 
   private func armRestoredWindow() {
-    removeInteractionMonitor()
     armed = true
     save()
   }
 
-  private func removeInteractionMonitor() {
-    if let interactionMonitor {
-      NSEvent.removeMonitor(interactionMonitor)
-      self.interactionMonitor = nil
-    }
-  }
-
   @objc private func close(_: Notification) {
     NotificationCenter.default.removeObserver(self)
-    removeInteractionMonitor()
     pendingSave?.cancel()
     pendingSave = nil
     window = nil
@@ -206,7 +195,7 @@ final class PinnedNotesSession: NSObject {
     if !terminating { store.clear() }
   }
 
-  func prepareForTermination() {
+  @objc func prepareForTermination() {
     terminating = true
     if let window, !enteringFullScreen, !window.styleMask.contains(.fullScreen) {
       recordGeometry(window)

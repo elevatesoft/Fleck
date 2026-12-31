@@ -266,11 +266,6 @@ import FleckFiling
             }
           }
           .accessibilityLabel("Fleck")
-          .onAppear {
-            appDelegate.prepareNotesForTermination = { [weak pinnedNotesSession] in
-              pinnedNotesSession?.prepareForTermination()
-            }
-          }
           .modifier(PinnedNotesLaunch(gateState: pinnedNotesGateState, restore: restorePinnedNotes))
           #if !FLECK_APPLE_DICTATION_ONLY
           .modifier(OnboardingLaunch(onboarding: onboarding))
