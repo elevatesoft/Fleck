@@ -28,7 +28,7 @@
             {
               "type": "text",
               "lead": "",
-              "text": "Text you retype in a table cell after undoing it is saved."
+              "text": "Retyping the same text in a table cell after undoing it now saves the change."
             },
             {
               "type": "text",

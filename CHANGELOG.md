@@ -11,7 +11,7 @@ add a changelog entry.
 - The anonymous usage notice appears after setup. Fleck waits until the notice is shown before sending usage reports.
 - The `fleck` command opens the copy that installed it, unless Fleck is already running or that copy is no longer available.
 - The dictation pill closes sooner after saving, and messages such as 'No speech heard' close on time.
-- Text you retype in a table cell after undoing it is saved.
+- Retyping the same text in a table cell after undoing it now saves the change.
 - Settings dropdowns near the bottom of the window open above the field when needed.
 - Dictation finishes instead of being cancelled if macOS stops listening for the shortcut while you speak.
 
