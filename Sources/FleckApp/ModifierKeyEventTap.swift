@@ -1,11 +1,13 @@
 #if os(macOS)
   import CoreGraphics
   import FleckCore
+  import Foundation
   import IOKit.hidsystem
 
   enum ModifierKeyTransition: Equatable, Sendable {
     case pressed(DictationModifierKey)
     case released(DictationModifierKey)
+    case recoveredRelease(DictationModifierKey)
   }
 
   enum ModifierMonitorState: Equatable, Hashable, Sendable {
@@ -24,10 +26,12 @@
     func stop()
     func requestAccess() -> Bool
     func resynchronizePhysicalState()
+    func trackRelease(of modifier: DictationModifierKey)
   }
 
   extension ModifierKeyMonitoring {
     func resynchronizePhysicalState() {}
+    func trackRelease(of modifier: DictationModifierKey) {}
   }
 
   @MainActor
@@ -39,7 +43,7 @@
 
     struct KeyState {
       let modifier: DictationModifierKey
-      private var isDown = false
+      private(set) var isDown = false
       private var isSynchronized = true
 
       init(modifier: DictationModifierKey) {
@@ -100,6 +104,21 @@
     private var runLoopSource: CFRunLoopSource?
     private var keyStates = DictationModifierKey.allCases.map(KeyState.init)
     private let disabledTapRecovery = DisabledTapRecovery()
+    private let physicalKeyIsDown: @MainActor (DictationModifierKey) -> Bool
+    private var trackedModifier: DictationModifierKey?
+    private var releaseCheck: Timer?
+    private var confirmedDown = false
+    private var sawUpOnPreviousCheck = false
+
+    init(
+      physicalKeyIsDown: @escaping @MainActor (DictationModifierKey) -> Bool = {
+        CGEventSource.keyState(
+          .combinedSessionState, key: CGKeyCode(ModifierKeyEventTap.virtualKey(for: $0))
+        )
+      }
+    ) {
+      self.physicalKeyIsDown = physicalKeyIsDown
+    }
 
     func start() throws {
       guard tap == nil else { return }
@@ -145,12 +164,9 @@
     }
 
     private func synchronizePhysicalState() {
-      Self.synchronize(&keyStates) { modifier in
-        CGEventSource.keyState(
-          .combinedSessionState,
-          key: CGKeyCode(Self.virtualKey(for: modifier))
-        )
-      }
+      Self.synchronize(&keyStates, isDown: physicalKeyIsDown)
+      resetReleaseCheck()
+      updateReleaseCheck()
     }
 
     static func synchronize(
@@ -170,7 +186,59 @@
       synchronizePhysicalState()
     }
 
-    private func receive(type: CGEventType, keyCode: UInt32?, flags: CGEventFlags) {
+    func trackRelease(of modifier: DictationModifierKey) {
+      trackedModifier = modifier
+      resetReleaseCheck()
+      updateReleaseCheck()
+    }
+
+    private func resetReleaseCheck() {
+      confirmedDown = false
+      sawUpOnPreviousCheck = false
+    }
+
+    private func updateReleaseCheck() {
+      guard tap != nil, let trackedModifier,
+        keyStates.contains(where: { $0.modifier == trackedModifier && $0.isDown })
+      else {
+        releaseCheck?.invalidate()
+        releaseCheck = nil
+        return
+      }
+      guard releaseCheck == nil else { return }
+      let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated {
+          self?.reconcileMissedRelease()
+        }
+      }
+      timer.tolerance = 0.025
+      RunLoop.main.add(timer, forMode: .common)
+      releaseCheck = timer
+    }
+
+    func reconcileMissedRelease() {
+      guard let trackedModifier,
+        let index = keyStates.firstIndex(where: { $0.modifier == trackedModifier }),
+        keyStates[index].isDown
+      else { return }
+      if physicalKeyIsDown(trackedModifier) {
+        confirmedDown = true
+        sawUpOnPreviousCheck = false
+        return
+      }
+      guard confirmedDown else { return }
+      guard sawUpOnPreviousCheck else {
+        sawUpOnPreviousCheck = true
+        return
+      }
+      resetReleaseCheck()
+      if keyStates[index].receiveFlagChange(observedDown: false) != nil {
+        transitionHandler?(.recoveredRelease(trackedModifier))
+      }
+      updateReleaseCheck()
+    }
+
+    func receive(type: CGEventType, keyCode: UInt32?, flags: CGEventFlags) {
       if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
         recoverDisabledTap()
         return
@@ -179,14 +247,23 @@
       guard
         let keyCode,
         let modifier = Self.modifier(forVirtualKey: keyCode),
-        let index = keyStates.firstIndex(where: { $0.modifier == modifier }),
-        let transition = keyStates[index].receiveFlagChange(
-          observedDown: Self.isDown(modifier, flags: flags) {
-            CGEventSource.keyState(.hidSystemState, key: CGKeyCode(keyCode))
-          }
-        )
+        let index = keyStates.firstIndex(where: { $0.modifier == modifier })
       else { return }
-      transitionHandler?(transition)
+      let transition = keyStates[index].receiveFlagChange(
+        observedDown: Self.isDown(modifier, flags: flags) {
+          CGEventSource.keyState(.hidSystemState, key: CGKeyCode(keyCode))
+        }
+      )
+      if let transition {
+        if modifier == trackedModifier {
+          resetReleaseCheck()
+          confirmedDown = keyStates[index].isDown && physicalKeyIsDown(modifier)
+        }
+        transitionHandler?(transition)
+      }
+      if modifier == trackedModifier {
+        updateReleaseCheck()
+      }
     }
 
     private func recoverDisabledTap() {
@@ -217,6 +294,9 @@
     }
 
     private func teardown() {
+      releaseCheck?.invalidate()
+      releaseCheck = nil
+      resetReleaseCheck()
       if let runLoopSource {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
       }
