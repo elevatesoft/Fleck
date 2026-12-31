@@ -112,6 +112,7 @@ import FleckFiling
     @StateObject private var menuPanelGeometry = MenuPanelGeometryStore()
     private let agentRuntime: AgentIPCRuntime
     private let statusItemContextMenuController: StatusItemContextMenuController
+    private let pinnedNotesSession: PinnedNotesSession
 
     init() {
       let updateController = AppUpdateController()
@@ -136,6 +137,7 @@ import FleckFiling
           ).prepare()
         )
       let appSupport = startup.applicationSupportURL
+      pinnedNotesSession = PinnedNotesSession(applicationSupportURL: appSupport)
       let agentProfileStore = AgentProfileStore(
         profilesURL: appSupport
           .appendingPathComponent("AgentIntegrations", isDirectory: true)
@@ -244,6 +246,7 @@ import FleckFiling
         }
           .environmentObject(appState)
           .environment(\.menuPanelGeometryStore, menuPanelGeometry)
+          .environment(\.pinnedNotesSession, pinnedNotesSession)
           .environment(\.appUpdateController, updateController)
           .fleckTheme(appState)
           .focusEffectDisabled()
@@ -263,6 +266,7 @@ import FleckFiling
             }
           }
           .accessibilityLabel("Fleck")
+          .modifier(PinnedNotesLaunch(gateState: pinnedNotesGateState, restore: restorePinnedNotes))
           #if !FLECK_APPLE_DICTATION_ONLY
           .modifier(OnboardingLaunch(onboarding: onboarding))
           #endif
@@ -288,6 +292,7 @@ import FleckFiling
         }
           .environmentObject(appState)
           .environment(\.appUpdateController, updateController)
+          .environment(\.pinnedNotesSession, pinnedNotesSession)
           .fleckTheme(appState)
           .background(FloatingWindowConfigurator(isFloating: pinnedWindowFloats))
           .focusEffectDisabled()
@@ -366,6 +371,43 @@ import FleckFiling
       #else
         onboarding.gateState != .required
       #endif
+    }
+
+    private var pinnedNotesGateState: OnboardingGateState {
+      #if FLECK_APPLE_DICTATION_ONLY
+        appState.isPersistenceBlocked ? .blocked("Notes are unavailable.") : .complete
+      #else
+        onboarding.gateState
+      #endif
+    }
+
+    private func restorePinnedNotes(openSettings: OpenSettingsAction) {
+      pinnedNotesSession.restore(
+        gateState: pinnedNotesGateState,
+        selectNote: { noteID in
+          if noteID != appState.workspace.selectedNoteID,
+            appState.workspace.notes.contains(where: { $0.id == noteID })
+          {
+            appState.select(noteID)
+          }
+        },
+        selectedNoteID: { [appState] in appState.workspace.selectedNoteID }
+      ) {
+        Group {
+          #if FLECK_APPLE_DICTATION_ONLY
+          FleckPinnedNotesRoot(isRestored: true, dictationRuntime: toolbarDictation)
+          #else
+          FleckPinnedNotesRoot(
+            isRestored: true, onboarding: onboarding, dictationRuntime: dictationRuntime)
+          #endif
+        }
+        .environmentObject(appState)
+        .environment(\.appUpdateController, updateController)
+        .environment(\.pinnedNotesSession, pinnedNotesSession)
+        .environment(\.pinnedNotesOpenSettings, openSettings)
+        .fleckTheme(appState, snapshot: nil)
+        .focusEffectDisabled()
+      }
     }
 
     private var settingsRuntime: SettingsNavigationRuntime {

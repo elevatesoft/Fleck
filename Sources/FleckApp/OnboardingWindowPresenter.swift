@@ -88,6 +88,8 @@
 
   struct FleckPinnedNotesRoot: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.pinnedNotesSession) private var pinnedNotesSession
+    var isRestored = false
     #if FLECK_APPLE_DICTATION_ONLY
     @ObservedObject var dictationRuntime: AppleToolbarDictation
     #else
@@ -134,9 +136,16 @@
               $0.pinnedPanelWidth = size.width
               $0.pinnedPanelHeight = size.height
             }
+          },
+          isRestored: isRestored,
+          onCompletedWindow: { [appState] window in
+            pinnedNotesSession?.track(window) { appState.workspace.selectedNoteID }
           }
         )
       )
+      .onChange(of: appState.workspace.selectedNoteID) {
+        if gateState == .complete { pinnedNotesSession?.selectionChanged() }
+      }
       #if !FLECK_APPLE_DICTATION_ONLY
       .task {
         await onboarding.bootstrap()
@@ -198,6 +207,8 @@
     let gateState: OnboardingGateState
     let completedSize: NSSize
     let onCompletedResize: (NSSize) -> Void
+    var isRestored = false
+    var onCompletedWindow: (NSWindow) -> Void = { _ in }
 
     nonisolated static func clampedCompletedSize(
       _ size: NSSize,
@@ -240,7 +251,9 @@
           gateState: gateState,
           completedSize: completedSize,
           onCompletedResize: onCompletedResize,
-          to: view.window
+          to: view.window,
+          isRestored: isRestored,
+          onCompletedWindow: onCompletedWindow
         )
       }
     }
@@ -270,9 +283,12 @@
         gateState: OnboardingGateState,
         completedSize: NSSize,
         onCompletedResize: @escaping (NSSize) -> Void,
-        to window: NSWindow?
+        to window: NSWindow?,
+        isRestored: Bool = false,
+        onCompletedWindow: (NSWindow) -> Void = { _ in }
       ) {
         guard let window else { return }
+        window.isRestorable = false
         observe(window: window, onCompletedResize: onCompletedResize)
         guard appliedState != gateState else {
           reconcileTitlebar()
@@ -292,7 +308,17 @@
           setOnboardingChrome(for: window, enabled: false)
           window.title = OnboardingWindowPresenter.completedTitle
           window.contentMinSize = OnboardingWindowPresenter.completedMinimumSize
-          applyCompletedBounds(to: window, requestedSize: completedSize)
+          if isRestored {
+            let maximum = OnboardingWindowPresenter.maximumCompletedContentSize(
+              for: window, visibleFrame: visibleFrameProvider(window))
+            window.contentMaxSize = maximum
+            window.contentMinSize = NSSize(
+              width: min(window.contentMinSize.width, maximum.width),
+              height: min(window.contentMinSize.height, maximum.height))
+          } else {
+            applyCompletedBounds(to: window, requestedSize: completedSize)
+          }
+          onCompletedWindow(window)
         case .blocked, .loading:
           break
         }

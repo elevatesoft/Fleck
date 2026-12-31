@@ -972,6 +972,8 @@
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.pinnedNotesSession) private var pinnedNotesSession
+    @Environment(\.pinnedNotesOpenSettings) private var pinnedNotesOpenSettings
     @FleckReduceMotion private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -1205,7 +1207,7 @@
             edgePadding: solidChrome.windowEdgePadding(
               horizontal: 11, after: menuPanelResizePaintInsets
             ),
-            openSettings: { presentPersistentWindow { openSettings() } }
+            openSettings: { presentPersistentWindow { showSettings() } }
           )
         }
         #if !FLECK_APPLE_DICTATION_ONLY
@@ -1954,7 +1956,9 @@
 
         if isPinned && solidChrome.isActive {
           Button {
-            dismissWindow(id: "pinned-notes")
+            if pinnedNotesSession?.closeRestoredWindow() != true {
+              dismissWindow(id: "pinned-notes")
+            }
           } label: {
             pinnedPinIcon
               .frame(width: 28, height: 28)
@@ -1971,7 +1975,9 @@
         } else {
           Button {
             presentPersistentWindow {
-              openWindow(id: "pinned-notes")
+              if pinnedNotesSession?.revealRestoredWindow() != true {
+                openWindow(id: "pinned-notes")
+              }
             }
           } label: {
             notesHeaderIcon(systemName: "pin", paperGlyph: .pin)
@@ -2015,7 +2021,7 @@
 
         Button {
           presentPersistentWindow {
-            openSettings()
+            showSettings()
           }
         } label: {
           notesHeaderIcon(systemName: "slider.horizontal.3", paperGlyph: .sliders)
@@ -2495,7 +2501,7 @@
         }
         return nil
       case .openSettings:
-        presentPersistentWindow { openSettings() }
+        presentPersistentWindow { showSettings() }
         return nil
       case .openFolder(let folderID):
         selectFolder(folderID)
@@ -2613,6 +2619,10 @@
       if activateNoteAndScope(noteID) {
         isShowingDictationHistory = false
       }
+    }
+
+    private func showSettings() {
+      (pinnedNotesOpenSettings ?? openSettings)()
     }
 
     private func presentPersistentWindow(_ present: () -> Void) {
