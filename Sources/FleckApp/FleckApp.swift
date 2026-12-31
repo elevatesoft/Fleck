@@ -276,6 +276,7 @@ import FleckFiling
           }
           #endif
         }
+        .environment(\.pinnedNotesSession, pinnedNotesSession)
       }
       .menuBarExtraStyle(.window)
 
@@ -381,7 +382,11 @@ import FleckFiling
       #endif
     }
 
-    private func restorePinnedNotes(openSettings: OpenSettingsAction) {
+    private func restorePinnedNotes(sceneActions: PinnedNotesSceneActions) async {
+      #if FLECK_APPLE_DICTATION_ONLY
+      await appState.waitUntilInitialLoad()
+      guard !Task.isCancelled, appState.initialSnapshotSource != nil else { return }
+      #endif
       pinnedNotesSession.restore(
         gateState: pinnedNotesGateState,
         selectNote: { noteID in
@@ -393,7 +398,7 @@ import FleckFiling
         },
         selectedNoteID: { [appState] in appState.workspace.selectedNoteID }
       ) {
-        Group {
+        RestoredPinnedNotesTheme(appState: appState) {
           #if FLECK_APPLE_DICTATION_ONLY
           FleckPinnedNotesRoot(isRestored: true, dictationRuntime: toolbarDictation)
           #else
@@ -404,8 +409,7 @@ import FleckFiling
         .environmentObject(appState)
         .environment(\.appUpdateController, updateController)
         .environment(\.pinnedNotesSession, pinnedNotesSession)
-        .environment(\.pinnedNotesOpenSettings, openSettings)
-        .fleckTheme(appState, snapshot: nil)
+        .environment(\.pinnedNotesSceneActions, sceneActions)
         .focusEffectDisabled()
       }
     }
@@ -3457,6 +3461,7 @@ import FleckFiling
   struct DictationSettingsEnvironmentBridge<Content: View>: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.pinnedNotesSession) private var pinnedNotesSession
     @ObservedObject var runtime: SettingsNavigationRuntime
     let statusItemContextMenuController: StatusItemContextMenuController?
     let content: Content
@@ -3481,7 +3486,8 @@ import FleckFiling
           let openPinnedWindow = openWindow
           let runtime = self.runtime
           let explicitOpenSettingsAction = openSettingsAction
-          let showNotes: @MainActor () -> Void = {
+          let showNotes: @MainActor () -> Void = { [pinnedNotesSession] in
+            if pinnedNotesSession?.revealRestoredWindow() == true { return }
             NSApp.activate()
             openPinnedWindow(id: OnboardingWindowPresenter.windowIdentifier)
           }
@@ -3507,6 +3513,15 @@ import FleckFiling
             }
           )
         }
+    }
+  }
+
+  private struct RestoredPinnedNotesTheme<Content: View>: View {
+    @ObservedObject var appState: AppState
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+      content().fleckTheme(appState, snapshot: nil)
     }
   }
 

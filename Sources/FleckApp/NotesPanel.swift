@@ -973,7 +973,7 @@
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.pinnedNotesSession) private var pinnedNotesSession
-    @Environment(\.pinnedNotesOpenSettings) private var pinnedNotesOpenSettings
+    @Environment(\.pinnedNotesSceneActions) private var pinnedNotesSceneActions
     @FleckReduceMotion private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -1956,7 +1956,9 @@
 
         if isPinned && solidChrome.isActive {
           Button {
-            if pinnedNotesSession?.closeRestoredWindow() != true {
+            if pinnedNotesSceneActions != nil {
+              _ = pinnedNotesSession?.closeRestoredWindow()
+            } else {
               dismissWindow(id: "pinned-notes")
             }
           } label: {
@@ -2622,7 +2624,7 @@
     }
 
     private func showSettings() {
-      (pinnedNotesOpenSettings ?? openSettings)()
+      (pinnedNotesSceneActions?.openSettings ?? openSettings)()
     }
 
     private func presentPersistentWindow(_ present: () -> Void) {

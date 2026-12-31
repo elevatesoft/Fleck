@@ -264,6 +264,7 @@
       private var appliedState: OnboardingGateState?
       private weak var observedWindow: NSWindow?
       private var onCompletedResize: ((NSSize) -> Void)?
+      private var onCompletedWindow: ((NSWindow) -> Void)?
       private var isTitlebarReconcileScheduled = false
 
       init(
@@ -289,9 +290,11 @@
       ) {
         guard let window else { return }
         window.isRestorable = false
+        self.onCompletedWindow = onCompletedWindow
         observe(window: window, onCompletedResize: onCompletedResize)
         guard appliedState != gateState else {
           reconcileTitlebar()
+          if gateState == .complete, window.isVisible { onCompletedWindow(window) }
           return
         }
         appliedState = gateState
@@ -318,7 +321,7 @@
           } else {
             applyCompletedBounds(to: window, requestedSize: completedSize)
           }
-          onCompletedWindow(window)
+          if window.isVisible { onCompletedWindow(window) }
         case .blocked, .loading:
           break
         }
@@ -400,6 +403,14 @@
           name: NSWindow.didChangeScreenNotification,
           object: window
         )
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(handleWindowBecomesKey(_:)),
+          name: NSWindow.didBecomeKeyNotification, object: window)
+      }
+
+      @objc private func handleWindowBecomesKey(_ notification: Notification) {
+        guard appliedState == .complete, let window = notification.object as? NSWindow else { return }
+        onCompletedWindow?(window)
       }
 
       @objc private func scheduleTitlebarReconcile(_: Notification) {

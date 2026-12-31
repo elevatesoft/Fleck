@@ -374,6 +374,7 @@ struct AppWhatsNewPanelOverlay: View {
   let notes: BundledReleaseNotes
   let onDone: () -> Void
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.pinnedNotesSceneActions) private var pinnedNotesSceneActions
 
   var body: some View {
     ZStack {
@@ -396,7 +397,7 @@ struct AppWhatsNewPanelOverlay: View {
 
   private func showChangelog() {
     onDone()
-    openWindow(id: FleckChangelogWindow.identifier)
+    (pinnedNotesSceneActions?.openWindow ?? openWindow)(id: FleckChangelogWindow.identifier)
   }
 }
 
