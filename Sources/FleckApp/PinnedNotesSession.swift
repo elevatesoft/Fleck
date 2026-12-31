@@ -135,8 +135,6 @@ final class PinnedNotesSession: NSObject {
     ] {
       notifications.addObserver(self, selector: action, name: name, object: window)
     }
-    notifications.addObserver(
-      self, selector: #selector(terminate), name: NSApplication.willTerminateNotification, object: nil)
     save()
   }
 
@@ -208,7 +206,7 @@ final class PinnedNotesSession: NSObject {
     if !terminating { store.clear() }
   }
 
-  @objc private func terminate(_: Notification) {
+  func prepareForTermination() {
     terminating = true
     if let window, !enteringFullScreen, !window.styleMask.contains(.fullScreen) {
       recordGeometry(window)

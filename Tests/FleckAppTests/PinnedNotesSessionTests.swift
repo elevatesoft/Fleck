@@ -55,6 +55,23 @@ struct PinnedNotesSessionTests {
     }
   }
 
+  @Test @MainActor func windowTeardownAfterTerminationKeepsTheFinalSelection() throws {
+    try withStore { store in
+      _ = NSApplication.shared
+      let session = PinnedNotesSession(applicationSupportURL: store.url.deletingLastPathComponent())
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 600, height: 480),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      var selection = UUID()
+      session.track(window) { selection }
+      selection = UUID()
+      session.prepareForTermination()
+      window.close()
+      #expect(store.take()?.noteID == selection)
+    }
+  }
+
   private func withStore(_ body: (PinnedNotesSnapshotStore) throws -> Void) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
