@@ -1972,7 +1972,10 @@
           Text("Color theme")
             .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize),
               weight: .semibold))
-            .foregroundStyle(SettingsPaperStyle.color(Self.headingColor, fallback: .textPrimary, theme: theme))
+            .foregroundStyle(
+              SettingsPaperStyle.color(Self.headingColor,
+                fallback: theme.appearance == .light ? .textSecondary : .textPrimary, theme: theme)
+            )
             .frame(minHeight: captionHeight, alignment: .leading)
             .accessibilityLabel("Color theme")
           Text("\(selection.title) is selected.")
