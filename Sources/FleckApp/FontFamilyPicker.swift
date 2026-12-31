@@ -762,9 +762,6 @@
       super.tile()
       guard let scroller = verticalScroller, scroller.frame.width > 0 else { return }
       scroller.frame.origin.x = bounds.maxX - scroller.frame.width - 4
-      var viewport = contentView.frame
-      viewport.size.width = max(0, min(viewport.width, scroller.frame.minX - 3 - viewport.minX))
-      if contentView.frame != viewport { contentView.frame = viewport }
     }
   }
 
