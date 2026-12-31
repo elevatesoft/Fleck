@@ -2126,7 +2126,7 @@ func personalDictionaryToolbarKeepsInlineSearchSortMenuAndKeyboardDismissal() as
     try #require(window.firstResponder === searchEditorBeforeSort)
     try #require(searchEditorBeforeSort.string == "Synthetic")
     if layout.name == "wide-light" {
-      try await expectPersonalDictionarySortRefusalPreservesEditor(
+      try await expectPersonalDictionarySortAbovePreservesEditorOnEscape(
         in: host, window: window, query: { viewModel.query },
         field: searchFieldBeforeSort, editor: searchEditorBeforeSort
       )
@@ -3345,7 +3345,7 @@ private func personalDictionaryHostFrame(
 }
 
 @MainActor
-private func expectPersonalDictionarySortRefusalPreservesEditor(
+private func expectPersonalDictionarySortAbovePreservesEditorOnEscape(
   in host: NSView, window: NSWindow, query: () -> String,
   field: NSTextField, editor: NSTextView
 ) async throws {
@@ -3367,7 +3367,12 @@ private func expectPersonalDictionarySortRefusalPreservesEditor(
     editor.setSelectedRange(selection)
     try clickPersonalDictionaryControlAtPaddedEdge(identifier, in: host, window: window, dispatch: NSApp.sendEvent)
     await settlePersonalDictionaryHostAfterMenu(host)
-    try #require((window.childWindows ?? []).isEmpty, "Sort unexpectedly opened with \(room) pt below")
+    let panel = try #require(window.childWindows?.first, "Sort must open with \(room) pt below")
+    #expect(panel.frame.minY > sort.midY)
+    #expect(panel.isKeyWindow)
+    panel.sendEvent(try #require(personalDictionaryEscapeEvent(for: panel)))
+    await settlePersonalDictionaryHostAfterMenu(host)
+    try #require((window.childWindows ?? []).isEmpty, "Escape must dismiss Sort")
     let current = try #require(personalDictionaryLocalSearchTextField(in: host))
     #expect(current === field)
     #expect(current.currentEditor() === editor)
