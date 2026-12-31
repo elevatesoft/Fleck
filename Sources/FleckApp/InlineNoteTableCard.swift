@@ -26,9 +26,12 @@
   @MainActor
   final class InlineNoteTableSession {
     let flusher = InlineNoteFlushScheduler()
+    var noteTable: NoteMarkdownTable?
+    var baseTable: NoteMarkdownTable?
     var shownTable: NoteMarkdownTable?
     var flushedTable: NoteMarkdownTable?
     var hasDraft = false
+    var hasUnsavedDraft: Bool { hasDraft && shownTable != flushedTable }
     var isFlushing = false
     var flush: (() -> Void)?
     var metrics = InlineNoteTableMetrics.Cache()
@@ -131,17 +134,16 @@
       .environment(\.colorScheme, theme.colorScheme)
       .onChange(of: table) { _, next in
         failure = nil
-        if let draft {
-          if draft == next || draft == session.flushedTable {
-            setDraft(nil)
-          } else {
-            session.flushedTable = nil
-            scheduleFlush(after: 0.05)
-          }
+        rebase(onto: next)
+        if draft == next {
+          setDraft(nil)
+        } else if draft != nil, draft != session.flushedTable {
+          scheduleFlush(after: 0.05)
         }
-        session.shownTable = self.draft ?? next
+        session.shownTable = draft ?? next
       }
       .onAppear {
+        session.baseTable = table
         session.shownTable = displayed
         session.flush = { flushDraft() }
         onChromeVisible(isChromeVisible)
@@ -902,6 +904,23 @@
       session.shownTable = updated ?? table
     }
 
+    private func rebase(onto current: NoteMarkdownTable) {
+      guard session.baseTable != current else { return }
+      let base = session.flushedTable ?? session.baseTable
+      session.baseTable = current
+      guard let base, draft != nil || activeCell != nil else { return }
+      let isLive = activeCell != nil && handle.cell == activeCell && !handle.isCommitting
+      let merge = InlineNoteTableMerge(
+        draft ?? base, from: base, onto: current, cell: activeCell,
+        typed: isLive ? handle.currentText : nil
+      )
+      setDraft(merge.table)
+      session.flushedTable = merge.table == current ? current : nil
+      guard activeCell != merge.cell else { return }
+      if isLive { handle.cell = merge.cell }
+      activeCell = merge.cell
+    }
+
     private func noteActivity() {
       scheduleFlush(after: 1.2)
     }
@@ -914,6 +933,7 @@
     private func flushDraft(retries: Int = 2) -> Bool {
       guard !session.isFlushing else { return true }
       flusher.cancel()
+      if draft != nil, let current = session.noteTable { rebase(onto: current) }
       guard let draft, draft != session.flushedTable else { return true }
       session.isFlushing = true
       let applied = onApply(draft)

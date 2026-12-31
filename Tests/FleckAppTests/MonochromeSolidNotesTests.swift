@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import CryptoKit
   import FleckCore
   import ImageIO
   import ScreenCaptureKit
@@ -1190,6 +1191,185 @@
       try expectGridBoundedBeforeLaterProse(restoredGrid, in: reopenedEditor, of: reopenedDocument)
       #expect(Data((reopened.selectedNote?.body ?? "").utf8) == Data(editedBody.utf8))
       await reopenedRuntime.shutdown()
+      await runtime.shutdown()
+    }
+
+    enum AgentTableSave: String, CaseIterable, Sendable {
+      case lineAboveAndRow, bothSides, removedRow, insertedRow, otherRow, otherRowInPlace
+      case sameCell, sameRow, lineAbove, untouchedCell
+    }
+
+    @Test(.serialized, arguments: AgentTableSave.allCases, [false, true])
+    func agentSavesKeepTheCellBeingEdited(_ save: AgentTableSave, afterTab: Bool) async throws {
+      if save == .untouchedCell, afterTab { return }
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let source = [
+        "Plans for the autumn meetup", "",
+        "| Task | Owner |", "| --- | --- |",
+        "| Draft the outline | Ana |", "| Review the budget | Ben |",
+        "| Book the venue | Cam |", "| Send invitations | Dee |",
+        "", "Everything after the table",
+      ]
+      let note = Note(title: "Agent table", body: source.joined(separator: "\n"))
+      var preferences = Self.graphitePreferences
+      preferences.theme = .dark
+      let store = LocalStore(rootURL: root)
+      try await store.save(
+        workspace: Workspace(notes: [note], selectedNoteID: note.id, folders: []),
+        preferences: preferences
+      )
+      let state = AppState(store: store)
+      await state.waitUntilInitialLoad()
+      let runtime = DictationRuntime(
+        appState: state, applicationSupportURL: root, modifierMonitor: ReadyNotesFixtureMonitor()
+      )
+      let commands = EditorCommands()
+      let host = NSHostingView(rootView: FleckThemeTestRoot(state: state) {
+        NotesPanel(dictationRuntime: runtime, sizing: .container, editorCommands: commands)
+      })
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 686, height: 436),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false
+      )
+      let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+      let originalAX = NSApp.accessibilityAttributeValue(enhancedAX)
+      NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .darkAqua)
+      window.contentView = host
+      window.center()
+      defer {
+        window.contentView = nil
+        window.close()
+        NSApp.accessibilitySetValue(originalAX, forAttribute: enhancedAX)
+      }
+      try await Self.awaitKeyWindow(window)
+      let editor = try await Self.waitForEditor(commands, in: window, host: host, body: note.body)
+      try await Self.settle(host)
+
+      func cellField(showing text: String) async throws -> NSTextView {
+        for _ in 0..<40 {
+          if let field = window.firstResponder as? NSTextView, field !== editor, field.string == text {
+            return field
+          }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        let shown = (window.firstResponder as? NSTextView)?.string ?? "nothing"
+        Issue.record("\(save.rawValue): expected an open cell showing \(text), found \(shown)")
+        throw CocoaError(.featureUnsupported)
+      }
+      func type(_ text: String, in field: NSTextView) {
+        let end = NSRange(location: field.string.utf16.count, length: 0)
+        field.setSelectedRange(end)
+        field.insertText(text, replacementRange: end)
+      }
+
+      let original = "Review the budget"
+      var cell: NSObject?
+      for _ in 0..<40 where cell == nil {
+        cell = Self.accessibilityElements(in: host).first {
+          Self.accessibilityString($0, property: "accessibilityLabel")?
+            .lowercased().hasPrefix("row 2, column 1") == true
+        }
+        if cell == nil { try await Task.sleep(for: .milliseconds(25)) }
+      }
+      let shownCell = try #require(cell)
+      let frameValue = shownCell.value(forKey: "accessibilityFrame") as? NSValue
+      let frame = try #require(frameValue?.rectValue)
+      try Self.click(at: CGPoint(x: frame.midX, y: frame.midY), in: window)
+      let field = try await cellField(showing: original)
+      if save != .untouchedCell { type("!", in: field) }
+      if afterTab {
+        try Self.postKey("\t", code: 48, in: window)
+        _ = try await cellField(showing: "Ben")
+        try #require(state.selectedNote?.body == note.body)
+      }
+
+      var saved = source
+      switch save {
+      case .otherRow, .otherRowInPlace: saved[6] = "| Agent venue | Cam |"
+      case .sameCell, .untouchedCell: saved[5] = "| Agent budget | Ben |"
+      case .sameRow: saved[5] = "| Review the budget | Agent owner |"
+      case .lineAbove: saved[0] = "Agent plans"
+      case .lineAboveAndRow:
+        saved[0] = "Agent plans"
+        saved[6] = "| Agent venue | Cam |"
+      case .bothSides:
+        saved[0] = "Agent plans"
+        saved[9] = "Agent ending"
+      case .removedRow: saved.remove(at: 5)
+      case .insertedRow: saved.insert("| Agent task | Eve |", at: 5)
+      }
+      let savedBody = saved.joined(separator: "\n")
+      try await state.flushPendingPersistenceForAgentWrite()
+      let current = try #require(state.selectedNote)
+      try #require(current.body == note.body)
+      var next = state.workspace
+      if save == .otherRowInPlace {
+        try #require(next.updateContent(id: note.id, body: savedBody, rtf: nil) == .changed)
+      } else {
+        let currentLines = current.body.components(separatedBy: "\n")
+        let draft = try AgentNoteMutationEngine.replaceLines(
+          in: current.body, startLine: 1, endLine: currentLines.count,
+          expectedTextSHA256: SHA256.hash(data: Data(current.body.utf8))
+            .map { String(format: "%02x", $0) }.joined(),
+          replacement: savedBody
+        )
+        let changed = try AgentRichTextMutator.applying(
+          draft, operation: .replaceLines, to: current, preferences: state.preferences)
+        try #require(
+          next.updateContent(id: note.id, body: changed.body, rtf: changed.richTextRTF) == .changed)
+      }
+      let revision = try #require(next.notes.first { $0.id == note.id }?.revision)
+      try state.commitAgentWorkspace(
+        next, expectedGeneration: state.persistenceGeneration,
+        commitProof: AgentWorkspaceCommitProof(
+          changeID: UUID(), noteID: note.id, resultingRevision: revision,
+          bodySHA256: SHA256.hash(data: Data(savedBody.utf8))
+            .map { String(format: "%02x", $0) }.joined(),
+          actor: .localUser, operationID: UUID(), expiresAt: Date().addingTimeInterval(600)
+        )
+      )
+
+      let typed = afterTab ? "Review the budget!" : "Review the budget!?"
+      if save == .untouchedCell {
+        _ = try await cellField(showing: "Agent budget")
+      } else if afterTab {
+        _ = try await cellField(showing: save == .sameRow ? "Agent owner" : "Ben")
+      } else {
+        try await Self.settle(host)
+        type("?", in: try await cellField(showing: "Review the budget!"))
+      }
+      try Self.postKey("\u{1B}", code: 53, in: window)
+
+      var expected = saved
+      switch save {
+      case .untouchedCell: break
+      case .sameRow: expected[5] = "| \(typed) | Agent owner |"
+      case .removedRow: expected.insert("| \(typed) | Ben |", at: 5)
+      case .insertedRow: expected[6] = "| \(typed) | Ben |"
+      default: expected[5] = "| \(typed) | Ben |"
+      }
+      let expectedBody = expected.joined(separator: "\n")
+      for _ in 0..<60 where state.selectedNote?.body != expectedBody {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      #expect(state.selectedNote?.body == expectedBody)
+      try await Task.sleep(for: .milliseconds(1_300))
+      #expect(state.selectedNote?.body == expectedBody)
+      #expect(editor.string == expectedBody)
+      try await state.flushPendingPersistenceForAgentWrite()
+      let stored = try await store.loadSnapshot().workspace.notes.first { $0.id == note.id }
+      #expect(stored?.body == expectedBody)
+      if save != .untouchedCell, save != .removedRow || afterTab {
+        #expect(state.selectedNote?.revision == revision + 1)
+        commands.undo()
+        for _ in 0..<40 where state.selectedNote?.body != savedBody {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(state.selectedNote?.body == savedBody)
+      }
       await runtime.shutdown()
     }
 
