@@ -3525,24 +3525,22 @@ import FleckFiling
     }
   }
 
-  private struct FloatingWindowConfigurator: NSViewRepresentable {
+  struct FloatingWindowConfigurator: NSViewRepresentable {
     let isFloating: Bool
 
-    func makeNSView(context: Context) -> NSView {
-      let view = NSView()
-      configure(view)
-      return view
+    func makeNSView(context: Context) -> WindowAttachmentView {
+      WindowAttachmentView()
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-      configure(view)
-    }
-
-    private func configure(_ view: NSView) {
-      DispatchQueue.main.async {
-        view.window?.level = isFloating ? .floating : .normal
-        view.window?.hidesOnDeactivate = false
+    func updateNSView(_ view: WindowAttachmentView, context: Context) {
+      let configure = { [weak view] in
+        DispatchQueue.main.async {
+          view?.window?.level = isFloating ? .floating : .normal
+          view?.window?.hidesOnDeactivate = false
+        }
       }
+      view.onAttach = configure
+      configure()
     }
   }
 #else

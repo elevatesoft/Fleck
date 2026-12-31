@@ -196,6 +196,15 @@
     }
   }
 
+  final class WindowAttachmentView: NSView {
+    var onAttach: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if window != nil { onAttach?() }
+    }
+  }
+
   struct OnboardingWindowPresenter: NSViewRepresentable {
     nonisolated static let windowIdentifier = "pinned-notes"
     nonisolated static let onboardingTitle = "Welcome to Fleck"
@@ -241,11 +250,11 @@
       Coordinator()
     }
 
-    func makeNSView(context _: Context) -> AttachmentView {
-      AttachmentView(frame: .zero)
+    func makeNSView(context _: Context) -> WindowAttachmentView {
+      WindowAttachmentView(frame: .zero)
     }
 
-    func updateNSView(_ view: AttachmentView, context: Context) {
+    func updateNSView(_ view: WindowAttachmentView, context: Context) {
       let coordinator = context.coordinator
       let apply = { [weak view] in
         DispatchQueue.main.async {
@@ -261,15 +270,6 @@
       }
       view.onAttach = apply
       apply()
-    }
-
-    final class AttachmentView: NSView {
-      var onAttach: (() -> Void)?
-
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil { onAttach?() }
-      }
     }
 
     @MainActor

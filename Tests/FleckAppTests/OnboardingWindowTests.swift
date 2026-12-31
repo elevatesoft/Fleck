@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 
 @testable import FleckApp
@@ -266,7 +267,7 @@ import Testing
 
 @Test @MainActor func presenterViewReportsAttachmentToAWindow() {
   _ = NSApplication.shared
-  let view = OnboardingWindowPresenter.AttachmentView(frame: .zero)
+  let view = WindowAttachmentView(frame: .zero)
   var attached = 0
   view.onAttach = { attached += 1 }
   let window = NSWindow(
@@ -277,6 +278,31 @@ import Testing
   #expect(attached == 1)
   view.removeFromSuperview()
   #expect(attached == 1)
+}
+
+@Test @MainActor func pinnedWindowFloatsWhenItsViewAttachesLate() async throws {
+  _ = NSApplication.shared
+  let host = NSHostingView(rootView: FloatingWindowConfigurator(isFloating: true))
+  host.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
+  host.layoutSubtreeIfNeeded()
+  await drainMainQueue()
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView?.addSubview(host)
+  await drainMainQueue()
+  #expect(window.level == .floating)
+  #expect(!window.isKeyWindow)
+
+  host.rootView = FloatingWindowConfigurator(isFloating: false)
+  host.layoutSubtreeIfNeeded()
+  await drainMainQueue()
+  #expect(window.level == .normal)
+}
+
+@MainActor private func drainMainQueue() async {
+  await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
 }
 
 @Test func OnboardingWindowSourceHasOneExistingScene() throws {
