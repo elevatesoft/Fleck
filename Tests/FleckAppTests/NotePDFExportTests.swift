@@ -40,7 +40,7 @@ import Testing
   }
   let file = root.appendingPathComponent("sample.tiff")
   try #require(image.tiffRepresentation).write(to: file)
-  let images = InlineNoteImageStore(rootURL: root.appendingPathComponent("attachments"))
+  let images = InlineNoteImageStore(rootURL: root.appendingPathComponent("attachments", isDirectory: true))
   let reference = try images.importImage(at: file).reference
   let chart = NoteTableChartSpec(kind: .bar, title: "Orders", categoryHeader: "Region", valueHeader: "Orders")
   let marker = try #require(chart.markdownMarker())
