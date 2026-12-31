@@ -3104,7 +3104,9 @@ import FleckFiling
         liveNoteIDs: liveNoteIDs
       )
       .focusEffectDisabled()
-      let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+      let hostingController = NSHostingController(rootView: view)
+      hostingController.safeAreaRegions = []
+      let window = NSWindow(contentViewController: hostingController)
       window.title = "Dictation History"
       window.styleMask.insert(.fullSizeContentView)
       window.titleVisibility = .hidden
