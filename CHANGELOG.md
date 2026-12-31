@@ -11,6 +11,7 @@ add a changelog entry.
 - The anonymous usage notice appears after setup. Fleck waits until the notice is shown before sending usage reports.
 - The `fleck` command opens the copy that installed it, unless Fleck is already running or that copy is no longer available.
 - The dictation pill closes sooner after saving, and messages such as 'No speech heard' close on time.
+- Settings dropdowns near the bottom of the window open above the field when needed.
 
 ## [2.0.0] - 2026-12-29
 

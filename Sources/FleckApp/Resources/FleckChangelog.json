@@ -24,6 +24,11 @@
               "type": "text",
               "lead": "",
               "text": "The dictation pill closes sooner after saving, and messages such as 'No speech heard' close on time."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Settings dropdowns near the bottom of the window open above the field when needed."
             }
           ]
         }
