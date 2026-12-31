@@ -64,10 +64,11 @@ import Testing
   let width = Int(page.bounds(for: .mediaBox).width)
   let height = Int(page.bounds(for: .mediaBox).height)
   var pixels = [UInt8](repeating: 255, count: width * height * 4)
+  let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
   try pixels.withUnsafeMutableBytes { bytes in
     let context = try #require(CGContext(
       data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-      space: try #require(CGColorSpace(name: CGColorSpace.sRGB)),
+      space: colorSpace,
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     ))
     context.drawPDFPage(pageRef)
