@@ -22,6 +22,10 @@ add a changelog entry.
 - Dictation History groups dictations by day and lets you open saved notes or reveal your exact words.
 - Dictation matches note titles whether their numbers are spoken or written, such as 'Phase 21' and 'Phase twenty-one'. If similar titles are unclear, it goes to Inbox.
 
+### Fixed
+
+- Fleck now records from the microphone you choose in Settings.
+
 ## [2.0.1] - 2026-12-31
 
 ### Fixed

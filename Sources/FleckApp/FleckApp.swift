@@ -991,10 +991,6 @@ import FleckFiling
           let capture = enhancedComposition.makeEnhancedCapture(
             permissions: permissionController,
             microphoneUID: appState?.preferences.dictationMicrophoneUID,
-            microphoneSelectionChanged: { [weak appState] selection in
-              guard case .fallbackToAutomatic = selection else { return }
-              appState?.updatePreferences { $0.dictationMicrophoneUID = nil }
-            },
             makeAudio: makeAudio,
             isStoredRecording: storedSamples != nil,
             defersColdRecording: storedSamples == nil,
@@ -1013,10 +1009,6 @@ import FleckFiling
         permissionController: permissionController,
         microphoneUID: { [weak appState] in
           appState?.preferences.dictationMicrophoneUID
-        },
-        microphoneSelectionChanged: { [weak appState] selection in
-          guard case .fallbackToAutomatic = selection else { return }
-          appState?.updatePreferences { $0.dictationMicrophoneUID = nil }
         },
         makeEnhancedCapture: makeEnhancedCapture
       )
@@ -3223,18 +3215,15 @@ import FleckFiling
   private final class DictationSpeechEngineProvider: SpeechEngineProviding {
     private let permissionController: DictationPermissionController
     private let microphoneUID: @MainActor () -> String?
-    private let microphoneSelectionChanged: @MainActor (MicrophoneSelection) -> Void
     private let makeEnhancedCapture: @MainActor (UUID?) -> (any SpeechEngine)?
 
     init(
       permissionController: DictationPermissionController,
       microphoneUID: @escaping @MainActor () -> String?,
-      microphoneSelectionChanged: @escaping @MainActor (MicrophoneSelection) -> Void,
       makeEnhancedCapture: @escaping @MainActor (UUID?) -> (any SpeechEngine)? = { _ in nil }
     ) {
       self.permissionController = permissionController
       self.microphoneUID = microphoneUID
-      self.microphoneSelectionChanged = microphoneSelectionChanged
       self.makeEnhancedCapture = makeEnhancedCapture
     }
 
@@ -3255,8 +3244,7 @@ import FleckFiling
         #endif
         return AppleSpeechCapture(
           microphoneUID: microphoneUID(),
-          permissions: permissionController,
-          microphoneSelectionChanged: microphoneSelectionChanged
+          permissions: permissionController
         )
       case .enhancedLocal:
         #if CLEAN_DICTATION_ENHANCED_CANDIDATE

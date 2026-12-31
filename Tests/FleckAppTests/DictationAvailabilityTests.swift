@@ -439,59 +439,39 @@ private final class PermissionProbe {
   }
 }
 
-@Test @MainActor func systemDefaultSavedMicrophoneRemainsSelected() {
-  let selection = CoreAudioMicrophone.select(
-    savedUID: "built-in",
-    deviceIDForUID: { _ in 42 },
-    defaultInputDeviceID: { 42 }
-  )
+@Test func savedMicrophoneIsOpenedByItsUID() throws {
+  let usb = try FakeChosenMicrophone()
+  var opened: [String] = []
+  let microphone = CoreAudioMicrophone.select(savedUID: "usb") { uid in
+    opened.append(uid)
+    return usb
+  }
 
-  #expect(selection == .selected(uid: "built-in"))
+  #expect(microphone.selection == .selected(uid: "usb"))
+  #expect(microphone.input === usb)
+  #expect(opened == ["usb"])
 }
 
-@Test @MainActor func missingSavedMicrophoneFallsBackToAutomatic() {
-  let selection = CoreAudioMicrophone.select(
-    savedUID: "missing",
-    deviceIDForUID: { _ in nil },
-    defaultInputDeviceID: { 42 }
-  )
+@Test func missingSavedMicrophoneFallsBackToAutomatic() {
+  let microphone = CoreAudioMicrophone.select(savedUID: "missing") { _ in nil }
 
   #expect(
-    selection == .fallbackToAutomatic(
+    microphone.selection == .fallbackToAutomatic(
       settingsCopy: "The saved microphone is unavailable. Using Automatic."
     )
   )
+  #expect(microphone.input == nil)
 }
 
-@Test @MainActor func nonDefaultSavedMicrophoneFallsBackToAutomatic() {
-  let selection = CoreAudioMicrophone.select(
-    savedUID: "usb",
-    deviceIDForUID: { _ in 24 },
-    defaultInputDeviceID: { 42 }
-  )
-
-  #expect(
-    selection == .fallbackToAutomatic(
-      settingsCopy: "The saved microphone is unavailable. Using Automatic."
-    )
-  )
-}
-
-@Test @MainActor func automaticMicrophoneDoesNotPerformRoutingQueries() {
+@Test func automaticMicrophoneDoesNotPerformRoutingQueries() {
   var queryCount = 0
-  let selection = CoreAudioMicrophone.select(
-    savedUID: nil,
-    deviceIDForUID: { _ in
-      queryCount += 1
-      return 42
-    },
-    defaultInputDeviceID: {
-      queryCount += 1
-      return 42
-    }
-  )
+  let microphone = CoreAudioMicrophone.select(savedUID: nil) { _ in
+    queryCount += 1
+    return nil
+  }
 
-  #expect(selection == .automatic)
+  #expect(microphone.selection == .automatic)
+  #expect(microphone.input == nil)
   #expect(queryCount == 0)
 }
 

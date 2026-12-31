@@ -1615,8 +1615,51 @@
   }
 
   @MainActor
+  private final class ChosenMicrophoneInputEngine: EnhancedAudioInputEngine {
+    private let input: any ChosenMicrophoneInput
+    private let notificationCenter: NotificationCenter
+    private var tap: AVAudioNodeTapBlock?
+    private var isLost = false
+
+    init(input: any ChosenMicrophoneInput, notificationCenter: NotificationCenter) {
+      self.input = input
+      self.notificationCenter = notificationCenter
+    }
+
+    var configurationChangeSender: AnyObject { self }
+
+    var usableInputFormat: AVAudioFormat? { isLost ? nil : input.format }
+
+    func installTap(format _: AVAudioFormat, block: @escaping AVAudioNodeTapBlock) {
+      tap = block
+    }
+
+    func removeTap() {}
+
+    func start() throws {
+      guard let tap else { throw EnhancedSpeechCaptureError.missingInput }
+      try input.start(tap: tap) { [weak self] in
+        Task { @MainActor in self?.microphoneLost() }
+      }
+    }
+
+    func stop() {
+      input.stop()
+      tap = nil
+    }
+
+    private func microphoneLost() {
+      isLost = true
+      notificationCenter.post(name: .AVAudioEngineConfigurationChange, object: self)
+    }
+  }
+
+  @MainActor
   final class EnhancedSystemAudioCapture: EnhancedAudioCapturing {
     private var engine: (any EnhancedAudioInputEngine)?
+    /// The Mac's own input, kept for when the chosen microphone can't record.
+    private var automaticEngine: (any EnhancedAudioInputEngine)?
+    private let openMicrophone: @Sendable (String) -> (any ChosenMicrophoneInput)?
     private var streamConverter: EnhancedAudioStreamConverter?
     private var tapInstalled = false
     private var interruptionObservations: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -1636,19 +1679,29 @@
       configuration: EnhancedAudioConfiguration,
       engine: any EnhancedAudioInputEngine,
       notificationCenter: NotificationCenter,
-      workspaceCenter: NotificationCenter
+      workspaceCenter: NotificationCenter,
+      openMicrophone: @escaping @Sendable (String) -> (any ChosenMicrophoneInput)? =
+        CoreAudioMicrophone.open
     ) throws {
       guard configuration == .inference else {
         throw DictationFailure.unavailable
       }
+      self.openMicrophone = openMicrophone
       self.engine = engine
       self.notificationCenter = notificationCenter
       self.workspaceCenter = workspaceCenter
     }
 
     func selectMicrophone(savedUID: String?) -> MicrophoneSelection {
-      guard engine != nil else { return .automatic }
-      return CoreAudioMicrophone.select(savedUID: savedUID)
+      guard let engine else { return .automatic }
+      let microphone = CoreAudioMicrophone.select(savedUID: savedUID, open: openMicrophone)
+      if let input = microphone.input {
+        automaticEngine = engine
+        self.engine = ChosenMicrophoneInputEngine(
+          input: input, notificationCenter: notificationCenter
+        )
+      }
+      return microphone.selection
     }
 
     func start(level: @escaping @MainActor (Float) -> Void) throws {
@@ -1662,6 +1715,19 @@
       guard let engine else {
         throw DictationFailure.unavailable
       }
+      do {
+        try start(engine, level: level, failure: failure)
+      } catch {
+        guard let automaticEngine = switchToAutomatic() else { throw error }
+        try start(automaticEngine, level: level, failure: failure)
+      }
+    }
+
+    private func start(
+      _ engine: any EnhancedAudioInputEngine,
+      level: @escaping @MainActor (Float) -> Void,
+      failure: @escaping @MainActor (Error) -> Void
+    ) throws {
       guard let inputFormat = engine.usableInputFormat else {
         throw EnhancedSpeechCaptureError.missingInput
       }
@@ -1737,17 +1803,36 @@
     private func restartOnCurrentRoute() {
       guard !interruptionObservations.isEmpty, let engine, let streamConverter else { return }
       removeTapAndStop(engine)
-      guard let inputFormat = engine.usableInputFormat else {
-        endCaptureAfterInterruption()
-        return
-      }
       do {
-        try streamConverter.switchInputFormat(to: inputFormat)
-        installTap(on: engine, format: inputFormat, converter: streamConverter)
-        try engine.start()
+        if let automaticEngine = switchToAutomatic() {
+          removeInterruptionObservations()
+          observeInterruptions(of: automaticEngine)
+          try resume(automaticEngine, into: streamConverter)
+        } else {
+          try resume(engine, into: streamConverter)
+        }
       } catch {
         endCaptureAfterInterruption()
       }
+    }
+
+    private func resume(
+      _ engine: any EnhancedAudioInputEngine,
+      into streamConverter: EnhancedAudioStreamConverter
+    ) throws {
+      guard let inputFormat = engine.usableInputFormat else {
+        throw EnhancedSpeechCaptureError.missingInput
+      }
+      try streamConverter.switchInputFormat(to: inputFormat)
+      installTap(on: engine, format: inputFormat, converter: streamConverter)
+      try engine.start()
+    }
+
+    private func switchToAutomatic() -> (any EnhancedAudioInputEngine)? {
+      guard let automaticEngine else { return nil }
+      engine = automaticEngine
+      self.automaticEngine = nil
+      return automaticEngine
     }
 
     private func endCaptureAfterInterruption() {
@@ -1783,15 +1868,20 @@
       streamConverter?.cancel()
       streamConverter = nil
       engine = nil
+      automaticEngine = nil
     }
 
     private func stopAudio() {
+      removeInterruptionObservations()
+      guard let engine else { return }
+      removeTapAndStop(engine)
+    }
+
+    private func removeInterruptionObservations() {
       for observation in interruptionObservations {
         observation.center.removeObserver(observation.token)
       }
       interruptionObservations = []
-      guard let engine else { return }
-      removeTapAndStop(engine)
     }
 
     private func removeTapAndStop(_ engine: any EnhancedAudioInputEngine) {

@@ -66,6 +66,16 @@
               "text": "Dictation matches note titles whether their numbers are spoken or written, such as 'Phase 21' and 'Phase twenty-one'. If similar titles are unclear, it goes to Inbox."
             }
           ]
+        },
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Fleck now records from the microphone you choose in Settings."
+            }
+          ]
         }
       ],
       "technicalDetails": [],
