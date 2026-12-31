@@ -86,7 +86,7 @@ func NotesPanelBacklinksPopoverReclaimsEditorSpace() async throws {
     let editor = try #require(hostedBacklinksDescendant(in: host, as: ListAwareTextView.self))
     let editorScrollView = try #require(hostedBacklinksEditorScrollView(in: host))
     let editorFrame = editorScrollView.convert(editorScrollView.bounds, to: host)
-    #expect(abs(editorFrame.maxY - (host.bounds.maxY - 8)) < 0.5)
+    #expect(abs(editorFrame.maxY - host.bounds.maxY) < 0.5)
 
     let indexed = try await waitForHostedNotesState(host, timeout: pointerTimeout) {
       backlinks.incoming(to: target.id).map(\.sourceNoteID) == [source.id]

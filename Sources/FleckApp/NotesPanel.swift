@@ -1260,9 +1260,7 @@
           .frame(minHeight: 80)
           .layoutPriority(1)
         vocabularySuggestion
-        if let error = appState.saveError,
-          !(solidChrome.isActive && isShowingTrash && appState.trashUpdateError != nil)
-        {
+        if let error = visibleSaveError {
           if solidChrome.isActive {
             paperSaveError(error)
           } else {
@@ -1302,6 +1300,12 @@
           }
         }
       }
+    }
+
+    private var visibleSaveError: String? {
+      guard !(solidChrome.isActive && isShowingTrash && appState.trashUpdateError != nil)
+      else { return nil }
+      return appState.saveError
     }
 
     @ViewBuilder
@@ -3106,6 +3110,8 @@
           && presentedAgentBannerOccurrence == nil && fileReferences.isEmpty
         let editorTopPadding: CGFloat = solidChrome.isActive
           ? (toolbarDirectlyAboveEditor ? 4 : 12) : 10
+        let editorBottomPadding: CGFloat = visibleSaveError != nil || appState.noteFileReferenceError != nil
+          ? (solidChrome.isActive ? 8 : 10) : 0
         VStack(spacing: 0) {
           #if !FLECK_APPLE_DICTATION_ONLY
           if !isEmbedded, let mode = DictationShortcutHelpMode.resolve(
@@ -3262,7 +3268,7 @@
           .id(note.id)
           .padding(.leading, solidChrome.isActive ? 1 : 0)
           .padding(.top, editorTopPadding)
-          .padding(.bottom, solidChrome.isActive ? 8 : 10)
+          .padding(.bottom, editorBottomPadding)
           .background {
             if backgroundPhoto == nil {
               glassSurface?.editorWash
