@@ -70,7 +70,8 @@ private let clientProfileID = UUID(
   )
   let page = AgentNotePage(
     noteID: UUID(), title: "Legacy", revision: 1, body: "Body",
-    startLine: 2, endLine: 2, totalLineCount: 2, nextLine: nil, modifiedAt: Date()
+    startLine: 2, endLine: 2, totalLineCount: 2, nextLine: nil,
+    modifiedAt: Date(timeIntervalSince1970: 1_000)
   )
   let response = AgentWorkspaceResponse.note(page: page)
   let frame = try AgentWireFraming.encode(AgentWireResponse.success(

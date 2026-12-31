@@ -281,7 +281,9 @@ struct AgentProfileStoreTests {
     #expect(authorization.customName == active.customName)
     #expect(try files.read(ProfileCredentialFiles(revoked.id).verifier) == nil)
     await restarted.migrateLegacyProfiles { _, _ in Issue.record("Committed profiles must not rotate again") }
-    _ = await permissionRevokedError {
+    _ = await permissionRevokedError(
+      recoveryAction: "Restart your agent app to reload its Fleck connection."
+    ) {
       _ = try await restarted.authorize(profileID: active.id, credential: Data(repeating: 1, count: 32))
     }
   }
@@ -508,6 +510,7 @@ struct AgentProfileStoreTests {
 }
 
 private func permissionRevokedError(
+  recoveryAction: String = "Reconnect this integration in Fleck Settings.",
   _ operation: () async throws -> Void
 ) async -> AgentWorkspaceError {
   do {
@@ -516,7 +519,7 @@ private func permissionRevokedError(
     return AgentWorkspaceError(code: .internalSaveFailure)
   } catch let error as AgentWorkspaceError {
     #expect(error.code == .permissionRevoked)
-    #expect(error.recoveryAction == "Reconnect this integration in Fleck Settings.")
+    #expect(error.recoveryAction == recoveryAction)
     return error
   } catch {
     Issue.record("Unexpected error: \(error)")

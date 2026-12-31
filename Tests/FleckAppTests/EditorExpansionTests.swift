@@ -13,6 +13,7 @@ private func expansionEditor(_ string: String) -> (NSWindow, ListAwareTextView, 
     backing: .buffered,
     defer: false
   )
+  window.isReleasedWhenClosed = false
   let textView = ListAwareTextView(frame: window.contentView?.bounds ?? .zero)
   window.contentView = textView
   textView.isEditable = true
@@ -1352,7 +1353,7 @@ private func markerPrefixRange(in text: NSString) -> NSRange {
   #expect(textView.pasteWebLink(address))
   #expect(textView.string == "Selected")
 
-  textView.string = "Whole line\n"
+  storage.setAttributedString(NSAttributedString(string: "Whole line\n"))
   textView.setSelectedRange(NSRange(location: 0, length: 11))
   #expect(textView.pasteWebLink(address))
   #expect(textView.string == "Whole line\n")
