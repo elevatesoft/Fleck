@@ -90,7 +90,12 @@
     }
 
     func updateNSView(_ field: InlineTableCellTextField, context: Context) {
+      if context.coordinator.cell != cell, handle.cell == cell {
+        context.coordinator.follow(cell)
+        field.setAccessibilityIdentifier("\(cell.accessibilityIdentifier).editor")
+      }
       let movedCell = context.coordinator.cell != cell
+      let previousText = context.coordinator.parent.text
       context.coordinator.parent = self
       if field.alignment != alignment { field.alignment = alignment }
       if field.font != font { field.font = font }
@@ -107,7 +112,12 @@
         } else {
           field.stringValue = text
         }
-      } else if field.currentEditor() == nil, field.stringValue != text {
+      } else if let editor = field.currentEditor() as? NSTextView {
+        if text != previousText, editor.string == previousText {
+          editor.string = text
+          handle.liveText = text
+        }
+      } else if field.stringValue != text {
         field.stringValue = text
       }
       context.coordinator.focusIfNeeded()
@@ -134,6 +144,10 @@
       }
 
       var handle: InlineTableCellFieldHandle { parent.handle }
+
+      func follow(_ cell: InlineNoteTableCell) {
+        self.cell = cell
+      }
 
       func moveFocus(to cell: InlineNoteTableCell) {
         self.cell = cell
