@@ -4333,24 +4333,11 @@
       }
       HStack(spacing: 7) {
         NotesPaperIcon(glyph: paperGlyph)
-        if revealsName {
-          if showsName || !solidChrome.isActive {
-            HStack(spacing: 0) {
-              Text(name)
-                .lineLimit(1)
-                .fixedSize()
-                .opacity(showsName ? 1 : 0)
-                .frame(width: showsName ? nil : 0, alignment: .leading)
-                .clipped()
-                .padding(.trailing, showsName ? 7 : 0)
-              Spacer(minLength: showsName ? 4 : 2)
-            }
-          }
-        } else {
-          Text(name)
-            .lineLimit(1)
-            .padding(.trailing, isSolidTrash ? 10 : 0)
-          if !solidChrome.isActive { Spacer(minLength: 4) }
+        if !revealsName || showsName {
+          Text(name).lineLimit(1)
+        }
+        if !solidChrome.isActive {
+          Spacer(minLength: revealsName && !showsName ? 2 : 4)
         }
         Text(count, format: .number)
           .font(uiFont.font(.caption).monospacedDigit())
