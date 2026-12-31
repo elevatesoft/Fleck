@@ -28,6 +28,11 @@
             {
               "type": "text",
               "lead": "",
+              "text": "Text you retype in a table cell after undoing it is saved."
+            },
+            {
+              "type": "text",
+              "lead": "",
               "text": "Settings dropdowns near the bottom of the window open above the field when needed."
             },
             {
