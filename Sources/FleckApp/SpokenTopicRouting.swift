@@ -780,7 +780,11 @@ struct SpokenTopicRouting {
       let limit = end == tokens.count ? source.length : tokens[end].separatorStart
       let start = tokens[cut].start
       let payload = source.substring(with: NSRange(location: start, length: limit - start))
-      if OpeningProof.isIndependentNamedPayload(payload, title: match.text) { return cut }
+      if OpeningProof.isIndependentNamedPayload(payload, title: match.text) {
+        let namesRole = ["note", "list", "page"].contains(tokens[cut].lowered)
+          && topicEnd(from: cue.name, until: end) == cut + 1
+        return namesRole ? nil : cut
+      }
     }
     return nil
   }
