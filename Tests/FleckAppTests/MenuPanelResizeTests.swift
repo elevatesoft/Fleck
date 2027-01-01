@@ -2729,9 +2729,10 @@ private final class MenuPanelNativeRoundingWindow: NSWindow {
       )
       let geometryStore = MenuPanelGeometryStore(windows: { [statusButton.window] })
       var resizeCommits: [CGSize] = []
+      let noteDrag = NoteDragState()
       let hostingView = NSHostingView(
-        rootView: ReorderAwareMenuPanelResizeInstaller(
-          dragSession: session,
+        rootView: NoteDragMenuPanelResizeInstaller(
+          noteDrag: noteDrag,
           controller: controller,
           geometryStore: geometryStore,
           preferredSize: initialFrame.size,
@@ -2741,6 +2742,8 @@ private final class MenuPanelNativeRoundingWindow: NSWindow {
       )
       window.contentView = hostingView
       window.orderFront(nil)
+      await settleResizeHost(hostingView)
+      noteDrag.session = session
       await settleResizeHost(hostingView)
       let resizeHost = try #require(
         resizeDescendants(in: hostingView, as: MenuPanelResizeHostView.self).first

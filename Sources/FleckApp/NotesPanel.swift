@@ -368,6 +368,45 @@
     }
   }
 
+  /// Held outside `NotesPanel`'s own state so that picking up a tab updates only the views
+  /// that show the drag, not the editor and the rest of the panel.
+  @MainActor final class NoteDragState: ObservableObject {
+    @Published var source: NoteDropSource?
+    @Published var session: ReorderDropSession?
+  }
+
+  struct NoteDragMenuPanelResizeInstaller: View {
+    @ObservedObject var noteDrag: NoteDragState
+    let controller: MenuPanelResizeController
+    let geometryStore: MenuPanelGeometryStore?
+    let preferredSize: CGSize
+    let canResize: Bool
+    let onCommit: (CGSize) -> Void
+
+    private var reorderDragSession: ReorderDropSession? { noteDrag.session }
+
+    var body: some View {
+      if let reorderDragSession {
+        ReorderAwareMenuPanelResizeInstaller(
+          dragSession: reorderDragSession,
+          controller: controller,
+          geometryStore: geometryStore,
+          preferredSize: preferredSize,
+          canResize: canResize,
+          onCommit: onCommit
+        )
+      } else {
+        MenuPanelResizeInstaller(
+          controller: controller,
+          geometryStore: geometryStore,
+          preferredSize: preferredSize,
+          canResize: canResize,
+          onCommit: onCommit
+        )
+      }
+    }
+  }
+
   @MainActor final class MenuWindowNoteDropCoordinator: ObservableObject {
     private final class FolderTarget {
       weak var view: NSView?
@@ -1002,8 +1041,7 @@
     @State private var exportRequest = UUID()
     @State private var exportType = NoteFileDocument.markdownContentType
     @State private var exportFilename = "Untitled.md"
-    @State private var noteDropSource: NoteDropSource?
-    @State private var reorderDragSession: ReorderDropSession?
+    @State private var noteDrag = NoteDragState()
     @StateObject private var fluidTabDrag = FluidTabDragController()
     @StateObject private var menuWindowDrop = MenuWindowNoteDropCoordinator()
     @StateObject private var menuPanelResize = MenuPanelResizeController()
@@ -1041,6 +1079,16 @@
       _backlinkController = StateObject(wrappedValue: backlinkController ?? BacklinkController())
       self.filePicker = filePicker
       noteLinkPickerController.setPresentationGuard { !searchController.isPresented }
+    }
+
+    private var noteDropSource: NoteDropSource? {
+      get { noteDrag.source }
+      nonmutating set { noteDrag.source = newValue }
+    }
+
+    private var reorderDragSession: ReorderDropSession? {
+      get { noteDrag.session }
+      nonmutating set { noteDrag.session = newValue }
     }
 
     private var chromeMaterialPolicy: FleckChromeMaterialPolicy {
@@ -1483,24 +1531,14 @@
       #endif
       .overlay {
         if !isPinned, sizing == .storedPreferences {
-          if let reorderDragSession {
-            ReorderAwareMenuPanelResizeInstaller(
-              dragSession: reorderDragSession,
-              controller: menuPanelResize,
-              geometryStore: menuPanelGeometryStore,
-              preferredSize: preferredMenuPanelSize,
-              canResize: allowsMenuPanelResize,
-              onCommit: saveMenuPanelSize
-            )
-          } else {
-            MenuPanelResizeInstaller(
-              controller: menuPanelResize,
-              geometryStore: menuPanelGeometryStore,
-              preferredSize: preferredMenuPanelSize,
-              canResize: allowsMenuPanelResize,
-              onCommit: saveMenuPanelSize
-            )
-          }
+          NoteDragMenuPanelResizeInstaller(
+            noteDrag: noteDrag,
+            controller: menuPanelResize,
+            geometryStore: menuPanelGeometryStore,
+            preferredSize: preferredMenuPanelSize,
+            canResize: allowsMenuPanelResize,
+            onCommit: saveMenuPanelSize
+          )
         }
       }
       .background(
@@ -1612,8 +1650,8 @@
         fluidTabDrag.cancel()
         if let source = noteDropSource {
           menuWindowDrop.deactivate(sessionID: source.dragSessionID)
+          noteDropSource = nil
         }
-        noteDropSource = nil
         #if FLECK_APPLE_DICTATION_ONLY
         Task { await dictationRuntime.cancel(for: editorCommands) }
         #else
@@ -2070,12 +2108,10 @@
         isTrashOpen: isShowingTrash,
         isUnfiledCompact: appState.preferences.isUnfiledCompact,
         chromeAppearance: appState.preferences.chromeAppearance,
-        draggedSource: $noteDropSource,
-        dragSession: $reorderDragSession,
+        noteDrag: noteDrag,
         menuWindowDrop: isPinned || isEmbedded ? nil : menuWindowDrop,
         usesDirectNoteDrop: isPinned || isEmbedded || sizing == .storedPreferences,
         activeFolderID: activeFolderID,
-        dragRenderRevision: reorderDragSession?.isDragging == true || noteDropSource != nil ? UUID() : nil,
         onSelect: selectFolder,
         onDelete: { folderPendingDeletion = $0 },
         onOpenTrash: { presentPanel(.trash) },
@@ -3432,8 +3468,7 @@
     @FocusState private var focusedRow: FocusedRow?
     @FocusState private var isUnfiledDisclosureFocused: Bool
     @State private var pointerFocusedRow: FocusedRow?
-    @Binding private var draggedSource: NoteDropSource?
-    @Binding private var dragSession: ReorderDropSession?
+    @ObservedObject private var noteDrag: NoteDragState
     @State private var editingFolderID: UUID?
     @State private var isCreatingFolder = false
     @State private var folderNameDraft = ""
@@ -3487,10 +3522,19 @@
       }
     }
 
+    private var draggedSource: NoteDropSource? {
+      get { noteDrag.source }
+      nonmutating set { noteDrag.source = newValue }
+    }
+
+    private var dragSession: ReorderDropSession? {
+      get { noteDrag.session }
+      nonmutating set { noteDrag.session = newValue }
+    }
+
     let menuWindowDrop: MenuWindowNoteDropCoordinator?
     let usesDirectNoteDrop: Bool
     let activeFolderID: UUID?
-    let dragRenderRevision: UUID?
     let onSelect: (UUID?) -> Void
     let onDelete: (Folder) -> Void
     let onOpenTrash: () -> Void
@@ -3504,12 +3548,10 @@
       isTrashOpen: Bool,
       isUnfiledCompact: Bool,
       chromeAppearance: FleckChromeAppearance,
-      draggedSource: Binding<NoteDropSource?>,
-      dragSession: Binding<ReorderDropSession?>,
+      noteDrag: NoteDragState,
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
       usesDirectNoteDrop: Bool,
       activeFolderID: UUID?,
-      dragRenderRevision: UUID?,
       onSelect: @escaping (UUID?) -> Void,
       onDelete: @escaping (Folder) -> Void,
       onOpenTrash: @escaping () -> Void,
@@ -3522,12 +3564,10 @@
       self.isTrashOpen = isTrashOpen
       self.isUnfiledCompact = isUnfiledCompact
       self.chromeAppearance = chromeAppearance
-      self._draggedSource = draggedSource
-      self._dragSession = dragSession
+      self.noteDrag = noteDrag
       self.menuWindowDrop = menuWindowDrop
       self.usesDirectNoteDrop = usesDirectNoteDrop
       self.activeFolderID = activeFolderID
-      self.dragRenderRevision = dragRenderRevision
       self.onSelect = onSelect
       self.onDelete = onDelete
       self.onOpenTrash = onOpenTrash
@@ -3546,7 +3586,6 @@
         && lhs.chromeAppearance == rhs.chromeAppearance
         && lhs.usesDirectNoteDrop == rhs.usesDirectNoteDrop
         && lhs.activeFolderID == rhs.activeFolderID
-        && lhs.dragRenderRevision == rhs.dragRenderRevision
     }
 
     var body: some View {
@@ -4365,7 +4404,7 @@
     private func noteDropDelegate(_ target: NoteDropTarget) -> NoteDropDelegate {
       NoteDropDelegate(
         target: target,
-        draggedSource: $draggedSource,
+        draggedSource: $noteDrag.source,
         dropTarget: $noteDropTarget,
         canAccept: { expectedSource, targetFolderID in
           canHighlightNoteDrop(

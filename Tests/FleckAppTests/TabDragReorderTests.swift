@@ -1894,6 +1894,70 @@ func nativeTabDragReadabilityCompositesTranslucentForeground() throws {
   }
 }
 
+@Test @MainActor func pickingUpANoteTabFollowsThePointerWithoutRedrawingTheNotesPanel() async throws {
+  func sources(in view: NSView) -> [UUID: ReorderSourceHostingView] {
+    if let source = view as? ReorderSourceHostingView, let noteID = source.noteID { return [noteID: source] }
+    return view.subviews.reduce(into: [:]) { $0.merge(sources(in: $1)) { first, _ in first } }
+  }
+
+  let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent("tab-pickup-" + UUID().uuidString, isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let dragged = Note(title: "Dragged")
+  let other = Note(title: "Other")
+  let state = AppState(store: LocalStore(rootURL: root), saveOperation: { _, _, _, _ in .committed })
+  await state.waitUntilInitialLoad()
+  while state.isUpdatingNotesGlassBackground { await Task.yield() }
+  state.workspace = Workspace(notes: [dragged, other], selectedNoteID: other.id)
+  let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+  let host = NSHostingView(
+    rootView: FleckThemeTestRoot(state: state) {
+      NotesPanel(dictationRuntime: runtime, isPinned: true, sizing: .container)
+    }
+  )
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 800, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false
+  )
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  window.orderFront(nil)
+  defer {
+    window.contentView = nil
+    window.close()
+  }
+  await settleTabStripHost(host)
+
+  let mounted = sources(in: host)
+  let source = try #require(mounted[dragged.id])
+  let neighbor = try #require(mounted[other.id])
+  // A panel redraw reassigns every tab's drag handler, so a replaced one shows whether it happened.
+  var keptHandlerCalls = 0
+  let marker: () -> (NSItemProvider, NSPasteboardWriting?, (NSDragOperation) -> Void) = {
+    keptHandlerCalls += 1
+    return (NSItemProvider(), nil, { _ in })
+  }
+  neighbor.onNativeBegin = marker
+
+  source.interceptNativeDrag = { _, _, _ in true }
+  let center = source.convert(NSPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil)
+  func event(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+    try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: center.y), modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+      eventNumber: 0, clickCount: 1, pressure: 1))
+  }
+  source.mouseDown(with: try event(.leftMouseDown, x: center.x))
+  source.mouseDragged(with: try event(.leftMouseDragged, x: center.x + 8))
+  await settleTabStripHost(host)
+  _ = neighbor.onNativeBegin?()
+  #expect(keptHandlerCalls == 1)
+
+  state.workspace.notes[0].title = "Renamed"
+  await settleTabStripHost(host)
+  _ = neighbor.onNativeBegin?()
+  #expect(keptHandlerCalls == 1, "The marker must detect a real panel redraw")
+}
+
 @Test @MainActor
 func hostedUnselectedTabBuildsVisibleDragItemBeforeNativeWillBegin() async throws {
   func visiblePixels(in image: NSImage) -> Int {
