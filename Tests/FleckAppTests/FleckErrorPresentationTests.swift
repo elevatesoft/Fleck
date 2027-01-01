@@ -1349,6 +1349,7 @@
     #expect(opening.fadeOnly)
     #expect(opening.reducedSample.showsDestination)
     #expect(opening.contentOpacity == 0)
+    #expect(model.canBeginAction)
     try await advance(0.075) { model.presentation?.reducedSample.showsDestination == false }
     let entering = try #require(model.presentation)
     #expect(entering.shell == opening.shell)
@@ -1356,6 +1357,7 @@
     try await advance(0.11) { model.presentation?.dismissal == 0 }
     reconcile(.idle)
     #expect(model.presentation?.dismissal == 0)
+    #expect(model.activePresentation == nil)
     #expect(!model.canBeginAction)
     try await advance(0.135) { (model.presentation?.dismissal ?? 0) > 0 }
     let closing = try #require(model.presentation)

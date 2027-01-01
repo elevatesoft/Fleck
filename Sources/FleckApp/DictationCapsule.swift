@@ -534,13 +534,16 @@
 
     var interactionGeneration: UInt64 { actionGeneration }
 
+    var activePresentation: FleckErrorPresentation? {
+      guard !returningToIdle, !readinessTransitionInProgress, !isCollapsing else { return nil }
+      return presentation
+    }
+
     var canBeginAction: Bool {
-      guard let presentation, !returningToIdle, !isActionInFlight else { return false }
+      guard let presentation = activePresentation, !isActionInFlight else { return false }
       return presentation.actionTitle != nil
         && presentation.phase != .pending
         && presentation.phase != .copied
-        && !readinessTransitionInProgress
-        && presentation.contentOpacity >= 0.1
     }
 
     init(
@@ -642,7 +645,7 @@
     }
 
     func presentation(forActionToken token: UInt64) -> FleckErrorPresentation? {
-      guard let presentation, presentation.actionToken == token else { return nil }
+      guard let presentation = activePresentation, presentation.actionToken == token else { return nil }
       return presentation
     }
 
@@ -654,13 +657,14 @@
       self.presentation = presentation
     }
 
-    func finishCopy(_ token: UInt64, succeeded: Bool) {
-      guard let presentation, presentation.actionToken == token,
+    @discardableResult
+    func finishCopy(_ token: UInt64, succeeded: Bool) -> Bool {
+      guard let presentation = presentation(forActionToken: token),
         presentation.kind == .insertion || presentation.kind == .save
-      else { return }
+      else { return false }
       guard succeeded else {
         finishTransientAction(token)
-        return
+        return false
       }
       isActionPressed = false
       isActionInFlight = false
@@ -671,6 +675,7 @@
         animated: true,
         reduceMotion: reduceMotion
       )
+      return true
     }
 
     func clear() {
@@ -2472,7 +2477,7 @@
 
 #if DEBUG
     var recoveryActionReceiverForTesting: NSView? {
-      guard errorPresentationModel.presentation?.actionTitle != nil else { return nil }
+      guard errorPresentationModel.activePresentation?.actionTitle != nil else { return nil }
       return hostingView.recoveryActionReceiverForTesting
     }
 
@@ -3224,7 +3229,11 @@
       if reduceMotion {
         setPanelFrame(finalFrame)
         panel.alphaValue = panelAlpha
-        guard animated, !usesLivePillHost, !usesErrorSurface else { return }
+        if usesErrorSurface || (usesLivePillHost && fleckPillModel.schedule.isFading) {
+          hostingView.layer?.removeAnimation(forKey: "transition")
+          return
+        }
+        guard animated else { return }
         let duration = DictationCapsuleMotion.shellDuration(
           from: previousStatus,
           to: currentContext.status,
@@ -3525,8 +3534,8 @@
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .accessibilityElement(children: .contain)
           .accessibilityLabel("\(error.message). \(error.kind.accessibilityHint)")
-          .accessibilityHidden(model.context.status == .idle)
-          .allowsHitTesting(model.context.status != .idle)
+          .accessibilityHidden(errorPresentationModel.activePresentation == nil)
+          .allowsHitTesting(errorPresentationModel.activePresentation != nil)
         } else {
           regularShellContent
         }
@@ -3903,7 +3912,6 @@
             .disabled(!model.canBeginAction)
           }
           .opacity(presentation.contentOpacity)
-          .accessibilityHidden(presentation.contentOpacity < 0.1)
         }
       }
       .frame(width: layout.canvasWidth, height: layout.canvasHeight)
@@ -4379,8 +4387,8 @@
       guard bounds.contains(localPoint) else { return nil }
       if let error = errorPresentationModel.presentation {
         let actionPoint = hostingView.convert(localPoint, from: self)
-        if hostingView.actionRegion(at: actionPoint) != nil {
-          return super.hitTest(point)
+        if hostingView.actionRegion(at: actionPoint) == .recovery {
+          return hostingView
         }
         let geometry = error.shell
         let path = NSBezierPath()
@@ -4471,9 +4479,7 @@
       if model.context.status.isFailure || model.context.status.isTerminalResult {
         addItem("Dismiss", action: #selector(dismiss(_:)), to: menu)
       }
-      if let error = errorPresentationModel.presentation,
-        let actionTitle = error.actionTitle
-      {
+      if let actionTitle = errorPresentationModel.activePresentation?.actionTitle {
         addItem(actionTitle, action: #selector(recovery(_:)), to: menu)
       }
       return menu
@@ -4731,7 +4737,7 @@
         if actions.contains(.stop), model.isListeningHover {
           regions += [.stop, .cancel]
         }
-        if rootView.errorPresentationModel.presentation != nil {
+        if rootView.errorPresentationModel.activePresentation?.actionTitle != nil {
           regions.append(.recovery)
         }
         return regions
@@ -4760,9 +4766,7 @@
     }
 
     private func forwardAction(to target: NSView?, in region: FleckRailInteractionRegion) {
-      if region == .recovery,
-        rootView.errorPresentationModel.presentation != nil
-      {
+      if region == .recovery {
         guard let token = rootView.errorPresentationModel.beginAction() else { return }
         inputRouter.onErrorRecovery(token)
         return

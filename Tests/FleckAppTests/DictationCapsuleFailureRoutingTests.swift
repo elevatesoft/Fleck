@@ -168,8 +168,10 @@ import Testing
 }
 
 @Test @MainActor
-func PillErrorCopyClosesOnlyWhenTheCopySucceeds() throws {
-  let controller = DictationCapsuleController(panel: DictationCapsulePanel())
+func PillErrorCopyClosesOnlyWhenTheCopySucceeds() async throws {
+  var now: TimeInterval = 10
+  let controller = DictationCapsuleController(panel: DictationCapsulePanel(), monotonicNow: { now })
+  defer { controller.dismiss() }
   controller.setReduceMotionOverrideForTesting(true)
   let errorModel = controller.errorPresentationModel
   var completions: [FleckErrorShellTarget] = []
@@ -195,7 +197,7 @@ func PillErrorCopyClosesOnlyWhenTheCopySucceeds() throws {
   let failedToken = try #require(errorModel.beginAction())
   #expect(!errorModel.canBeginAction)
   #expect(errorModel.presentation?.actionTitle == "Copy")
-  errorModel.finishCopy(failedToken, succeeded: false)
+  #expect(!errorModel.finishCopy(failedToken, succeeded: false))
 
   let afterFailure = try #require(errorModel.presentation)
   #expect(afterFailure.actionTitle == "Copy")
@@ -204,12 +206,20 @@ func PillErrorCopyClosesOnlyWhenTheCopySucceeds() throws {
   #expect(completions.isEmpty)
 
   let succeededToken = try #require(errorModel.beginAction())
-  errorModel.finishCopy(succeededToken, succeeded: true)
+  #expect(errorModel.finishCopy(succeededToken, succeeded: true))
 
   let afterSuccess = try #require(errorModel.presentation)
   #expect(afterSuccess.target == .standby)
+  #expect(errorModel.activePresentation == nil)
+  #expect(errorModel.presentation(forActionToken: succeededToken) == nil)
+  #expect(!errorModel.canBeginAction)
+  #expect(completions.isEmpty)
+  now += DictationCapsuleMotion.reduceMotionCrossfade + 0.01
+  for _ in 0..<32 where completions.isEmpty {
+    try await Task.sleep(for: .milliseconds(16))
+  }
+  #expect(errorModel.presentation?.dismissal == 1)
   #expect(completions == [.standby])
-  controller.dismiss()
 }
 
 @Test @MainActor

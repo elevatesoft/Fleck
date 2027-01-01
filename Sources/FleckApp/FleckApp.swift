@@ -1905,6 +1905,7 @@ import FleckFiling
           if availability.standardAvailable {
             self.captureFailure = nil
             phase = coordinator.phase
+            presentedCapsule.errorPresentationModel.clear()
             showIdleCapsule(ifOwnedBy: .dictation)
           } else {
             publishPreflightFailure(
@@ -2940,7 +2941,9 @@ import FleckFiling
           errorModel.finishCopy(token, succeeded: false)
           return
         }
-        errorModel.finishCopy(token, succeeded: Self.writeCopyText(text))
+        if errorModel.finishCopy(token, succeeded: Self.writeCopyText(text)) {
+          dismissVisibleCapsule()
+        }
       case .usedOriginal, .repairing, .attention:
         errorModel.finishTransientAction(token)
       }
