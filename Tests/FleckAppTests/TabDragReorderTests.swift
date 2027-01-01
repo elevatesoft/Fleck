@@ -1910,6 +1910,7 @@ func nativeTabDragReadabilityCompositesTranslucentForeground() throws {
   while state.isUpdatingNotesGlassBackground { await Task.yield() }
   state.workspace = Workspace(notes: [dragged, other], selectedNoteID: other.id)
   let runtime = DictationRuntime(appState: state, applicationSupportURL: root)
+  await runtime.awaitStartupAssessment()
   let host = NSHostingView(
     rootView: FleckThemeTestRoot(state: state) {
       NotesPanel(dictationRuntime: runtime, isPinned: true, sizing: .container)
@@ -1926,18 +1927,26 @@ func nativeTabDragReadabilityCompositesTranslucentForeground() throws {
     window.contentView = nil
     window.close()
   }
-  await settleTabStripHost(host)
+  func settlePanel() async {
+    await advanceTabStripHostEventBoundary(host)
+    await settleTabStripHost(host)
+  }
+  await settlePanel()
 
   let mounted = sources(in: host)
   let source = try #require(mounted[dragged.id])
   let neighbor = try #require(mounted[other.id])
-  // A panel redraw reassigns every tab's drag handler, so a replaced one shows whether it happened.
-  var keptHandlerCalls = 0
-  let marker: () -> (NSItemProvider, NSPasteboardWriting?, (NSDragOperation) -> Void) = {
-    keptHandlerCalls += 1
-    return (NSItemProvider(), nil, { _ in })
+  func markHandler() -> () -> Bool {
+    let marker = NSItemProvider()
+    neighbor.onNativeBegin = { (marker, nil, { _ in }) }
+    return { [weak marker] in marker != nil }
   }
-  neighbor.onNativeBegin = marker
+  let retainsHandler = markHandler()
+  await settlePanel()
+  try #require(retainsHandler(), "The idle panel overwrote the marker before pickup")
+  let settled = sources(in: host)
+  try #require(settled[dragged.id] === source && settled[other.id] === neighbor,
+    "The idle panel replaced a tab before pickup")
 
   var nativeSource: ReorderNativeSource?
   var previewWasVisible = false
@@ -1948,6 +1957,7 @@ func nativeTabDragReadabilityCompositesTranslucentForeground() throws {
     previewWasVisible = native.preview?.panel.isVisible == true
     return true
   }
+  defer { source.interceptNativeDrag = nil }
   let restingFrame = window.convertToScreen(source.convert(source.bounds, to: nil))
   let center = source.convert(NSPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil)
   func event(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
@@ -1961,14 +1971,13 @@ func nativeTabDragReadabilityCompositesTranslucentForeground() throws {
   #expect(previewWasVisible)
   #expect(preview.panel.frame.minX == restingFrame.minX + 8)
   #expect(preview.panel.frame.minY == restingFrame.minY)
-  await settleTabStripHost(host)
-  _ = neighbor.onNativeBegin?()
-  #expect(keptHandlerCalls == 1)
+  await settlePanel()
+  #expect(sources(in: host)[other.id] === neighbor, "Pickup must not replace a neighboring tab")
+  #expect(retainsHandler(), "Pickup must not overwrite the neighboring tab's handler")
 
   state.workspace.notes[0].title = "Renamed"
-  await settleTabStripHost(host)
-  _ = neighbor.onNativeBegin?()
-  #expect(keptHandlerCalls == 1, "The marker must detect a real panel redraw")
+  await settlePanel()
+  #expect(!retainsHandler(), "The marker must detect a real panel redraw")
 }
 
 @Test @MainActor
