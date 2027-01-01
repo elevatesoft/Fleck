@@ -253,12 +253,13 @@ carry over. Before the feed changes, test an in-app update from the published
 2.0.0 ZIP and record what actually happens. 1.15.1's permissions don't carry
 over.
 
-## 2.0.2 release: proposed app-signing exception
+## 2.0.2 release: app-signing exception
 
-Approval is pending. Do not build for distribution, publish or change the
-stable feed without the owner's explicit go.
+On 2027-01-01 the owner approved releasing the 2.0.2 full edition without
+Apple Developer ID or notarization, signed ad-hoc as in 2.0.1. This
+exception does not extend to later releases.
 
-If approved, follow the 2.0.1 process for the full edition only. Keep the same
+Follow the 2.0.1 process for the full edition only. Keep the same
 designated requirement and Ed25519 update key. Build from exact green `main`,
 and test the exact ZIP from the published 2.0.1 with synthetic notes before
 changing the feed. Keep the previous signed feed and ZIP for rollback.
