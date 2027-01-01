@@ -136,6 +136,12 @@ enum FleckPillLiveState: Equatable {
 struct FleckPillSchedule: Equatable {
   let needsAnimation: Bool
   let sweepStart: TimeInterval?
+  var isFading = false
+}
+
+struct FleckPillFadeFrame: Equatable {
+  let artwork: FleckPillArtworkFrame?
+  let opacity: Double
 }
 
 @MainActor
@@ -150,6 +156,7 @@ final class FleckPillFrameStore: ObservableObject {
     glint: 0,
     glintOpacity: 0
   )
+  @Published fileprivate(set) var fade: FleckPillFadeFrame?
 }
 
 @MainActor
@@ -200,6 +207,7 @@ final class FleckPillLivePresentationModel: ObservableObject {
   private var frozenPhase: Double = 0
   private var closesToStandby = false
   private var reduceMotionEnabled = false
+  private var reducedFade: (from: FleckPillArtworkFrame, opacity: Double, tween: Tween)?
 
   var isVisible: Bool { state != .hidden }
 
@@ -222,6 +230,7 @@ final class FleckPillLivePresentationModel: ObservableObject {
   }
 
   var needsAnimation: Bool {
+    if reducedFade != nil { return true }
     if reduceMotionEnabled { return state == .listening && frame.energy > 0 }
     return expansionTween != nil
       || signalOpacityTween != nil
@@ -264,9 +273,13 @@ final class FleckPillLivePresentationModel: ObservableObject {
     animated: Bool,
     reduceMotion: Bool
   ) {
+    if sessionID == nil, state == .standby || (animated && state == .closing && closesToStandby) {
+      tick(at: now, displayedEnergy: frame.energy, reduceMotion: reduceMotion)
+      return
+    }
     if let renderedFrame { frame = renderedFrame }
     tick(at: now, displayedEnergy: frame.energy, reduceMotion: reduceMotion)
-    if state == .standby, sessionID == nil { return }
+    let previousFrame = frame
     lifecycleGeneration &+= 1
     sessionID = nil
     currentPhaseRank = -1
@@ -278,6 +291,9 @@ final class FleckPillLivePresentationModel: ObservableObject {
     closesToStandby = true
     frame.glintOpacity = 0
     if !animated || !isVisible || reduceMotion {
+      if animated, isVisible, reduceMotion {
+        beginReducedFade(from: previousFrame, to: 0, at: now)
+      }
       frame = closedFrame(expansion: 0)
       expansionTween = nil
       signalOpacityTween = nil
@@ -298,6 +314,8 @@ final class FleckPillLivePresentationModel: ObservableObject {
   ) {
     guard acceptPhase(sessionID: sessionID, rank: 0) else { return }
     tick(at: now, displayedEnergy: 0, reduceMotion: reduceMotion)
+    let previousFrame = frame
+    let wasVisible = isVisible
     let isNewSession = self.sessionID != sessionID
     if isNewSession {
       if state != .standby, !(state == .closing && closesToStandby), !isVisible {
@@ -320,6 +338,7 @@ final class FleckPillLivePresentationModel: ObservableObject {
     currentPhaseRank = 0
     closesToStandby = false
     if reduceMotion {
+      if wasVisible { beginReducedFade(from: previousFrame, to: 1, at: now) }
       state = .arming
       expansionTween = nil
       signalOpacityTween = nil
@@ -358,6 +377,9 @@ final class FleckPillLivePresentationModel: ObservableObject {
     }
     var nextFrame = frame
     let isNewSession = self.sessionID != sessionID
+    if reduceMotion, isNewSession, isVisible {
+      beginReducedFade(from: frame, to: 1, at: now)
+    }
     if isNewSession {
       if state != .standby, !(state == .closing && closesToStandby), !isVisible {
         nextFrame = closedFrame(expansion: 0)
@@ -510,6 +532,8 @@ final class FleckPillLivePresentationModel: ObservableObject {
     activationTween = nil
     processingTween = nil
     closesToStandby = false
+    reducedFade = nil
+    frames.fade = nil
     frame = closedFrame(expansion: 0)
     state = .hidden
     publish()
@@ -518,6 +542,22 @@ final class FleckPillLivePresentationModel: ObservableObject {
   func tick(at now: TimeInterval, displayedEnergy: Double, reduceMotion: Bool? = nil) {
     if let reduceMotion { reduceMotionEnabled = reduceMotion }
     defer { refreshSchedule() }
+    if let fade = reducedFade {
+      if !reduceMotionEnabled || now - fade.tween.start >= fade.tween.duration {
+        reducedFade = nil
+        frames.fade = nil
+      } else {
+        let progress = fade.tween.value(at: now)
+        let sample = FleckPillMotion.fadeThrough(progress)
+        let next = fade.from.expansion == frame.expansion
+          ? FleckPillFadeFrame(artwork: nil, opacity: FleckPillGeometry.mix(fade.opacity, 1, progress))
+          : FleckPillFadeFrame(
+            artwork: sample.showsDestination ? nil : fade.from,
+            opacity: sample.showsDestination ? sample.opacity : fade.opacity * sample.opacity
+          )
+        if frames.fade != next { frames.fade = next }
+      }
+    }
     let previousFrame = frame
     let previousState = state
     var nextFrame = frame
@@ -648,6 +688,17 @@ final class FleckPillLivePresentationModel: ObservableObject {
     return rank >= currentPhaseRank
   }
 
+  private func beginReducedFade(from frame: FleckPillArtworkFrame, to expansion: Double, at now: TimeInterval) {
+    let source = frames.fade?.artwork ?? frame
+    let opacity = frames.fade?.opacity ?? 1
+    guard source.expansion != expansion || opacity < 1 else { return }
+    reducedFade = (
+      source, opacity,
+      Tween(from: 0, to: 1, start: now, duration: DictationCapsuleMotion.reduceMotionCrossfade)
+    )
+    frames.fade = FleckPillFadeFrame(artwork: source.expansion == expansion ? nil : source, opacity: opacity)
+  }
+
   private func closedFrame(expansion: Double) -> FleckPillArtworkFrame {
     FleckPillArtworkFrame(
       expansion: expansion,
@@ -667,7 +718,9 @@ final class FleckPillLivePresentationModel: ObservableObject {
   }
 
   private func refreshSchedule() {
-    let next = FleckPillSchedule(needsAnimation: needsAnimation, sweepStart: compositorSweepStart)
+    let next = FleckPillSchedule(
+      needsAnimation: needsAnimation, sweepStart: compositorSweepStart, isFading: reducedFade != nil
+    )
     if next != schedule { schedule = next }
   }
 }

@@ -645,11 +645,13 @@ enum FleckErrorGeometry {
     dismissal: Double = 0,
     target: FleckErrorShellTarget = .standby,
     origin: FleckErrorShellOrigin? = nil,
-    layout: FleckErrorLayout = .approved
+    layout: FleckErrorLayout = .approved,
+    liveExpansion: Double? = nil
   ) -> FleckErrorShellGeometry {
     let q = FleckPillGeometry.clamp(dismissal)
     let start = logicalErrorContour(layout: layout)
-    let end = normalContour(target: target, layout: layout)
+    let live = FleckPillGeometry.shell(expansion: liveExpansion ?? target.expansion)
+    let end = normalContour(live, layout: layout)
     let contour: [FleckPillPathCommand]
     let width: Double
     let height: Double
@@ -661,17 +663,17 @@ enum FleckErrorGeometry {
         interpolate(first, second, progress: origin.progress)
       }
       width = FleckPillGeometry.mix(
-        origin.width, origin.settlesOnError ? layout.visibleWidth : target.width, origin.progress
+        origin.width, origin.settlesOnError ? layout.visibleWidth : live.width, origin.progress
       )
       height = FleckPillGeometry.mix(
-        origin.height, origin.settlesOnError ? layout.visibleHeight : target.height, origin.progress
+        origin.height, origin.settlesOnError ? layout.visibleHeight : live.height, origin.progress
       )
     } else {
       contour = zip(start.commands, end.commands).map { first, second in
         interpolate(first, second, progress: q)
       }
-      width = FleckPillGeometry.mix(layout.visibleWidth, target.width, q)
-      height = FleckPillGeometry.mix(layout.visibleHeight, target.height, q)
+      width = FleckPillGeometry.mix(layout.visibleWidth, live.width, q)
+      height = FleckPillGeometry.mix(layout.visibleHeight, live.height, q)
     }
     let path = FleckPillVectorPath(commands: contour)
     let left = (layout.artworkWidth - width / layout.scale) / 2
@@ -830,10 +832,9 @@ enum FleckErrorGeometry {
   }
 
   private static func normalContour(
-    target: FleckErrorShellTarget,
+    _ shell: FleckPillShellGeometry,
     layout: FleckErrorLayout
   ) -> FleckPillVectorPath {
-    let shell = FleckPillGeometry.shell(expansion: target.expansion)
     return map(shell.contour) { point in
       let adjusted = shell.shellTransform.applying(to: point)
       return FleckPillPoint(

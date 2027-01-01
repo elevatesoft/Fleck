@@ -53,6 +53,11 @@ struct FleckPillSignalGeometry: Equatable, Sendable {
 }
 
 enum FleckPillMotion {
+  static func fadeThrough(_ progress: Double) -> (showsDestination: Bool, opacity: Double) {
+    let progress = FleckPillGeometry.clamp(progress)
+    return (progress >= 0.5, abs(1 - 2 * progress))
+  }
+
   static let wavePhaseRate = 2.7
   static let liveWavePhaseRate = 13.5
   static let liveWaveAmplitude = 0.6

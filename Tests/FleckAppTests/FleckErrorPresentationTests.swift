@@ -1324,30 +1324,89 @@
     let clock = FleckErrorTestClock()
     let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
     defer { model.clear() }
+    var completions: [FleckErrorShellTarget] = []
+    model.onTransitionComplete = { completions.append($0) }
+    let standby = FleckPillArtworkFrame(
+      expansion: 0, energy: 0, phase: 0, activationMix: 0,
+      processingMix: 0, signalOpacity: 0, glint: 0, glintOpacity: 0
+    )
     func reconcile(_ status: DictationCapsuleStatus) {
       model.reconcile(
         context: .init(status: status, sessionID: UUID(), failureStage: .capture),
-        action: nil, entryFrame: nil, animated: true, reduceMotion: true
+        action: nil, entryFrame: standby, animated: true, reduceMotion: true
       )
     }
-
-    reconcile(.noSpeech)
-    reconcile(.idle)
-    #expect(model.presentation == nil)
-
-    reconcile(.noSpeech)
-    model.returnToIdle(animated: true)
-    clock.now += FleckPillLivePresentationModel.closeDuration / 2
-    for _ in 0..<32 where model.presentation?.dismissal == 0 {
-      try await Task.sleep(for: .milliseconds(16))
+    func advance(_ time: Double, until condition: () -> Bool) async throws {
+      clock.now = time
+      for _ in 0..<32 where !condition() {
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      try #require(condition())
     }
-    reconcile(.failed("Capture failed."))
-    let replacement = try #require(model.presentation)
-    #expect(replacement.dismissal == 0)
-    #expect(replacement.origin == nil)
-    #expect(replacement.canvasSize == replacement.layout.canvasSize)
+
+    reconcile(.noSpeech)
+    let opening = try #require(model.presentation)
+    #expect(opening.fadeOnly)
+    #expect(opening.reducedSample.showsDestination)
+    #expect(opening.contentOpacity == 0)
+    try await advance(0.075) { model.presentation?.reducedSample.showsDestination == false }
+    let entering = try #require(model.presentation)
+    #expect(entering.shell == opening.shell)
+    #expect(entering.contentOpacity > 0 && entering.contentOpacity < 1)
+    try await advance(0.11) { model.presentation?.dismissal == 0 }
     reconcile(.idle)
-    #expect(model.presentation == nil)
+    #expect(model.presentation?.dismissal == 0)
+    #expect(!model.canBeginAction)
+    try await advance(0.135) { (model.presentation?.dismissal ?? 0) > 0 }
+    let closing = try #require(model.presentation)
+    #expect(closing.shell == opening.shell)
+    #expect(closing.contentOpacity > 0 && closing.contentOpacity < 1)
+
+    reconcile(.arming)
+    let retry = try #require(model.presentation)
+    #expect(retry.target == .activating)
+    #expect(retry.shell.contour == closing.shell.contour)
+    #expect(retry.contentOpacity == closing.contentOpacity)
+    try await advance(0.24) { completions == [.activating] }
+    #expect(completions == [.activating])
+  }
+
+  @Test(arguments: FleckErrorKind.paperCases) @MainActor
+  func FleckErrorContentFadesInsideTheSameMorphingShell(kind: FleckErrorKind) {
+    let frame = FleckPillArtworkFrame(
+      expansion: 0.35, energy: 0.3, phase: 0, activationMix: 0,
+      processingMix: 0, signalOpacity: 0.6, glint: 0, glintOpacity: 0
+    )
+    var presentation = FleckErrorPresentation(
+      kind: kind, sessionID: nil, phase: .default, dismissal: 1, target: .activating,
+      sourceFrame: frame, messageOverride: nil, actionToken: nil
+    )
+    let source = FleckPillGeometry.shell(expansion: frame.expansion)
+    #expect(presentation.shell.width == source.width)
+    #expect(presentation.shell.height == source.height)
+    #expect(presentation.contentOpacity == 0)
+    #expect(presentation.signalOpacity == 1)
+
+    presentation.dismissal = 0.24
+    #expect(presentation.shell.width > source.width)
+    #expect(presentation.shell.width < presentation.layout.visibleWidth)
+    #expect(presentation.contentOpacity > 0 && presentation.contentOpacity < 1)
+    #expect(presentation.signalOpacity > 0 && presentation.signalOpacity < 1)
+
+    presentation.dismissal = 0
+    #expect(presentation.contentOpacity == 1)
+    #expect(presentation.signalOpacity == 0)
+    #expect(presentation.shell.width == presentation.layout.visibleWidth)
+
+    presentation.target = .standby
+    presentation.sourceFrame = nil
+    presentation.dismissal = 0.24
+    #expect(presentation.shell.width < presentation.layout.visibleWidth)
+    #expect(presentation.shell.width > FleckErrorShellTarget.standby.width)
+    #expect(presentation.contentOpacity > 0 && presentation.contentOpacity < 1)
+    presentation.dismissal = 1
+    #expect(presentation.shell.width == FleckErrorShellTarget.standby.width)
+    #expect(presentation.contentOpacity == 0)
   }
 
   @Test @MainActor

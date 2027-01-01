@@ -371,6 +371,7 @@
     var repairStartedAt: TimeInterval? = nil
     var isRoutingFailure = false
     var origin: FleckErrorShellOrigin? = nil
+    var fadeOnly = false
 
     var canvasSize: CGSize {
       guard let origin else { return layout.canvasSize }
@@ -381,14 +382,22 @@
     }
 
     var shell: FleckErrorShellGeometry {
+      shell()
+    }
+
+    func shell(liveExpansion: Double? = nil) -> FleckErrorShellGeometry {
       FleckErrorGeometry.shell(
-        dismissal: dismissal, target: target, origin: origin, layout: layout
+        dismissal: fadeOnly ? 0 : dismissal,
+        target: target,
+        origin: fadeOnly ? nil : origin,
+        layout: layout,
+        liveExpansion: sourceFrame?.expansion ?? liveExpansion
       )
     }
 
-    func frozenShell(settlesOnError: Bool) -> FleckErrorShellOrigin {
+    func frozenShell(settlesOnError: Bool, liveExpansion: Double? = nil) -> FleckErrorShellOrigin {
       FleckErrorGeometry.freeze(
-        shell, layout: layout, canvasSize: canvasSize, settlesOnError: settlesOnError,
+        shell(liveExpansion: liveExpansion), layout: layout, canvasSize: canvasSize, settlesOnError: settlesOnError,
         initialContentOpacity: settlesOnError ? 0 : contentOpacity
       )
     }
@@ -487,12 +496,22 @@
     }
 
     var contentOpacity: Double {
+      if fadeOnly {
+        return reducedSample.showsDestination ? 0 : reducedSample.opacity
+      }
       let opacity = 1 - FleckPillGeometry.smooth(dismissal / 0.48)
       guard let origin else { return opacity }
       if origin.settlesOnError { return opacity * origin.progress }
       return min(opacity, origin.initialContentOpacity * (1 - origin.progress))
     }
 
+    var reducedSample: (showsDestination: Bool, opacity: Double) {
+      FleckPillMotion.fadeThrough(dismissal)
+    }
+
+    var signalOpacity: Double {
+      fadeOnly ? 0 : dismissal * dismissal
+    }
   }
 
   @MainActor
@@ -548,7 +567,7 @@
         chooser: displayableChooser
       )
       if context.status == .idle, resolvedKind == nil {
-        if presentation != nil { returnToIdle(animated: animated && !reduceMotion) }
+        if presentation != nil { returnToIdle(animated: animated, liveExpansion: entryFrame?.expansion) }
         return
       }
       let incomingFrame = presentation == nil ? entryFrame : nil
@@ -573,7 +592,7 @@
         let target = incomingFrame.map {
           $0.expansion > 0.5 ? FleckErrorShellTarget.activating : .standby
         } ?? .standby
-        let shouldAnimate = animated && !reduceMotion && incomingFrame != nil
+        let shouldAnimate = animated && incomingFrame != nil
         isActionPressed = false
         isActionInFlight = false
         isCollapsing = false
@@ -588,10 +607,15 @@
             : (interrupted?.sourceFrame ?? entryFrame),
           messageOverride: nil,
           actionToken: nil,
-          origin: interrupted?.frozenShell(settlesOnError: true)
+          origin: interrupted?.frozenShell(settlesOnError: true, liveExpansion: entryFrame?.expansion),
+          fadeOnly: reduceMotion
         )
         if shouldAnimate || interrupted != nil {
-          animateDismissal(to: 0, duration: 0.24, generation: transitionGeneration)
+          animateDismissal(
+            to: 0,
+            duration: reduceMotion ? DictationCapsuleMotion.reduceMotionCrossfade : 0.24,
+            generation: transitionGeneration
+          )
         }
         return
       }
@@ -662,15 +686,21 @@
       presentation = nil
     }
 
-    func returnToIdle(animated: Bool) {
-      guard animated, let presentation, presentation.dismissal < 1 else {
+    func returnToIdle(animated: Bool, reduceMotion: Bool? = nil, liveExpansion: Double? = nil) {
+      if let reduceMotion { self.reduceMotion = reduceMotion }
+      guard animated, let presentation,
+        !(isCollapsing && transitionTask == nil && presentation.dismissal >= 1)
+      else {
         clear()
         return
       }
       guard !returningToIdle else { return }
       returningToIdle = true
       guard !isCollapsing else { return }
-      transition(to: .standby, sessionID: nil, animated: true, reduceMotion: false)
+      transition(
+        to: .standby, sessionID: nil, animated: true, reduceMotion: self.reduceMotion,
+        liveExpansion: liveExpansion
+      )
     }
 
     func dismissUsedOriginalNotice(animated: Bool) {
@@ -704,11 +734,11 @@
           presentation.actionToken = nil
           self.presentation = presentation
         }
-        if reduceMotion && presentation.dismissal < 1 {
+        if reduceMotion && !presentation.fadeOnly {
           transition(
             to: .activating,
             sessionID: sessionID,
-            animated: false,
+            animated: animated,
             reduceMotion: true
           )
         }
@@ -726,7 +756,8 @@
       to target: FleckErrorShellTarget,
       sessionID: UUID?,
       animated: Bool,
-      reduceMotion: Bool
+      reduceMotion: Bool,
+      liveExpansion: Double? = nil
     ) {
       guard var presentation else { return }
       let wasCollapsing = isCollapsing
@@ -735,20 +766,25 @@
       readinessTransitionInProgress = target == .activating
       isCollapsing = target == .standby
       transitionTask?.cancel()
+      transitionTask = nil
       transitionGeneration &+= 1
       actionGeneration &+= 1
-      if !animated || reduceMotion || presentation.dismissal >= 1 {
+      if !animated || reduceMotion {
         presentation.origin = nil
       } else if presentation.origin != nil
         || (presentation.target != target && (wasCollapsing || presentation.dismissal > 0))
+        || presentation.sourceFrame != nil
       {
-        presentation.origin = presentation.frozenShell(settlesOnError: false)
+        presentation.origin = presentation.frozenShell(
+          settlesOnError: false, liveExpansion: presentation.target == .activating ? liveExpansion : nil
+        )
       }
       presentation.target = target
+      presentation.fadeOnly = reduceMotion
       presentation.sessionID = sessionID
       presentation.sourceFrame = nil
       presentation.actionToken = nil
-      if !animated || reduceMotion {
+      if !animated {
         presentation.dismissal = 1
         self.presentation = presentation
         onTransitionComplete(target)
@@ -757,9 +793,8 @@
       self.presentation = presentation
       animateDismissal(
         to: 1,
-        duration: target == .activating
-          ? FleckErrorGeometry.retryMorphDuration
-          : FleckErrorGeometry.dismissalDuration,
+        duration: reduceMotion ? DictationCapsuleMotion.reduceMotionCrossfade
+          : (target == .activating ? FleckErrorGeometry.retryMorphDuration : FleckErrorGeometry.dismissalDuration),
         generation: transitionGeneration
       )
     }
@@ -806,6 +841,7 @@
           if replacementSettled { current.origin = nil }
           self.presentation = current
           if isComplete {
+            self.transitionTask = nil
             if target == 1 { self.onTransitionComplete(current.target) }
             if replacementSettled { self.onReplacementSettled() }
             return
@@ -2407,7 +2443,7 @@
       errorPresentationModel.animationWindow = panel
 #if DEBUG
       if automaticallyAdvancesLivePill {
-        FleckPillFrameLog.shared?.attach(window: panel, model: fleckPillModel)
+        FleckPillFrameLog.shared?.attach(window: panel, model: fleckPillModel, errorModel: errorPresentationModel)
         if FleckPillQABackdrop.isEnabled { qaBackdrop = FleckPillQABackdrop(pill: panel) }
       }
 #endif
@@ -2506,7 +2542,9 @@
       let now = monotonicNow()
       let renderedFrame = currentContext.sessionID.flatMap(fleckPillModel.displayedFrame(for:))
       errorPresentationModel.returnToIdle(
-        animated: panel.isVisible && dock == .bottom && !effectiveReduceMotion
+        animated: panel.isVisible && dock == .bottom,
+        reduceMotion: effectiveReduceMotion,
+        liveExpansion: fleckPillModel.frame.expansion
       )
       retireCoordinatorSession(currentContext.sessionID)
       currentDock = dock
@@ -2632,7 +2670,8 @@
       let now = monotonicNow()
       let displayedSessionID = displayedContext.sessionID ?? currentContext.sessionID ?? fleckPillModel.sessionID
       let renderedFrame = displayedSessionID.flatMap(fleckPillModel.displayedFrame(for:))
-      let entryFrame = renderedFrame ?? (fleckPillModel.isVisible ? fleckPillModel.frame : nil)
+      let entryFrame = renderedFrame ?? (fleckPillModel.isVisible
+        ? fleckPillModel.frames.fade?.artwork ?? fleckPillModel.frame : nil)
       var displayedEnergy = waveformModel.displayedEnergy(monotonicNow: now)
       currentContext = displayedContext
       lastCoordinatorEvent = coordinatorEvent
@@ -3185,7 +3224,7 @@
       if reduceMotion {
         setPanelFrame(finalFrame)
         panel.alphaValue = panelAlpha
-        guard animated else { return }
+        guard animated, !usesLivePillHost, !usesErrorSurface else { return }
         let duration = DictationCapsuleMotion.shellDuration(
           from: previousStatus,
           to: currentContext.status,
@@ -3429,7 +3468,7 @@
           if automaticallyAdvancesLivePill {
             FleckPillDisplayLinkDriver(
               isPaused: !fleckPillModel.schedule.needsAnimation || compositorSweepStart != nil,
-              reduceMotion: reduceMotion,
+              reduceMotion: reduceMotion && !fleckPillModel.schedule.isFading,
               onFrame: onLivePillAnimationFrame
             )
             .frame(width: 1, height: 1)
@@ -3814,7 +3853,7 @@
 
     var body: some View {
       FleckPillCanvas(
-        frame: frames.frame,
+        frame: frames.fade?.artwork ?? frames.frame,
         layers: layers,
         renderGeneration: model.renderGeneration,
         renderSessionID: model.sessionID,
@@ -3822,12 +3861,13 @@
         sweepStart: sweepStart,
         colors: colors
       )
+      .opacity(frames.fade?.opacity ?? 1)
     }
   }
 
   private struct FleckErrorCapsuleView: View {
     @ObservedObject var model: FleckErrorPresentationModel
-    let pillFrames: FleckPillFrameStore
+    @ObservedObject var pillFrames: FleckPillFrameStore
     @FocusState private var actionFocused: Bool
     let presentation: FleckErrorPresentation
     let inputRouter: DictationCapsuleInputRouter
@@ -3838,6 +3878,11 @@
 
     var body: some View {
       let layout = presentation.layout
+      let liveFade = presentation.fadeOnly && presentation.sourceFrame == nil ? pillFrames.fade : nil
+      let frame = pillFrames.frame
+      let geometry = presentation.shell(
+        liveExpansion: presentation.target == .activating ? frame.expansion : nil
+      )
       ZStack {
         if let actionTitle = presentation.actionTitle {
           FleckPaperErrorRow(
@@ -3862,10 +3907,12 @@
         }
       }
       .frame(width: layout.canvasWidth, height: layout.canvasHeight)
+      .clipShape(FleckErrorCanvas.contentClip(geometry))
       .background(alignment: .bottom) {
-        FleckErrorLiveCanvas(
-          frames: pillFrames, presentation: presentation,
-          increaseContrast: increaseContrast, reduceTransparency: reduceTransparency, colors: colors
+        FleckErrorCanvas(
+          presentation: presentation, frame: liveFade?.artwork ?? frame, sourceFrame: presentation.sourceFrame,
+          increaseContrast: increaseContrast, reduceTransparency: reduceTransparency,
+          colors: colors, geometry: geometry, liveOpacity: liveFade?.opacity ?? 1
         )
         .allowsHitTesting(false)
         .background(FleckRailFrameProbe(identifier: "fleck-error-surface"))
@@ -3875,21 +3922,6 @@
         alignment: .bottom
       )
       .accessibilityElement(children: .contain)
-    }
-  }
-
-  private struct FleckErrorLiveCanvas: View {
-    @ObservedObject var frames: FleckPillFrameStore
-    let presentation: FleckErrorPresentation
-    let increaseContrast: Bool
-    let reduceTransparency: Bool
-    let colors: FleckRailColors
-
-    var body: some View {
-      FleckErrorCanvas(
-        presentation: presentation, frame: frames.frame, sourceFrame: presentation.sourceFrame,
-        increaseContrast: increaseContrast, reduceTransparency: reduceTransparency, colors: colors
-      )
     }
   }
 
