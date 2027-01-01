@@ -592,11 +592,19 @@ struct FolderNavigatorPresentationTests {
     )
     defer { diagnostics.finish() }
 
+    let scroll = try fixture.folderScrollView()
+    let document = try #require(scroll.documentView)
+    for width in stride(from: 416, through: 320, by: -4) {
+      if document.bounds.width > scroll.contentView.bounds.width + 0.5 { break }
+      await fixture.resize(to: CGFloat(width))
+    }
+    try #require(document.bounds.width > scroll.contentView.bounds.width + 0.5)
     #expect(fixture.isVisible(label: "Reveal earlier folders"))
     try fixture.performAccessibilityPress(label: "Collapse Unfiled")
     #expect(fixture.window.makeFirstResponder(fixture.host))
     try await fixture.settleAnimation()
     #expect(fixture.state.preferences.isUnfiledCompact)
+    #expect(document.bounds.width <= scroll.contentView.bounds.width + 0.5)
     #expect(!fixture.isVisible(label: "Reveal earlier folders"))
 
     let first = try #require(fixture.state.workspace.folders.first)
