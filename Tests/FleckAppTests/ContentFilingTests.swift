@@ -311,6 +311,21 @@ func punctuationAloneDoesNotTurnATitleSubjectIntoACommand(_ example: [String]) a
     == .resolved(note.destination.noteID))
 }
 
+@Test(arguments: [
+  ["Team meeting", "The team meeting is at 9:30 now, they pushed it back."],
+  ["TB test", "TB test is in November, not October."],
+  ["Power bill", "The power bill was $1420, not $1240, I misread the last digit."],
+  ["Mackintosh", "The Mackintosh is closed for the first Monday in August."],
+])
+func aStatementAboutANoteIsLeftToTheContentModels(_ example: [String]) async {
+  let note = filingCandidate(example[0], "earlier text")
+  let other = filingCandidate("Bike repair", "chain lube and brake pads")
+  let candidates = [note, other]
+  #expect(OpeningProof.proseSubjectNote(example[1], candidates: candidates, inboxID: nil) == nil)
+  let service = ContentFilingService(engine: FakeEngine(answer: filing(example[0])), undone: emptyUndone())
+  #expect(await route(example[1], service, candidates) == .resolved(note.destination.noteID))
+}
+
 @Test func anOpeningUsedAsProseDoesNotBlockIndependentEvidence() async {
   struct Evidence: TopicRoutingEvidenceProviding {
     let note: DictationRoutingCandidate

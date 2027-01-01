@@ -833,6 +833,10 @@ extension OpeningProof {
     guard case .match(let candidate, let body, let delimited) = matchTitle(
       opening, candidates: candidates, inboxID: inboxID, punctuatedOnly: false, minimumWords: 1
     ) else { return nil }
+    // "Power bill was $90" is an ordinary statement about that note. "Power bill, was $90" is a broken title command.
+    if !delimited, let first = TopicSegmenter.words(in: body).first?.lowered, bareSubjectPredicates.contains(first) {
+      return nil
+    }
     guard isAttachedProse(body) || (!delimited && bareTitleIsVerb(candidate.destination.title, body: body))
     else { return nil }
     return candidate.destination.noteID
