@@ -1939,7 +1939,16 @@ func nativeTabDragReadabilityCompositesTranslucentForeground() throws {
   }
   neighbor.onNativeBegin = marker
 
-  source.interceptNativeDrag = { _, _, _ in true }
+  var nativeSource: ReorderNativeSource?
+  var previewWasVisible = false
+  source.interceptNativeDrag = { _, native, _ in
+    nativeSource = native
+    let press = source.convert(NSPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil)
+    native.draggingSession(NativePreviewDraggingSessionProbe(), willBeginAt: window.convertPoint(toScreen: press))
+    previewWasVisible = native.preview?.panel.isVisible == true
+    return true
+  }
+  let restingFrame = window.convertToScreen(source.convert(source.bounds, to: nil))
   let center = source.convert(NSPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil)
   func event(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
     try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: center.y), modifierFlags: [],
@@ -1948,6 +1957,10 @@ func nativeTabDragReadabilityCompositesTranslucentForeground() throws {
   }
   source.mouseDown(with: try event(.leftMouseDown, x: center.x))
   source.mouseDragged(with: try event(.leftMouseDragged, x: center.x + 8))
+  let preview = try #require(nativeSource?.preview)
+  #expect(previewWasVisible)
+  #expect(preview.panel.frame.minX == restingFrame.minX + 8)
+  #expect(preview.panel.frame.minY == restingFrame.minY)
   await settleTabStripHost(host)
   _ = neighbor.onNativeBegin?()
   #expect(keptHandlerCalls == 1)

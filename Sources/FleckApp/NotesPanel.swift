@@ -8458,6 +8458,7 @@
         if self?.sourceProxy?.id == id { self?.sourceProxy = nil }
       }
       proxy.moved = onMoved
+      proxy.pickupPoint = window?.convertPoint(toScreen: event.locationInWindow)
       sourceProxy = proxy
       #if DEBUG
         if interceptNativeDrag?([item], proxy, press.event) == true {
@@ -8671,6 +8672,9 @@
     private(set) var preview: ReorderNativePreview?
     private let endHandler: (NSDragOperation) -> Void
     var moved: ((NSPoint) -> Void)?
+    /// Where the pointer was when the drag was recognized. AppKit begins at the original press
+    /// and reports the first move later, so the preview would otherwise wait at its old position.
+    var pickupPoint: NSPoint?
 
     init(id: UUID, source: (any NSDraggingSource)?, began: ((NSPoint) -> Void)?,
       preview: ReorderNativePreview? = nil, end: @escaping (NSDragOperation) -> Void) {
@@ -8711,7 +8715,7 @@
 
     func draggingSession(_ session: NSDraggingSession, willBeginAt point: NSPoint) {
       source?.draggingSession?(session, willBeginAt: point)
-      preview?.show(at: point)
+      preview?.show(at: pickupPoint ?? point)
       began?(point)
     }
 
