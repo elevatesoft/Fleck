@@ -253,6 +253,21 @@ carry over. Before the feed changes, test an in-app update from the published
 2.0.0 ZIP and record what actually happens. 1.15.1's permissions don't carry
 over.
 
+## 2.0.2 release: proposed app-signing exception
+
+Approval is pending. Do not build for distribution, publish or change the
+stable feed without the owner's explicit go.
+
+If approved, follow the 2.0.1 process for the full edition only. Keep the same
+designated requirement and Ed25519 update key. Build from exact green `main`,
+and test the exact ZIP from the published 2.0.1 with synthetic notes before
+changing the feed. Keep the previous signed feed and ZIP for rollback.
+
+This release fixes text lost or saved in the wrong row when an agent edits
+the same table while someone types in a cell. If the agent deletes the whole
+table, unsaved cell text is still lost. See the
+[2.0.2 release notes](release-notes/2.0.2.md).
+
 ## First public Developer Preview: 1.1.2-beta.2 (historical)
 
 On 2026-09-18 the owner decided to publish the first public **Developer Preview**

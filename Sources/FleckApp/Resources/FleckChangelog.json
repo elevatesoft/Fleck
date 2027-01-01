@@ -2,6 +2,27 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "2.0.2",
+      "date": "2027-01-01",
+      "title": "",
+      "intro": "",
+      "sections": [
+        {
+          "heading": "Fixed",
+          "items": [
+            {
+              "type": "text",
+              "lead": "",
+              "text": "Text you type in a table cell stays in the right cell when an agent edits the same table. If the agent deletes the whole table, unsaved cell text is still lost."
+            }
+          ]
+        }
+      ],
+      "technicalDetails": [],
+      "compareURL": null,
+      "isPrerelease": false
+    },
+    {
       "version": "2.0.1",
       "date": "2026-12-31",
       "title": "Fixes for dictation, tables and Settings",

@@ -4,6 +4,12 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [2.0.2] - 2027-01-01
+
+### Fixed
+
+- Text you type in a table cell stays in the right cell when an agent edits the same table. If the agent deletes the whole table, unsaved cell text is still lost.
+
 ## [2.0.1] - 2026-12-31
 
 ### Fixed
