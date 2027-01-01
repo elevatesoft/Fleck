@@ -533,6 +533,7 @@
     private var isActionInFlight = false
 
     var interactionGeneration: UInt64 { actionGeneration }
+    var isTransitioning: Bool { transitionTask != nil }
 
     var activePresentation: FleckErrorPresentation? {
       guard !returningToIdle, !readinessTransitionInProgress, !isCollapsing else { return nil }
@@ -589,6 +590,7 @@
           || presentation?.sessionID != context.sessionID
         else { return }
         transitionTask?.cancel()
+        transitionTask = nil
         transitionGeneration &+= 1
         actionGeneration &+= 1
         readinessTransitionInProgress = false
@@ -3229,7 +3231,9 @@
       if reduceMotion {
         setPanelFrame(finalFrame)
         panel.alphaValue = panelAlpha
-        if usesErrorSurface || (usesLivePillHost && fleckPillModel.schedule.isFading) {
+        if (usesErrorSurface && errorPresentationModel.isTransitioning)
+          || (usesLivePillHost && fleckPillModel.schedule.isFading)
+        {
           hostingView.layer?.removeAnimation(forKey: "transition")
           return
         }

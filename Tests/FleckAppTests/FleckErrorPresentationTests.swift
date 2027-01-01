@@ -1371,6 +1371,78 @@
     #expect(retry.contentOpacity == closing.contentOpacity)
     try await advance(0.24) { completions == [.activating] }
     #expect(completions == [.activating])
+
+    model.clear()
+    reconcile(.noSpeech)
+    try await advance(0.35) { model.presentation?.dismissal == 0 }
+    reconcile(.idle)
+    try await advance(0.375) { (model.presentation?.dismissal ?? 0) > 0 }
+    reconcile(.failed("Synthetic capture failure"))
+    let replacement = try #require(model.presentation)
+    #expect(replacement.dismissal == 0)
+    #expect(replacement.origin == nil)
+    #expect(replacement.canvasSize == replacement.layout.canvasSize)
+    #expect(!model.isTransitioning)
+  }
+
+  @Test @MainActor
+  func FleckErrorReducedMotionCrossfadesDirectAndInterruptedReplacements() throws {
+    let panel = DictationCapsulePanel()
+    let controller = DictationCapsuleController(
+      panel: panel,
+      monotonicNow: { 10 },
+      automaticallyAdvancesLivePill: false,
+      reduceMotionProvider: { true },
+      markLoader: { nil }
+    )
+    defer { controller.dismiss() }
+    let error = controller.errorPresentationModel
+    let host = try #require(panel.contentView)
+
+    func captureFailure(_ sessionID: UUID) -> DictationCapsuleContext {
+      .init(status: .failed("Synthetic capture failure"), sessionID: sessionID, failureStage: .capture)
+    }
+
+    func checkReplacementFade(kind: FleckErrorKind, action: String) throws {
+      let transition = try #require(host.layer?.animation(forKey: "transition") as? CATransition)
+      #expect(transition.type == .fade)
+      #expect(transition.duration == DictationCapsuleMotion.reduceMotionCrossfade)
+      #expect(error.presentation?.kind == kind)
+      #expect(error.presentation?.dismissal == 0)
+      #expect(!error.isTransitioning)
+      #expect(error.activePresentation?.actionTitle == action)
+      #expect(error.canBeginAction)
+    }
+
+    let captureID = UUID()
+    controller.render(captureFailure(captureID))
+    host.layer?.removeAnimation(forKey: "transition")
+    controller.render(
+      .init(status: .failed("Synthetic save failure"), sessionID: captureID, failureStage: .save),
+      action: .copy
+    )
+    try checkReplacementFade(kind: .save, action: "Copy")
+
+    controller.render(captureFailure(captureID))
+    let retryToken = try #require(error.beginAction())
+    let retryID = UUID()
+    controller.render(
+      .init(status: .arming, sessionID: retryID, pipelineStage: .capture),
+      coordinatorEvent: .init(
+        phase: .arming,
+        terminal: nil,
+        context: .init(
+          sessionID: retryID, mode: .smartCapture, pipelineStage: .capture,
+          cleanupOutcome: nil, failureStage: nil
+        )
+      )
+    )
+    #expect(error.isTransitioning)
+    #expect(error.activePresentation == nil)
+    #expect(host.layer?.animation(forKey: "transition") == nil)
+    controller.render(captureFailure(retryID))
+    try checkReplacementFade(kind: .transcription, action: "Try again")
+    #expect(error.presentation(forActionToken: retryToken) == nil)
   }
 
   @Test(arguments: FleckErrorKind.paperCases) @MainActor
