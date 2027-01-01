@@ -58,6 +58,15 @@
         self.block = block
         self.range = range
         trackedRange = range
+        session.noteTable = block.table
+      }
+
+      var isBeingEdited: Bool {
+        if session.hasUnsavedDraft { return true }
+        guard let host, let editor = host.window?.firstResponder as? NSTextView, editor.isFieldEditor,
+          let field = editor.delegate as? NSView
+        else { return false }
+        return field.isDescendant(of: host)
       }
     }
 
@@ -278,7 +287,7 @@
           struct Plan {
             let block: NoteMarkdownTable.Block
             let range: NSRange
-            let previousStart: Int?
+            var previousStart: Int?
             let priority: Int
             let order: Int
           }
@@ -318,6 +327,20 @@
           plans.sort { lhs, rhs in
             lhs.priority == rhs.priority ? lhs.order < rhs.order : lhs.priority < rhs.priority
           }
+          if change != nil {
+            let replaced = oldKeyed.filter { old in !plans.contains { $0.previousStart == old.key } }
+            let pairs = plans.indices.filter { plans[$0].previousStart == nil }.flatMap { index in
+              replaced.map { old in
+                (index, old.key, Self.likeness(plans[index].block.table, old.entry.block.table))
+              }
+            }
+            for (index, key, likeness) in pairs.sorted(by: { ($0.2, -$0.1) > ($1.2, -$1.1) })
+            where likeness > 0 && plans[index].previousStart == nil
+              && !plans.contains(where: { $0.previousStart == key })
+            {
+              plans[index].previousStart = key
+            }
+          }
           for plan in plans {
             if next.count == Self.maximumCards { break }
             let block = plan.block
@@ -354,6 +377,7 @@
                 entry.rendered = nil
               }
               entry.block = block
+              entry.session.noteTable = block.table
               entry.range = range
               entry.trackedRange = range
               reused.insert(ObjectIdentifier(entry))
@@ -381,6 +405,11 @@
       refreshHiddenCharacters()
       for range in invalidated { invalidate(range, glyphs: true) }
       return true
+    }
+
+    private static func likeness(_ table: NoteMarkdownTable, _ other: NoteMarkdownTable) -> Int {
+      table.headers.filter { other.headers.contains($0) }.count
+        + table.rows.filter { other.rows.contains($0) }.count
     }
 
     func prepare(width: CGFloat) {
@@ -589,6 +618,7 @@
 
     func revealMarkdownForPartialEdit(_ range: NSRange) {
       guard range.location != NSNotFound, !hiddenCharacters.isEmpty else { return }
+      let isAgentEdit = (document?.textView as? ListAwareTextView)?.isApplyingExternalContent == true
       let affected = entries.values.first {
         let start = $0.range.location
         let end = NSMaxRange($0.range)
@@ -597,7 +627,9 @@
         return NSIntersectionRange($0.range, range).length > 0
           && !(range.location <= start && NSMaxRange(range) >= end)
       }
-      if let affected { showMarkdown(affected.block.sourceRange.location) }
+      if let affected, !(isAgentEdit && affected.isBeingEdited) {
+        showMarkdown(affected.block.sourceRange.location)
+      }
     }
 
     private func flushPendingDrafts() {
@@ -611,9 +643,11 @@
     private func apply(_ table: NoteMarkdownTable, to entry: Entry) -> Bool {
       guard let textView = document?.textView, commands?.textView === textView else { return false }
       if let editor = textView as? ListAwareTextView, editor.isApplyingExternalContent {
-        editor.performAfterExternalContent { [weak self, weak entry] in
-          guard let self, let entry, self.entries[entry.range.location] === entry else { return }
-          _ = self.applyNow(table, to: entry)
+        editor.performAfterExternalContent { [weak entry] in
+          DispatchQueue.main.async {
+            entry?.session.flushedTable = nil
+            entry?.session.flush?()
+          }
         }
         return true
       }
