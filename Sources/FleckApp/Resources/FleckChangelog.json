@@ -58,6 +58,11 @@
             {
               "type": "text",
               "lead": "",
+              "text": "Note tabs start moving sooner when you drag them in the pinned window."
+            },
+            {
+              "type": "text",
+              "lead": "",
               "text": "Dictation History groups dictations by day and lets you open saved notes or reveal your exact words."
             },
             {
