@@ -373,6 +373,7 @@
     var origin: FleckErrorShellOrigin? = nil
     var fadeOnly = false
     var outgoingArtwork: FleckPillFadeFrame? = nil
+    var initialLiveSignalMix = 0.0
 
     var canvasSize: CGSize {
       guard let origin else { return layout.canvasSize }
@@ -521,7 +522,12 @@
     }
 
     var signalOpacity: Double {
-      fadeOnly ? 0 : dismissal * dismissal * (outgoingArtwork == nil ? 1 : origin?.progress ?? 1)
+      fadeOnly ? 0 : dismissal * dismissal * liveSignalMix
+    }
+
+    var liveSignalMix: Double {
+      guard outgoingArtwork != nil, let origin else { return 1 }
+      return FleckPillGeometry.mix(initialLiveSignalMix, 1, origin.progress)
     }
 
     var retainedSignalFrame: FleckPillArtworkFrame? {
@@ -636,7 +642,8 @@
             liveExpansion: entryFrame?.expansion
           ),
           fadeOnly: reduceMotion,
-          outgoingArtwork: interrupted?.retainedSignalFrame.map { .init(artwork: $0, opacity: 1) }
+          outgoingArtwork: interrupted?.retainedSignalFrame.map { .init(artwork: $0, opacity: 1) },
+          initialLiveSignalMix: interrupted?.liveSignalMix ?? 0
         )
         if shouldAnimate || interrupted != nil {
           animateDismissal(
@@ -800,6 +807,7 @@
       transitionGeneration &+= 1
       actionGeneration &+= 1
       let outgoingArtwork: FleckPillFadeFrame?
+      var initialLiveSignalMix = 0.0
       if animated, reduceMotion, presentation.fadeOnly,
         presentation.reducedSample.showsDestination,
         let frame = presentation.reducedOutgoingFrame ?? presentation.sourceFrame
@@ -807,6 +815,7 @@
         outgoingArtwork = .init(artwork: frame, opacity: presentation.reducedSample.opacity)
       } else if animated, !reduceMotion, let frame = presentation.retainedSignalFrame {
         outgoingArtwork = .init(artwork: frame, opacity: 1)
+        initialLiveSignalMix = presentation.liveSignalMix
       } else if animated, !reduceMotion, let frame = presentation.sourceFrame,
         frame.signalOpacity > 0, presentation.signalOpacity > 0
       {
@@ -829,6 +838,7 @@
       presentation.sessionID = sessionID
       presentation.sourceFrame = nil
       presentation.outgoingArtwork = outgoingArtwork
+      presentation.initialLiveSignalMix = initialLiveSignalMix
       if reduceMotion, outgoingArtwork != nil { presentation.dismissal = 0 }
       presentation.actionToken = nil
       if !animated {

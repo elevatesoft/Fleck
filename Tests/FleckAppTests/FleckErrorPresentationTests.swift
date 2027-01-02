@@ -1535,6 +1535,49 @@
     #expect(model.presentation(forActionToken: oldToken) == nil)
   }
 
+  @Test(arguments: [false, true]) @MainActor
+  func FleckInterruptedRetryKeepsBothVisibleWaves(fails: Bool) async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    let live = FleckPillArtworkFrame(
+      expansion: 1, energy: 0.3, phase: 0.4, activationMix: 0,
+      processingMix: 0, signalOpacity: 1, glint: 0, glintOpacity: 0
+    )
+    model.reconcile(
+      context: .init(status: .noSpeech, sessionID: UUID()), action: nil, entryFrame: live,
+      animated: true, reduceMotion: false
+    )
+    clock.now += 0.065
+    for _ in 0..<32 where model.presentation?.dismissal == 1 {
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    let retry = UUID()
+    model.reconcile(
+      context: .init(status: .arming, sessionID: retry), action: nil, entryFrame: nil,
+      animated: true, reduceMotion: false
+    )
+    clock.now += 0.25
+    for _ in 0..<32 where (model.presentation?.signalOpacity ?? 0) < 0.5 {
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    let before = try #require(model.presentation)
+    let retained = try #require(before.retainedSignalFrame)
+    try #require(before.signalOpacity >= 0.5)
+    if fails {
+      model.reconcile(
+        context: .init(status: .noSpeech, sessionID: retry), action: nil, entryFrame: live,
+        animated: true, reduceMotion: false
+      )
+    } else {
+      model.returnToIdle(animated: true, liveExpansion: live.expansion)
+    }
+    let after = try #require(model.presentation)
+    #expect(after.signalOpacity == before.signalOpacity)
+    #expect(after.retainedSignalFrame == retained)
+    #expect(model.canBeginAction == fails)
+  }
+
   @Test(arguments: FleckErrorKind.paperCases) @MainActor
   func FleckErrorContentFadesInsideTheSameMorphingShell(kind: FleckErrorKind) {
     let frame = FleckPillArtworkFrame(
