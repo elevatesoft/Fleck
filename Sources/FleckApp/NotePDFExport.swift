@@ -109,6 +109,7 @@
         }
       }
 
+      let markdown = note.body as NSString
       for block in NoteMarkdownTable.blocks(in: note.body).reversed() {
         if let range = block.chartRange {
           let chart = block.chart.flatMap { chartAttachment(for: block.table, spec: $0, size: size) }
@@ -117,6 +118,15 @@
         }
         let source = body.attributedSubstring(from: block.sourceRange)
         body.replaceCharacters(in: block.sourceRange, with: printableTable(block.table, source: source, size: size))
+        let start = block.sourceRange.location
+        if start > 0 {
+          let preceding = markdown.lineRange(for: NSRange(location: start - 1, length: 0))
+          if !markdown.substring(with: preceding).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body.insert(NSAttributedString(string: "\n", attributes: [
+              .font: NSFont.systemFont(ofSize: 6), .paragraphStyle: NSParagraphStyle.default,
+            ]), at: start)
+          }
+        }
       }
       for link in NoteLinkParser.links(in: body.string).reversed() {
         var attributes = body.attributes(at: link.labelRange.location, effectiveRange: nil)
@@ -160,7 +170,7 @@
       table.layoutAlgorithm = .fixedLayoutAlgorithm
       table.collapsesBorders = true
       let widthPerColumn = size.width / CGFloat(table.numberOfColumns)
-      let cellWidth = max(1, widthPerColumn - 9)
+      let cellWidth = max(1, floor((size.width - 1) / CGFloat(table.numberOfColumns)) - 9)
       let raw = source.string as NSString
       var lineStart = 0
       let rows = ([model.headers] + model.rows).enumerated().map { row, cells in

@@ -5,6 +5,67 @@ import Testing
 
 @testable import FleckApp
 
+@Test(arguments: [false, true]) @MainActor
+func notePDFTableBorderAndSpacing(a4: Bool) throws {
+  let detail = String(repeating: "word ", count: 14)
+  let fixtures = [
+    ("narrow", "| Sample | Count |\n| --- | ---: |\n| Quartz | 12 |\n| Birch | 7 |"),
+    ("wide", "| Item | Description | Bin | Count | Price | Total |\n| --- | --- | --- | ---: | ---: | ---: |\n| Quartz | Cut stone | A | 12 | 2 | 24 |"),
+    ("paginated", (["| Item | Detail |", "| --- | --- |"] +
+      (1...60).map { "| Row\($0)X | \(detail)end\($0)X |" }).joined(separator: "\n")),
+    ("heading", "| Sample | Count |\n| --- | ---: |\n| Quartz | 12 |"),
+  ]
+  for (name, table) in fixtures {
+    let preceding = name == "heading" ? "Inventory heading" : "The synthetic inventory follows."
+    let body = "\(preceding)\n\(table)\nEnd of inventory."
+    let rich = NSMutableAttributedString(string: body)
+    if name == "heading" {
+      rich.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 21), range: (body as NSString).range(of: preceding))
+    }
+    let note = Note(title: "PDF table fixture", body: body, richTextRTF: try NoteRichTextCodec.encode(rich))
+    let pdf = try PDFDocument(data: NotePDFExport.data(for: note, layout: a4 ? .a4 : .letter, images: nil))
+    let document = try #require(pdf)
+    #expect((document.pageCount > 1) == (name == "paginated"), "\(name)")
+    #expect(document.string?.contains("End of inventory.") == true, "\(name)")
+    for index in 0..<document.pageCount {
+      let page = try #require(document.page(at: index))
+      let pageRef = try #require(page.pageRef)
+      let size = page.bounds(for: .mediaBox).size
+      let scale = 2
+      let left = 36 * scale
+      let right = Int((size.width - 36) * Double(scale))
+      let width = Int(ceil(size.width * Double(scale)))
+      let height = Int(ceil(size.height * Double(scale)))
+      let bitmap = try #require(CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      ))
+      bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+      bitmap.drawPDFPage(pageRef)
+      if let path = ProcessInfo.processInfo.environment["FLECK_PDF_TABLE_EVIDENCE"] {
+        let image = try #require(bitmap.makeImage())
+        let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("\(a4 ? "a4" : "letter")-\(name)-\(index + 1).png"))
+      }
+      let pixels = try #require(bitmap.data).assumingMemoryBound(to: UInt8.self)
+      func isInk(_ x: Int, _ y: Int) -> Bool { pixels[y * bitmap.bytesPerRow + x * 4] < 220 }
+      let rules = (left..<(height - left)).filter { y in
+        stride(from: left + 12, to: right - 20, by: 8).allSatisfy { isInk($0, y) }
+      }
+      let top = try #require(rules.first, "\(name), page \(index + 1)")
+      let bottom = try #require(rules.last)
+      let sides = (right - 20..<right).contains { x in
+        (top...bottom).filter { isInk(x, $0) }.count * 10 >= (bottom - top + 1) * 9
+      }
+      #expect(sides, "Right border missing on \(name), page \(index + 1)")
+      if index == 0 {
+        let above = try #require((left..<top).last { y in (left..<right).contains { isInk($0, y) } })
+        #expect(top - above >= 12, "Table touches preceding text in \(name)")
+      }
+    }
+  }
+}
+
 @Test @MainActor func notePDFPaginatesAndPreservesClickableWebLinks() throws {
   let title = "Sample note"
   let body = "Release documentation\n● Finished\n"
