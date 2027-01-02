@@ -2376,7 +2376,6 @@
         textView.linkTextAttributes = [
           .foregroundColor: linkInk,
           .underlineStyle: NSUnderlineStyle.single.rawValue,
-          .cursor: NSCursor.pointingHand,
         ]
       }
       if refresh {
@@ -3276,6 +3275,9 @@
     weak var webLinkCommands: EditorCommands?
     var webLinkTheme = FleckThemeSnapshot.initial
     var webLinkPopover: NSPopover?
+    var openWebLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    private var linkModifierMonitor: Any?
+    private var showsCommandLinkCursor = false
     var inlineImageStore: InlineNoteImageStore?
     var onInlineImageError: ((String) -> Void)?
     var checklistAccentColor = FleckThemeSnapshot.initial.nsColor(.accent) {
@@ -4593,13 +4595,31 @@
       super.mouseMoved(with: event)
       let point = convert(event.locationInWindow, from: nil)
       updateHoveredChecklistMarker(at: point)
-      imageEditing.updateHoverCursor(at: point)
+      if imageEditing.updateHoverCursor(at: point) {
+        showsCommandLinkCursor = false
+      } else {
+        updateCommandLinkCursor(at: point, modifiers: event.modifierFlags)
+      }
     }
 
     override func mouseExited(with event: NSEvent) {
       super.mouseExited(with: event)
       updateHoveredChecklistMarker(at: nil)
       imageEditing.clearHoverCursor()
+      showsCommandLinkCursor = false
+    }
+
+    private func updateCommandLinkCursor(at point: NSPoint, modifiers: NSEvent.ModifierFlags) {
+      if modifiers.contains(.command), isSelectable, visibleRect.contains(point),
+        let index = characterIndex(atViewPoint: point),
+        webLinkURL(at: index) != nil || noteLinkPresentationLinks.contains(where: { NSLocationInRange(index, $0.range) })
+      {
+        showsCommandLinkCursor = true
+        NSCursor.pointingHand.set()
+      } else if showsCommandLinkCursor {
+        showsCommandLinkCursor = false
+        if NSCursor.current === NSCursor.pointingHand { NSCursor.iBeam.set() }
+      }
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -7441,10 +7461,18 @@
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      removeLinkModifierMonitor()
       removePasteOptionsBoundsObserver()
       removePasteOptionsFocusObservers()
       removePasteOptionsClickMonitor()
       guard let window else { return }
+      linkModifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+        if let self, let window = self.window, window.isKeyWindow, (event.window ?? NSApp.keyWindow) === window {
+          let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+          self.updateCommandLinkCursor(at: point, modifiers: event.modifierFlags)
+        }
+        return event
+      }
       (delegate as? NativeRichTextEditor.Coordinator)?.parent.commands.noteLinkEditorDidAttach(self)
       installPasteOptionsFocusObservers(for: window)
       if pendingPaste != nil, pasteOptionsButton != nil {
@@ -7454,6 +7482,7 @@
     }
 
     isolated deinit {
+      removeLinkModifierMonitor()
       if let historyPresentationObserver {
         NotificationCenter.default.removeObserver(historyPresentationObserver)
       }
@@ -7464,6 +7493,12 @@
       if let monitor = pasteOptionsClickMonitor {
         NSEvent.removeMonitor(monitor)
       }
+    }
+
+    private func removeLinkModifierMonitor() {
+      if let linkModifierMonitor { NSEvent.removeMonitor(linkModifierMonitor) }
+      linkModifierMonitor = nil
+      showsCommandLinkCursor = false
     }
 
     override func layout() {
@@ -7569,6 +7604,11 @@
       return NoteLinkParser.link(atUTF16Location: character, in: string)?.targetNoteID
     }
 
+    private func webLinkURL(at index: Int) -> URL? {
+      guard webLinkNote != nil, let storage = textStorage, index < storage.length else { return nil }
+      return EditorWebLink.url(from: storage.attribute(.link, at: index, effectiveRange: nil))
+    }
+
     private func characterIndex(atViewPoint point: NSPoint) -> Int? {
       guard let layoutManager, let textContainer,
         point.x >= textContainerOrigin.x,
@@ -7610,6 +7650,21 @@
       }
 
       let point = convert(event.locationInWindow, from: nil)
+      if event.modifierFlags.contains(.command), let index = characterIndex(atViewPoint: point) {
+        if let targetNoteID = NoteLinkParser.link(atUTF16Location: index, in: string)?.targetNoteID {
+          if liveNoteIDs.contains(targetNoteID) {
+            onOpenNoteLink?(targetNoteID)
+          } else {
+            onUnavailableNoteLink?()
+          }
+          return
+        }
+        if isSelectable, let url = webLinkURL(at: index) {
+          closeWebLinkCard()
+          openWebLink(url)
+          return
+        }
+      }
       let textPoint = NSPoint(
         x: point.x - textContainerOrigin.x,
         y: point.y - textContainerOrigin.y
@@ -7632,17 +7687,6 @@
       let ns = string as NSString
       guard characterIndex < ns.length else {
         super.mouseDown(with: event)
-        return
-      }
-
-      if event.modifierFlags.contains(.command),
-        let targetNoteID = noteLinkTarget(atViewPoint: point)
-      {
-        if liveNoteIDs.contains(targetNoteID) {
-          onOpenNoteLink?(targetNoteID)
-        } else {
-          onUnavailableNoteLink?()
-        }
         return
       }
 
