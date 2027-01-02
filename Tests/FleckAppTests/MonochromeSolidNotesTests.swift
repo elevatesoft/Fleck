@@ -4280,7 +4280,14 @@
       }
       try await settle(content)
       try #require(window.attachedSheet == nil)
-      try #require(!accessibilityElements(in: content, label: "Close").isEmpty)
+      let close = try #require(accessibilityElements(in: content, label: "Close").first)
+      let closeFrame = try #require((close.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+      let labelWidth = ("Close" as NSString).size(withAttributes: [
+        .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
+      ]).width
+      #expect(closeFrame.width >= labelWidth + 14)
+      try #require(close.responds(to: NSSelectorFromString("isAccessibilityFocused")))
+      #expect((close.value(forKey: "accessibilityFocused") as? Bool) == false)
       try await captureCompositedWindow(window, name: "history-saved-and-raw")
       #expect(!accessibilityElements(in: content, label: "Not saved to a note").isEmpty)
       #expect(!accessibilityElements(in: content, label: note.title).isEmpty)

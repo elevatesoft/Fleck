@@ -130,10 +130,10 @@
       isHostedInNotes && model.pendingConfirmation == nil && history.errorMessage != nil
     }
     private var showsInlineDialog: Bool { showsClear || showsInlineDelete || showsInlineError }
-    private var initialFocus: HeaderAction {
+    private var dialogFocus: HeaderAction? {
       if showsClear || showsInlineDelete { return .cancel }
       if showsInlineError { return .dismissError }
-      return .close
+      return nil
     }
 
     var body: some View {
@@ -181,9 +181,9 @@
       .background {
         if isHostedInNotes {
           NotesPanelFocusHolder(
-            focusID: initialFocus.rawValue,
+            focusID: dialogFocus?.rawValue ?? 0,
             onEscape: handleEscape,
-            onFocus: { focus = initialFocus }
+            onFocus: { focus = dialogFocus }
           )
           .frame(width: 0, height: 0)
         }
@@ -226,6 +226,7 @@
         if let onDone, isHostedInNotes {
           Button(action: onDone) {
             Text("Close")
+              .padding(.horizontal, 8)
               .frame(height: 28)
               .contentShape(Rectangle())
           }
