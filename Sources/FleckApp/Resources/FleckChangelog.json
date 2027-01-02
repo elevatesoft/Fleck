@@ -79,6 +79,11 @@
               "type": "text",
               "lead": "",
               "text": "Fleck now records from the microphone you choose in Settings."
+            },
+            {
+              "type": "text",
+              "lead": "",
+              "text": "After you open a link to another note, you can start typing straight away."
             }
           ]
         }

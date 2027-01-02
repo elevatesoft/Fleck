@@ -1647,6 +1647,7 @@
       }
       #endif
       .onDisappear {
+        editorCommands.cancelNoteLinkFocus()
         fluidTabDrag.cancel()
         if let source = noteDropSource {
           menuWindowDrop.deactivate(sessionID: source.dragSessionID)
@@ -2991,13 +2992,7 @@
         appState.reportUnavailableNoteLink()
         return
       }
-      DispatchQueue.main.async {
-        guard self.visibleSelectedNote?.id == noteID,
-          let textView = self.editorCommands.textView,
-          let window = textView.window
-        else { return }
-        _ = window.makeFirstResponder(textView)
-      }
+      editorCommands.requestNoteLinkFocus(noteID, workspace: appState.$workspace)
     }
 
     private var visibleNotes: [Note] {
@@ -3078,6 +3073,7 @@
     }
 
     private func neutralizeHiddenEditor() {
+      editorCommands.cancelNoteLinkFocus()
       let textView = editorCommands.textView
       #if FLECK_APPLE_DICTATION_ONLY
       Task { await dictationRuntime.cancel(for: editorCommands) }

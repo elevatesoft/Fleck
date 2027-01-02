@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Combine
   import CoreGraphics
   import CoreImage
   import CoreText
@@ -288,6 +289,67 @@
 
     /// Tells the dictation runtime that the editor moved to another text view.
     var onTextViewReplacement: ((NSTextView?) -> Void)?
+
+    @MainActor private final class NoteLinkFocus {
+      let noteID: UUID
+      weak var window: NSWindow?
+      weak var origin: NSResponder?
+      var inputMonitor: Any?
+      var cancellation: AnyCancellable?
+
+      init(noteID: UUID, window: NSWindow) {
+        self.noteID = noteID
+        self.window = window
+        origin = window.firstResponder
+      }
+
+      isolated deinit {
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+      }
+    }
+
+    private var pendingNoteLinkFocus: NoteLinkFocus?
+
+    func cancelNoteLinkFocus() {
+      pendingNoteLinkFocus = nil
+    }
+
+    func requestNoteLinkFocus(_ noteID: UUID, workspace: AnyPublisher<Workspace, Never>) {
+      cancelNoteLinkFocus()
+      guard let window = textView?.window ?? NSApp?.currentEvent?.window, window.isKeyWindow else { return }
+      let request = NoteLinkFocus(noteID: noteID, window: window)
+      pendingNoteLinkFocus = request
+      request.inputMonitor = NSEvent.addLocalMonitorForEvents(
+        matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+      ) { [weak self] event in
+        MainActor.assumeIsolated { self?.cancelNoteLinkFocus() }
+        return event
+      }
+      let resigned = NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification, object: window)
+      request.cancellation = workspace.filter { $0.selectedNoteID != noteID }.map { _ in () }
+        .merge(with: resigned.map { _ in () })
+        .first()
+        .sink { [weak self] in self?.cancelNoteLinkFocus() }
+      if let textView { noteLinkEditorDidAttach(textView) }
+    }
+
+    fileprivate func noteLinkEditorDidAttach(_ editor: NSTextView) {
+      guard let request = pendingNoteLinkFocus, editor === textView,
+        editor.window != nil,
+        (editor.enclosingScrollView as? NativeEditorScrollView)?.noteID == request.noteID
+      else { return }
+      DispatchQueue.main.async { [weak self, weak editor, weak request] in
+        guard let self, let request, self.pendingNoteLinkFocus === request else { return }
+        self.cancelNoteLinkFocus()
+        guard let editor, self.textView === editor,
+          let window = request.window, window.isKeyWindow, editor.window === window,
+          (editor.enclosingScrollView as? NativeEditorScrollView)?.noteID == request.noteID,
+          !editor.isHiddenOrHasHiddenAncestor, self.canPerformBodyCommand,
+          window.firstResponder === window || window.firstResponder === request.origin || window.firstResponder == nil
+        else { return }
+        _ = window.makeFirstResponder(editor)
+      }
+    }
 
     private func hideFindInterface(in textView: NSTextView?) {
       guard textView?.usesFindBar == true else { return }
@@ -7383,6 +7445,7 @@
       removePasteOptionsFocusObservers()
       removePasteOptionsClickMonitor()
       guard let window else { return }
+      (delegate as? NativeRichTextEditor.Coordinator)?.parent.commands.noteLinkEditorDidAttach(self)
       installPasteOptionsFocusObservers(for: window)
       if pendingPaste != nil, pasteOptionsButton != nil {
         installPasteOptionsBoundsObserver()

@@ -26,6 +26,7 @@ add a changelog entry.
 ### Fixed
 
 - Fleck now records from the microphone you choose in Settings.
+- After you open a link to another note, you can start typing straight away.
 
 ## [2.0.2] - 2027-01-01
 
