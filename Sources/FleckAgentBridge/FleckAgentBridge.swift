@@ -29,8 +29,7 @@
     private static func run(
       _ command: BridgeCommand,
       stdin: StdinReader,
-      credentialStore: BridgeCredentialStore = BridgeCredentialStore(),
-      client: AgentIPCClient = AgentIPCClient()
+      credentialStore: BridgeCredentialStore = BridgeCredentialStore()
     ) async -> Int32 {
       switch command {
       case .help:
@@ -67,14 +66,11 @@
         }
       case .workspace(let profileID, let workspaceCommand, let json):
         do {
-          let credential = try credentialStore.load(profileID: profileID)
-          let request = AgentWireRequest(
-            requestID: UUID(),
+          let response = try AgentWorkspaceClient(
             profileID: profileID,
-            credentialBase64: credential,
-            command: workspaceCommand
-          )
-          let response = try client.send(request)
+            loadCredential: { try credentialStore.load(profileID: $0) },
+            recoverMissingCredential: true
+          ).execute(workspaceCommand)
           write(
             try BridgeOutput.response(response, json: json) + "\n",
             to: .standardOutput
@@ -100,7 +96,7 @@
             to: .standardError
           )
           return 1
-        } catch BridgeCredentialStoreError.credentialNotFound {
+        } catch BridgeCredentialStoreError.credentialNotFound, BridgeCredentialStoreError.disconnected {
           writeWorkspaceError(
             AgentWorkspaceError(
               code: .permissionRevoked,

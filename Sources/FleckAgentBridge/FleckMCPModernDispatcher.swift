@@ -204,7 +204,17 @@
             )
           }
           try Task.checkCancellation()
-          let tools = try await listTools()
+          let tools: [Tool]
+          do {
+            tools = try await listTools()
+          } catch let error as MCPError where error == FleckMCPToolRegistry.toolListTimeoutError {
+            return Self.errorResponse(
+              id: requestID,
+              code: error.code,
+              message: error.localizedDescription,
+              data: ["detail": FleckMCPToolRegistry.responseTimeoutHint]
+            )
+          }
           let encodedTools =
             try Self.jsonObject(
               for: tools.sorted { $0.name < $1.name }

@@ -112,6 +112,7 @@ import FleckFiling
     @StateObject private var menuPanelGeometry = MenuPanelGeometryStore()
     private let agentRuntime: AgentIPCRuntime
     private let statusItemContextMenuController: StatusItemContextMenuController
+    private let pinnedNotesSession: PinnedNotesSession
 
     init() {
       let updateController = AppUpdateController()
@@ -136,6 +137,7 @@ import FleckFiling
           ).prepare()
         )
       let appSupport = startup.applicationSupportURL
+      pinnedNotesSession = PinnedNotesSession(applicationSupportURL: appSupport)
       let agentProfileStore = AgentProfileStore(
         profilesURL: appSupport
           .appendingPathComponent("AgentIntegrations", isDirectory: true)
@@ -175,12 +177,20 @@ import FleckFiling
         profileStore: agentProfileStore,
         activityStore: agentActivityStore,
         capabilityAuthority: agentCapabilityAuthority,
-        eventRuntime: agentEventMonitoringRuntime
+        eventRuntime: agentEventMonitoringRuntime,
+        taskHandleCodec: agentProfileStore.taskHandleCodec
       )
+      let provisionCredential: AgentProfileStore.ProvisionCredential = { id, bearer in
+        try await AgentBridgeInstaller.live().provisionAsync(profileID: id, token: bearer)
+      }
       let agentServer = AgentIPCServer(
         endpointURL: appSupport
           .appendingPathComponent("AgentBridge", isDirectory: true)
           .appendingPathComponent("fleck.sock"),
+        retryCredentialMigration: { [isReplay = replaySupport != nil] id in
+          guard !isReplay else { return }
+          await agentProfileStore.migrateLegacyProfile(id, provision: provisionCredential)
+        },
         executeWithDisposition: { profileID, credential, command in
           try await agentService.executeForIPC(
             profileID: profileID,
@@ -191,7 +201,11 @@ import FleckFiling
       )
       agentRuntime = AgentIPCRuntime(
         appState: appState,
-        server: agentServer
+        server: agentServer,
+        afterStart: { [isReplay = replaySupport != nil] in
+          guard !isReplay else { return }
+          await agentProfileStore.migrateLegacyProfiles(provision: provisionCredential)
+        }
       )
       _appState = StateObject(wrappedValue: appState)
       #if !FLECK_APPLE_DICTATION_ONLY
@@ -232,6 +246,7 @@ import FleckFiling
         }
           .environmentObject(appState)
           .environment(\.menuPanelGeometryStore, menuPanelGeometry)
+          .environment(\.pinnedNotesSession, pinnedNotesSession)
           .environment(\.appUpdateController, updateController)
           .fleckTheme(appState)
           .focusEffectDisabled()
@@ -251,6 +266,7 @@ import FleckFiling
             }
           }
           .accessibilityLabel("Fleck")
+          .modifier(PinnedNotesLaunch(gateState: pinnedNotesGateState, restore: restorePinnedNotes))
           #if !FLECK_APPLE_DICTATION_ONLY
           .modifier(OnboardingLaunch(onboarding: onboarding))
           #endif
@@ -260,6 +276,7 @@ import FleckFiling
           }
           #endif
         }
+        .environment(\.pinnedNotesSession, pinnedNotesSession)
       }
       .menuBarExtraStyle(.window)
 
@@ -276,6 +293,7 @@ import FleckFiling
         }
           .environmentObject(appState)
           .environment(\.appUpdateController, updateController)
+          .environment(\.pinnedNotesSession, pinnedNotesSession)
           .fleckTheme(appState)
           .background(FloatingWindowConfigurator(isFloating: pinnedWindowFloats))
           .focusEffectDisabled()
@@ -354,6 +372,46 @@ import FleckFiling
       #else
         onboarding.gateState != .required
       #endif
+    }
+
+    private var pinnedNotesGateState: OnboardingGateState {
+      #if FLECK_APPLE_DICTATION_ONLY
+        appState.isPersistenceBlocked ? .blocked("Notes are unavailable.") : .complete
+      #else
+        onboarding.gateState
+      #endif
+    }
+
+    private func restorePinnedNotes(sceneActions: PinnedNotesSceneActions) async {
+      #if FLECK_APPLE_DICTATION_ONLY
+      await appState.waitUntilInitialLoad()
+      guard !Task.isCancelled, appState.initialSnapshotSource != nil else { return }
+      #endif
+      pinnedNotesSession.restore(
+        gateState: pinnedNotesGateState,
+        selectNote: { noteID in
+          if noteID != appState.workspace.selectedNoteID,
+            appState.workspace.notes.contains(where: { $0.id == noteID })
+          {
+            appState.select(noteID)
+          }
+        },
+        selectedNoteID: { [appState] in appState.workspace.selectedNoteID }
+      ) {
+        RestoredPinnedNotesTheme(appState: appState) {
+          #if FLECK_APPLE_DICTATION_ONLY
+          FleckPinnedNotesRoot(isRestored: true, dictationRuntime: toolbarDictation)
+          #else
+          FleckPinnedNotesRoot(
+            isRestored: true, onboarding: onboarding, dictationRuntime: dictationRuntime)
+          #endif
+        }
+        .environmentObject(appState)
+        .environment(\.appUpdateController, updateController)
+        .environment(\.pinnedNotesSession, pinnedNotesSession)
+        .environment(\.pinnedNotesSceneActions, sceneActions)
+        .focusEffectDisabled()
+      }
     }
 
     private var settingsRuntime: SettingsNavigationRuntime {
@@ -717,8 +775,9 @@ import FleckFiling
       let chrome: FleckChromeAppearance
 
       init(theme: FleckThemeSnapshot, preferences: AppPreferences) {
-        self.theme = theme
-        self.theme.notesSolidTheme = preferences.notesSolidTheme
+        var base = theme
+        base.notesSolidTheme = preferences.notesSolidTheme
+        self.theme = DictationHistoryPalette.resolvedTheme(base, customColors: preferences.customColors)
         chrome = preferences.chromeAppearance
       }
     }
@@ -728,7 +787,6 @@ import FleckFiling
     let noteIDUpdates: AnyPublisher<Set<UUID>?, Never>
     let inboxChooserUpdates: Published<DictationCapsuleChooser?>.Publisher
     let onChooseInboxDestination: (DictationCapsuleChooser, UUID?) -> Void
-    let onDone: () -> Void
     let onOpenDestination: (UUID) -> Void
     @State var appearance: Appearance
     @State var liveNoteIDs: Set<UUID>?
@@ -741,9 +799,10 @@ import FleckFiling
         liveNoteIDs: liveNoteIDs,
         inboxChooser: inboxChooser,
         onChooseInboxDestination: onChooseInboxDestination,
-        onDone: onDone,
         onOpenDestination: onOpenDestination
       )
+      .frame(minWidth: 680, minHeight: 490)
+      .ignoresSafeArea(.container, edges: .top)
       .environment(\.fleckThemeSnapshot, appearance.theme)
       .environment(\.colorScheme, appearance.theme.colorScheme)
       .onReceive(appearanceUpdates) { appearance = $0 }
@@ -791,6 +850,12 @@ import FleckFiling
     var capsuleController: DictationCapsuleController {
       if let presentedCapsule { return presentedCapsule }
       let controller = DictationCapsuleController(
+        reduceMotionProvider: { [weak self] in
+          AppMotion.isReduced(
+            system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            app: self?.appState?.preferences.reduceMotionInFleck ?? false
+          )
+        },
         theme: appState?.themeSnapshot ?? .initial,
         requiresPaperArtwork: true
       )
@@ -851,6 +916,7 @@ import FleckFiling
     private var escapeBoundSessionID: UUID?
     private var escapeCancellationRequestedSessionID: UUID?
     private var openSettingsBridge: (@MainActor () -> Void)?
+    private var openNotesBridge: (@MainActor () -> Void)?
     private var startupAssessmentTask: Task<Void, Never>?
     private var initialLoadSynchronizationTask: Task<Void, Never>?
     private var terminalSynchronizationTask: Task<Void, Never>?
@@ -977,10 +1043,6 @@ import FleckFiling
           let capture = enhancedComposition.makeEnhancedCapture(
             permissions: permissionController,
             microphoneUID: appState?.preferences.dictationMicrophoneUID,
-            microphoneSelectionChanged: { [weak appState] selection in
-              guard case .fallbackToAutomatic = selection else { return }
-              appState?.updatePreferences { $0.dictationMicrophoneUID = nil }
-            },
             makeAudio: makeAudio,
             isStoredRecording: storedSamples != nil,
             defersColdRecording: storedSamples == nil,
@@ -999,10 +1061,6 @@ import FleckFiling
         permissionController: permissionController,
         microphoneUID: { [weak appState] in
           appState?.preferences.dictationMicrophoneUID
-        },
-        microphoneSelectionChanged: { [weak appState] selection in
-          guard case .fallbackToAutomatic = selection else { return }
-          appState?.updatePreferences { $0.dictationMicrophoneUID = nil }
         },
         makeEnhancedCapture: makeEnhancedCapture
       )
@@ -1847,6 +1905,7 @@ import FleckFiling
           if availability.standardAvailable {
             self.captureFailure = nil
             phase = coordinator.phase
+            presentedCapsule.errorPresentationModel.clear()
             showIdleCapsule(ifOwnedBy: .dictation)
           } else {
             publishPreflightFailure(
@@ -1883,6 +1942,10 @@ import FleckFiling
       if pendingSettingsSection != nil {
         action()
       }
+    }
+
+    func installOpenNotesBridge(_ action: @escaping @MainActor () -> Void) {
+      openNotesBridge = action
     }
 
     func requestSettings(_ section: SettingsSection) {
@@ -2878,7 +2941,9 @@ import FleckFiling
           errorModel.finishCopy(token, succeeded: false)
           return
         }
-        errorModel.finishCopy(token, succeeded: Self.writeCopyText(text))
+        if errorModel.finishCopy(token, succeeded: Self.writeCopyText(text)) {
+          dismissVisibleCapsule()
+        }
       case .usedOriginal, .repairing, .attention:
         errorModel.finishTransientAction(token)
       }
@@ -3024,6 +3089,12 @@ import FleckFiling
       showIdleCapsule(ifOwnedBy: .dictation)
     }
 
+    func openHistoryDestination(_ noteID: UUID) {
+      guard appState?.revealHistoryNote(noteID) == true else { return }
+      openNotesBridge?()
+      showIdleCapsule(ifOwnedBy: .dictation)
+    }
+
     func openDictationHistory() {
       if let historyWindowController, historyWindowController.window?.isVisible == true {
         NSApp.activate(ignoringOtherApps: true)
@@ -3073,17 +3144,26 @@ import FleckFiling
             await self?.chooseInboxDestination(presentedChooser, noteID: noteID)
           }
         },
-        onDone: { [weak self] in self?.historyWindowController?.window?.performClose(nil) },
         onOpenDestination: { [weak self] noteID in
-          self?.openDestination(noteID)
+          self?.openHistoryDestination(noteID)
         },
         appearance: appearance,
         liveNoteIDs: liveNoteIDs
       )
       .focusEffectDisabled()
-      let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+      let hostingController = NSHostingController(rootView: view)
+      hostingController.safeAreaRegions = []
+      let window = NSWindow(contentViewController: hostingController)
       window.title = "Dictation History"
-      window.setContentSize(NSSize(width: 680, height: appearance.chrome == .solid ? 490 : 480))
+      window.styleMask.insert(.fullSizeContentView)
+      window.titleVisibility = .hidden
+      window.titlebarAppearsTransparent = true
+      window.toolbar = NSToolbar(identifier: "DictationHistory")
+      window.toolbarStyle = .unified
+      window.titlebarSeparatorStyle = .none
+      window.isMovableByWindowBackground = true
+      window.contentMinSize = NSSize(width: 680, height: 490)
+      window.setContentSize(NSSize(width: 680, height: 640))
       let controller = NSWindowController(window: window)
       historyWindowController = controller
       NSApp.activate(ignoringOtherApps: true)
@@ -3190,18 +3270,15 @@ import FleckFiling
   private final class DictationSpeechEngineProvider: SpeechEngineProviding {
     private let permissionController: DictationPermissionController
     private let microphoneUID: @MainActor () -> String?
-    private let microphoneSelectionChanged: @MainActor (MicrophoneSelection) -> Void
     private let makeEnhancedCapture: @MainActor (UUID?) -> (any SpeechEngine)?
 
     init(
       permissionController: DictationPermissionController,
       microphoneUID: @escaping @MainActor () -> String?,
-      microphoneSelectionChanged: @escaping @MainActor (MicrophoneSelection) -> Void,
       makeEnhancedCapture: @escaping @MainActor (UUID?) -> (any SpeechEngine)? = { _ in nil }
     ) {
       self.permissionController = permissionController
       self.microphoneUID = microphoneUID
-      self.microphoneSelectionChanged = microphoneSelectionChanged
       self.makeEnhancedCapture = makeEnhancedCapture
     }
 
@@ -3222,8 +3299,7 @@ import FleckFiling
         #endif
         return AppleSpeechCapture(
           microphoneUID: microphoneUID(),
-          permissions: permissionController,
-          microphoneSelectionChanged: microphoneSelectionChanged
+          permissions: permissionController
         )
       case .enhancedLocal:
         #if CLEAN_DICTATION_ENHANCED_CANDIDATE
@@ -3394,6 +3470,7 @@ import FleckFiling
   struct DictationSettingsEnvironmentBridge<Content: View>: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.pinnedNotesSession) private var pinnedNotesSession
     @ObservedObject var runtime: SettingsNavigationRuntime
     let statusItemContextMenuController: StatusItemContextMenuController?
     let content: Content
@@ -3418,6 +3495,11 @@ import FleckFiling
           let openPinnedWindow = openWindow
           let runtime = self.runtime
           let explicitOpenSettingsAction = openSettingsAction
+          let showNotes: @MainActor () -> Void = { [pinnedNotesSession] in
+            if pinnedNotesSession?.revealRestoredWindow() == true { return }
+            NSApp.activate()
+            openPinnedWindow(id: OnboardingWindowPresenter.windowIdentifier)
+          }
           runtime.installOpenSettingsBridge {
             if let explicitOpenSettingsAction {
               explicitOpenSettingsAction()
@@ -3425,11 +3507,11 @@ import FleckFiling
               requestOpenSettings()
             }
           }
+          #if !FLECK_APPLE_DICTATION_ONLY
+          runtime.installOpenNotesBridge(showNotes)
+          #endif
           statusItemContextMenuController?.installActions(
-            showNotes: { [openPinnedWindow] in
-              NSApp.activate()
-              openPinnedWindow(id: OnboardingWindowPresenter.windowIdentifier)
-            },
+            showNotes: showNotes,
             openSettings: { [runtime] in
               NSApp.activate()
               runtime.requestSettings(.editing)
@@ -3443,24 +3525,31 @@ import FleckFiling
     }
   }
 
-  private struct FloatingWindowConfigurator: NSViewRepresentable {
+  private struct RestoredPinnedNotesTheme<Content: View>: View {
+    @ObservedObject var appState: AppState
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+      content().fleckTheme(appState, snapshot: nil)
+    }
+  }
+
+  struct FloatingWindowConfigurator: NSViewRepresentable {
     let isFloating: Bool
 
-    func makeNSView(context: Context) -> NSView {
-      let view = NSView()
-      configure(view)
-      return view
+    func makeNSView(context: Context) -> WindowAttachmentView {
+      WindowAttachmentView()
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-      configure(view)
-    }
-
-    private func configure(_ view: NSView) {
-      DispatchQueue.main.async {
-        view.window?.level = isFloating ? .floating : .normal
-        view.window?.hidesOnDeactivate = false
+    func updateNSView(_ view: WindowAttachmentView, context: Context) {
+      let configure = { [weak view] in
+        DispatchQueue.main.async {
+          view?.window?.level = isFloating ? .floating : .normal
+          view?.window?.hidesOnDeactivate = false
+        }
       }
+      view.onAttach = configure
+      configure()
     }
   }
 #else

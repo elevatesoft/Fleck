@@ -126,8 +126,80 @@ struct TopicAwareDictationRouter: DestinationRouting {
     inboxID: UUID?,
     onShortlist: @escaping @MainActor @Sendable ([DictationRoutingChoice]) -> Void
   ) async -> DictationRoutingDecision {
+    let heard = RecognizedCapture.text ?? transcript
+    let views = heard == transcript ? [transcript] : [transcript, heard]
+    let proseSubjects = allowInferredFiling ? Set(views.compactMap {
+      OpeningProof.proseSubjectNote($0, candidates: candidates, inboxID: inboxID)
+    }) : []
+    let decision = await routeCapture(transcript: transcript, raw: heard, candidates: candidates,
+      inboxID: inboxID, onShortlist: onShortlist)
+    guard !proseSubjects.isEmpty else { return decision }
+    guard case .resolved(let note) = decision, !proseSubjects.contains(note), contentFiling?.isUsable == true
+    else { return .inbox }
+    return decision
+  }
+
+  private func routeCapture(
+    transcript: String, raw: String, candidates: [DictationRoutingCandidate], inboxID: UUID?,
+    onShortlist: @escaping @MainActor @Sendable ([DictationRoutingChoice]) -> Void
+  ) async -> DictationRoutingDecision {
+    if allowInferredFiling {
+      switch OpeningProof.numberedIntent(transcript: transcript, heard: raw, candidates: candidates, inboxID: inboxID) {
+      case .absent: break
+      case .held: return .inbox
+      case .verified(let proof):
+        return await checkAdaptedIntent(proof, transcript: transcript, heard: raw,
+          candidates: candidates, requiresModels: false)
+      }
+      switch OpeningProof.correctedSharedIntent(
+        transcript: transcript, heard: raw, candidates: candidates, inboxID: inboxID
+      ) {
+      case .absent: break
+      case .held:
+        guard let trusted = RecognizedCapture.trustedRoutingText,
+          let alias = OpeningProof.explicitIntent(
+            transcript: transcript, heard: trusted, candidates: candidates, inboxID: inboxID),
+          !SpokenHoldGuards.cancelsCapture(raw),
+          case .none = TopicCorrectionDetector.directive(in: raw, candidates: candidates, inboxID: inboxID),
+          OpeningProof.explicitIntent(transcript: raw, heard: raw, candidates: candidates, inboxID: inboxID)
+            .map({ $0.noteID == alias.noteID }) != false
+        else { return .inbox }
+      case .verified(let proof):
+        return await checkAdaptedIntent(proof, transcript: transcript, heard: raw,
+          candidates: candidates, requiresModels: true)
+      }
+      switch OpeningProof.misheardSharedIntent(
+        transcript: transcript, heard: raw, candidates: candidates, inboxID: inboxID
+      ) {
+      case .absent: break
+      case .held: return .inbox
+      case .verified(let proof):
+        return await checkAdaptedIntent(proof, transcript: transcript, heard: raw,
+          candidates: candidates, requiresModels: true)
+      }
+      if raw != transcript {
+        let notes = candidates.filter { $0.destination.noteID != inboxID }
+        let spoken = SpokenTopicRouting(raw, candidates: notes).sharedForOpening()
+        let inserted = SpokenTopicRouting(transcript, candidates: notes).sharedForOpening()
+        if spoken != .absent || inserted != .absent {
+          guard !SpokenHoldGuards.cancelsCapture(raw),
+            case .none = TopicCorrectionDetector.directive(in: raw, candidates: notes, inboxID: inboxID)
+          else { return .inbox }
+          if spoken != inserted {
+            guard spoken == .absent, case .named = inserted,
+              let trusted = RecognizedCapture.trustedRoutingText,
+              SpokenTopicRouting(trusted, candidates: notes).sharedForOpening() == inserted
+            else { return .inbox }
+          }
+        }
+      }
+    }
     let analysis = await analyze(transcript: transcript, candidates: candidates, inboxID: inboxID,
       onShortlist: onShortlist)
+    if allowInferredFiling,
+      SpokenTopicRouting(transcript, candidates: candidates.filter { $0.destination.noteID != inboxID })
+        .hasUndelimitedSharedStem()
+    { return .ambiguous(analysis.suggestedChoices) }
     guard let contentFiling else {
       return await decision(analysis, transcript: transcript, candidates: candidates, inboxID: inboxID,
         engine: nil)
@@ -162,6 +234,32 @@ struct TopicAwareDictationRouter: DestinationRouting {
       !contentFiling.isUndone(transcript), !contentFiling.isUndone(heard)
     else { return legacy }
     return .resolved(proof.noteID)
+  }
+
+  private func checkAdaptedIntent(
+    _ proof: OpeningProof.ExplicitIntent, transcript: String, heard: String,
+    candidates: [DictationRoutingCandidate], requiresModels: Bool
+  ) async -> DictationRoutingDecision {
+    guard Set(candidates.map(\.destination.noteID)).count == candidates.count,
+      DictationFilingPlan.hostChunks(in: transcript) != nil, !Task.isCancelled
+    else { return .inbox }
+    guard let contentFiling else { return requiresModels ? .inbox : .resolved(proof.noteID) }
+    let deadline = contentFiling.deadline()
+    func stillEligible() async -> Bool {
+      let locked = await contentFiling.lockedNoteIDs()
+      return !locked.contains(proof.noteID) && !Task.isCancelled && ContinuousClock().now < deadline
+        && !contentFiling.isUndone(transcript) && !contentFiling.isUndone(heard)
+    }
+    guard await stillEligible() else { return .inbox }
+    if contentFiling.isUsable {
+      guard await contentFiling.check(
+        proof.heardPayload, filing: proof.noteID, byRules: false, exactOpening: false, allowingPoorFit: true,
+        in: candidates, until: deadline) == .keep, contentFiling.isUsable
+      else { return .inbox }
+    } else if requiresModels {
+      return .inbox
+    }
+    return await stillEligible() ? .resolved(proof.noteID) : .inbox
   }
 
   private func checkedFilingDecision(
@@ -439,6 +537,8 @@ struct TopicAwareDictationRouter: DestinationRouting {
     guard ![transcript, RecognizedCapture.text ?? transcript].contains(where: {
       Self.namesASharedTitle($0, candidates: candidates, inboxID: inboxID)
     }) else { return fallback }
+    guard SpokenTopicRouting(transcript, candidates: candidates.filter { $0.destination.noteID != inboxID })
+      .sharedForOpening() != .unresolved else { return fallback }
     // Cleanup can also drop the words that cancel or revise a capture.
     if let recognized = RecognizedCapture.text {
       let heard = LeadInNameResolver.resolve(notes: Self.leadInNotes(fileable), text: recognized).reason
@@ -638,6 +738,8 @@ struct TopicAwareDictationRouter: DestinationRouting {
     engine: (filing: any ContentFiling, deadline: ContinuousClock.Instant)?
   ) async -> UUID? {
     guard !Task.isCancelled, contentFiling?.isUndone(transcript) != true else { return nil }
+    if SpokenTopicRouting(transcript, candidates: candidates.filter { $0.destination.noteID != inboxID })
+      .sharedForOpening() == .unresolved { return nil }
     let locked = await contentFiling?.lockedNoteIDs() ?? []
     let fileable = Self.fileable(candidates, inboxID: inboxID, locked: locked)
     let notes = Self.leadInNotes(fileable)

@@ -8,9 +8,9 @@
     let filename: String
     let type: UTType
 
-    init(note: Note, format: NoteExportFormat) {
+    init(note: Note, format: NoteExportFormat, projectedMarkdown: String? = nil) {
       let export = NoteExport(note: note, format: format)
-      document = NoteFileDocument(data: export.data)
+      document = NoteFileDocument(data: projectedMarkdown.map { Data($0.utf8) } ?? export.data)
       filename = export.suggestedFilename
       switch format {
       case .plainText: type = .plainText
@@ -18,11 +18,17 @@
       case .richText: type = .rtf
       }
     }
+
+    init(note: Note, pdf: Data) {
+      document = NoteFileDocument(data: pdf)
+      filename = NoteExport.filename(for: note, fileExtension: "pdf")
+      type = .pdf
+    }
   }
 
   struct NoteFileDocument: FileDocument {
     static let markdownContentType = UTType(filenameExtension: "md") ?? .plainText
-    static let readableContentTypes: [UTType] = [.plainText, markdownContentType, .rtf]
+    static let readableContentTypes: [UTType] = [.plainText, markdownContentType, .rtf, .pdf]
 
     var data: Data
 

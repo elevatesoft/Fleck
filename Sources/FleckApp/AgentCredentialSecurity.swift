@@ -3,7 +3,9 @@ import FleckCore
 import Foundation
 import Security
 
-protocol AgentSecretStoring: KeychainDataStoring {
+protocol AgentSecretStoring: Sendable {
+  func read(service: String, account: String) throws -> Data?
+  func write(_ data: Data, service: String, account: String) throws
   func delete(service: String, account: String) throws
 }
 
@@ -15,11 +17,11 @@ enum AgentCredentialSecurity {
   static let profileVerifierService =
     "com.harryjin.fleck.agent-profile-verifier"
   static let legacyProfileVerifierService =
-    "com.harryjin.motes.agent-profile-verifier" // Legacy Keychain fallback.
+    "com.harryjin.motes.agent-profile-verifier"
   static let taskHandleSigningService =
     "com.harryjin.fleck.agent-task-handles"
   static let legacyTaskHandleSigningService =
-    "com.harryjin.motes.agent-task-handles" // Legacy Keychain fallback.
+    "com.harryjin.motes.agent-task-handles"
   static let taskHandleSigningAccount = "default"
   static let secretByteCount = 32
 
@@ -67,61 +69,40 @@ struct AgentSystemRandomBytesProvider: AgentRandomBytesProviding {
   }
 }
 
-final class AgentKeychainSecretStore: AgentSecretStoring, @unchecked Sendable {
-  func read(service: String, account: String) throws -> Data? {
-    var query = Self.baseQuery(service: service, account: account)
-    query[kSecReturnData] = true
-    query[kSecMatchLimit] = kSecMatchLimitOne
-    var result: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
+struct AgentFileSecretStore: AgentSecretStoring, Sendable {
+  let files: PrivateCredentialStore
 
-    if status == errSecItemNotFound {
-      return nil
-    }
-    guard status == errSecSuccess, let data = result as? Data else {
-      throw AgentCredentialSecurity.internalFailure
-    }
-    return data
+  init(files: PrivateCredentialStore = PrivateCredentialStore()) {
+    self.files = files
+  }
+
+  func read(service: String, account: String) throws -> Data? {
+    try files.read(Self.name(service: service, account: account))
   }
 
   func write(_ data: Data, service: String, account: String) throws {
-    let query = Self.baseQuery(service: service, account: account)
-    let updateStatus = SecItemUpdate(
-      query as CFDictionary,
-      [kSecValueData: data] as CFDictionary
-    )
-    if updateStatus == errSecSuccess {
-      return
-    }
-    guard updateStatus == errSecItemNotFound else {
-      throw AgentCredentialSecurity.internalFailure
-    }
-
-    var addition = query
-    addition[kSecValueData] = data
-    addition[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    guard SecItemAdd(addition as CFDictionary, nil) == errSecSuccess else {
-      throw AgentCredentialSecurity.internalFailure
-    }
+    try files.write(data, name: Self.name(service: service, account: account))
   }
 
   func delete(service: String, account: String) throws {
-    let status = SecItemDelete(
-      Self.baseQuery(service: service, account: account) as CFDictionary
-    )
-    guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw AgentCredentialSecurity.internalFailure
-    }
+    try files.delete(Self.name(service: service, account: account))
   }
 
-  static func baseQuery(
-    service: String,
-    account: String
-  ) -> [CFString: Any] {
-    [
-      kSecClass: kSecClassGenericPassword,
-      kSecAttrService: service,
-      kSecAttrAccount: account,
-    ]
+  private static func name(service: String, account: String) throws -> String {
+    switch service {
+    case AgentCredentialSecurity.profileVerifierService:
+      guard let id = UUID(uuidString: account) else { throw PrivateCredentialStore.Failure.invalidRecord }
+      return ProfileCredentialFiles(id).verifier
+    case AgentCredentialSecurity.taskHandleSigningService where
+      account == AgentCredentialSecurity.taskHandleSigningAccount:
+      return "task-handles.key"
+    case AgentEventSigningKeyStore.service:
+      guard let id = UUID(uuidString: account), account == id.uuidString.lowercased() else {
+        throw PrivateCredentialStore.Failure.invalidRecord
+      }
+      return "event-signing-\(account)"
+    default:
+      throw PrivateCredentialStore.Failure.invalidRecord
+    }
   }
 }

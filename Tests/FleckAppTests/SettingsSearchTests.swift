@@ -14,14 +14,17 @@
       #expect(SettingsSearchIndex.results(for: "  \n\t ").isEmpty)
     }
 
-    @Test func colorThemeRemainsSearchableWithoutDormantColorControls() {
+    @Test func colorThemeAndCustomColorsHaveSeparateSearchAnchors() throws {
       #expect(
         SettingsSearchIndex.results(for: "COLOR THEME").first?.target
           == .appearanceColorTheme
       )
-      #expect(SettingsSearchIndex.results(for: "accent color").isEmpty)
-      #expect(SettingsSearchIndex.results(for: "editor text color").isEmpty)
-      #expect(SettingsSearchIndex.results(for: "editor background").isEmpty)
+      for query in ["accent color", "editor text color", "editor background", "custom colors"] {
+        let result = try #require(SettingsSearchIndex.results(for: query).first)
+        #expect(result.target == .appearanceCustomColors)
+        #expect(result.anchor == .appearanceCustomColors)
+        #expect(result.destination == .appearance)
+      }
     }
 
     @Test func aliasesAndAllQueryTokensMustMatch() {
@@ -156,6 +159,7 @@
             .appearanceTheme,
             .appearanceReduceMotion,
             .appearanceColorTheme,
+            .appearanceCustomColors,
             .appearanceChromeAppearance,
             .appearanceGlassOpacity,
             .appearanceGlassBackground,

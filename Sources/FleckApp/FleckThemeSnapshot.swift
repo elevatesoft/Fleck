@@ -17,13 +17,18 @@
     let colorTheme: FleckColorTheme
     let mode: AppTheme
     let appearance: FleckThemeAppearance
-    let palette: FleckThemePalette
+    var palette: FleckThemePalette
     let reduceTransparency: Bool
     let increasedContrast: Bool
     var notesSolidTheme: FleckNotesSolidTheme? = nil
+    var customColorRoles: Set<FleckThemeColor> = []
 
     var colorScheme: ColorScheme {
       appearance == .dark ? .dark : .light
+    }
+
+    var noteLinkInkHex: String {
+      palette[customColorRoles.contains(.link) ? .link : .accent]
     }
 
     func color(_ role: FleckThemeColor) -> Color {
@@ -92,7 +97,9 @@
         if isFocused {
           RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .strokeBorder(
-              Color.primary.opacity(isHighContrast ? 1 : 0.72),
+              theme.customColorRoles.contains(.focusRing)
+                ? theme.color(.focusRing)
+                : Color.primary.opacity(isHighContrast ? 1 : 0.72),
               lineWidth: isHighContrast ? 2 : 1.5
             )
             .allowsHitTesting(false)
@@ -280,12 +287,13 @@
     let shape: S
     let isAllowed: Bool
     let opacity: Double?
+    let fill: Color?
 
     func body(content: Content) -> some View {
       content
         .background {
           if isEnabled, isHovered, isAllowed {
-            shape.fill(Color.primary.opacity(theme.increasedContrast ? 0.18 : opacity ?? 0.08))
+            shape.fill(fill ?? Color.primary.opacity(theme.increasedContrast ? 0.18 : opacity ?? 0.08))
           }
         }
         .onHover { isHovered = $0 }
@@ -294,9 +302,9 @@
 
   extension View {
     func fleckHoverFill<S: Shape>(
-      in shape: S, isAllowed: Bool = true, opacity: Double? = nil
+      in shape: S, isAllowed: Bool = true, opacity: Double? = nil, fill: Color? = nil
     ) -> some View {
-      modifier(FleckHoverFill(shape: shape, isAllowed: isAllowed, opacity: opacity))
+      modifier(FleckHoverFill(shape: shape, isAllowed: isAllowed, opacity: opacity, fill: fill))
     }
 
     func fleckThemedSurface(cornerRadius: CGFloat) -> some View {

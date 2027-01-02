@@ -425,6 +425,7 @@ struct SpokenTopicRouting {
     var index = start == 0 && hasFalseStart ? 2 : start
     while index < tokens.count,
       Self.fillers.contains(tokens[index].lowered) || Self.transitions.contains(tokens[index].lowered)
+        || start == 0 && tokens[index].lowered == "hmm"
         || (Self.ordinals.contains(tokens[index].lowered) && index + 1 < tokens.count
           && Self.prepositions.contains(tokens[index + 1].lowered))
     { index += 1 }
@@ -493,7 +494,10 @@ struct SpokenTopicRouting {
     guard cue.name + 1 < end else { return nil }
     let isForCue = cue.end == nil && tokens[cue.marker].lowered == "for"
     let titleEnds = isForCue ? separatedTitleEnds(cue, until: end, titles: titles) : (named: nil, ambiguous: nil)
-    let nameEnd = cue.end ?? titleEnds.named ?? titleEnds.ambiguous ?? topicEnd(from: cue.name, until: end)
+    let family = isForCue ? sharedFirstWordTitles(cue, titles: titles) : []
+    let fullEnd = isForCue && titleEnds.named == nil && titleEnds.ambiguous == nil
+      ? independentTitleEnd(cue, until: end, titles: family.isEmpty ? titles : family) : nil
+    let nameEnd = cue.end ?? titleEnds.named ?? titleEnds.ambiguous ?? fullEnd ?? topicEnd(from: cue.name, until: end)
     let body = cue.body ?? nameEnd
     guard nameEnd > cue.name, body < end else { return nil }
     var name = phrase(cue, nameEnd)
@@ -548,13 +552,21 @@ struct SpokenTopicRouting {
     {
       target = nil
     } else if !exactForTitles.isEmpty {
-      target = exactForTitles.count == 1 ? exactForTitles[0].id : nil
+      let unresolvedStem = family.filter({ $0.words.count > 1 }).count > 1 && names.count == 1
+        && !gap(at: body).contains { ",:.;!?—–\n\r".contains($0) }
+      target = exactForTitles.count == 1 && !unresolvedStem ? exactForTitles[0].id : nil
     } else if siblings.isEmpty {
-      target = destination(
-        for: name, body: words.map(\.lowered), titles: titles,
-        blocksTemporalFragment: cue.start == 0 && cue.end == nil
-          && nameEnd == cue.name + 1 && Self.isTemporalFragment(name)
-      )
+      let appQualifier = names.count == 2 && ["app", "application"].contains(names.last ?? "")
+      let conflictingSuffix = isForCue && names.count > 1 && !appQualifier && titles.contains {
+        $0.words.first == names.first && $0.words != names
+      }
+      if (family.isEmpty || appQualifier) && !conflictingSuffix {
+        target = destination(
+          for: name, body: words.map(\.lowered), titles: titles,
+          blocksTemporalFragment: cue.start == 0 && cue.end == nil
+            && nameEnd == cue.name + 1 && Self.isTemporalFragment(name)
+        )
+      }
     }
     let content = words.map(\.lowered).filter { !Self.fillers.contains($0) }
     guard !unresolvedCueOnly || target == nil else { return nil }
@@ -722,6 +734,64 @@ struct SpokenTopicRouting {
   }
 
   private static let siblingTitleSeparators = "-–—:"
+
+  enum SharedForOpening: Equatable {
+    case absent
+    case unresolved
+    case named(UUID)
+  }
+
+  func sharedForOpening() -> SharedForOpening {
+    guard let first = cue(at: 0), first.end == nil, tokens[first.marker].lowered == "for" else { return .absent }
+    let titles = self.titles
+    guard !sharedFirstWordTitles(first, titles: titles).isEmpty else { return .absent }
+    guard let (cues, subordinate) = cues(after: first),
+      let note = thought(first, endingAt: cues.dropFirst().first?.start ?? tokens.count,
+                         titles: titles, subordinate: subordinate)?.destination
+    else { return .unresolved }
+    return .named(note)
+  }
+
+  func hasUndelimitedSharedStem() -> Bool {
+    guard let first = cue(at: 0), first.end == nil, tokens[first.marker].lowered == "for",
+      first.name + 1 < tokens.count, gap(at: first.name + 1).allSatisfy(\.isWhitespace)
+    else { return false }
+    let family = sharedFirstWordTitles(first, titles: titles)
+    return family.filter({ $0.words.count > 1 }).count > 1
+      && topicEnd(from: first.name, until: tokens.count) == first.name + 1
+      && independentTitleEnd(first, until: tokens.count, titles: family) == nil
+  }
+
+  private func sharedFirstWordTitles(_ cue: Cue, titles: [Title]) -> [Title] {
+    let first = tokens[cue.name].lowered
+    let family = titles.filter { Self.forTitleKey($0.text).split(separator: " ").first.map(String.init) == first }
+    return Set(family.map { Self.forTitleKey($0.text) }).count > 1 ? family : []
+  }
+
+  private func independentTitleEnd(_ cue: Cue, until end: Int, titles: [Title]) -> Int? {
+    let limit = min(end, cue.name + 9)
+    for cut in ((cue.name + 1)..<limit).reversed() {
+      let gap = gap(at: cut)
+      guard gap.allSatisfy(\.isWhitespace), cut > cue.name + 1,
+        (cue.name + 1..<cut).allSatisfy({ gapBeforeTitleWordIsSoft(at: $0) })
+      else { continue }
+      let matches = Self.exactForTitles(matching: phrase(cue, cut), in: titles)
+      guard matches.count == 1, let match = matches.first else { continue }
+      let limit = end == tokens.count ? source.length : tokens[end].separatorStart
+      let start = tokens[cut].start
+      let payload = source.substring(with: NSRange(location: start, length: limit - start))
+      if OpeningProof.isIndependentNamedPayload(payload, title: match.text) {
+        let namesRole = ["note", "list", "page"].contains(tokens[cut].lowered)
+          && topicEnd(from: cue.name, until: end) == cut + 1
+        return namesRole ? nil : cut
+      }
+    }
+    return nil
+  }
+
+  private func gapBeforeTitleWordIsSoft(at index: Int) -> Bool {
+    gap(at: index).allSatisfy { $0.isWhitespace || Self.siblingTitleSeparators.contains($0) }
+  }
 
   private static func opensPayload(_ word: String) -> Bool {
     openers.contains(word) || fillers.contains(word) || TopicSegmenter.clauseVerbs.contains(word)

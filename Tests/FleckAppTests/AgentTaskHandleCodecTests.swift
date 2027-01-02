@@ -220,7 +220,7 @@ struct AgentTaskHandleCodecTests {
   @Test func productionSigningKeyProviderCreatesAndReusesExactlyThirtyTwoBytes() throws {
     let secrets = FakeTaskHandleSecretStore()
     let random = CountingRandomBytes(value: Data(repeating: 0x67, count: 32))
-    let provider = AgentKeychainSigningKeyProvider(
+    let provider = AgentFileSigningKeyProvider(
       secretStore: secrets,
       randomBytes: random
     )
@@ -243,7 +243,7 @@ struct AgentTaskHandleCodecTests {
       service: AgentCredentialSecurity.taskHandleSigningService,
       account: AgentCredentialSecurity.taskHandleSigningAccount
     )
-    let malformedStored = AgentKeychainSigningKeyProvider(
+    let malformedStored = AgentFileSigningKeyProvider(
       secretStore: malformedSecrets,
       randomBytes: CountingRandomBytes(value: Data(repeating: 0x02, count: 32))
     )
@@ -251,7 +251,7 @@ struct AgentTaskHandleCodecTests {
       try malformedStored.signingKey()
     }
 
-    let malformedGenerated = AgentKeychainSigningKeyProvider(
+    let malformedGenerated = AgentFileSigningKeyProvider(
       secretStore: FakeTaskHandleSecretStore(),
       randomBytes: CountingRandomBytes(value: Data(repeating: 0x03, count: 33))
     )
@@ -260,7 +260,7 @@ struct AgentTaskHandleCodecTests {
     }
   }
 
-  @Test func legacyTaskSigningKeyMigratesWithoutRegeneration() throws {
+  @Test func legacyTaskSigningKeyIsLeftUntouchedAndReplacedInPrivateStorage() throws {
     let secrets = FakeTaskHandleSecretStore()
     let key = Data(repeating: 0x42, count: 32)
     try secrets.write(
@@ -269,18 +269,19 @@ struct AgentTaskHandleCodecTests {
       account: AgentCredentialSecurity.taskHandleSigningAccount
     )
     let random = CountingRandomBytes(value: Data(repeating: 0x99, count: 32))
-    let provider = AgentKeychainSigningKeyProvider(
+    let provider = AgentFileSigningKeyProvider(
       secretStore: secrets,
       randomBytes: random
     )
 
-    #expect(try provider.signingKey() == key)
-    #expect(random.callCount == 0)
+    let freshKey = Data(repeating: 0x99, count: 32)
+    #expect(try provider.signingKey() == freshKey)
+    #expect(random.callCount == 1)
     #expect(
       secrets.value(
         service: AgentCredentialSecurity.taskHandleSigningService,
         account: AgentCredentialSecurity.taskHandleSigningAccount
-      ) == key
+      ) == freshKey
     )
     #expect(
       secrets.value(

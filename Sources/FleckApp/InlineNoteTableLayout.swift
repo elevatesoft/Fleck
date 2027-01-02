@@ -7,11 +7,12 @@
   final class InlineNoteTableHostingView: NSHostingView<InlineNoteTableCard>, InlineCullableHost {
     var tableRect: CGRect = .zero
     var chromeVisible = false
+    var usesMarkdownChrome = false
     var isLaidOut = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
       let local = superview.map { convert(point, from: $0) } ?? point
-      guard tableRect.contains(local) || (chromeVisible && bounds.contains(local)) else {
+      guard usesMarkdownChrome ? chromeVisible && bounds.contains(local) : tableRect.contains(local) else {
         return nil
       }
       return super.hitTest(point)
@@ -152,7 +153,7 @@
         var hidden = IndexSet()
         for entry in entries.values {
           guard let range = entry.trackedRange else { continue }
-          if entry.height > 0 { heights[range.location] = entry.height + 8 }
+          if entry.height > 0 { heights[range.location] = entry.height }
           hidden.insert(integersIn: range.location..<NSMaxRange(range))
         }
         trackedPresentation = (heights, hidden)
@@ -354,7 +355,7 @@
             {
               if entry.range != range {
                 let translatedByTracking = tracked.map {
-                  $0.heights[range.location] == (entry.height > 0 ? entry.height + 8 : nil)
+                  $0.heights[range.location] == (entry.height > 0 ? entry.height : nil)
                     && $0.hidden.contains(range.location)
                     && entry.trackedRange == range
                 } ?? false
@@ -366,7 +367,7 @@
                   invalidated.append(range)
                 }
               } else if let tracked,
-                tracked.heights[range.location] != (entry.height > 0 ? entry.height + 8 : nil)
+                tracked.heights[range.location] != (entry.height > 0 ? entry.height : nil)
               {
                 invalidated.append(range)
               }
@@ -486,7 +487,7 @@
           },
           onHeight: { [weak self, weak entry] height in
             DispatchQueue.main.async {
-              guard let self, let entry, entry.width == width,
+              guard let self, let entry, entry.width == width, entry.rendered?.showsMarkdown == false,
                 self.entries[entry.range.location] === entry, self.setHeight(height, for: entry)
               else { return }
               self.relayout()
@@ -513,8 +514,17 @@
           entry.host = host
           document.addSubview(host, positioned: .above, relativeTo: document.textView)
         }
-        let estimate = InlineNoteTableLayoutMetrics.estimatedHeight(
-          rows: entry.block.table.rows.count, showsMarkdown: key.showsMarkdown)
+        let layout = InlineNoteTableLayoutMetrics.self
+        let estimate: CGFloat
+        if key.showsMarkdown {
+          estimate = layout.markdownChromeHeight
+        } else {
+          let availableWidth = layout.availableTableWidth(for: width)
+          let metrics = entry.session.metrics.resolve(base: key.table, draft: nil, availableWidth: availableWidth)
+          let footer = InlineNoteTableLayoutMetrics.Footer(
+            tableWidth: metrics.tableWidth, availableWidth: availableWidth)
+          estimate = layout.topReserve + layout.gridHeight(rows: key.table.rows.count) + footer.height
+        }
         _ = setHeight(estimate, for: entry)
       }
     }
@@ -532,15 +542,19 @@
         let glyph = manager.glyphIndexForCharacter(at: entry.range.location)
         guard glyph < manager.numberOfGlyphs else { host.isLaidOut = false; host.isHidden = true; continue }
         let fragment = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard fragment.height >= entry.height + 8 else { host.isLaidOut = false; host.isHidden = true; continue }
+        let markdown = shownMarkdown == entry.block.sourceRange.location
+        let layout = InlineNoteTableLayoutMetrics.self
+        let required = entry.height + (markdown ? layout.markdownSpacing : 0)
+        guard fragment.height >= required else { host.isLaidOut = false; host.isHidden = true; continue }
+        let overhang = markdown ? layout.markdownTopOverhang : 0
         let frame = NSRect(
-          x: textView.frame.minX + origin.x - InlineNoteTableLayoutMetrics.leadingGutter,
-          y: textView.frame.minY + origin.y + fragment.minY
-            - InlineNoteTableLayoutMetrics.barStrip,
+          x: textView.frame.minX + origin.x - layout.leadingGutter,
+          y: textView.frame.minY + origin.y + fragment.minY - overhang,
           width: entry.width,
-          height: entry.height + InlineNoteTableLayoutMetrics.barStrip
+          height: entry.height + overhang
         )
         if host.frame != frame { host.frame = frame }
+        host.usesMarkdownChrome = markdown
         host.isLaidOut = true
         host.isHidden = !entry.session.hasDraft
           && (cullContext.map { InlineHostCulling.isCulled(host, frame: frame, context: $0) } ?? false)
@@ -600,7 +614,7 @@
       }
       if let entry = entries[location], entry.height > 0 {
         return shownMarkdown == entry.block.sourceRange.location
-          ? .markdown(entry.height + 8) : .grid(entry.height + 8)
+          ? .markdown(entry.height + InlineNoteTableLayoutMetrics.markdownSpacing) : .grid(entry.height)
       }
       return hiddenCharacters.contains(location) ? .hidden : nil
     }

@@ -712,34 +712,62 @@ private extension String {
 }
 
 enum CoreAudioMicrophone {
-  static func select(savedUID: String?) -> MicrophoneSelection {
-    select(
-      savedUID: savedUID,
-      deviceIDForUID: { uid in
-        guard let deviceID = deviceID(for: uid), hasInputChannels(deviceID) else { return nil }
-        return deviceID
-      },
-      defaultInputDeviceID: defaultInputDeviceID
-    )
-  }
-
+  /// The saved microphone to record from, or no input when the Mac's own should be used.
   static func select(
     savedUID: String?,
-    deviceIDForUID: (String) -> AudioDeviceID?,
-    defaultInputDeviceID: () -> AudioDeviceID?
-  ) -> MicrophoneSelection {
-    guard let savedUID else { return .automatic }
-    if let savedDeviceID = deviceIDForUID(savedUID),
-       savedDeviceID != kAudioObjectUnknown,
-       let defaultDeviceID = defaultInputDeviceID(),
-       defaultDeviceID != kAudioObjectUnknown,
-       savedDeviceID == defaultDeviceID
-    {
-      return .selected(uid: savedUID)
+    open: (String) -> (any ChosenMicrophoneInput)?
+  ) -> (selection: MicrophoneSelection, input: (any ChosenMicrophoneInput)?) {
+    guard let savedUID else { return (.automatic, nil) }
+    guard let input = open(savedUID) else {
+      return (
+        .fallbackToAutomatic(
+          settingsCopy: "The saved microphone is unavailable. Using Automatic."
+        ),
+        nil
+      )
     }
-    return .fallbackToAutomatic(
-      settingsCopy: "The saved microphone is unavailable. Using Automatic."
-    )
+    return (.selected(uid: savedUID), input)
+  }
+
+  @Sendable static func open(uid: String) -> (any ChosenMicrophoneInput)? {
+    guard let deviceID = deviceID(for: uid), hasInputChannels(deviceID) else { return nil }
+    return CoreAudioMicrophoneInput(deviceID: deviceID)
+  }
+
+  /// Ends the dictation the way sleep does, so what was already said is kept.
+  @Sendable static func reportLost() {
+    NotificationCenter.default.post(name: .fleckDictationAudioInputInterrupted, object: nil)
+  }
+
+  static let changeAddresses = [
+    AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyDeviceIsAlive,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain
+    ),
+    AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyNominalSampleRate,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain
+    ),
+  ]
+
+  static func isAlive(_ id: AudioDeviceID) -> Bool {
+    var address = changeAddresses[0]
+    var alive: UInt32 = 0
+    var byteCount = UInt32(MemoryLayout<UInt32>.size)
+    return AudioObjectGetPropertyData(id, &address, 0, nil, &byteCount, &alive) == noErr
+      && alive != 0
+  }
+
+  static func sampleRate(of id: AudioDeviceID) -> Double? {
+    var address = changeAddresses[1]
+    var sampleRate: Double = 0
+    var byteCount = UInt32(MemoryLayout<Double>.size)
+    guard AudioObjectGetPropertyData(id, &address, 0, nil, &byteCount, &sampleRate) == noErr,
+      sampleRate > 0
+    else { return nil }
+    return sampleRate
   }
 
   private static func deviceID(for uid: String) -> AudioDeviceID? {
@@ -761,26 +789,6 @@ enum CoreAudioMicrophone {
         &deviceID
       )
     }
-    guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
-    return deviceID
-  }
-
-  private static func defaultInputDeviceID() -> AudioDeviceID? {
-    var address = AudioObjectPropertyAddress(
-      mSelector: kAudioHardwarePropertyDefaultInputDevice,
-      mScope: kAudioObjectPropertyScopeGlobal,
-      mElement: kAudioObjectPropertyElementMain
-    )
-    var deviceID = AudioDeviceID(kAudioObjectUnknown)
-    var byteCount = UInt32(MemoryLayout<AudioDeviceID>.size)
-    let status = AudioObjectGetPropertyData(
-      AudioObjectID(kAudioObjectSystemObject),
-      &address,
-      0,
-      nil,
-      &byteCount,
-      &deviceID
-    )
     guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
     return deviceID
   }
@@ -821,6 +829,9 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
   private let makeRecognizer: @Sendable () -> SFSpeechRecognizer?
   private let microphoneUID: String?
   private let microphoneSelectionChanged: @MainActor (MicrophoneSelection) -> Void
+  private let openMicrophone: @Sendable (String) -> (any ChosenMicrophoneInput)?
+  private let microphoneLost: @Sendable () -> Void
+  private var chosenMicrophone: (any ChosenMicrophoneInput)?
   private var recognizer: SFSpeechRecognizer?
   private var audioEngine: AVAudioEngine?
   private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -846,8 +857,13 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
     makeAudioEngine: @escaping @Sendable () -> AVAudioEngine = { AVAudioEngine() },
     makeRecognizer: @escaping @Sendable () -> SFSpeechRecognizer? = {
       SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-    }
+    },
+    openMicrophone: @escaping @Sendable (String) -> (any ChosenMicrophoneInput)? =
+      CoreAudioMicrophone.open,
+    microphoneLost: @escaping @Sendable () -> Void = CoreAudioMicrophone.reportLost
   ) {
+    self.openMicrophone = openMicrophone
+    self.microphoneLost = microphoneLost
     self.makeAudioEngine = makeAudioEngine
     self.makeRecognizer = makeRecognizer
     self.microphoneUID = microphoneUID
@@ -875,10 +891,10 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
     didEndAudio = false
     didCancelRecognition = false
 
-    let inputNode = audioEngine.inputNode
-    await microphoneSelectionChanged(CoreAudioMicrophone.select(savedUID: microphoneUID))
+    let microphone = CoreAudioMicrophone.select(savedUID: microphoneUID, open: openMicrophone)
+    chosenMicrophone = microphone.input
+    await microphoneSelectionChanged(microphone.selection)
     guard !terminationRequested else { throw CancellationError() }
-    let inputFormat = inputNode.inputFormat(forBus: 0)
     let ingress = BoundedAudioIngress(capacity: holdAuthorization == nil ? 8 : 64)
     self.ingress = ingress
     ingressWorker = Task { [weak self, holdAuthorization] in
@@ -893,17 +909,24 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
         await self?.resolve(.failure(error))
       }
     }
-    inputNode.installTap(
-      onBus: 0,
-      bufferSize: 1_024,
-      format: inputFormat,
-      block: AudioTapIngress.makeHandler(for: ingress, diagnostics: nil, holdAuthorization: holdAuthorization)
+    let tap = AudioTapIngress.makeHandler(
+      for: ingress, diagnostics: nil, holdAuthorization: holdAuthorization
     )
-    tapInstalled = true
+    if chosenMicrophone == nil { try installTap(tap, on: audioEngine) }
     startRecognition(recognizer, request: request)
-    audioEngine.prepare()
     do {
-      try audioEngine.start()
+      if let chosenMicrophone {
+        do {
+          try chosenMicrophone.start(tap: tap, lost: microphoneLost)
+        } catch {
+          self.chosenMicrophone = nil
+          try installTap(tap, on: audioEngine)
+        }
+      }
+      if chosenMicrophone == nil {
+        audioEngine.prepare()
+        try audioEngine.start()
+      }
     } catch {
       stopAudio()
       holdAuthorization?.cancel()
@@ -914,6 +937,18 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
       self.request = nil
       throw error
     }
+  }
+
+  private func installTap(
+    _ tap: @escaping AVAudioNodeTapBlock, on audioEngine: AVAudioEngine
+  ) throws {
+    let inputNode = audioEngine.inputNode
+    let format = inputNode.inputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else {
+      throw DictationFailure.unavailable
+    }
+    inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format, block: tap)
+    tapInstalled = true
   }
 
   func finish() async throws -> String? {
@@ -1077,6 +1112,8 @@ actor LegacyAppleSpeechSession: AppleSpeechSession {
   }
 
   private func stopAudio() {
+    chosenMicrophone?.stop()
+    chosenMicrophone = nil
     guard let audioEngine else { return }
     if tapInstalled {
       audioEngine.inputNode.removeTap(onBus: 0)
@@ -1141,6 +1178,7 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
   private let microphoneUID: String?
   private let microphoneSelectionChanged: @MainActor (MicrophoneSelection) -> Void
   private let assetReadiness: AppleSpeechAssetReadiness
+  private var chosenMicrophone: (any ChosenMicrophoneInput)?
   private var diagnostics: AppleSpeechDiagnostics?
   private var audioEngine: AVAudioEngine?
   private var analyzer: SpeechAnalyzer?
@@ -1194,16 +1232,19 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
     diagnostics?.record(.supportedLocale, .success)
     guard canContinue() else { throw CancellationError() }
 
-    let inputNode = audioEngine.inputNode
-    await microphoneSelectionChanged(CoreAudioMicrophone.select(savedUID: microphoneUID))
+    let microphone = CoreAudioMicrophone.select(
+      savedUID: microphoneUID, open: CoreAudioMicrophone.open
+    )
+    chosenMicrophone = microphone.input
+    await microphoneSelectionChanged(microphone.selection)
     guard canContinue() else { throw CancellationError() }
     diagnostics?.record(.inputFormat, .begin)
-    let naturalFormat = inputNode.inputFormat(forBus: 0)
+    let naturalFormat = microphone.input?.format ?? audioEngine.inputNode.inputFormat(forBus: 0)
     diagnostics?.record(.inputFormat, .success, format: AppleSpeechDiagnosticFormat(naturalFormat))
     let ingress = BoundedAudioIngress(capacity: holdAuthorization == nil ? 8 : 128)
     self.ingress = ingress
     if let holdAuthorization, holdAuthorization.isAudioOpen {
-      try startAudio(audioEngine, inputNode: inputNode, format: naturalFormat, ingress: ingress)
+      try startAudio(audioEngine, format: naturalFormat, ingress: ingress)
       holdReleaseTask = Task { [weak self] in
         guard await holdAuthorization.waitForAudioStop() else { return }
         await self?.stopShortcutAudio()
@@ -1331,7 +1372,7 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
 
     if holdAuthorization == nil {
       do {
-        try startAudio(audioEngine, inputNode: inputNode, format: naturalFormat, ingress: ingress)
+        try startAudio(audioEngine, format: naturalFormat, ingress: ingress)
       } catch {
         await analysisTask?.value
         await cancelAnalyzerOnce()
@@ -1342,22 +1383,30 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
 
   private func startAudio(
     _ audioEngine: AVAudioEngine,
-    inputNode: AVAudioInputNode,
     format: AVAudioFormat,
     ingress: BoundedAudioIngress
   ) throws {
     diagnostics?.record(.tapInstallation, .begin, format: AppleSpeechDiagnosticFormat(format))
-    inputNode.installTap(
-      onBus: 0,
-      bufferSize: 1_024,
-      format: format,
-      block: AudioTapIngress.makeHandler(for: ingress, diagnostics: diagnostics, holdAuthorization: holdAuthorization)
+    let tap = AudioTapIngress.makeHandler(
+      for: ingress, diagnostics: diagnostics, holdAuthorization: holdAuthorization
     )
-    tapInstalled = true
+    if chosenMicrophone == nil { try installTap(tap, on: audioEngine, format: format) }
     diagnostics?.record(.tapInstallation, .success)
     if let diagnostics {
       diagnostics.record(.firstInputBuffer, .begin)
       didBeginFirstInputBuffer = true
+    }
+    if let chosenMicrophone {
+      diagnostics?.record(.engineStart, .begin)
+      do {
+        try chosenMicrophone.start(tap: tap, lost: CoreAudioMicrophone.reportLost)
+        diagnostics?.record(.engineStart, .success)
+        return
+      } catch {
+        diagnostics?.recordFailure(.engineStart, error: error)
+        self.chosenMicrophone = nil
+        try installTap(tap, on: audioEngine, format: audioEngine.inputNode.inputFormat(forBus: 0))
+      }
     }
     diagnostics?.record(.enginePrepare, .begin)
     audioEngine.prepare()
@@ -1371,6 +1420,17 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
       throw error
     }
     diagnostics?.record(.engineStart, .success)
+  }
+
+  private func installTap(
+    _ tap: @escaping AVAudioNodeTapBlock, on audioEngine: AVAudioEngine, format: AVAudioFormat
+  ) throws {
+    guard format.sampleRate > 0, format.channelCount > 0 else {
+      stopShortcutAudio()
+      throw DictationFailure.unavailable
+    }
+    audioEngine.inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format, block: tap)
+    tapInstalled = true
   }
 
   private func stopShortcutAudio() {
@@ -1442,8 +1502,19 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
     terminalError = nil
   }
 
+  /// The input differs from the one first asked for when the chosen microphone can't start.
+  private func converter(for buffer: AVAudioPCMBuffer) -> AVAudioConverter? {
+    guard let current = converter, let analyzerFormat else { return nil }
+    if current.inputFormat.sampleRate != buffer.format.sampleRate
+      || current.inputFormat.channelCount != buffer.format.channelCount
+    {
+      converter = AVAudioConverter(from: buffer.format, to: analyzerFormat)
+    }
+    return converter
+  }
+
   private func analyzerInput(for buffer: AVAudioPCMBuffer) throws -> AnalyzerInput {
-    guard let converter, let analyzerFormat else {
+    guard let converter = converter(for: buffer), let analyzerFormat else {
       throw CancellationError()
     }
     let converted = try AudioBufferTools.convert(
@@ -1461,7 +1532,7 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
     for buffer: AVAudioPCMBuffer,
     diagnostics: AppleSpeechDiagnostics
   ) throws -> AnalyzerInput {
-    guard let converter, let analyzerFormat else {
+    guard let converter = converter(for: buffer), let analyzerFormat else {
       throw CancellationError()
     }
     recordFirstTapBufferIfAvailable(using: diagnostics)
@@ -1518,6 +1589,8 @@ private actor ModernAppleSpeechSession: AppleSpeechDiagnosticSession {
   }
 
   private func stopAudio() {
+    chosenMicrophone?.stop()
+    chosenMicrophone = nil
     guard let audioEngine else { return }
     if tapInstalled {
       audioEngine.inputNode.removeTap(onBus: 0)

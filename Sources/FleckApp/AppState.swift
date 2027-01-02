@@ -241,6 +241,7 @@
     let agentProfileStore: AgentProfileStore
     let agentActivityStore: AgentActivityStore
     @Published private(set) var selectedNoteRevealCount = 0
+    @Published private(set) var historyNoteRevealCount = 0
     private let loadAgentActivityOperation: LoadAgentActivityOperation
     private var agentActivityRefreshTask: Task<Void, Never>?
     private var agentActivityWorkspaceGeneration: UInt64 = 0
@@ -2526,6 +2527,14 @@
       updateNoteSelection(id, countsAsOpen: countsAsOpen)
     }
 
+    @discardableResult
+    func revealHistoryNote(_ id: UUID) -> Bool {
+      guard workspace.notes.contains(where: { $0.id == id }) else { return false }
+      select(id)
+      historyNoteRevealCount += 1
+      return true
+    }
+
     private func updateNoteSelection(_ id: UUID, countsAsOpen: Bool) {
       let analytics = countsAsOpen ? (usageAnalytics ?? UsageAnalytics.shared) : nil
       let selectionChanged = id != workspace.selectedNoteID
@@ -4068,7 +4077,8 @@
         state: self,
         profileStore: agentProfileStore,
         activityStore: agentActivityStore,
-        capabilityAuthority: agentCapabilityAuthority
+        capabilityAuthority: agentCapabilityAuthority,
+        taskHandleCodec: agentProfileStore.taskHandleCodec
       )
       do {
         _ = try await service.executeLocalUndo(

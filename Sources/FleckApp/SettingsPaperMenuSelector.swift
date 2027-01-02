@@ -8,7 +8,6 @@
     var isSelected = false
     var isEnabled = true
     var help: String? = nil
-    var isHighlighted = false
     let action: () -> Void
   }
 
@@ -74,8 +73,7 @@
         }
         return
       }
-      let selectedIndex = items.firstIndex { $0.isHighlighted }
-        ?? items.firstIndex { $0.isSelected }
+      let selectedIndex = items.firstIndex { $0.isSelected }
       let reveal = SettingsDropdownReveal()
       func makeHost(maxHeight: CGFloat?, exactWidth: CGFloat?) -> NSHostingController<AnyView> {
         let list = SettingsDropdownList(
@@ -549,6 +547,7 @@
       .focused($isFocused)
       .fleckNeutralControlOutline(isFocused: isFocused && !isOpen, cornerRadius: 8)
       .onDisappear { anchor.dismiss() }
+      .help(compressesWhenNarrow ? current : "")
       .accessibilityLabel(title)
       .accessibilityValue(current)
       .accessibilityHint("Opens a menu of choices")
@@ -608,6 +607,7 @@
           title: option.title,
           isSelected: option.value == selection,
           isEnabled: !disabledValues.contains(option.value),
+          help: compressesWhenNarrow ? option.title : nil,
           action: { binding.wrappedValue = option.value }
         )
       }

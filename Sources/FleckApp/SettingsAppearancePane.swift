@@ -325,6 +325,7 @@
         && lhs.image === rhs.image
         && lhs.backgroundStyle == rhs.backgroundStyle
         && l.theme == r.theme && l.colorTheme == r.colorTheme && l.notesSolidTheme == r.notesSolidTheme
+        && l.customColors == r.customColors
         && l.chromeAppearance == r.chromeAppearance && l.monochromeGlassStyle == r.monochromeGlassStyle
         && l.panelOpacity == r.panelOpacity && l.scrollEdgeBlurAmount == r.scrollEdgeBlurAmount
         && l.uiFontFamily == r.uiFontFamily && l.uiFontSize == r.uiFontSize
@@ -421,6 +422,14 @@
           theme: theme
         )
         .settingsSearchAnchor(.appearanceColorTheme, request: searchRequest)
+        SettingsCustomColors(preferences: inputs.preferences) { role, appearance, hex in
+          appState.updatePreferences {
+            var colors = $0.customColors ?? FleckCustomColors()
+            colors.set(hex, for: role, in: appearance)
+            $0.customColors = colors
+          }
+        }
+        .settingsSearchAnchor(.appearanceCustomColors, request: searchRequest)
         SettingsPaneRows(title: "Window", darkSolid: true) {
           appearanceWindow
         }

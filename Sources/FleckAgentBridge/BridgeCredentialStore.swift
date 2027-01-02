@@ -1,158 +1,64 @@
 #if os(macOS)
-  import Foundation
+  import CryptoKit
   import FleckCore
-  import Security
+  import Foundation
 
   enum BridgeCredentialStoreError: Error, Equatable {
     case invalidCredential
     case credentialNotFound
-    case keychainFailure
+    case disconnected
   }
 
-  protocol BridgeKeychainDataStoring:
-    KeychainDataStoring,
-    Sendable
-  {
-    func delete(service: String, account: String) throws
-  }
+  struct BridgeCredentialStore: Sendable {
+    let files: PrivateCredentialStore
 
-  struct BridgeCredentialStore {
-    static let service = "com.harryjin.fleck.agent-profile"
-    static let legacyService = "com.harryjin.motes.agent-profile"
-
-    static func keychainQuery(
-      service: String,
-      account: String
-    ) -> [CFString: Any] {
-      [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: service,
-        kSecAttrAccount: account,
-      ]
-    }
-
-    private let keychainStore: any BridgeKeychainDataStoring
-
-    init(
-      keychainStore: any BridgeKeychainDataStoring =
-        BridgeSystemKeychainDataStore()
-    ) {
-      self.keychainStore = keychainStore
+    init(files: PrivateCredentialStore = PrivateCredentialStore()) {
+      self.files = files
     }
 
     func store(profileID: UUID, canonicalBase64: String) throws {
-      guard
-        let credential = Data(base64Encoded: canonicalBase64, options: []),
-        credential.count == 32,
-        credential.base64EncodedString() == canonicalBase64
+      guard let credential = Data(base64Encoded: canonicalBase64),
+        credential.count == 32, credential.base64EncodedString() == canonicalBase64
       else {
         throw BridgeCredentialStoreError.invalidCredential
       }
-      do {
-        try migratingStore.write(
-          credential,
-          account: profileID.uuidString
-        )
-      } catch {
-        throw BridgeCredentialStoreError.keychainFailure
+      let names = ProfileCredentialFiles(profileID)
+      let digest = Data(SHA256.hash(data: credential))
+      try files.withLock { transaction in
+        guard try transaction.read(names.bearer) != Data(),
+          let expected = try transaction.read(names.verifier) ?? transaction.read(names.pendingVerifier),
+          Self.matches(digest, expected)
+        else {
+          throw BridgeCredentialStoreError.invalidCredential
+        }
+        try transaction.write(credential, name: names.bearer)
       }
     }
 
     func load(profileID: UUID) throws -> String {
-      let data: Data
-      do {
-        guard
-          let loaded = try migratingStore.readOrMigrate(
-            account: profileID.uuidString
-          )
-        else {
-          throw BridgeCredentialStoreError.credentialNotFound
-        }
-        data = loaded
-      } catch let error as BridgeCredentialStoreError {
-        throw error
-      } catch {
-        throw BridgeCredentialStoreError.keychainFailure
+      let names = ProfileCredentialFiles(profileID)
+      let bearer = try files.read(names.bearer)
+      guard bearer != Data() else { throw BridgeCredentialStoreError.disconnected }
+      guard let bearer, let expected = try files.read(names.verifier) else {
+        throw BridgeCredentialStoreError.credentialNotFound
       }
-      guard data.count == 32 else {
+      guard bearer.count == 32, Self.matches(Data(SHA256.hash(data: bearer)), expected) else {
         throw BridgeCredentialStoreError.invalidCredential
       }
-      return data.base64EncodedString()
+      return bearer.base64EncodedString()
     }
 
     func delete(profileID: UUID) throws {
-      do {
-        try keychainStore.delete(
-          service: Self.service,
-          account: profileID.uuidString
-        )
-      } catch {
-        throw BridgeCredentialStoreError.keychainFailure
+      let names = ProfileCredentialFiles(profileID)
+      try files.withLock { transaction in
+        try transaction.write(Data(), name: names.bearer)
+        try transaction.delete(names.pendingVerifier)
       }
     }
 
-    private var migratingStore: MigratingKeychainDataStore {
-      MigratingKeychainDataStore(
-        store: keychainStore,
-        canonicalService: Self.service,
-        legacyServices: [Self.legacyService]
-      )
-    }
-  }
-
-  private final class BridgeSystemKeychainDataStore:
-    BridgeKeychainDataStoring,
-    @unchecked Sendable
-  {
-    func read(service: String, account: String) throws -> Data? {
-      var query = BridgeCredentialStore.keychainQuery(
-        service: service,
-        account: account
-      )
-      query[kSecReturnData] = true
-      query[kSecMatchLimit] = kSecMatchLimitOne
-      var result: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &result)
-      if status == errSecItemNotFound {
-        return nil
-      }
-      guard status == errSecSuccess, let data = result as? Data else {
-        throw BridgeCredentialStoreError.keychainFailure
-      }
-      return data
-    }
-
-    func write(_ data: Data, service: String, account: String) throws {
-      let query = BridgeCredentialStore.keychainQuery(
-        service: service,
-        account: account
-      )
-      let updateStatus = SecItemUpdate(
-        query as CFDictionary,
-        [kSecValueData: data] as CFDictionary
-      )
-      if updateStatus == errSecSuccess { return }
-      guard updateStatus == errSecItemNotFound else {
-        throw BridgeCredentialStoreError.keychainFailure
-      }
-      var item = query
-      item[kSecValueData] = data
-      item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-      guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
-        throw BridgeCredentialStoreError.keychainFailure
-      }
-    }
-
-    func delete(service: String, account: String) throws {
-      let status = SecItemDelete(
-        BridgeCredentialStore.keychainQuery(
-          service: service,
-          account: account
-        ) as CFDictionary
-      )
-      guard status == errSecSuccess || status == errSecItemNotFound else {
-        throw BridgeCredentialStoreError.keychainFailure
-      }
+    private static func matches(_ digest: Data, _ expected: Data) -> Bool {
+      guard digest.count == expected.count else { return false }
+      return zip(digest, expected).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
   }
 #endif

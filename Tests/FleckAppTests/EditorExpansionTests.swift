@@ -13,6 +13,7 @@ private func expansionEditor(_ string: String) -> (NSWindow, ListAwareTextView, 
     backing: .buffered,
     defer: false
   )
+  window.isReleasedWhenClosed = false
   let textView = ListAwareTextView(frame: window.contentView?.bounds ?? .zero)
   window.contentView = textView
   textView.isEditable = true
@@ -1330,9 +1331,146 @@ private func markerPrefixRange(in text: NSString) -> NSRange {
   #expect(EditorWebLink.validatedURL("https://.") == nil)
   #expect(EditorWebLink.validatedURL("https://-invalid.example") == nil)
   #expect(EditorWebLink.validatedURL("https://invalid-.example") == nil)
-  #expect(EditorWebLink.validatedURL("https://invalid_host.example") == nil)
+  #expect(EditorWebLink.validatedURL("https://my_site.example")?.host() == "my_site.example")
+  #expect(EditorWebLink.validatedURL("https://example.com./")?.host() == "example.com.")
+  #expect(EditorWebLink.validatedURL("https://example.com../") == nil)
   #expect(EditorWebLink.validatedURL("https://[::::]/") == nil)
   #expect(EditorWebLink.validatedURL("https://example.com/\u{0007}") == nil)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func commandClickOpensLinksThroughHostedEditor(pinned: Bool) throws {
+  let target = UUID()
+  let label = "Release handbook"
+  let body = "\(label)\n\(NoteLinkFormatter.markdown(label: "Related note", targetNoteID: target))"
+  let rich = NSMutableAttributedString(string: body)
+  let webRange = (body as NSString).range(of: label)
+  let address = try #require(URL(string: "https://example.invalid/handbook"))
+  rich.addAttribute(.link, value: address, range: webRange)
+  let note = Note(title: "Test", body: body, richTextRTF: try NoteRichTextCodec.encode(rich))
+  var openedNotes = [UUID]()
+  let commands = EditorCommands()
+  let editor = NativeRichTextEditor(
+    text: body, richTextRTF: note.richTextRTF, noteID: note.id, title: note.title, isPinned: pinned,
+    onChange: { _, _ in }, fontFamily: "Avenir Next", fontSize: 17, reduceMotion: true,
+    automaticLists: true, commands: commands, liveNoteIDs: [target],
+    onOpenNoteLink: { openedNotes.append($0) }, noteDataContext: { note }
+  )
+  let frame = NSRect(x: 0, y: 0, width: 480, height: 240)
+  let host = NSHostingView(rootView: editor.frame(width: frame.width, height: frame.height))
+  let window = pinned
+    ? NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    : NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  defer { window.contentView = nil; window.close() }
+  host.frame = frame
+  host.layoutSubtreeIfNeeded()
+  let textView = try #require(commands.textView as? ListAwareTextView)
+  let manager = try #require(textView.layoutManager)
+  let container = try #require(textView.textContainer)
+  manager.ensureLayout(for: container)
+  var openedURLs = [URL]()
+  textView.openWebLink = { openedURLs.append($0) }
+
+  func click(at index: Int) throws {
+    let glyph = manager.glyphIndexForCharacter(at: index)
+    let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+    let point = textView.convert(NSPoint(
+      x: rect.midX + textView.textContainerOrigin.x, y: rect.midY + textView.textContainerOrigin.y
+    ), to: nil)
+    func event(_ type: NSEvent.EventType) throws -> NSEvent {
+      try #require(NSEvent.mouseEvent(
+        with: type, location: point, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 11, clickCount: 1, pressure: 1
+      ))
+    }
+    NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+    defer { _ = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .eventTracking, dequeue: true) }
+    textView.mouseDown(with: try event(.leftMouseDown))
+  }
+
+  textView.setSelectedRange(webRange)
+  try click(at: webRange.location + 2)
+  #expect(openedURLs == [address])
+  #expect(textView.selectedRange() == webRange)
+  #expect(textView.webLinkPopover == nil)
+  let noteLink = try #require(NoteLinkParser.links(in: body).first)
+  try click(at: noteLink.labelRange.location + 2)
+  #expect(openedNotes == [target])
+  #expect(openedURLs == [address])
+}
+
+@Test @MainActor func plainURLPasteUsesSelectedTitleOrInsertsUntitledLink() throws {
+  let (window, textView, commands) = expansionEditor("Selected")
+  defer { window.close() }
+  let note = Note(title: "Note", body: "Selected")
+  textView.webLinkCommands = commands
+  textView.webLinkNote = { note }
+  textView.setSelectedRange(NSRange(location: 0, length: 8))
+  let storage = try #require(textView.textStorage)
+  let address = "https://example.com/path"
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == "Selected")
+  #expect(EditorWebLink.url(from: storage.attribute(.link, at: 0, effectiveRange: nil))?.absoluteString == address)
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == "Selected")
+
+  storage.setAttributedString(NSAttributedString(string: "Whole line\n"))
+  textView.setSelectedRange(NSRange(location: 0, length: 11))
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == "Whole line\n")
+  #expect(storage.attribute(.link, at: 10, effectiveRange: nil) == nil)
+
+  textView.string = ""
+  textView.setSelectedRange(NSRange(location: 0, length: 0))
+  #expect(textView.pasteWebLink(address))
+  #expect(textView.string == address)
+  #expect(textView.selectedRange() == NSRange(location: address.utf16.count, length: 0))
+  #expect(textView.typingAttributes[.link] == nil)
+}
+
+@Test @MainActor func plainURLPasteInCompactTableKeepsTheCellPlain() throws {
+  let body = "Inventory\n| Site | State |\n| --- | --- |\n| Replace | Ready |\nNext step"
+  let (window, textView, commands) = expansionEditor(body)
+  defer { window.close() }
+  let note = Note(title: "Note", body: body)
+  textView.webLinkCommands = commands
+  textView.webLinkNote = { note }
+  let cell = (body as NSString).range(of: "Replace")
+  let address = "https://example.com/"
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  pasteboard.clearContents()
+  pasteboard.setString(address, forType: .string)
+
+  textView.setSelectedRange(cell)
+  #expect(!textView.pasteWebLink(address))
+  textView.paste(from: pasteboard)
+
+  let storage = try #require(textView.textStorage)
+  #expect(storage.attribute(.link, at: cell.location, effectiveRange: nil) == nil)
+  #expect(NoteMarkdownTable.blocks(in: textView.string).first?.table.rows == [[address, "Ready"]])
+
+  textView.setSelectedRange((textView.string as NSString).range(of: "Next step"))
+  #expect(textView.pasteWebLink(address))
+}
+
+@Test(arguments: [false, true])
+@MainActor func renamingWebLinkPlacesCaretAfterTitleWithoutLinkTyping(isUntitled: Bool) throws {
+  let address = "https://example.com/"
+  let old = isUntitled ? address : "Source"
+  let (window, textView, commands) = expansionEditor(old)
+  defer { window.close() }
+  let storage = try #require(textView.textStorage)
+  storage.addAttribute(.link, value: address, range: NSRange(location: 0, length: storage.length))
+  textView.setSelectedRange(NSRange(location: 1, length: 0))
+  let note = Note(title: "Note", body: old)
+  let target = try #require(EditorWebLinkTarget(note: note, commands: commands, linkAt: 0))
+  #expect(target.apply(urlText: address, displayText: "New title", note: note, isEditorVisible: true, commands: commands))
+  #expect(textView.string == "New title")
+  #expect(textView.selectedRange() == NSRange(location: 9, length: 0))
+  #expect(textView.typingAttributes[.link] == nil)
 }
 
 @Test @MainActor func webLinkTargetRejectsSelectionMovementEditsAndEditorSwitches() throws {

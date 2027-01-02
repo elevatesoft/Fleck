@@ -249,8 +249,14 @@ struct FleckErrorCanvas: View {
   let increaseContrast: Bool
   let reduceTransparency: Bool
   let colors: FleckRailColors
+  var geometry: FleckErrorShellGeometry? = nil
+  var liveOpacity: Double = 1
 
   private var layout: FleckErrorLayout { presentation.layout }
+
+  static func contentClip(_ geometry: FleckErrorShellGeometry) -> Path {
+    FleckPillPainter.path(geometry.fill)
+  }
 
   var body: some View {
     ZStack {
@@ -262,46 +268,66 @@ struct FleckErrorCanvas: View {
 
   private var shellCanvas: some View {
     Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { canvasContext, _ in
+      #if DEBUG
+      let drawStart = CACurrentMediaTime()
+      defer {
+        FleckPillFrameLog.shared?.drawError(start: drawStart, end: CACurrentMediaTime(), progress: presentation.dismissal)
+      }
+      #endif
       var context = canvasContext
       context.translateBy(
         x: (presentation.canvasSize.width - layout.canvasWidth) / 2,
         y: presentation.canvasSize.height - layout.canvasHeight
       )
-      let geometry = presentation.shell
-      let errorOpacity = 1 - presentation.dismissal * presentation.dismissal
-      if errorOpacity != 0 {
-        context.drawLayer { error in
-          error.opacity = errorOpacity
-          FleckPillPainter.drawError(
-            geometry,
-            layout: layout,
-            shoulders: !reduceTransparency,
-            increaseContrast: increaseContrast,
-            colors: colors,
-            isMorphing: presentation.origin != nil,
-            in: error
-          )
-        }
-      }
       let normalFrame = sourceFrame ?? frame
-      let normalEndpointOpacity = presentation.dismissal * presentation.dismissal
-      if normalEndpointOpacity != 0 {
-        var endpoint = context
-        endpoint.opacity = normalEndpointOpacity
-        endpoint.concatenate(CGAffineTransform(
-          translationX: (layout.canvasWidth - DictationCapsuleController.livePillHostSize.width) / 2,
-          y: layout.canvasHeight - DictationCapsuleController.livePillHostSize.height
-        ))
+      let normalOffset = CGPoint(
+        x: (layout.canvasWidth - FleckPillGeometry.canvasSize.width) / 2,
+        y: layout.canvasHeight - FleckPillGeometry.canvasSize.height
+      )
+      let halo = !reduceTransparency && !increaseContrast
+      let reducedSample = presentation.reducedSample
+      if presentation.fadeOnly, reducedSample.showsDestination {
+        context.opacity = reducedSample.opacity * liveOpacity
+        context.translateBy(x: normalOffset.x, y: normalOffset.y)
         FleckPillPainter.draw(
-          normalFrame,
-          layers: FleckPillCanvasLayers(
-            rim: true,
-            signal: true,
-            halo: !reduceTransparency && !increaseContrast
-          ),
+          presentation.reducedOutgoingFrame ?? normalFrame,
+          layers: FleckPillCanvasLayers(rim: true, signal: true, halo: halo),
           colors: colors,
-          in: endpoint
+          in: context
         )
+        return
+      }
+
+      let geometry = self.geometry ?? presentation.shell(
+        liveExpansion: presentation.target == .activating ? frame.expansion : nil
+      )
+      if presentation.fadeOnly { context.opacity = reducedSample.opacity }
+      let normalMix = presentation.fadeOnly ? 0 : presentation.dismissal
+      let baselineOffset = layout.canvasHeight - layout.baseline + colors.paperPillYOffset
+      context.translateBy(x: 0, y: baselineOffset * normalMix)
+      FleckPillPainter.drawError(
+        geometry,
+        layout: layout,
+        increaseContrast: increaseContrast,
+        colors: colors,
+        isMorphing: presentation.origin != nil,
+        normalMix: normalMix,
+        in: context
+      )
+      let retainedSignal = presentation.retainedSignalFrame
+      let drawsLiveSignal = !presentation.fadeOnly && normalFrame.signalOpacity > 0
+        && presentation.signalOpacity > 0
+      if retainedSignal != nil || drawsLiveSignal {
+        context.clip(to: Self.contentClip(geometry))
+        context.translateBy(x: normalOffset.x, y: normalOffset.y - baselineOffset * normalMix)
+        if let retainedSignal {
+          FleckPillPainter.drawLiveSignal(retainedSignal, haloVisible: halo, colors: colors, in: context)
+        }
+        if drawsLiveSignal {
+          var signal = normalFrame
+          signal.signalOpacity *= presentation.signalOpacity
+          FleckPillPainter.drawLiveSignal(signal, haloVisible: halo, colors: colors, in: context)
+        }
       }
     }
     .frame(width: presentation.canvasSize.width, height: presentation.canvasSize.height)
@@ -466,40 +492,43 @@ private enum FleckPillPainter {
       )
     }
     if layers.signal, frame.signalOpacity > 0, shell.expansion > 0 {
-      drawSignal(
-        frame,
-        geometry: FleckPillMotion.signalGeometry(frame),
-        in: context,
-        clip: path(shell.fill).applying(viewMatrix(yOffset: yOffset)),
-        matrix: viewMatrix(light: shell.lightTransform, yOffset: yOffset),
-        haloVisible: layers.halo,
-        colors: colors,
-        ink: colors.pillSignalColor
-      )
+      drawLiveSignal(frame, shell: shell, haloVisible: layers.halo, colors: colors, in: context)
     }
+  }
+
+  static func drawLiveSignal(
+    _ frame: FleckPillArtworkFrame,
+    shell: FleckPillShellGeometry? = nil,
+    haloVisible: Bool,
+    colors: FleckRailColors,
+    in context: GraphicsContext
+  ) {
+    let shell = shell ?? FleckPillGeometry.shell(expansion: frame.expansion)
+    let yOffset = colors.paperPillYOffset
+    drawSignal(
+      frame,
+      geometry: FleckPillMotion.signalGeometry(frame),
+      in: context,
+      clip: path(shell.fill).applying(viewMatrix(yOffset: yOffset)),
+      matrix: viewMatrix(light: shell.lightTransform, yOffset: yOffset),
+      haloVisible: haloVisible,
+      colors: colors,
+      ink: colors.pillSignalColor
+    )
   }
 
   static func drawError(
     _ geometry: FleckErrorShellGeometry,
     layout: FleckErrorLayout,
-    shoulders: Bool,
     increaseContrast: Bool,
     colors: FleckRailColors,
     isMorphing: Bool,
+    normalMix: Double,
     in context: GraphicsContext
   ) {
-    let transform = CGAffineTransform(
-      a: layout.scale,
-      b: 0,
-      c: 0,
-      d: layout.scale * layout.verticalFactor,
-      tx: layout.artworkPadding,
-      ty: layout.topInset
-    )
-    let fill = path(geometry.artworkFill)
-    let contour = path(geometry.artworkContour).applying(transform)
-    context.fill(fill.applying(transform), with: .color(colors.errorBezelColor))
-    if layout.usesPaperV6 {
+    let contour = path(geometry.contour)
+    context.fill(path(geometry.fill), with: .color(colors.errorBezelColor))
+    if layout.usesPaperV6 || normalMix > 0 {
       drawBezelEdge(
         contour,
         top: CGFloat(geometry.baseline - geometry.height),
@@ -507,7 +536,7 @@ private enum FleckPillPainter {
         light: colors.errorShellIsLight,
         increaseContrast: increaseContrast,
         paperEdge: true,
-        midStop: 41.0 / 75.0,
+        midStop: FleckPillGeometry.mix(41.0 / 75.0, 0.55, normalMix),
         in: context
       )
     } else if !colors.errorShellIsLight, !colors.usesLiquidGlass, !increaseContrast {
@@ -1149,7 +1178,7 @@ private enum FleckPillPainter {
     ))
   }
 
-  private static func path(_ vector: FleckPillVectorPath) -> Path {
+  static func path(_ vector: FleckPillVectorPath) -> Path {
     let result = CGMutablePath()
     for command in vector.commands {
       switch command {

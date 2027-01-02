@@ -17,6 +17,7 @@
   }
 
   final class AgentIPCClient {
+    private static let readResponseTimeout: TimeInterval = 15
     private static let prepareEventSubscriptionResponseTimeout: TimeInterval = 120
 
     typealias Connector = (URL) throws -> Int32
@@ -66,6 +67,24 @@
     }
 
     func send(_ request: AgentWireRequest) throws -> AgentWorkspaceResponse {
+      guard request.protocolVersion == AgentWireRequest.currentProtocolVersion,
+        case .readNote(let read) = request.command, read.includeWebLinks == nil
+      else { return try sendFrame(request) }
+      let linked = AgentWireRequest(
+        protocolVersion: request.protocolVersion, requestID: request.requestID,
+        profileID: request.profileID, credentialBase64: request.credentialBase64,
+        command: .readNote(request: .init(
+          noteID: read.noteID, startLine: read.startLine, maxLines: read.maxLines, includeWebLinks: true
+        ))
+      )
+      do {
+        return try sendFrame(linked)
+      } catch AgentIPCClientError.connectionClosed {
+        return try sendFrame(request)
+      }
+    }
+
+    private func sendFrame(_ request: AgentWireRequest) throws -> AgentWorkspaceResponse {
       try Task.checkCancellation()
       let descriptor = try connectOrLaunch()
       defer { close(descriptor) }
@@ -83,9 +102,12 @@
       try Task.checkCancellation()
 
       let requestResponseTimeout: TimeInterval
-      if case .prepareEventSubscription = request.command {
+      switch request.command {
+      case .readNote, .getCapabilities:
+        requestResponseTimeout = Self.readResponseTimeout
+      case .prepareEventSubscription:
         requestResponseTimeout = Self.prepareEventSubscriptionResponseTimeout
-      } else {
+      default:
         requestResponseTimeout = responseTimeout
       }
       let responseDeadline = now() + requestResponseTimeout

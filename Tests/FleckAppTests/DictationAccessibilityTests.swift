@@ -1644,6 +1644,34 @@ func DictationAccessibilityReducedMotionKeepsNativePillStaticAndActionsAvailable
   #expect(controller.fleckPillModel.state == .standby)
   #expect(controller.fleckPillModel.frame.expansion == 0)
 
+  func checkFixedPoseFade(from source: Double, to destination: Double) throws {
+    let pill = controller.fleckPillModel
+    let start = clock.now
+    let duration = DictationCapsuleMotion.reduceMotionCrossfade
+    #expect(pill.needsAnimation)
+    #expect(host.layer?.animation(forKey: "transition") == nil)
+    #expect(pill.frames.fade?.artwork?.expansion == source)
+
+    clock.now = start + duration * 0.25
+    pill.tick(at: clock.now, displayedEnergy: 0)
+    let outgoing = try #require(pill.frames.fade)
+    #expect(outgoing.artwork?.expansion == source)
+    #expect(outgoing.opacity > 0 && outgoing.opacity < 1)
+
+    clock.now = start + duration * 0.75
+    pill.tick(at: clock.now, displayedEnergy: 0)
+    let incoming = try #require(pill.frames.fade)
+    #expect(incoming.artwork == nil)
+    #expect(incoming.opacity > 0 && incoming.opacity < 1)
+    #expect(pill.frame.expansion == destination)
+
+    clock.now = start + duration * 1.1
+    pill.tick(at: clock.now, displayedEnergy: 0)
+    #expect(pill.frames.fade == nil)
+    #expect(!pill.needsAnimation)
+    #expect(panel.frame.size == DictationCapsuleController.livePillHostSize)
+  }
+
   let sessionID = UUID()
   let captureContext = DictationCoordinatorContext(
     sessionID: sessionID,
@@ -1663,7 +1691,7 @@ func DictationAccessibilityReducedMotionKeepsNativePillStaticAndActionsAvailable
   #expect(controller.fleckPillModel.state == .arming)
   #expect(controller.fleckPillModel.frame.expansion == 1)
   #expect(controller.fleckPillModel.frame.signalOpacity == 0.32)
-  #expect(!controller.fleckPillModel.needsAnimation)
+  try checkFixedPoseFade(from: 0, to: 1)
   #expect(panel.frame.size == DictationCapsuleController.livePillHostSize)
   #expect(panel.isVisible)
   #expect(controller.currentContext.status == .arming)
@@ -1755,15 +1783,9 @@ func DictationAccessibilityReducedMotionKeepsNativePillStaticAndActionsAvailable
 
   host.layer?.removeAnimation(forKey: "transition")
   controller.presentIdle(dock: .bottom, onOpenFleck: {}, onDockChanged: { _ in })
-  let idleCrossfade = try #require(
-    host.layer?.animation(forKey: "transition") as? CATransition
-  )
-  #expect(idleCrossfade.type == .fade)
-  #expect(idleCrossfade.duration == DictationCapsuleMotion.reduceMotionCrossfade)
   #expect(controller.fleckPillModel.state == .standby)
   #expect(controller.fleckPillModel.frame.expansion == 0)
-  #expect(!controller.fleckPillModel.needsAnimation)
-  #expect(panel.frame.size == DictationCapsuleController.livePillHostSize)
+  try checkFixedPoseFade(from: 1, to: 0)
 }
 
 @Test func DictationAccessibilityUsesExactRestrainedMotionTimings() {
@@ -3455,9 +3477,9 @@ private actor AccessibilitySleepGate {
     #expect(pageSource.contains("accessibilityLabel(\"\(label)\")"))
   }
   #expect(pageSource.contains("label: \"Edit and approve \\(suggestion.preferredForm)\""))
-  #expect(pageSource.contains("title: \"Export Vocabulary Backup…\""))
-  #expect(pageSource.contains("title: \"Export Visible Entries as CSV…\""))
-  #expect(pageSource.contains("title: \"Import Vocabulary…\""))
+  #expect(pageSource.contains("\"Export Vocabulary Backup…\", help:"))
+  #expect(pageSource.contains("\"Export Visible Entries as CSV…\", help:"))
+  #expect(pageSource.contains("\"Import Vocabulary…\", help:"))
   #expect(pageSource.contains(".accessibilityAddTraits(selected ? .isSelected : [])"))
   #expect(pageSource.contains("value.append(entry.isEnabled ? \"Enabled\" : \"Disabled\")"))
   #expect(pageSource.contains("Button(entry.isEnabled ? \"Disable\" : \"Enable\")"))

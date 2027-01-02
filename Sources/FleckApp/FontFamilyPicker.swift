@@ -97,6 +97,7 @@
     ]
     private var installedFamilies: [String] = []
     private var rows: [String] = []
+    private var highlightedRow = -1
     private var revealsSelectionAfterLayout = false
     private let currentFamily: String?
     private let isMixed: Bool
@@ -155,10 +156,16 @@
     func updatePaint(_ chrome: NotesSolidChrome?) {
       guard let chrome, chrome.isActive,
         chrome.paint != notesChrome?.paint || chrome.increasedContrast != notesChrome?.increasedContrast
+          || !chrome.customColorsMatch(notesChrome)
       else { return }
       notesChrome = chrome
       guard isViewLoaded else { return }
-      if !usesTranslucentSurface { view.layer?.backgroundColor = NSColor(chrome.popoverSurface).cgColor }
+      if !usesTranslucentSurface || chrome.needsCustomPopoverInk {
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor(chrome.popoverSurface).cgColor
+      } else if view.wantsLayer {
+        view.layer?.backgroundColor = nil
+      }
       view.layer?.borderColor = NSColor(chrome.popoverOutline).cgColor
       (searchField as? CompactFontSearchField)?.applyPaint(chrome)
       updateCompactInk()
@@ -168,17 +175,40 @@
       table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
       for row in rows {
         let rowView = table.rowView(atRow: row, makeIfNecessary: false) as? FontFamilyRowView
-        rowView?.selectedFill = chrome.paint.map { NSColor($0.fontSelection) } ?? NSColor(hex: "#3C3E42")
+        rowView?.selectedFill = compactSelectionFill
         rowView?.needsDisplay = true
       }
     }
 
     private var compactPrimaryInk: NSColor? {
-      settingsTheme?.nsColor(.textPrimary) ?? notesChrome?.paint.map { NSColor($0.primaryInk) }
+      if let chrome = notesChrome, chrome.needsCustomPopoverInk { return NSColor(chrome.popoverInk) }
+      return settingsTheme?.nsColor(.textPrimary) ?? notesChrome?.paint.map { NSColor($0.primaryInk) }
     }
 
     private var compactSecondaryInk: NSColor? {
-      settingsTheme?.nsColor(.textSecondary) ?? notesChrome?.paint.map { NSColor($0.secondaryInk) }
+      if let chrome = notesChrome, chrome.needsCustomPopoverInk {
+        return chrome.readableInk(.textSecondary, on: chrome.popoverSurface)
+      }
+      return settingsTheme?.nsColor(.textSecondary) ?? notesChrome?.paint.map { NSColor($0.secondaryInk) }
+    }
+
+    private var compactSelectionFill: NSColor {
+      if let fill = notesChrome?.custom(.selectionFill) { return NSColor(fill) }
+      return notesChrome?.paint.map { NSColor($0.fontSelection) } ?? NSColor(hex: "#3C3E42")!
+    }
+
+    private var hasCustomRowInk: Bool {
+      notesChrome?.needsCustomPopoverInk == true || notesChrome?.hasCustomColors([.selectionFill, .selectionText]) == true
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+      let previous = highlightedRow
+      highlightedRow = table.selectedRow
+      guard previous != highlightedRow, hasCustomRowInk else { return }
+      let changed = IndexSet([previous, highlightedRow].filter { rows.indices.contains($0) })
+      if !changed.isEmpty {
+        table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+      }
     }
 
     private func updateCompactInk() {
@@ -203,7 +233,7 @@
       let height = Self.presentationHeight(isCompact: isCompact, isMixed: isMixed, isSearching: false)
       preferredContentSize = NSSize(width: 280, height: height)
       view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: height))
-      if let chrome = notesChrome, !usesTranslucentSurface, isCompact || chrome.paint != nil {
+      if let chrome = notesChrome, !usesTranslucentSurface || chrome.needsCustomPopoverInk, isCompact || chrome.paint != nil {
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor(chrome.popoverSurface).cgColor
         view.layer?.borderColor = NSColor(chrome.popoverOutline).cgColor
@@ -422,6 +452,12 @@
         check.font = .systemFont(ofSize: 12, weight: .regular)
         check.textColor = compactSecondaryInk
           ?? NSColor(hex: notesChrome.increasedContrast ? "#EFEFF0" : "#C5C7CA")
+        if hasCustomRowInk, tableView.selectedRow == row {
+          let ink = notesChrome.readableInk(.selectionText, on: Color(nsColor: compactSelectionFill))
+          name.textColor = ink
+          sample.textColor = ink
+          check.textColor = ink
+        }
       }
       let cell = NSView()
       for child in [check, name, sample] {
@@ -448,11 +484,7 @@
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
       let rowView = FontFamilyRowView()
       rowView.usesCompactInsets = notesChrome?.isActive == true
-      if let paint = notesChrome?.paint {
-        rowView.selectedFill = NSColor(paint.fontSelection)
-      } else if notesChrome?.isActive == true {
-        rowView.selectedFill = NSColor(hex: "#3C3E42")
-      }
+      if notesChrome != nil { rowView.selectedFill = compactSelectionFill }
       return rowView
     }
 
@@ -522,7 +554,15 @@
     func applyPaint(_ chrome: NotesSolidChrome) {
       let fill: NSColor
       let caretInk: NSColor
-      if let paint = chrome.paint {
+      if chrome.needsCustomPopoverInk || chrome.hasCustomColors([.focusRing, .border]) {
+        let surface = chrome.custom(.raised) ?? chrome.paint?.fontSearchSurface ?? Color(nsColor: NSColor(hex: "#1D1F21")!)
+        fill = NSColor(surface)
+        textColor = chrome.readableInk(.textPrimary, on: surface)
+        idleOutline = NSColor(chrome.popoverOutline).cgColor
+        caretInk = chrome.readableInk(.focusRing, on: surface)
+        focusOutline = caretInk.cgColor
+      } else if let paint = chrome.paint {
+        textColor = .controlTextColor
         fill = NSColor(paint.fontSearchSurface)
         idleOutline = NSColor(chrome.popoverOutline).cgColor
         caretInk = FleckColorContrast.accessibleForeground(
@@ -531,6 +571,7 @@
         )
         focusOutline = caretInk.cgColor
       } else {
+        textColor = .controlTextColor
         fill = NSColor(hex: "#1D1F21")!
         idleOutline = NSColor(hex: chrome.increasedContrast ? "#888D92" : "#66686E")!.cgColor
         focusOutline = NSColor(hex: chrome.increasedContrast ? "#D4D7DA" : "#8D919A")!.cgColor
@@ -721,9 +762,6 @@
       super.tile()
       guard let scroller = verticalScroller, scroller.frame.width > 0 else { return }
       scroller.frame.origin.x = bounds.maxX - scroller.frame.width - 4
-      var viewport = contentView.frame
-      viewport.size.width = max(0, min(viewport.width, scroller.frame.minX - 3 - viewport.minX))
-      if contentView.frame != viewport { contentView.frame = viewport }
     }
   }
 

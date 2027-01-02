@@ -74,7 +74,7 @@ import Testing
   #expect(!source.contains(#"Text("Active engine:"#))
   #expect(source.contains("private var dictationReadinessButton: some View"))
   #expect(source.contains(
-    "Button(\"Check readiness…\") {\n          isReadinessPopoverPresented.toggle()\n        }\n        .buttonStyle(DictationPaperButtonStyle(minWidth: 126, labelFont: dictationActionFont))"
+    "Button(\"Check readiness…\") {\n          isReadinessPopoverPresented.toggle()\n        }\n        .buttonStyle(DictationPaperButtonStyle(minWidth: 126))"
   ))
   #expect(source.contains("private var dictationReadinessPopover: some View"))
   #expect(source.contains(".popover(isPresented: $isReadinessPopoverPresented"))
@@ -10370,6 +10370,22 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
     NotificationCenter.default.post(name: NSTableView.selectionDidChangeNotification, object: sidebar)
     await settleSettingsHost(host)
 
+    let captureFrames = try ["Modifier key", "Shortcut behavior", "Microphone"].map { label in
+      let picker = try #require(settingsAccessibilityElements(
+        in: host, identifier: label, attribute: "accessibilityLabel"
+      ).first { settingsAccessibilityRole($0) == "AXButton" })
+      return try #require(settingsAccessibilityFrame(picker))
+    }
+    for frame in captureFrames {
+      #expect(abs(frame.width - captureFrames[0].width) < 0.5)
+      #expect(abs(frame.maxX - captureFrames[0].maxX) < 0.5)
+    }
+    let captureDirectory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"]
+    if let directory = captureDirectory {
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      try settingsCapture(host, named: "dictation-controls-\(name).png", in: directory)
+    }
+
     let clearProbe = try #require(
       settingsSearchProbe(SettingsSearchTarget.dictationClearHistory.accessibilityIdentifier, in: host)
     )
@@ -10386,6 +10402,13 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
     let open = try #require(findOpen())
     #expect(settingsAccessibilityAttribute(open, "accessibilityLabel") as? String == "Open Dictation History")
     let openFrame = try #require(settingsAccessibilityFrame(open))
+    let clearLabels = ["Clear History…", SettingsSearchTarget.dictationClearHistory.focusLabel]
+    let clear = try #require(clearLabels.flatMap {
+      settingsAccessibilityElements(in: host, identifier: $0, attribute: "accessibilityLabel")
+    }.first { settingsAccessibilityRole($0) == "AXButton" })
+    let clearButtonFrame = try #require(settingsAccessibilityFrame(clear))
+    #expect(abs(openFrame.width - clearButtonFrame.width) < 0.5)
+    #expect(abs(openFrame.maxX - clearButtonFrame.maxX) < 0.5)
     let clearFrame = window.convertToScreen(clearProbe.convert(clearProbe.bounds, to: nil))
     #expect(openFrame.minY > clearFrame.midY)
     #expect(openFrame.minY - clearFrame.maxY < 80)
@@ -10397,8 +10420,7 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
         .usingColorSpace(.sRGB)
     )
     #expect((background.redComponent > 0.5) == (appearance == .aqua))
-    if let directory = ProcessInfo.processInfo.environment["FLECK_SETTINGS_WINDOW_CAPTURE_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+    if let directory = captureDirectory {
       try #require(bitmap.representation(using: .png, properties: [:])).write(
         to: URL(fileURLWithPath: directory).appendingPathComponent("dictation-open-history-\(name).png")
       )
@@ -10412,9 +10434,38 @@ func DictationSettingsOpensDictationHistoryFromTheRowAboveClearHistory() async t
     })
     defer { history.close() }
     let historyContent = try #require(history.contentView)
+    #expect(history.titleVisibility == .hidden)
+    #expect(history.contentMinSize == NSSize(width: 680, height: 490))
+    #expect(historyContent.bounds.size == NSSize(width: 680, height: 640))
     #expect(await waitForSettingsAppKitState {
-      !settingsAccessibilityElements(in: historyContent, identifier: "fleck-history-retention").isEmpty
+      settingsAccessibilityElements(in: historyContent, identifier: "fleck-history-title").count == 1
     })
+    if let directory = ProcessInfo.processInfo.environment["FLECK_DICTATION_HISTORY_CAPTURE_DIR"] {
+      let reference = Calendar.current.startOfDay(for: Date())
+      let samples: [(String, String, Int)] = [
+        ("Ask Priya whether refunds share the same queue.", "Webhook retries", 16),
+        ("The onboarding call went well. They liked the import step, but two people got stuck choosing a folder. Send the new flow to Marcus before Thursday and ask him to try it on an empty account.", "Onboarding", 14),
+        ("Buy oat milk and coffee filters.", "Errands", 11),
+        ("Call the dentist about moving Tuesday’s appointment.", "Errands", -6),
+        ("Chapter four is really about attention, not memory. The example with the train station says it better than the summary does.", "Reading notes", -9),
+      ]
+      for (words, note, hour) in samples {
+        let time = reference.addingTimeInterval(Double(hour) * 3600)
+        try #require(await fixture.history.save(DictationHistoryRecord(
+          id: UUID(), mode: .smartCapture, engine: .standard,
+          startedAt: time, completedAt: time, rawTranscript: words,
+          cleanupOutcome: .usedRaw, destination: .init(noteID: UUID(), title: note),
+          insertionOutcome: .saved
+        )))
+      }
+      await settleSettingsHost(historyContent)
+      let historyBitmap = try #require(historyContent.bitmapImageRepForCachingDisplay(in: historyContent.bounds))
+      historyContent.cacheDisplay(in: historyContent.bounds, to: historyBitmap)
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      try #require(historyBitmap.representation(using: .png, properties: [:])).write(
+        to: URL(fileURLWithPath: directory).appendingPathComponent("history-\(name).png")
+      )
+    }
   }
 }
 
@@ -10444,7 +10495,8 @@ func DictationHistoryDisablesOpenWhenTheOnlyNoteIsReplacedBeforeTrashPersists() 
   try #require(await fixture.history.save(record))
 
   func openDestination() -> NSObject? {
-    settingsAccessibilityElements(in: content, identifier: "Open Destination", attribute: "accessibilityLabel").first
+    settingsAccessibilityElements(in: content, identifier: note.title, attribute: "accessibilityLabel")
+      .first { settingsAccessibilityAttribute($0, "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue }
   }
   try #require(await waitForSettingsAppKitState { settingsAccessibilityEnabled(openDestination()) == true })
 
@@ -10452,5 +10504,59 @@ func DictationHistoryDisablesOpenWhenTheOnlyNoteIsReplacedBeforeTrashPersists() 
   #expect(fixture.appState.workspace.notes.count == 1)
   #expect(fixture.appState.workspace.notes.first?.id != note.id)
   #expect(fixture.appState.trashedNotes.isEmpty)
-  #expect(await waitForSettingsAppKitState { settingsAccessibilityEnabled(openDestination()) == false })
+  #expect(await waitForSettingsAppKitState {
+    guard openDestination() == nil else { return false }
+    return ["accessibilityLabel", "accessibilityValue"].contains { attribute in
+      settingsAccessibilityElements(in: content, identifier: note.title, attribute: attribute)
+        .contains { settingsAccessibilityAttribute($0, "accessibilityRole") as? String == NSAccessibility.Role.staticText.rawValue }
+    }
+  })
+}
+
+@Test @MainActor
+func DictationHistoryOpensEachLiveDestinationThroughNotes() async throws {
+  let previousAccessibility = enableSettingsAccessibility()
+  defer { restoreSettingsAccessibility(previousAccessibility) }
+  let first = Note(title: "Synthetic first destination")
+  let second = Note(title: "Synthetic second destination")
+  let fixture = try await RuntimeFixture(finalText: nil, routingNotes: [first, second])
+  defer { fixture.releaseRuntime() }
+
+  var shownNoteIDs: [UUID] = []
+  fixture.runtime.installOpenNotesBridge { [state = fixture.appState] in
+    if let id = state.workspace.selectedNoteID {
+      shownNoteIDs.append(id)
+    }
+  }
+  let initialRevealCount = fixture.appState.historyNoteRevealCount
+  let existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+  fixture.runtime.openDictationHistory()
+  let window = try #require(NSApp.windows.first {
+    $0.isVisible && $0.title == "Dictation History" && !existingWindows.contains(ObjectIdentifier($0))
+  })
+  defer { window.close() }
+  let content = try #require(window.contentView)
+  try #require(await waitForSettingsAppKitState { fixture.history.generation > 0 })
+  let now = Date()
+  var record = DictationHistoryRecord(
+    id: UUID(), mode: .smartCapture, engine: .standard,
+    startedAt: now, completedAt: now, rawTranscript: "Synthetic words",
+    cleanupOutcome: .usedRaw, destination: .init(noteID: first.id, title: first.title),
+    insertionOutcome: .saved
+  )
+  record.filedDestinations = [first, second].map { .init(noteID: $0.id, title: $0.title) }
+  try #require(await fixture.history.save(record))
+
+  for note in [second, first] {
+    func destination() -> NSObject? {
+      settingsAccessibilityElements(in: content, identifier: note.title, attribute: "accessibilityLabel")
+        .first { settingsAccessibilityAttribute($0, "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue }
+    }
+    try #require(await waitForSettingsAppKitState { settingsAccessibilityEnabled(destination()) == true })
+    let link = try #require(destination())
+    #expect(performSettingsAccessibilityPress(link))
+    #expect(await waitForSettingsAppKitState { shownNoteIDs.last == note.id })
+  }
+  #expect(shownNoteIDs == [second.id, first.id])
+  #expect(fixture.appState.historyNoteRevealCount == initialRevealCount + 2)
 }

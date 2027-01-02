@@ -63,6 +63,42 @@ private let clientProfileID = UUID(
   #expect(attempts == 11)
 }
 
+@Test func readRetriesWithoutWebLinkOptInWhenOlderAppClosesConnection() throws {
+  let request = AgentWireRequest(
+    requestID: requestID, profileID: clientProfileID, credentialBase64: "",
+    command: .readNote(request: .init(noteID: UUID(), startLine: 2, maxLines: 3))
+  )
+  let page = AgentNotePage(
+    noteID: UUID(), title: "Legacy", revision: 1, body: "Body",
+    startLine: 2, endLine: 2, totalLineCount: 2, nextLine: nil,
+    modifiedAt: Date(timeIntervalSince1970: 1_000)
+  )
+  let response = AgentWorkspaceResponse.note(page: page)
+  let frame = try AgentWireFraming.encode(AgentWireResponse.success(
+    protocolVersion: request.protocolVersion, requestID: request.requestID, result: response
+  ))
+  var reads = [Data(), frame]
+  var written: [AgentWireRequest] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    write: { data, _ in
+      var buffer = data
+      written.append(try #require(AgentWireFraming.decodeFrame(AgentWireRequest.self, from: &buffer)))
+    },
+    read: { _, _ in reads.removeFirst() },
+    close: { _ in }
+  )
+  #expect(try client.send(request) == response)
+  #expect(written.count == 2)
+  let optedIn = try #require(written.first)
+  guard case .readNote(let read) = optedIn.command else {
+    Issue.record("Expected an opted-in note read")
+    return
+  }
+  #expect(read.includeWebLinks == true)
+  #expect(written.last == request)
+}
+
 @Test func missingSocketLaunchesThenConnectsWhenReady() throws {
   var attempts = 0
   var launches = 0
@@ -174,6 +210,98 @@ private let clientProfileID = UUID(
     _ = try client.send(request())
   }
   #expect(allowedWaits == [60, 20])
+}
+
+@Test(arguments: [
+  AgentWorkspaceCommand.readNote(request: .init(noteID: clientProfileID)),
+  .getCapabilities,
+])
+func noteReadAndCapabilitiesTimeOutFifteenSecondsAfterSend(
+  command: AgentWorkspaceCommand
+) throws {
+  let frame = try responseFrame(requestID: requestID)
+  var now: TimeInterval = 0
+  var allowedWaits: [TimeInterval] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    launch: {},
+    now: { now },
+    write: { _, _ in now = 9 },
+    read: { _, timeout in
+      allowedWaits.append(timeout)
+      now = 24
+      return frame
+    },
+    close: { _ in }
+  )
+
+  #expect(throws: AgentIPCClientError.responseTimedOut) {
+    _ = try client.send(request(command: command))
+  }
+  #expect(allowedWaits == [15])
+}
+
+@Test(arguments: [
+  AgentWorkspaceCommand.readNote(request: .init(noteID: clientProfileID)),
+  .getCapabilities,
+])
+func noteReadAndCapabilitiesAcceptResponsesWithinFifteenSeconds(
+  command: AgentWorkspaceCommand
+) throws {
+  let frame = try responseFrame(requestID: requestID)
+  var now: TimeInterval = 0
+  var allowedWaits: [TimeInterval] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    launch: {},
+    now: { now },
+    write: { _, _ in now = 9 },
+    read: { _, timeout in
+      allowedWaits.append(timeout)
+      now = 23.5
+      return frame
+    },
+    close: { _ in }
+  )
+
+  #expect(try client.send(request(command: command)) == .sharedNotes(notes: []))
+  #expect(allowedWaits == [15])
+}
+
+@Test(arguments: [
+  AgentWorkspaceCommand.listSharedNotes,
+  .appendText(
+    request: .init(
+      context: AgentWriteContext(
+        noteID: clientProfileID,
+        expectedRevision: 1,
+        operationID: requestID
+      ),
+      text: "hello"
+    )
+  ),
+])
+func otherCommandsKeepTheDefaultResponseBudget(
+  command: AgentWorkspaceCommand
+) throws {
+  let frame = try responseFrame(requestID: requestID)
+  var now: TimeInterval = 0
+  var allowedWaits: [TimeInterval] = []
+  let client = AgentIPCClient(
+    connect: { _ in 12 },
+    launch: {},
+    now: { now },
+    write: { _, _ in },
+    read: { _, timeout in
+      allowedWaits.append(timeout)
+      now = 59
+      return frame
+    },
+    close: { _ in }
+  )
+
+  #expect(try client.send(request(command: command)) == .sharedNotes(notes: []))
+  #expect(allowedWaits == [60])
 }
 
 @Test func prepareEventSubscriptionUsesLargerBoundedResponseBudget() throws {

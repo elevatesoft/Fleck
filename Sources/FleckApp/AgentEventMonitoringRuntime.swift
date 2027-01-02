@@ -278,7 +278,11 @@
         fileURL: directory.appendingPathComponent("delivery-ledger.json"),
         now: now
       )
-      let signingKeyStore = AgentEventSigningKeyStore()
+      let signingKeyStore = AgentEventSigningKeyStore(
+        secretStore: AgentFileSecretStore(
+          files: PrivateCredentialStore(applicationSupportURL: applicationSupportURL)
+        )
+      )
       let subscriptionService = AgentEventSubscriptionService(
         authority: authority,
         store: subscriptionStore,
@@ -1129,6 +1133,8 @@
         return
       }
       let activeProfileIDs = Set(profiles.filter { !$0.isRevoked }.map(\.id))
+      var unavailableSigningKeys: Set<String> = []
+      var retryKeyReads = false
       roundRobinOffset %= activeSubscriptions.count
       for offset in activeSubscriptions.indices {
         let index = (roundRobinOffset + offset) % activeSubscriptions.count
@@ -1153,6 +1159,16 @@
         guard ownerDeliveryControl.enabled else {
           pendingCaptureSubscriptions.remove(subscriptionID)
           captureRetryAt.removeValue(forKey: subscriptionID)
+          continue
+        }
+        do {
+          if try subscriptionService.isMissingRequiredKey(for: subscription, now: currentTime) {
+            unavailableSigningKeys.insert(subscriptionID)
+            continue
+          }
+        } catch {
+          retryKeyReads = true
+          unavailableSigningKeys.insert(subscriptionID)
           continue
         }
         guard outboxService.admitsDelivery(
@@ -1237,14 +1253,19 @@
         }
       }
       roundRobinOffset = (roundRobinOffset + 1) % activeSubscriptions.count
-      if let nextWake = nextWakeDate(subscriptions, now: now()) {
+      let nextWake = nextWakeDate(
+        subscriptions, now: now(), unavailableSigningKeys: unavailableSigningKeys
+      )
+      let retryWake = retryKeyReads ? currentTime.addingTimeInterval(30) : nil
+      if let nextWake = [nextWake, retryWake].compactMap({ $0 }).min() {
         scheduleWake(at: nextWake)
       }
     }
 
     private func nextWakeDate(
       _ subscriptions: [AgentEventPendingSubscription],
-      now currentTime: Date
+      now currentTime: Date,
+      unavailableSigningKeys: Set<String> = []
     ) -> Date? {
       var deadlines: [Date] = []
       for subscription in subscriptions {
@@ -1269,6 +1290,7 @@
           continue
         }
         deadlines.append(subscription.expiresAt)
+        if unavailableSigningKeys.contains(subscription.subscriptionID) { continue }
         if let retryAt = captureRetryAt[subscription.subscriptionID] {
           deadlines.append(
             currentTime.addingTimeInterval(
@@ -1354,6 +1376,15 @@
       guard let deliveryControl = subscription.deliveryControl,
         deliveryControl.binding == binding
       else { return .unavailable }
+      if deliveryControl.enabled {
+        do {
+          if try subscriptionService.isMissingRequiredKey(for: subscription, now: currentTime) {
+            return .paused
+          }
+        } catch {
+          return .unavailable
+        }
+      }
       guard let readinessMode = ownerApprovalReadinessMode(
         subscriptionID: subscription.subscriptionID,
         binding: binding

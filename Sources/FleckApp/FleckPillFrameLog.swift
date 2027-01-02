@@ -16,6 +16,7 @@ final class FleckPillFrameLog: NSObject, @unchecked Sendable {
   private var lastFlush = 0.0
   private var link: CADisplayLink?
   private weak var model: FleckPillLivePresentationModel?
+  private weak var errorModel: FleckErrorPresentationModel?
 
   init?(path: String) {
     guard path.hasPrefix("/"), path.hasSuffix(".log"),
@@ -28,20 +29,25 @@ final class FleckPillFrameLog: NSObject, @unchecked Sendable {
   }
 
   @MainActor
-  func attach(window: NSWindow, model: FleckPillLivePresentationModel) {
+  func attach(
+    window: NSWindow, model: FleckPillLivePresentationModel, errorModel: FleckErrorPresentationModel
+  ) {
     guard link == nil else { return }
     self.model = model
+    self.errorModel = errorModel
     let link = window.displayLink(target: self, selector: #selector(vsync(_:)))
     link.add(to: .main, forMode: .common)
     self.link = link
   }
 
   @MainActor @objc private func vsync(_ link: CADisplayLink) {
-    guard let model, model.state != .hidden else { return }
+    guard let model else { return }
+    let showsError = errorModel?.presentation != nil
+    guard model.state != .hidden || showsError else { return }
     let schedule = model.schedule
     append(String(
       format: "vsync %.6f %.6f %.6f %@ %d %d",
-      link.timestamp, link.targetTimestamp, CACurrentMediaTime(), "\(model.state)",
+      link.timestamp, link.targetTimestamp, CACurrentMediaTime(), showsError ? "error" : "\(model.state)",
       schedule.needsAnimation ? 1 : 0, schedule.sweepStart == nil ? 0 : 1
     ))
   }
@@ -52,6 +58,10 @@ final class FleckPillFrameLog: NSObject, @unchecked Sendable {
 
   func draw(start: CFTimeInterval, end: CFTimeInterval, generation: UInt64) {
     append(String(format: "draw %.6f %.6f %llu", start, end, generation))
+  }
+
+  func drawError(start: CFTimeInterval, end: CFTimeInterval, progress: Double) {
+    append(String(format: "error-draw %.6f %.6f %.6f", start, end, progress))
   }
 
   private func append(_ line: String) {

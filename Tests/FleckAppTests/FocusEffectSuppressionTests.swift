@@ -3,7 +3,7 @@ import Testing
 
 @testable import FleckApp
 
-private func fleckProductSource(_ relativePath: String) throws -> String {
+func fleckProductSource(_ relativePath: String) throws -> String {
   let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
@@ -108,7 +108,7 @@ func FocusEffectSuppressionKeepsKeyboardFocusAndTheFolderFocusCue() throws {
 
   let folderRows = try focusSection(
     of: notesPanel,
-    from: "private func folderRow(_ folder: Folder) -> some View {",
+    from: "private func folderRow(_ folder: Folder, index: Int) -> some View {",
     to: "private func folderEditor("
   )
   #expect(

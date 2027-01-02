@@ -59,9 +59,12 @@
       }
       .accessibilityElement(children: .contain)
       .transition(
-        motion.reduceMotion
-          ? .opacity
-          : .opacity.combined(with: .offset(y: -motion.offset))
+        .asymmetric(
+          insertion: motion.reduceMotion
+            ? .identity
+            : .opacity.combined(with: .offset(y: -motion.offset)).animation(motion.quick),
+          removal: .identity
+        )
       )
     }
 

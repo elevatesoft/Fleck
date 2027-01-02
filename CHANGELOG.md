@@ -4,6 +4,30 @@ All notable Fleck development changes are recorded here. An entry does not
 necessarily correspond to a public release. Packaging unchanged source does not
 add a changelog entry.
 
+## [2.1.0-beta.1] - 2026-12-30
+
+### Added
+
+- Add web links to notes, export notes as formatted PDFs, and choose custom note and theme colors.
+- Drag folder tabs to reorder them in Notes, just like note tabs.
+
+### Changed
+
+- Agent Access folder rows no longer repeat the “Includes future notes in …” line.
+- Fleck moves agent credentials out of Keychain while keeping your existing connections and access.
+- Tables no longer need blank lines around them. The Table and Chart controls sit below the grid without moving the surrounding text.
+- Neutral, Smoke, Pearl, and Frosted glass look more distinct in Notes and Settings. Notes text has better contrast on Light Smoke and Dark Pearl.
+- In Monochrome, the top bar matches the pinned Notes window. The pin uses the active theme's accent color, including custom accents.
+- Star words directly in Vocabulary. Vocabulary, Models, and Dictation Settings have clearer controls and empty states.
+- Note tabs start moving sooner when you drag them in the pinned window.
+- Dictation History groups dictations by day and lets you open saved notes or reveal your exact words.
+- Dictation matches note titles whether their numbers are spoken or written, such as 'Phase 21' and 'Phase twenty-one'. If similar titles are unclear, it goes to Inbox.
+
+### Fixed
+
+- Fleck now records from the microphone you choose in Settings.
+- After you open a link to another note, you can start typing straight away.
+
 ## [2.0.2] - 2027-01-01
 
 ### Fixed

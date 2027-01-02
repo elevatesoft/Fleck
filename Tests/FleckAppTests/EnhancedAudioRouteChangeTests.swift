@@ -73,6 +73,80 @@ import Testing
     #expect(abs(samples.count - 1_600) <= 64)
   }
 
+  @Test @MainActor
+  func enhancedAudioRecordsTheChosenMicrophoneAndNeverStartsTheMacsInput() throws {
+    let microphone = try FakeChosenMicrophone(sampleRate: 24_000, channels: 3)
+    let fixture = try RouteChangeFixture(
+      input: routeFormat(sampleRate: 48_000, channels: 1), microphone: microphone
+    )
+    #expect(fixture.capture.selectMicrophone(savedUID: "usb") == .selected(uid: "usb"))
+    try fixture.capture.start(level: { _ in })
+    microphone.deliver(0.25, seconds: 0.25)
+
+    let samples = try fixture.capture.stopAndTakeSamples()
+    #expect(abs(samples.count - 4_000) <= 64)
+    #expect(samples[200..<3_800].allSatisfy { abs($0 - 0.25) < 0.01 })
+    #expect(fixture.engine.formatRequests == 0)
+    #expect(fixture.engine.startCount == 0)
+  }
+
+  @Test @MainActor
+  func enhancedAudioKeepsRecordingOnTheMacsInputWhenTheChosenMicrophoneIsLost() async throws {
+    let microphone = try FakeChosenMicrophone(sampleRate: 48_000, channels: 1)
+    let fixture = try RouteChangeFixture(
+      input: routeFormat(sampleRate: 44_100, channels: 2), microphone: microphone
+    )
+    _ = fixture.capture.selectMicrophone(savedUID: "usb")
+    try fixture.capture.start(level: { _ in })
+    microphone.deliver(0.25, seconds: 0.15)
+    microphone.lose()
+    try await waitForRoute { fixture.engine.startCount == 1 }
+    try fixture.engine.deliver(value: -0.5, frames: 4_410)
+
+    #expect(fixture.interruptions.count == 0)
+    #expect(microphone.stopCount == 1)
+    fixture.engine.usableInputFormat = try routeFormat(sampleRate: 48_000, channels: 1)
+    fixture.postConfigurationChange()
+    try await waitForRoute { fixture.engine.startCount == 2 }
+
+    let samples = try fixture.capture.stopAndTakeSamples()
+    #expect(abs(samples.count - 4_000) <= 96)
+    #expect(samples[200..<2_200].allSatisfy { abs($0 - 0.25) < 0.01 })
+    #expect(samples[(samples.count - 1_300)..<(samples.count - 200)].allSatisfy { abs($0 + 0.5) < 0.01 })
+  }
+
+  @Test @MainActor
+  func enhancedAudioKeepsWhatItHeardWhenNoMicrophoneIsLeft() async throws {
+    let microphone = try FakeChosenMicrophone()
+    let fixture = try RouteChangeFixture(
+      input: routeFormat(sampleRate: 48_000, channels: 1), microphone: microphone
+    )
+    fixture.engine.usableInputFormat = nil
+    _ = fixture.capture.selectMicrophone(savedUID: "usb")
+    try fixture.capture.start(level: { _ in })
+    microphone.deliver(0.25, seconds: 0.15)
+    microphone.lose()
+    try await waitForRoute { fixture.interruptions.count == 1 }
+
+    let samples = try fixture.capture.stopAndTakeSamples()
+    #expect(abs(samples.count - 2_400) <= 64)
+    #expect(samples[200..<2_200].allSatisfy { abs($0 - 0.25) < 0.01 })
+  }
+
+  @Test(arguments: [true, false]) @MainActor
+  func enhancedAudioUsesTheMacsInputWhenTheChosenMicrophoneCannotRecord(isPresent: Bool) throws {
+    let fixture = try RouteChangeFixture(
+      input: routeFormat(sampleRate: 48_000, channels: 1),
+      microphone: isPresent ? FakeChosenMicrophone(startFails: true) : nil
+    )
+    _ = fixture.capture.selectMicrophone(savedUID: "usb")
+    try fixture.capture.start(level: { _ in })
+    try fixture.engine.deliver(value: 0.25, frames: 4_800)
+
+    #expect(fixture.engine.startCount == 1)
+    #expect(abs(try fixture.capture.stopAndTakeSamples().count - 1_600) <= 64)
+  }
+
   private enum RouteChangeTestError: Error {
     case startFailed
   }
@@ -92,13 +166,14 @@ import Testing
     let interruptions = RouteInterruptionCounter()
     let capture: EnhancedSystemAudioCapture
 
-    init(input: AVAudioFormat) throws {
+    init(input: AVAudioFormat, microphone: FakeChosenMicrophone? = nil) throws {
       engine = FakeEnhancedAudioInputEngine(input: input)
       capture = try EnhancedSystemAudioCapture(
         configuration: .inference,
         engine: engine,
         notificationCenter: center,
-        workspaceCenter: workspace
+        workspaceCenter: workspace,
+        openMicrophone: { _ in microphone }
       )
       let interruptions = interruptions
       _ = center.addObserver(
@@ -115,14 +190,22 @@ import Testing
 
   @MainActor
   private final class FakeEnhancedAudioInputEngine: EnhancedAudioInputEngine {
-    var usableInputFormat: AVAudioFormat?
+    private var inputFormat: AVAudioFormat?
+    private(set) var formatRequests = 0
+    var usableInputFormat: AVAudioFormat? {
+      get {
+        formatRequests += 1
+        return inputFormat
+      }
+      set { inputFormat = newValue }
+    }
     var startError: Error?
     private(set) var startCount = 0
     private(set) var tapFormats: [AVAudioFormat] = []
     private var tap: AVAudioNodeTapBlock?
 
     init(input: AVAudioFormat) {
-      usableInputFormat = input
+      inputFormat = input
     }
 
     var configurationChangeSender: AnyObject { self }

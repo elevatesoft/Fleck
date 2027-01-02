@@ -43,7 +43,7 @@
 
   struct PersonalDictionarySettingsSection: View {
     private enum Control: Hashable {
-      case copy, primary, secondary, row
+      case star, copy, primary, secondary, row
     }
 
     private enum Focus: Hashable {
@@ -68,7 +68,7 @@
     @State private var showsImporter = false
     @State private var showsDictionaryExporter = false
     @State private var showsCSVExporter = false
-    @State private var transferMenuAnchor = SettingsDropdownAnchor()
+    @State private var transferMenu = NotesOverflowMenu()
     @State private var sortMenuAnchor = SettingsDropdownAnchor()
     @FocusState private var isSortFocused: Bool
     @State private var isTransferHovered = false
@@ -155,7 +155,7 @@
       }
       .onDisappear {
         isViewPresent = false
-        transferMenuAnchor.dismiss()
+        transferMenu.cancel()
       }
       .sheet(
         isPresented: Binding(
@@ -238,7 +238,7 @@
     }
 
     private var transferButton: some View {
-      Button(action: { presentTransferMenu() }) {
+      Button(action: presentTransferMenu) {
         Path { path in
           for x in [5.0, 12.0, 19.0] {
             path.move(to: CGPoint(x: x, y: 12))
@@ -250,7 +250,7 @@
         .frame(width: 16, height: 16)
         .frame(width: 30, height: 30)
         .background(isTransferHovered ? ink.buttonFill : .clear, in: rounded(7))
-        .background(SettingsDropdownAnchorView(anchor: transferMenuAnchor).accessibilityHidden(true))
+        .background(NotesOverflowMenuAnchor(menu: transferMenu).accessibilityHidden(true))
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -469,11 +469,23 @@
       let revision = viewModel.revision
       if entries.isEmpty, edit == nil {
         if viewModel.entries.isEmpty {
-          emptyState(
-            "No words yet", detail: "Add a name or term that dictation keeps getting wrong."
+          SettingsEmptyState(
+            art: .correction(heard: "cooper netties", written: "Kubernetes"),
+            title: "No words yet",
+            detail: "Add a name or term that dictation keeps getting wrong.",
+            detailWidth: 250
           )
+          .padding(.vertical, 56)
         } else {
-          emptyState("No matches", detail: "Try another word or clear the search.")
+          SettingsEmptyState(
+            art: .symbol("magnifyingglass"), title: "No matches",
+            detail: "Nothing for “\(viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines))”.",
+            actionTitle: "Clear search", actionID: "settings-vocabulary-clear-search"
+          ) {
+            viewModel.query = ""
+            focusEditor(.search)
+          }
+          .padding(.vertical, 56)
         }
       } else {
         columnLabels
@@ -506,7 +518,11 @@
         )
       }
       if suggestions.isEmpty {
-        emptyState("No suggestions to review", detail: "New suggestions appear here.")
+        SettingsEmptyState(
+          art: .symbol("text.badge.checkmark"), title: "No suggestions to review",
+          detail: "New suggestions appear here."
+        )
+        .padding(.vertical, 56)
       } else {
         columnLabels
         LazyVStack(alignment: .leading, spacing: 0) {
@@ -534,47 +550,27 @@
       .accessibilityHidden(true)
     }
 
-    private func emptyState(_ title: String, detail: String) -> some View {
-      VStack(alignment: .leading, spacing: 3) {
-        text(title, size: 13.5, lineHeight: 20, weight: .medium)
-          .foregroundStyle(ink.primary)
-        text(detail, size: 13, lineHeight: 18)
-          .foregroundStyle(ink.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 14)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .combine)
-    }
-
-    private func isActive(_ id: UUID) -> Bool {
-      if hoveredID == id || copiedID == id { return true }
+    private func isHoveredOrFocused(_ id: UUID) -> Bool {
+      if hoveredID == id { return true }
       if case .row(id, _) = focus { return true }
       return false
     }
 
     private func wordRow<Actions: View>(
-      id: UUID, word: String, replaces: String, isStarred: Bool, isDimmed: Bool,
-      showsActions: Bool, highlighted: Bool, label: String, value: String, hint: String,
+      id: UUID, word: String, replaces: String, isDimmed: Bool,
+      highlighted: Bool, label: String, value: String, hint: String,
       open: @escaping () -> Void, @ViewBuilder actions: () -> Actions
     ) -> some View {
       let dimmed = highlighted ? ink.selectedCaption : ink.caption
       return HStack(spacing: 0) {
         Button(action: open) {
           HStack(spacing: 0) {
-            HStack(spacing: 8) {
-              text(word, size: 13.5, lineHeight: 20, weight: .medium)
-                .foregroundStyle(isDimmed ? dimmed : highlighted ? ink.selectedPrimary : ink.primary)
-                .lineLimit(1)
-              if isStarred {
-                VocabularyStar(isFilled: true, size: 12, ink: isDimmed ? dimmed : ink.secondary)
-                  .background(SettingsSearchProbe(identifier: "settings-vocabulary-entry-star-\(id.uuidString)"))
-              }
-            }
-            .padding(.trailing, 8)
-            .frame(minWidth: 0, maxWidth: Self.wordColumnWidth, alignment: .leading)
-            .layoutPriority(1)
+            text(word, size: 13.5, lineHeight: 20, weight: .medium)
+              .foregroundStyle(isDimmed ? dimmed : highlighted ? ink.selectedPrimary : ink.primary)
+              .lineLimit(1)
+              .padding(.trailing, 8)
+              .frame(minWidth: 0, maxWidth: Self.wordColumnWidth, alignment: .leading)
+              .layoutPriority(1)
             text(replaces, size: 13, lineHeight: 18)
               .foregroundStyle(isDimmed ? dimmed : highlighted ? ink.selectedSecondary : ink.secondary)
               .lineLimit(1)
@@ -592,10 +588,6 @@
         .accessibilityIdentifier("settings-vocabulary-entry-\(id.uuidString)")
         HStack(spacing: 2) { actions() }
           .fixedSize()
-          .frame(width: showsActions ? nil : 0, alignment: .trailing)
-          .opacity(showsActions ? 1 : 0)
-          .allowsHitTesting(showsActions)
-          .clipped()
       }
       .padding(.horizontal, 10)
       .background(highlighted ? palette.selection : .clear, in: rounded(7))
@@ -612,17 +604,23 @@
     }
 
     private func rowButton(
-      _ title: String, id: UUID, control: Control, isPrimary: Bool, action: @escaping () -> Void
+      _ title: String, id: UUID, control: Control, isPrimary: Bool, reserveTitle: String? = nil,
+      action: @escaping () -> Void
     ) -> some View {
       Button(action: action) {
-        text(title, size: 12.5, lineHeight: 18, weight: isPrimary ? .medium : .regular)
-          .foregroundStyle(isPrimary ? ink.primary : ink.secondary)
-          .lineLimit(1)
-          .fixedSize()
-          .padding(.horizontal, 9)
-          .frame(minHeight: isPrimary ? 24 : 26)
-          .background(isPrimary ? ink.buttonFill : .clear, in: rounded(6))
-          .contentShape(Rectangle())
+        ZStack {
+          if let reserveTitle {
+            text(reserveTitle, size: 12.5, lineHeight: 18).hidden()
+          }
+          text(title, size: 12.5, lineHeight: 18, weight: isPrimary ? .medium : .regular)
+        }
+        .foregroundStyle(isPrimary ? ink.primary : ink.secondary)
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 9)
+        .frame(minHeight: isPrimary ? 24 : 26)
+        .background(isPrimary ? ink.buttonFill : .clear, in: rounded(6))
+        .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .focusEffectDisabled()
@@ -633,7 +631,8 @@
     private func entryRow(
       _ entry: PersonalDictionaryEntry, expectedRevision: UInt64
     ) -> some View {
-      let active = isActive(entry.id)
+      let hoveredOrFocused = isHoveredOrFocused(entry.id)
+      let showsActions = hoveredOrFocused || copiedID == entry.id
       var value = entry.aliases.isEmpty
         ? ["Preferred form \(entry.preferredForm)"]
         : [
@@ -666,22 +665,28 @@
       return wordRow(
         id: entry.id, word: entry.preferredForm,
         replaces: replaces,
-        isStarred: entry.isPriority, isDimmed: !entry.isEnabled,
-        showsActions: active, highlighted: active,
+        isDimmed: !entry.isEnabled, highlighted: showsActions,
         label: "Edit \(entry.preferredForm)", value: value.joined(separator: ", "),
         hint: "Opens this dictionary entry for editing",
         open: edit
       ) {
-        rowButton(
-          copiedID == entry.id ? "Copied" : "Copy", id: entry.id, control: .copy,
-          isPrimary: false, action: copy
-        )
-        .accessibilityLabel("Copy \(entry.preferredForm)")
-        .accessibilityHint("Copies the saved spelling")
-        .accessibilityIdentifier("settings-vocabulary-entry-copy-\(entry.id.uuidString)")
-        rowButton("Edit", id: entry.id, control: .primary, isPrimary: true, action: edit)
-          .accessibilityLabel("Edit \(entry.preferredForm)")
-          .background(SettingsSearchProbe(identifier: "settings-vocabulary-edit-frame-\(entry.id.uuidString)"))
+        entryStar(entry, isVisible: entry.isPriority || hoveredOrFocused, highlighted: showsActions, action: star)
+        HStack(spacing: 2) {
+          rowButton(
+            copiedID == entry.id ? "Copied" : "Copy", id: entry.id, control: .copy,
+            isPrimary: false, reserveTitle: "Copied", action: copy
+          )
+          .accessibilityLabel("Copy \(entry.preferredForm)")
+          .accessibilityHint("Copies the saved spelling")
+          .accessibilityIdentifier("settings-vocabulary-entry-copy-\(entry.id.uuidString)")
+          rowButton("Edit", id: entry.id, control: .primary, isPrimary: true, action: edit)
+            .accessibilityLabel("Edit \(entry.preferredForm)")
+            .background(SettingsSearchProbe(identifier: "settings-vocabulary-edit-frame-\(entry.id.uuidString)"))
+        }
+        .opacity(showsActions ? 1 : 0)
+        .allowsHitTesting(showsActions)
+        .disabled(!showsActions)
+        .accessibilityHidden(!showsActions)
       }
       .contextMenu {
         Button(entry.isPriority ? "Unstar" : "Star", action: star)
@@ -694,6 +699,39 @@
       }
       .accessibilityAction(named: entry.isPriority ? "Unstar" : "Star", star)
       .accessibilityAction(named: entry.isEnabled ? "Disable" : "Enable", toggle)
+    }
+
+    private func entryStar(
+      _ entry: PersonalDictionaryEntry, isVisible: Bool, highlighted: Bool, action: @escaping () -> Void
+    ) -> some View {
+      let target = Focus.row(entry.id, .star)
+      let title = entry.isPriority ? "Unstar" : "Star"
+      return ZStack {
+        if isVisible {
+          Button(action: action) {
+            VocabularyStar(isFilled: entry.isPriority, size: 12, ink: starInk(
+              filled: entry.isPriority, on: highlighted ? palette.selection : SettingsPaperStyle.window(theme),
+              fallback: highlighted && theme.customColorRoles.contains(.selectionText) ? ink.selectedSecondary : ink.secondary))
+              .background(SettingsSearchProbe(identifier: "settings-vocabulary-entry-star-\(entry.id.uuidString)"))
+              .frame(width: 28, height: 28)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .focusEffectDisabled()
+          .focused($focus, equals: target)
+          .fleckNeutralControlOutline(isFocused: focus == target, cornerRadius: 6)
+          .help(title)
+          .accessibilityLabel("\(title) \(entry.preferredForm)")
+        }
+      }
+      .frame(width: 28, height: 28)
+    }
+
+    private func starInk(filled: Bool, on surface: Color, fallback: Color) -> Color {
+      guard filled, theme.customColorRoles.contains(.accent) else { return fallback }
+      return Color(nsColor: FleckColorContrast.accessibleForeground(
+        theme.nsColor(.accent), against: NSColor(surface), minimumContrast: theme.increasedContrast ? 7 : 4.5
+      ))
     }
 
     private func suggestionRow(
@@ -713,8 +751,7 @@
       let replaces = suggestion.observedForms.joined(separator: ", ")
       return wordRow(
         id: suggestion.id, word: suggestion.preferredForm, replaces: replaces,
-        isStarred: false, isDimmed: false, showsActions: true,
-        highlighted: isActive(suggestion.id),
+        isDimmed: false, highlighted: isHoveredOrFocused(suggestion.id),
         label: "Edit and approve \(suggestion.preferredForm)",
         value: replaces.isEmpty ? "Preferred spelling" : "Replaces \(replaces)",
         hint: "Reviews the preferred form and aliases before adding",
@@ -757,7 +794,8 @@
             viewModel.entryEditIsPriority.toggle()
           } label: {
             HStack(spacing: 7) {
-              VocabularyStar(isFilled: edit.isPriority, size: 14, ink: ink.secondary)
+              VocabularyStar(isFilled: edit.isPriority, size: 14, ink: starInk(
+                filled: edit.isPriority, on: palette.editorSurface, fallback: ink.secondary))
               text(edit.isPriority ? "Unstar" : "Star", size: 12.5, lineHeight: 18)
                 .foregroundStyle(ink.secondary)
             }
@@ -1111,37 +1149,34 @@
         viewModel.filter = .all
         if request.anchor == .vocabularySearch, showsFind { focusEditor(.search) }
       case _ where request.anchor.opensVocabularyTransferMenu:
-        presentTransferMenu(highlighting: request.anchor)
+        presentTransferMenu()
       default:
         break
       }
     }
 
-    private func presentTransferMenu(highlighting target: SettingsSearchTarget? = nil) {
+    private func presentTransferMenu() {
+      guard isViewPresent, selectedSection == .vocabulary, !hasModalPresentation else { return }
       let items = [
-        SettingsDropdownItem(
-          title: "Import Vocabulary…", help: "Preview entries before importing",
-          isHighlighted: target == .vocabularyImportDictionary
+        NotesCascadeItem(
+          "Import Vocabulary…", help: "Preview entries before importing"
         ) {
           showsImporter = true
         },
-        SettingsDropdownItem(
-          title: "Export Vocabulary Backup…",
-          help: "Includes saved entries and pending suggestions",
-          isHighlighted: target == .vocabularyExportDictionary
+        NotesCascadeItem(
+          "Export Vocabulary Backup…", help: "Includes saved entries and pending suggestions"
         ) {
           exportVocabularyBackup()
         },
-        SettingsDropdownItem(
-          title: "Export Visible Entries as CSV…",
-          help: "A CSV can’t restore your full vocabulary",
-          isHighlighted: target == .vocabularyExportCSV
+        NotesCascadeItem(
+          "Export Visible Entries as CSV…", help: "A CSV can’t restore your full vocabulary"
         ) {
           exportVocabularyCSV()
         },
       ]
-      let anchor = transferMenuAnchor
-      DispatchQueue.main.async { anchor.present(items, edge: .trailing) }
+      transferMenu.present(items, title: "Import or export", rightAligned: true) {
+        isViewPresent && selectedSection == .vocabulary && !hasModalPresentation
+      }
     }
 
     private func exportVocabularyBackup() {

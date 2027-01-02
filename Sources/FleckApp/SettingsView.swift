@@ -9,12 +9,12 @@
     static func snapshot(_ base: FleckThemeSnapshot, preferences: AppPreferences) -> FleckThemeSnapshot {
       var theme = base
       theme.notesSolidTheme = preferences.notesSolidTheme
-      guard let paint = NotesSolidPaint.resolve(
+      let paint = NotesSolidPaint.resolve(
         family: theme.notesSolidTheme?.rawValue ?? theme.colorTheme.rawValue,
         appearance: theme.appearance
       )
-      else { return theme }
-      return paint.applyToSettings(theme)
+      let base = paint?.applyToSettings(theme) ?? theme
+      return FleckCustomPalette.applying(preferences.customColors, to: base, settings: true)
     }
 
     static func isMonochrome(_ theme: FleckThemeSnapshot) -> Bool {
@@ -46,13 +46,14 @@
     }
 
     static func color(_ dark: Color, fallback: FleckThemeColor, theme: FleckThemeSnapshot) -> Color {
-      usesMonochromeInk(theme) ? dark : theme.color(fallback)
+      usesMonochromeInk(theme) && !theme.customColorRoles.contains(fallback) ? dark : theme.color(fallback)
     }
 
     static func primaryButtonColors(
       _ theme: FleckThemeSnapshot, highlighted: Bool, pressed: Bool
     ) -> (ink: NSColor, fill: NSColor) {
-      let accent = usesMonochromeInk(theme) ? NSColor(hex: "#575757")! : theme.nsColor(.accent)
+      let accent = usesMonochromeInk(theme) && !theme.customColorRoles.contains(.accent)
+        ? NSColor(hex: "#575757")! : theme.nsColor(.accent)
       let roundingMargin = 0.05
       let minimum = (theme.increasedContrast ? 7.0 : 5.5) + roundingMargin
       let useDarkInk = theme.appearance == .light
@@ -150,7 +151,8 @@
       color(Color(nsColor: NSColor(hex: "#4B4B4B")!), fallback: .border, theme: theme)
     }
     static func railFocus(_ theme: FleckThemeSnapshot) -> Color {
-      color(Color(nsColor: NSColor(hex: "#B6D5F5")!), fallback: .focusRing, theme: theme)
+      if theme.customColorRoles.contains(.focusRing) { return theme.color(.focusRing) }
+      return color(Color(nsColor: NSColor(hex: "#B6D5F5")!), fallback: .focusRing, theme: theme)
     }
     static func searchPanel(_ theme: FleckThemeSnapshot) -> Color {
       color(Color(nsColor: NSColor(hex: "#252525")!), fallback: .card, theme: theme)
@@ -378,6 +380,7 @@
     @State private var hoveredSection: SettingsSection?
     private let focusSearch: () -> Void
     private let compactRows: Bool
+    private let groupLabelInk: Color?
     private var destinationSpacing: CGFloat { compactRows ? 2 : 5 }
     private var groupSpacing: CGFloat { compactRows ? 4 : 9 }
     static func rowHeight(font: FleckUIFont, size: DynamicTypeSize, compact: Bool) -> CGFloat {
@@ -393,11 +396,13 @@
       selection: Binding<SettingsSection>,
       collapsedGroups: Binding<Set<SettingsSidebarGroup>> = .constant([]),
       compactRows: Bool = false,
+      groupLabelInk: Color? = nil,
       focusSearch: @escaping () -> Void = {}
     ) {
       _selection = selection
       _collapsedGroups = collapsedGroups
       self.compactRows = compactRows
+      self.groupLabelInk = groupLabelInk
       self.focusSearch = focusSearch
     }
 
@@ -562,7 +567,7 @@
           Text(title)
             .font(uiFont.font(size: SettingsPaperStyle.scaled(11, for: typeSize), weight: .semibold))
         }
-        .foregroundStyle(shellColor(SettingsPaperStyle.groupLabel(theme), .caption))
+        .foregroundStyle(groupLabelInk ?? shellColor(SettingsPaperStyle.groupLabel(theme), .caption))
         .padding(.leading, 7)
         .frame(maxWidth: .infinity, minHeight: headingHeight, alignment: .leading)
         .contentShape(Rectangle())
@@ -939,6 +944,7 @@
 
     var body: some View {
       let paper = raisesSelection && SettingsPaperStyle.isMonochrome(theme) && theme.appearance == .light
+        && !theme.customColorRoles.contains(.selectionFill)
       let hex = { (value: String) in Color(nsColor: NSColor(hex: value)!) }
       let track = RoundedRectangle(cornerRadius: 6)
       let highContrast = theme.increasedContrast || contrast == .increased
@@ -1969,7 +1975,10 @@
           Text("Color theme")
             .font(uiFont.font(size: SettingsPaperStyle.scaled(13, for: dynamicTypeSize),
               weight: .semibold))
-            .foregroundStyle(SettingsPaperStyle.color(Self.headingColor, fallback: .textPrimary, theme: theme))
+            .foregroundStyle(
+              SettingsPaperStyle.color(Self.headingColor,
+                fallback: theme.appearance == .light ? .textSecondary : .textPrimary, theme: theme)
+            )
             .frame(minHeight: captionHeight, alignment: .leading)
             .accessibilityLabel("Color theme")
           Text("\(selection.title) is selected.")
@@ -2490,7 +2499,9 @@
         onHighlight: { if searchResultsAreCurrent { highlightedSearchTarget = $0 } },
         onActivate: { if searchResultsAreCurrent { activateSearchResult($0) } },
         onCancel: cancelSettingsSearch,
-        fromIconRail: isRailCollapsed
+        fromIconRail: isRailCollapsed,
+        glassDetailInk: isRailCollapsed ? nil : glassSurface?.lightSmokeInk(
+          .textSecondary, theme: theme, style: appState.preferences.monochromeGlassStyle)
       )
     }
 
@@ -2526,7 +2537,10 @@
     }
 
     private var expandedSettingsSidebar: some View {
-      SettingsSidebarSurface(hasGlassBackdrop: glassSurface != nil) {
+      let groupLabelInk = glassSurface?.lightSmokeInk(
+        .caption, theme: theme, style: appState.preferences.monochromeGlassStyle
+      )
+      return SettingsSidebarSurface(hasGlassBackdrop: glassSurface != nil) {
         VStack(alignment: .leading, spacing: 0) {
           sidebarSearchField
           ZStack(alignment: .topLeading) {
@@ -2534,6 +2548,7 @@
               selection: sectionSelection,
               collapsedGroups: $collapsedSidebarGroups,
               compactRows: !sidebarFits(compact: false),
+              groupLabelInk: groupLabelInk,
               focusSearch: { searchFocusRequest = UUID() }
             )
             .opacity(isSearching ? 0 : 1)
@@ -3304,7 +3319,7 @@
           HStack {
             dictationReadinessButton
             Spacer()
-            modelsLink.buttonStyle(DictationPaperButtonStyle(minWidth: 97, labelFont: dictationActionFont))
+            modelsLink.buttonStyle(DictationPaperButtonStyle(minWidth: 97))
           }
           .padding(.top, 3)
         } else {
@@ -3373,7 +3388,7 @@
         Button("Check readiness…") {
           isReadinessPopoverPresented.toggle()
         }
-        .buttonStyle(DictationPaperButtonStyle(minWidth: 126, labelFont: dictationActionFont))
+        .buttonStyle(DictationPaperButtonStyle(minWidth: 126))
       } else {
         Button {
           isReadinessPopoverPresented.toggle()
@@ -3494,10 +3509,6 @@
 
     private var readinessFont: Font {
       uiFont.font(size: SettingsPaperStyle.scaled(13, for: typeSize), weight: .medium)
-    }
-
-    private var dictationActionFont: Font {
-      uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize))
     }
 
     private func readinessColor(_ dark: String, _ light: String) -> Color {
@@ -3782,18 +3793,23 @@
       options: [(value: Selection, title: String)],
       disabled: Set<Selection> = []
     ) -> some View {
-      SettingsPaperMenuSelector(
+      let width = SettingsPaperStyle.scaled(190, for: typeSize)
+      return SettingsPaperMenuSelector(
         title: title,
         selection: selection,
         options: options,
         disabledValues: disabled,
         menuEdge: .trailing,
-        minWidth: SettingsPaperStyle.scaled(190, for: typeSize)
+        maximumLabelWidth: width,
+        compressesWhenNarrow: true,
+        contentSpacing: 8
       )
+      .frame(width: width)
     }
 
     private var experienceAndHistory: some View {
-      dictationRows(.experience) {
+      let historyButtonStyle = DictationPaperButtonStyle(minWidth: SettingsPaperStyle.scaled(112, for: typeSize))
+      return dictationRows(.experience) {
         if usesPaperPane {
           paperDictationHistoryToggles
         } else {
@@ -3809,7 +3825,7 @@
           .accessibilityLabel("Open Dictation History")
           .accessibilityIdentifier("fleck-settings-open-dictation-history")
           if usesPaperPane {
-            open.buttonStyle(DictationPaperButtonStyle(minWidth: 105))
+            open.buttonStyle(historyButtonStyle)
           } else {
             open
           }
@@ -3825,7 +3841,7 @@
             showsHistoryClearConfirmation = true
           }
           if usesPaperPane {
-            clear.buttonStyle(DictationPaperButtonStyle(minWidth: 105, labelFont: dictationActionFont))
+            clear.buttonStyle(historyButtonStyle)
           } else {
             clear
           }
@@ -3953,7 +3969,7 @@
             Text(title)
               .font(uiFont.font(
                 size: SettingsPaperStyle.scaled(13, for: typeSize),
-                weight: .regular
+                weight: .medium
               ))
               .foregroundStyle(shellColor(Color(nsColor: NSColor(hex: "#ECECEA")!), .textPrimary))
               .frame(minHeight: 18, alignment: .leading)
@@ -3998,7 +4014,7 @@
       if usesPaperPane {
         VStack(alignment: .leading, spacing: 9) {
           Text(group.rawValue)
-            .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize), weight: .medium))
+            .font(uiFont.font(size: SettingsPaperStyle.scaled(12, for: typeSize), weight: .semibold))
             .foregroundStyle(SettingsPaperStyle.section(theme))
             .frame(minHeight: 17)
             .accessibilityAddTraits(.isHeader)
@@ -4253,11 +4269,10 @@
 
   private struct DictationPaperButtonStyle: ButtonStyle {
     var minWidth: CGFloat = 0
-    var labelFont: Font? = nil
 
     func makeBody(configuration: Configuration) -> some View {
       configuration.label.modifier(
-        DictationPaperControlSurface(minWidth: minWidth, isPressed: configuration.isPressed, labelFont: labelFont)
+        DictationPaperControlSurface(minWidth: minWidth, isPressed: configuration.isPressed)
       )
     }
   }
@@ -4291,23 +4306,17 @@
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.isEnabled) private var isEnabled
     let minWidth: CGFloat
-    var horizontalPadding: CGFloat = 10
-    var isPressed = false
-    var alignment: Alignment = .center
-    var labelFont: Font? = nil
+    let isPressed: Bool
 
     func body(content: Content) -> some View {
-      let shape = RoundedRectangle(cornerRadius: 5)
+      let shape = RoundedRectangle(cornerRadius: 7)
       return content
-        .font(labelFont ?? uiFont.font(
-          size: SettingsPaperStyle.scaled(12, for: typeSize),
-          weight: theme.increasedContrast ? .regular : .light
-        ))
+        .font(uiFont.font(size: SettingsPaperStyle.scaled(12.5, for: typeSize)))
         .foregroundStyle(SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#ECECEA")!),
           fallback: .textPrimary, theme: theme))
-        .padding(.horizontal, horizontalPadding)
+        .padding(.horizontal, 10)
         .padding(.vertical, 3)
-        .frame(minWidth: minWidth, minHeight: 27, alignment: alignment)
+        .frame(minWidth: minWidth, minHeight: 27)
         .fleckHoverFill(in: shape)
         .background(SettingsPaperStyle.color(Color(nsColor: NSColor(hex: "#3A3A3A")!),
           fallback: .raised, theme: theme), in: shape)

@@ -1,6 +1,7 @@
 #if os(macOS)
   import Darwin
   import Dispatch
+  import FleckCore
   import Foundation
   import Logging
   import MCP
@@ -29,11 +30,24 @@
       return server
     }
 
-    static func run(profileID: UUID) async throws {
-      let client = AgentWorkspaceClient(profileID: profileID)
-      let listTools: ToolListHandler = {
-        FleckMCPToolRegistry.tools(for: try client.capabilities())
+    static func toolListHandler(client: AgentWorkspaceClient) -> ToolListHandler {
+      {
+        do {
+          return FleckMCPToolRegistry.tools(for: try client.capabilities())
+        } catch AgentIPCClientError.responseTimedOut {
+          throw FleckMCPToolRegistry.toolListTimeoutError
+        } catch let error as AgentWorkspaceError
+          where error.code == .fleckUnavailable
+            && error.recoveryAction == FleckMCPToolRegistry.responseTimeoutHint
+        {
+          throw FleckMCPToolRegistry.toolListTimeoutError
+        }
       }
+    }
+
+    static func run(profileID: UUID) async throws {
+      let client = AgentWorkspaceClient(profileID: profileID, recoverMissingCredential: true)
+      let listTools = toolListHandler(client: client)
       let callTool: ToolHandler = { parameters in
         FleckMCPToolRegistry.call(parameters, client: client)
       }

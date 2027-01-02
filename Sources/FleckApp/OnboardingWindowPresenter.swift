@@ -88,6 +88,8 @@
 
   struct FleckPinnedNotesRoot: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.pinnedNotesSession) private var pinnedNotesSession
+    var isRestored = false
     #if FLECK_APPLE_DICTATION_ONLY
     @ObservedObject var dictationRuntime: AppleToolbarDictation
     #else
@@ -134,9 +136,16 @@
               $0.pinnedPanelWidth = size.width
               $0.pinnedPanelHeight = size.height
             }
+          },
+          isRestored: isRestored,
+          onCompletedWindow: { [appState] window in
+            pinnedNotesSession?.track(window) { appState.workspace.selectedNoteID }
           }
         )
       )
+      .onChange(of: appState.workspace.selectedNoteID) {
+        if gateState == .complete { pinnedNotesSession?.selectionChanged() }
+      }
       #if !FLECK_APPLE_DICTATION_ONLY
       .task {
         await onboarding.bootstrap()
@@ -187,6 +196,15 @@
     }
   }
 
+  final class WindowAttachmentView: NSView {
+    var onAttach: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if window != nil { onAttach?() }
+    }
+  }
+
   struct OnboardingWindowPresenter: NSViewRepresentable {
     nonisolated static let windowIdentifier = "pinned-notes"
     nonisolated static let onboardingTitle = "Welcome to Fleck"
@@ -198,6 +216,8 @@
     let gateState: OnboardingGateState
     let completedSize: NSSize
     let onCompletedResize: (NSSize) -> Void
+    var isRestored = false
+    var onCompletedWindow: (NSWindow) -> Void = { _ in }
 
     nonisolated static func clampedCompletedSize(
       _ size: NSSize,
@@ -230,19 +250,26 @@
       Coordinator()
     }
 
-    func makeNSView(context _: Context) -> NSView {
-      NSView(frame: .zero)
+    func makeNSView(context _: Context) -> WindowAttachmentView {
+      WindowAttachmentView(frame: .zero)
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-      DispatchQueue.main.async {
-        context.coordinator.apply(
-          gateState: gateState,
-          completedSize: completedSize,
-          onCompletedResize: onCompletedResize,
-          to: view.window
-        )
+    func updateNSView(_ view: WindowAttachmentView, context: Context) {
+      let coordinator = context.coordinator
+      let apply = { [weak view] in
+        DispatchQueue.main.async {
+          coordinator.apply(
+            gateState: gateState,
+            completedSize: completedSize,
+            onCompletedResize: onCompletedResize,
+            to: view?.window,
+            isRestored: isRestored,
+            onCompletedWindow: onCompletedWindow
+          )
+        }
       }
+      view.onAttach = apply
+      apply()
     }
 
     @MainActor
@@ -251,6 +278,8 @@
       private var appliedState: OnboardingGateState?
       private weak var observedWindow: NSWindow?
       private var onCompletedResize: ((NSSize) -> Void)?
+      private var onCompletedWindow: ((NSWindow) -> Void)?
+      private var visibilityObservation: NSKeyValueObservation?
       private var isTitlebarReconcileScheduled = false
 
       init(
@@ -270,9 +299,13 @@
         gateState: OnboardingGateState,
         completedSize: NSSize,
         onCompletedResize: @escaping (NSSize) -> Void,
-        to window: NSWindow?
+        to window: NSWindow?,
+        isRestored: Bool = false,
+        onCompletedWindow: @escaping (NSWindow) -> Void = { _ in }
       ) {
         guard let window else { return }
+        window.isRestorable = false
+        self.onCompletedWindow = onCompletedWindow
         observe(window: window, onCompletedResize: onCompletedResize)
         guard appliedState != gateState else {
           reconcileTitlebar()
@@ -292,7 +325,17 @@
           setOnboardingChrome(for: window, enabled: false)
           window.title = OnboardingWindowPresenter.completedTitle
           window.contentMinSize = OnboardingWindowPresenter.completedMinimumSize
-          applyCompletedBounds(to: window, requestedSize: completedSize)
+          if isRestored {
+            let maximum = OnboardingWindowPresenter.maximumCompletedContentSize(
+              for: window, visibleFrame: visibleFrameProvider(window))
+            window.contentMaxSize = maximum
+            window.contentMinSize = NSSize(
+              width: min(window.contentMinSize.width, maximum.width),
+              height: min(window.contentMinSize.height, maximum.height))
+          } else {
+            applyCompletedBounds(to: window, requestedSize: completedSize)
+          }
+          if window.isVisible { onCompletedWindow(window) }
         case .blocked, .loading:
           break
         }
@@ -374,6 +417,12 @@
           name: NSWindow.didChangeScreenNotification,
           object: window
         )
+        visibilityObservation = window.observe(\.isVisible) { [weak self] window, _ in
+          MainActor.assumeIsolated {
+            guard let self, self.appliedState == .complete, window.isVisible else { return }
+            self.onCompletedWindow?(window)
+          }
+        }
       }
 
       @objc private func scheduleTitlebarReconcile(_: Notification) {

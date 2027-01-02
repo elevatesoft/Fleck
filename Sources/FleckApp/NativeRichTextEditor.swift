@@ -1,5 +1,6 @@
 #if os(macOS)
   import AppKit
+  import Combine
   import CoreGraphics
   import CoreImage
   import CoreText
@@ -288,6 +289,67 @@
 
     /// Tells the dictation runtime that the editor moved to another text view.
     var onTextViewReplacement: ((NSTextView?) -> Void)?
+
+    @MainActor private final class NoteLinkFocus {
+      let noteID: UUID
+      weak var window: NSWindow?
+      weak var origin: NSResponder?
+      var inputMonitor: Any?
+      var cancellation: AnyCancellable?
+
+      init(noteID: UUID, window: NSWindow) {
+        self.noteID = noteID
+        self.window = window
+        origin = window.firstResponder
+      }
+
+      isolated deinit {
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+      }
+    }
+
+    private var pendingNoteLinkFocus: NoteLinkFocus?
+
+    func cancelNoteLinkFocus() {
+      pendingNoteLinkFocus = nil
+    }
+
+    func requestNoteLinkFocus(_ noteID: UUID, workspace: AnyPublisher<Workspace, Never>) {
+      cancelNoteLinkFocus()
+      guard let window = textView?.window ?? NSApp?.currentEvent?.window, window.isKeyWindow else { return }
+      let request = NoteLinkFocus(noteID: noteID, window: window)
+      pendingNoteLinkFocus = request
+      request.inputMonitor = NSEvent.addLocalMonitorForEvents(
+        matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+      ) { [weak self] event in
+        MainActor.assumeIsolated { self?.cancelNoteLinkFocus() }
+        return event
+      }
+      let resigned = NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification, object: window)
+      request.cancellation = workspace.filter { $0.selectedNoteID != noteID }.map { _ in () }
+        .merge(with: resigned.map { _ in () })
+        .first()
+        .sink { [weak self] in self?.cancelNoteLinkFocus() }
+      if let textView { noteLinkEditorDidAttach(textView) }
+    }
+
+    fileprivate func noteLinkEditorDidAttach(_ editor: NSTextView) {
+      guard let request = pendingNoteLinkFocus, editor === textView,
+        editor.window != nil,
+        (editor.enclosingScrollView as? NativeEditorScrollView)?.noteID == request.noteID
+      else { return }
+      DispatchQueue.main.async { [weak self, weak editor, weak request] in
+        guard let self, let request, self.pendingNoteLinkFocus === request else { return }
+        self.cancelNoteLinkFocus()
+        guard let editor, self.textView === editor,
+          let window = request.window, window.isKeyWindow, editor.window === window,
+          (editor.enclosingScrollView as? NativeEditorScrollView)?.noteID == request.noteID,
+          !editor.isHiddenOrHasHiddenAncestor, self.canPerformBodyCommand,
+          window.firstResponder === window || window.firstResponder === request.origin || window.firstResponder == nil
+        else { return }
+        _ = window.makeFirstResponder(editor)
+      }
+    }
 
     private func hideFindInterface(in textView: NSTextView?) {
       guard textView?.usesFindBar == true else { return }
@@ -1852,6 +1914,7 @@
       let palette: FleckThemePalette
       let liveNoteIDs: Set<UUID>
       var noteLinkTitles: [UUID: String] = [:]
+      var noteLinkInkHex: String? = nil
       let isEnabled: Bool
       let reduceTransparency: Bool
       let showScrollEdgeBlur: Bool
@@ -1897,7 +1960,7 @@
           $0.liveNoteIDs != current.liveNoteIDs
         } ?? true
         noteLinkTitlesChanged = previous.map {
-          $0.noteLinkTitles != current.noteLinkTitles
+          $0.noteLinkTitles != current.noteLinkTitles || $0.noteLinkInkHex != current.noteLinkInkHex
         } ?? true
         isEnabledChanged = previous.map { $0.isEnabled != current.isEnabled } ?? true
         reduceTransparencyChanged = previous.map {
@@ -2005,6 +2068,7 @@
         palette: theme.palette,
         liveNoteIDs: liveNoteIDs,
         noteLinkTitles: noteLinkTitles,
+        noteLinkInkHex: theme.noteLinkInkHex,
         isEnabled: isEnabled,
         reduceTransparency: reduceTransparency,
         showScrollEdgeBlur: showScrollEdgeBlur,
@@ -2145,6 +2209,9 @@
       textView.onRequestNoteLink = nil
       textView.onOpenNoteLink = nil
       textView.onUnavailableNoteLink = nil
+      textView.closeWebLinkCard()
+      textView.webLinkNote = nil
+      textView.webLinkCommands = nil
       textView.cancelDeferredHistoryPresentation()
       textView.clearExpectedDictationBodies()
       textView.clearDictationMarkerTargets()
@@ -2282,7 +2349,7 @@
       }
       let chartsChanged = document.inlineCharts.update(
         source: source, theme: theme, appearance: chromeAppearance,
-        isVisible: isVisible, isEnabled: isEnabled, remap: remap,
+        isVisible: isVisible, isEnabled: isEnabled, reduceMotion: reduceMotion, remap: remap,
         commands: commands, currentNote: noteDataContext
       )
       let tablesChanged = document.inlineTables.update(
@@ -2298,9 +2365,22 @@
       textView.onRequestNoteLink = onRequestNoteLink
       textView.onOpenNoteLink = onOpenNoteLink
       textView.onUnavailableNoteLink = onUnavailableNoteLink
+      textView.webLinkNote = isVisible && isEnabled ? noteDataContext : nil
+      textView.webLinkCommands = commands
+      if !isVisible || !isEnabled || textView.webLinkTheme != theme {
+        textView.closeWebLinkCard()
+      }
+      textView.webLinkTheme = theme
+      let linkInk = theme.nsColor(.link)
+      if textView.linkTextAttributes?[.foregroundColor] as? NSColor != linkInk {
+        textView.linkTextAttributes = [
+          .foregroundColor: linkInk,
+          .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
+      }
       if refresh {
         textView.refreshNoteLinks(
-          accentColorHex: theme.palette[.accent],
+          accentColorHex: theme.noteLinkInkHex,
           liveNoteIDs: liveNoteIDs,
           noteLinkTitles: noteLinkTitles
         )
@@ -2829,7 +2909,7 @@
 
       fileprivate func refreshEditedNoteLinks(in textView: ListAwareTextView) {
         textView.refreshNoteLinks(
-          accentColorHex: parent.theme.palette[.accent],
+          accentColorHex: parent.theme.noteLinkInkHex,
           liveNoteIDs: parent.liveNoteIDs,
           noteLinkTitles: parent.noteLinkTitles,
           ensuringLayout: false
@@ -2838,10 +2918,21 @@
 
       func undoManager(for view: NSTextView) -> UndoManager? { history }
 
+      func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let editor = textView as? ListAwareTextView, EditorWebLink.url(from: link) != nil else {
+          return false
+        }
+        if let target = editor.webLinkTarget(at: charIndex) {
+          editor.presentWebLink(target, mode: .card)
+        }
+        return true
+      }
+
       func textDidChange(_ notification: Notification) {
         guard !isApplyingExternalContent, let textView = notification.object as? NSTextView else {
           return
         }
+        (textView as? ListAwareTextView)?.closeWebLinkCard()
         let signpostState = FleckPerformanceSignposts.signposter.beginInterval(
           FleckPerformanceSignposts.editorChange
         )
@@ -2975,6 +3066,52 @@
     private var dictationMarkerTargets: [UUID: DictationMarkerTarget] = [:]
     private var isRestoringDictationMarker = false
 
+    override func setSpellingState(_ value: Int, range: NSRange) {
+      let spelling = NSAttributedString.SpellingState.spelling.rawValue
+      guard value & spelling != 0, let storage = textStorage,
+        range.location != NSNotFound, range.length > 0, NSMaxRange(range) <= storage.length
+      else {
+        super.setSpellingState(value, range: range)
+        return
+      }
+
+      let withoutSpelling = value & ~spelling
+      let end = NSMaxRange(range)
+      var cursor = range.location
+      let links = noteLinkPresentationLinks
+      var first = 0
+      var limit = links.count
+      while first < limit {
+        let middle = first + (limit - first) / 2
+        if NSMaxRange(links[middle].range) <= cursor {
+          first = middle + 1
+        } else {
+          limit = middle
+        }
+      }
+      while first < links.count, links[first].range.location < end {
+        let link = links[first].range
+        if cursor < link.location {
+          setWebAwareSpellingState(value, in: cursor..<link.location, storage: storage)
+        }
+        let start = max(cursor, link.location)
+        cursor = min(end, NSMaxRange(link))
+        super.setSpellingState(withoutSpelling, range: NSRange(start..<cursor))
+        first += 1
+      }
+      if cursor < end {
+        setWebAwareSpellingState(value, in: cursor..<end, storage: storage)
+      }
+    }
+
+    private func setWebAwareSpellingState(_ value: Int, in range: Range<Int>, storage: NSTextStorage) {
+      let withoutSpelling = value & ~NSAttributedString.SpellingState.spelling.rawValue
+      storage.enumerateAttribute(.link, in: NSRange(range), options: .longestEffectiveRangeNotRequired) {
+        link, run, _ in
+        super.setSpellingState(link == nil ? value : withoutSpelling, range: run)
+      }
+    }
+
     func performAfterExternalContent(_ work: @escaping () -> Void) {
       guard isApplyingExternalContent else { return work() }
       afterExternalContentWork.append(work)
@@ -2983,6 +3120,7 @@
     func setApplyingExternalContent(_ applying: Bool) {
       isApplyingExternalContent = applying
       if applying {
+        closeWebLinkCard()
         cancelDeferredHistoryPresentation()
         return
       }
@@ -3133,6 +3271,13 @@
     var onRequestNoteLink: ((NSRange) -> Void)?
     var onOpenNoteLink: ((UUID) -> Void)?
     var onUnavailableNoteLink: (() -> Void)?
+    var webLinkNote: (() -> Note?)?
+    weak var webLinkCommands: EditorCommands?
+    var webLinkTheme = FleckThemeSnapshot.initial
+    var webLinkPopover: NSPopover?
+    var openWebLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    private var linkModifierMonitor: Any?
+    private var showsCommandLinkCursor = false
     var inlineImageStore: InlineNoteImageStore?
     var onInlineImageError: ((String) -> Void)?
     var checklistAccentColor = FleckThemeSnapshot.initial.nsColor(.accent) {
@@ -4450,13 +4595,31 @@
       super.mouseMoved(with: event)
       let point = convert(event.locationInWindow, from: nil)
       updateHoveredChecklistMarker(at: point)
-      imageEditing.updateHoverCursor(at: point)
+      if imageEditing.updateHoverCursor(at: point) {
+        showsCommandLinkCursor = false
+      } else {
+        updateCommandLinkCursor(at: point, modifiers: event.modifierFlags)
+      }
     }
 
     override func mouseExited(with event: NSEvent) {
       super.mouseExited(with: event)
       updateHoveredChecklistMarker(at: nil)
       imageEditing.clearHoverCursor()
+      showsCommandLinkCursor = false
+    }
+
+    private func updateCommandLinkCursor(at point: NSPoint, modifiers: NSEvent.ModifierFlags) {
+      if modifiers.contains(.command), isSelectable, visibleRect.contains(point),
+        let index = characterIndex(atViewPoint: point),
+        webLinkURL(at: index) != nil || noteLinkPresentationLinks.contains(where: { NSLocationInRange(index, $0.range) })
+      {
+        showsCommandLinkCursor = true
+        NSCursor.pointingHand.set()
+      } else if showsCommandLinkCursor {
+        showsCommandLinkCursor = false
+        if NSCursor.current === NSCursor.pointingHand { NSCursor.iBeam.set() }
+      }
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -4801,8 +4964,7 @@
     }
 
     /// Refuses an edit that would change part of a hidden chart marker, join
-    /// other text onto its line, or change the blank line that ties it to its
-    /// table; any of these would turn the chart back into text.
+    /// other text onto its line, or break the separator tying it to its table.
     fileprivate func chartMetadataSurvives(_ range: NSRange, replacement: String?) -> Bool {
       guard range.location != NSNotFound, let replacement,
         let charts = (superview as? NativeEditorDocumentView)?.inlineCharts, charts.hasHiddenCharacters
@@ -4811,27 +4973,32 @@
       func isLineBreak(_ character: unichar?) -> Bool {
         character.map { $0 == 0x0A || $0 == 0x0D } ?? true
       }
-      for marker in charts.hiddenMarkerRanges {
+      for (marker, separator, allowsDirectAttachment) in charts.hiddenChartBoundaries {
         if range.location <= marker.location && NSMaxRange(range) >= NSMaxRange(marker) && range.length > 0 {
           continue
         }
         if range.location < NSMaxRange(marker) && NSMaxRange(range) > marker.location { return false }
         if range.location > marker.location && range.location < NSMaxRange(marker) { return false }
-        if marker.location > 0 {
-          var lineStart = 0
-          var lineEnd = 0
-          var tableEnd = 0
-          let blank = text.lineRange(for: NSRange(location: marker.location - 1, length: 0))
-          text.getLineStart(
-            &lineStart, end: &lineEnd, contentsEnd: &tableEnd,
-            for: NSRange(location: max(blank.location - 1, 0), length: 0)
-          )
-          let boundary = NSRange(location: tableEnd, length: marker.location - tableEnd)
-          if range.length > 0 && NSIntersectionRange(range, boundary).length > 0 { return false }
-          if range.location > boundary.location && range.location <= marker.location { return false }
-          if range.location == boundary.location && range.length == 0
-            && replacement.rangeOfCharacter(from: .newlines) != nil
-          { return false }
+        if NSIntersectionRange(range, separator).length > 0
+          || (range.location > separator.location && range.location <= marker.location)
+          || (range.location == separator.location && range.length == 0
+            && replacement.rangeOfCharacter(from: .newlines) != nil)
+        {
+          guard allowsDirectAttachment, range.location >= separator.location, NSMaxRange(range) <= marker.location
+          else { return false }
+          let existing = text.substring(with: separator) as NSString
+          let local = NSRange(location: range.location - separator.location, length: range.length)
+          let updated = existing.replacingCharacters(in: local, with: replacement)
+          let lines = updated.split(omittingEmptySubsequences: false, whereSeparator: {
+            switch $0 {
+            case "\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}": true
+            default: false
+            }
+          })
+          guard (2...3).contains(lines.count), lines.first?.isEmpty == true, lines.last?.isEmpty == true,
+            lines.count == 2 || lines[1].trimmingCharacters(in: .whitespaces).isEmpty
+          else { return false }
+          continue
         }
         if range.location == NSMaxRange(marker) {
           let after = replacement.utf16.first
@@ -6045,6 +6212,7 @@
       let hasRichFormatting = pasteboard.data(forType: .rtf) != nil
         || pasteboard.data(forType: .rtfd) != nil
         || pasteboard.data(forType: .html) != nil
+      if !hasRichFormatting, !hasMarkedText(), let plainText, pasteWebLink(plainText) { return }
 
       performPaste(
         context: context,
@@ -6807,6 +6975,10 @@
           relabelItem.target = self
         }
       }
+      appendWebLinkMenuItems(
+        to: menu,
+        at: characterIndex(atViewPoint: convert(event.locationInWindow, from: nil))
+      )
       return menu
     }
 
@@ -7162,21 +7334,13 @@
         }
         return NSRange(location: start, length: end - start)
       }
-      let text = string as NSString
-      guard let marker = charts.hiddenMarkerRanges.first(where: { marker in
-        let above = text.lineRange(for: NSRange(location: max(0, marker.location - 1), length: 0))
-        return range.location >= above.location && range.location < NSMaxRange(marker)
+      guard let boundary = charts.hiddenChartBoundaries.first(where: {
+        range.location > $0.separator.location && range.location < NSMaxRange($0.marker)
       }) else { return range }
-      guard selectedRange().location >= NSMaxRange(marker), marker.location > 0 else {
-        return NSRange(location: NSMaxRange(marker), length: 0)
+      guard selectedRange().location >= NSMaxRange(boundary.marker) else {
+        return NSRange(location: NSMaxRange(boundary.marker), length: 0)
       }
-      let above = text.lineRange(for: NSRange(location: marker.location - 1, length: 0))
-      var tableEnd = 0
-      text.getLineStart(
-        nil, end: nil, contentsEnd: &tableEnd,
-        for: NSRange(location: max(0, above.location - 1), length: 0)
-      )
-      return NSRange(location: tableEnd, length: 0)
+      return NSRange(location: boundary.separator.location, length: 0)
     }
 
     override func setSelectedRange(_ range: NSRange) {
@@ -7287,6 +7451,7 @@
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       if newWindow == nil {
+        closeWebLinkCard()
         removePasteOptionsBoundsObserver()
         removePasteOptionsFocusObservers()
         cancelPasteOptions()
@@ -7296,10 +7461,19 @@
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      removeLinkModifierMonitor()
       removePasteOptionsBoundsObserver()
       removePasteOptionsFocusObservers()
       removePasteOptionsClickMonitor()
       guard let window else { return }
+      linkModifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+        if let self, let window = self.window, window.isKeyWindow, (event.window ?? NSApp.keyWindow) === window {
+          let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+          self.updateCommandLinkCursor(at: point, modifiers: event.modifierFlags)
+        }
+        return event
+      }
+      (delegate as? NativeRichTextEditor.Coordinator)?.parent.commands.noteLinkEditorDidAttach(self)
       installPasteOptionsFocusObservers(for: window)
       if pendingPaste != nil, pasteOptionsButton != nil {
         installPasteOptionsBoundsObserver()
@@ -7308,6 +7482,7 @@
     }
 
     isolated deinit {
+      removeLinkModifierMonitor()
       if let historyPresentationObserver {
         NotificationCenter.default.removeObserver(historyPresentationObserver)
       }
@@ -7318,6 +7493,12 @@
       if let monitor = pasteOptionsClickMonitor {
         NSEvent.removeMonitor(monitor)
       }
+    }
+
+    private func removeLinkModifierMonitor() {
+      if let linkModifierMonitor { NSEvent.removeMonitor(linkModifierMonitor) }
+      linkModifierMonitor = nil
+      showsCommandLinkCursor = false
     }
 
     override func layout() {
@@ -7419,6 +7600,16 @@
     }
 
     func noteLinkTarget(atViewPoint point: NSPoint) -> UUID? {
+      guard let character = characterIndex(atViewPoint: point) else { return nil }
+      return NoteLinkParser.link(atUTF16Location: character, in: string)?.targetNoteID
+    }
+
+    private func webLinkURL(at index: Int) -> URL? {
+      guard webLinkNote != nil, let storage = textStorage, index < storage.length else { return nil }
+      return EditorWebLink.url(from: storage.attribute(.link, at: index, effectiveRange: nil))
+    }
+
+    private func characterIndex(atViewPoint point: NSPoint) -> Int? {
       guard let layoutManager, let textContainer,
         point.x >= textContainerOrigin.x,
         point.y >= textContainerOrigin.y,
@@ -7443,7 +7634,7 @@
       }
       let characterIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
       guard characterIndex < (string as NSString).length else { return nil }
-      return NoteLinkParser.link(atUTF16Location: characterIndex, in: string)?.targetNoteID
+      return characterIndex
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -7459,6 +7650,21 @@
       }
 
       let point = convert(event.locationInWindow, from: nil)
+      if event.modifierFlags.contains(.command), let index = characterIndex(atViewPoint: point) {
+        if let targetNoteID = NoteLinkParser.link(atUTF16Location: index, in: string)?.targetNoteID {
+          if liveNoteIDs.contains(targetNoteID) {
+            onOpenNoteLink?(targetNoteID)
+          } else {
+            onUnavailableNoteLink?()
+          }
+          return
+        }
+        if isSelectable, let url = webLinkURL(at: index) {
+          closeWebLinkCard()
+          openWebLink(url)
+          return
+        }
+      }
       let textPoint = NSPoint(
         x: point.x - textContainerOrigin.x,
         y: point.y - textContainerOrigin.y
@@ -7481,17 +7687,6 @@
       let ns = string as NSString
       guard characterIndex < ns.length else {
         super.mouseDown(with: event)
-        return
-      }
-
-      if event.modifierFlags.contains(.command),
-        let targetNoteID = noteLinkTarget(atViewPoint: point)
-      {
-        if liveNoteIDs.contains(targetNoteID) {
-          onOpenNoteLink?(targetNoteID)
-        } else {
-          onUnavailableNoteLink?()
-        }
         return
       }
 

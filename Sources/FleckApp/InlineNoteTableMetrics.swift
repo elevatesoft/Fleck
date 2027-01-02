@@ -37,12 +37,12 @@
     static let maximumColumnWidth: CGFloat = 260
     static let leadingGutter: CGFloat = 26
     static let topReserve: CGFloat = 12
-    static let bottomReserve: CGFloat = 24
     static let railGap: CGFloat = 6
     static let addColumnSize: CGFloat = 20
     static let trailingReserve = railGap + addColumnSize
-    static let barHeight: CGFloat = 32
-    static let barStrip: CGFloat = 32
+    static let markdownChromeHeight: CGFloat = 34
+    static let markdownTopOverhang: CGFloat = 32
+    static let markdownSpacing: CGFloat = 8
     static let chevronSlot: CGFloat = 14
     static var headerFont: NSFont { NSFont.systemFont(ofSize: 11.5, weight: .medium) }
     static var bodyFont: NSFont { NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .regular) }
@@ -54,13 +54,32 @@
       max(width - leadingGutter - trailingReserve, 0)
     }
 
-    static func estimatedHeight(rows: Int, showsMarkdown: Bool) -> CGFloat {
-      guard !showsMarkdown else { return 34 }
-      return topReserve + headerHeight + CGFloat(max(rows, 0)) * rowHeight + bottomReserve
+    static func gridHeight(rows: Int) -> CGFloat {
+      headerHeight + CGFloat(rows) * rowHeight
     }
 
     static func textWidth(_ text: String, font: NSFont) -> CGFloat {
       (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    struct Footer {
+      static let barHeight: CGFloat = 32
+      static let leadingHeight: CGFloat = 20
+      static let labelWidth: CGFloat = 62
+      static let iconWidth: CGFloat = 26
+      static let itemGap: CGFloat = 2
+      static let barPadding: CGFloat = 3
+      static let gap: CGFloat = 8
+      static let barWidth = 2 * labelWidth + 2 * iconWidth + 3 * itemGap + 2 * barPadding
+
+      let width: CGFloat
+
+      init(tableWidth: CGFloat, availableWidth: CGFloat) {
+        width = min(max(tableWidth, Self.barWidth), availableWidth)
+      }
+
+      var stacks: Bool { width < Self.barWidth + Self.gap + 72 }
+      var height: CGFloat { Self.barHeight + (stacks ? Self.leadingHeight + Self.itemGap : 0) }
     }
   }
 

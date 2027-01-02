@@ -53,6 +53,13 @@ enum SpokenViewRouting {
       let filed = filedSlots(decision, inboxID: inboxID)
     else { return decision }
     if preservesProtectedForms {
+      if case .resolved(let id) = decision, let heard = RecognizedCapture.text,
+        case .verified(let proof) = OpeningProof.correctedSharedIntent(
+          transcript: transcript, heard: heard, candidates: candidates, inboxID: inboxID),
+        proof.noteID == id,
+        spoken == heard || confirmsOpening(
+          id, transcript: transcript, heard: spoken, candidates: candidates, inboxID: inboxID)
+      { return decision }
       let check = await router.route(
         transcript: spoken, candidates: candidates, inboxID: inboxID, onShortlist: { _ in }
       )
@@ -67,6 +74,16 @@ enum SpokenViewRouting {
         )
       }
     })
+  }
+
+  private static func confirmsOpening(
+    _ id: UUID, transcript: String, heard: String, candidates: [DictationRoutingCandidate], inboxID: UUID?
+  ) -> Bool {
+    if case .verified(let proof) = OpeningProof.correctedSharedIntent(
+      transcript: transcript, heard: heard, candidates: candidates, inboxID: inboxID
+    ) { return proof.noteID == id }
+    return OpeningProof.explicitIntent(
+      transcript: transcript, heard: heard, candidates: candidates, inboxID: inboxID)?.noteID == id
   }
 
   private static func preservesLeadingSeparator(in decision: DictationRoutingDecision, forms: [String]) -> Bool {

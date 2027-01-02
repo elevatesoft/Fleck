@@ -1776,6 +1776,41 @@ func localUndoUsesNoProfileCapabilityAuthority() async throws {
   #expect(second.nextLine == nil)
 }
 
+@Test @MainActor func authorizedReadIncludesLinksOnlyInReturnedBody() async throws {
+  let attributed = NSMutableAttributedString(string: "First\n🚀 Cite me\nLast")
+  attributed.addAttribute(
+    .link, value: "https://example.com/source",
+    range: (attributed.string as NSString).range(of: "Cite me")
+  )
+  var note = Note(
+    title: "Example", body: attributed.string, richTextRTF: try NoteRichTextCodec.encode(attributed),
+    agentAccess: true, revision: 7
+  )
+  let fixture = AgentServiceFixture(note: note)
+  let command = AgentWorkspaceCommand.readNote(
+    request: .init(noteID: note.id, startLine: 2, maxLines: 1, includeWebLinks: true)
+  )
+  guard case .note(let page) = try await fixture.execute(command) else {
+    Issue.record("Expected an authorized note page")
+    return
+  }
+  #expect(page.body == "🚀 Cite me")
+  #expect(page.revision == 7)
+  #expect(page.startLine == 2 && page.endLine == 2)
+  #expect(page.webLinks == [
+    AgentNoteWebLink(title: "Cite me", destination: "https://example.com/source", utf16Start: 3, utf16Length: 7)
+  ])
+  #expect(fixture.state.workspace.notes.first == note)
+  let legacy = try await fixture.execute(.readNote(request: .init(noteID: note.id, startLine: 2, maxLines: 1)))
+  #expect(legacy == .note(page: page.withoutWebLinks()))
+
+  note.agentAccess = false
+  let unshared = AgentServiceFixture(note: note)
+  await #expect(throws: AgentWorkspaceError.self) {
+    try await unshared.execute(command)
+  }
+}
+
 @Test @MainActor func taskHandlesHashExactCRLFAndCRChecklistLinesBeforeWrite()
   async throws
 {

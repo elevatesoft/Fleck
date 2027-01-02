@@ -3,7 +3,6 @@
   import CryptoKit
   import Foundation
   import FleckCore
-  import Security
 
   enum EnhancedModelState: Equatable, Sendable {
     case notInstalled
@@ -184,12 +183,6 @@
 
   @MainActor
   final class EnhancedModelManager: ObservableObject {
-    nonisolated static let resumeAuthenticationService =
-      "com.harryjin.fleck.enhanced-model-resume"
-    nonisolated static let legacyResumeAuthenticationService =
-      "com.motes.enhanced-model-resume" // Legacy Keychain fallback.
-    nonisolated private static let resumeAuthenticationAccount = "default"
-    nonisolated private static let resumeAuthenticationLock = NSLock()
     static let requiredAvailableCapacity: Int64 = 1_197_261_950
 
     @Published private(set) var state: EnhancedModelState = .notInstalled
@@ -917,69 +910,21 @@
       state = newState
     }
 
-    nonisolated static func resumeAuthenticationKeychainBaseQuery(
-      service: String = EnhancedModelManager.resumeAuthenticationService,
-      account: String = EnhancedModelManager.resumeAuthenticationAccount
-    )
-      -> [CFString: Any]
-    {
-      AgentKeychainSecretStore.baseQuery(
-        service: service,
-        account: account
-      )
-    }
-
-    nonisolated private static func loadOrCreateResumeAuthenticationKey() throws
+    nonisolated static func loadOrCreateResumeAuthenticationKey(
+      files: PrivateCredentialStore = PrivateCredentialStore()
+    ) throws
       -> SymmetricKey
     {
-      try resumeAuthenticationLock.withLock {
-        let store = AgentKeychainSecretStore()
-        let migrating = MigratingKeychainDataStore(
-          store: store,
-          canonicalService: resumeAuthenticationService,
-          legacyServices: [legacyResumeAuthenticationService]
-        )
-        if let data = try migrating.readOrMigrate(
-          account: resumeAuthenticationAccount
-        ) {
-          guard data.count == 32 else {
-            throw KeychainMigrationError.verificationFailed
-          }
+      try files.withLock { transaction in
+        let name = "model-resume.key"
+        if let data = try transaction.read(name) {
+          guard data.count == 32 else { throw PrivateCredentialStore.Failure.invalidRecord }
           return SymmetricKey(data: data)
         }
-
-        var bytes = Data(count: 32)
-        let randomStatus = bytes.withUnsafeMutableBytes {
-          SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!)
-        }
-        guard randomStatus == errSecSuccess else {
-          throw keychainError(randomStatus)
-        }
-        try migrating.write(bytes, account: resumeAuthenticationAccount)
-        guard
-          try store.read(
-            service: resumeAuthenticationService,
-            account: resumeAuthenticationAccount
-          ) == bytes
-        else {
-          throw KeychainMigrationError.verificationFailed
-        }
+        let bytes = try AgentSystemRandomBytesProvider().randomBytes(count: 32)
+        try transaction.write(bytes, name: name)
         return SymmetricKey(data: bytes)
       }
-    }
-
-    nonisolated fileprivate static func keychainError(
-      _ status: OSStatus
-    ) -> NSError {
-      NSError(
-        domain: NSOSStatusErrorDomain,
-        code: Int(status),
-        userInfo: [
-          NSLocalizedDescriptionKey:
-            SecCopyErrorMessageString(status, nil) as String?
-              ?? "Keychain operation failed."
-        ]
-      )
     }
 
     nonisolated private static func assess(

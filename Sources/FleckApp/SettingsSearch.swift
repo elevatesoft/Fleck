@@ -17,6 +17,7 @@
     case appearanceTheme
     case appearanceReduceMotion
     case appearanceColorTheme
+    case appearanceCustomColors
     case appearanceChromeAppearance
     case appearanceGlassOpacity
     case appearanceGlassBackground
@@ -83,6 +84,7 @@
       case .appearanceTheme: "appearance-theme"
       case .appearanceReduceMotion: "appearance-reduce-motion"
       case .appearanceColorTheme: "appearance-color-theme"
+      case .appearanceCustomColors: "appearance-custom-colors"
       case .appearanceChromeAppearance: "appearance-chrome-appearance"
       case .appearanceGlassOpacity: "appearance-glass-opacity"
       case .appearanceGlassBackground: "appearance-glass-background"
@@ -353,6 +355,10 @@
         "Color theme",
         to: .appearance,
         aliases: ["palette", "color palette", "colour theme"]
+      )
+      add(
+        .appearanceCustomColors, "Colors", to: .appearance,
+        aliases: ["custom colors", "colours", "accent color", "editor text color", "editor background", "hex", "advanced colors"]
       )
       add(
         .appearanceChromeAppearance,
@@ -894,6 +900,7 @@
     let onActivate: (SettingsSearchResult) -> Void
     let onCancel: () -> Void
     var fromIconRail = false
+    var glassDetailInk: Color? = nil
 
     static func railRowHeight(for typeSize: DynamicTypeSize, font: FleckUIFont) -> CGFloat {
       if typeSize <= .large, font == .system {
@@ -988,6 +995,7 @@
           result: result,
           isSelected: result.target == highlightedTarget,
           fromIconRail: fromIconRail,
+          glassDetailInk: glassDetailInk,
           height: height,
           accentPresentation: accentPresentation,
           onActivate: onActivate
@@ -1040,12 +1048,14 @@
     let result: SettingsSearchResult
     let isSelected: Bool
     let fromIconRail: Bool
+    let glassDetailInk: Color?
     let height: CGFloat
     let accentPresentation: SettingsAccentPresentation
     let onActivate: (SettingsSearchResult) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.result == rhs.result && lhs.isSelected == rhs.isSelected && lhs.fromIconRail == rhs.fromIconRail
+        && lhs.glassDetailInk == rhs.glassDetailInk
         && lhs.height == rhs.height && lhs.accentPresentation == rhs.accentPresentation
     }
 
@@ -1061,10 +1071,11 @@
         : fromIconRail ? Color(nsColor: NSColor(hex: isSelected ? "#F0F0F1" : "#EAEAEA")!) : darkSolid
         ? (isSelected ? resultInk : Color(nsColor: NSColor(hex: "#ECEDEF")!))
         : (isSelected ? accentPresentation.contrastingColor : accentPresentation.primaryTextColor)
-      let detailInk = !referenceInk ? theme.color(isSelected ? .selectionText : .textSecondary)
+      let defaultDetailInk = !referenceInk ? theme.color(isSelected ? .selectionText : .textSecondary)
         : fromIconRail ? Color(nsColor: NSColor(hex: isSelected ? "#C0C0C2" : "#B8B8BB")!) : darkSolid
         ? (isSelected ? resultInk : Color(nsColor: NSColor(hex: "#96999F")!))
         : (isSelected ? accentPresentation.contrastingColor : accentPresentation.secondaryTextColor)
+      let detailInk = isSelected ? defaultDetailInk : glassDetailInk ?? defaultDetailInk
       let fill = !referenceInk ? theme.color(.selectionFill)
         : fromIconRail ? SettingsPaperStyle.selected(theme) : darkSolid
         ? Color(nsColor: NSColor(hex: "#D4D7DA")!) : accentPresentation.selectionColor

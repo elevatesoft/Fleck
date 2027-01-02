@@ -2,7 +2,7 @@
 
 Fleck keeps your notes on your Mac and needs no account. This page lists what
 is stored, what uses the network, and exactly what the anonymous usage reports
-contain. It describes Fleck 2.0.0.
+contain. It describes Fleck 2.1.0.
 
 ## What stays on your Mac
 
@@ -13,8 +13,8 @@ contain. It describes Fleck 2.0.0.
 - **Dictation history.** The text and where it went, for 30 days.
 
 Fleck doesn't encrypt your notes. Software already running as your macOS user
-can read what you can read. Agent credentials are kept in Keychain, not in note
-files or preferences.
+can read what you can read. Agent credentials are kept in separate,
+owner-only files on this Mac, not in note files or preferences.
 
 ## What uses the network
 

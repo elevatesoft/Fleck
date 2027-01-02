@@ -1,8 +1,8 @@
 #if CLEAN_DICTATION_ENHANCED_CANDIDATE
 import CryptoKit
 import Combine
+import FleckCore
 import Foundation
-import Security
 import Testing
 
 @testable import FleckApp
@@ -281,19 +281,20 @@ struct EnhancedModelManagerTests {
     )
   }
 
-  @Test func resumeKeychainQueryUsesLoginKeychain() {
-    let query = EnhancedModelManager.resumeAuthenticationKeychainBaseQuery()
-
-    #expect(query[kSecClass] as? String == kSecClassGenericPassword as String)
-    #expect(
-      query[kSecAttrService] as? String
-        == "com.harryjin.fleck.enhanced-model-resume"
-    )
-    #expect(query[kSecUseDataProtectionKeychain] == nil)
-    #expect(
-      query[kSecAttrAccessible] == nil,
-      "Accessibility belongs on additions, not lookup/update queries."
-    )
+  @Test func modelResumeUsesOnePrivateKeyAndRejectsCorruption() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let files = PrivateCredentialStore(applicationSupportURL: root)
+    let first = try EnhancedModelManager.loadOrCreateResumeAuthenticationKey(files: files)
+    let second = try EnhancedModelManager.loadOrCreateResumeAuthenticationKey(files: files)
+    #expect(first.withUnsafeBytes { Data($0) } == second.withUnsafeBytes { Data($0) })
+    #expect(try files.read("model-resume.key")?.count == 32)
+    try files.write(Data([1]), name: "model-resume.key")
+    #expect(throws: PrivateCredentialStore.Failure.invalidRecord) {
+      try EnhancedModelManager.loadOrCreateResumeAuthenticationKey(files: files)
+    }
+    #expect(try files.read("model-resume.key") == Data([1]))
   }
 
   @Test func productionResumeTokenIsConsumedWhenIssued() throws {

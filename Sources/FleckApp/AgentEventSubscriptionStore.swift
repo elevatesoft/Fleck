@@ -10,6 +10,7 @@ enum AgentEventSubscriptionError: Error, Equatable, Sendable {
 enum AgentEventSigningKeyDisposition: Equatable, Sendable {
   case preserveCurrent
   case rotateToStagedKey
+  case restoreMissing
 }
 
 enum AgentEventPendingStatus: String, Codable, Equatable, Sendable {
@@ -708,7 +709,24 @@ actor AgentEventSubscriptionStore {
         else {
           throw AgentEventSubscriptionError.invalidConfiguration
         }
-        let acceptedExpiresAt = acceptedAt.addingTimeInterval(acceptanceTTL)
+        let acceptedExpiresAt: Date
+        if keyDisposition == .restoreMissing {
+          guard let storedPrevious, storedPrevious.expiresAt > acceptedAt,
+            storedPrevious.grantRevision == candidate.grantRevision,
+            storedPrevious.previousSigningKey.map({ $0.expiresAt <= acceptedAt }) ?? true
+          else {
+            throw AgentEventSubscriptionError.invalidConfiguration
+          }
+          let remaining = storedPrevious.expiresAt.timeIntervalSince(acceptedAt)
+          if remaining < 60 {
+            throw AgentWorkspaceError.signingKeyRotationInProgress(
+              retryAfterMs: max(1, Int(ceil(remaining * 1_000)))
+            )
+          }
+          acceptedExpiresAt = storedPrevious.expiresAt
+        } else {
+          acceptedExpiresAt = acceptedAt.addingTimeInterval(acceptanceTTL)
+        }
         guard acceptedExpiresAt.timeIntervalSince1970.isFinite else {
           throw AgentEventSubscriptionError.invalidConfiguration
         }
@@ -728,6 +746,8 @@ actor AgentEventSubscriptionStore {
         switch keyDisposition {
         case .preserveCurrent:
           nextPreviousKey = previous?.previousSigningKey
+        case .restoreMissing:
+          nextPreviousKey = nil
         case .rotateToStagedKey:
           if let previous, previous.grantRevision == candidate.grantRevision,
             previous.expiresAt > acceptedAt
@@ -806,6 +826,17 @@ actor AgentEventSubscriptionStore {
           previous.signingKeyReference == mutationCandidate.signingKeyReference,
           !state.stagedSigningKeyReferences.contains(mutationCandidate.signingKeyReference),
           mutationCandidate.previousSigningKey == previous.previousSigningKey
+        else {
+          throw AgentEventSubscriptionError.invalidConfiguration
+        }
+      case .restoreMissing:
+        guard let previous,
+          state.stagedSigningKeyReferences.contains(mutationCandidate.signingKeyReference),
+          previous.signingKeyReference != mutationCandidate.signingKeyReference,
+          previous.grantRevision == mutationCandidate.grantRevision,
+          previous.expiresAt > mutationTime,
+          mutationCandidate.expiresAt == previous.expiresAt,
+          previous.previousSigningKey == nil, mutationCandidate.previousSigningKey == nil
         else {
           throw AgentEventSubscriptionError.invalidConfiguration
         }

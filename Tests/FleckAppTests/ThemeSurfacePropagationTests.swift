@@ -107,6 +107,95 @@
       #expect(neutralTints.count > 1)
     }
 
+    @Test(arguments: FleckThemeAppearance.allCases)
+    func glassOpacityChangesDensityWithinEachStylesRange(_ appearance: FleckThemeAppearance) throws {
+      let glass = try #require(FleckGlassSurface.resolve(
+        theme: snapshot(.monochrome, appearance), appearance: .glass, material: .liquidGlass
+      ))
+      for style in FleckMonochromeGlassStyle.allCases {
+        let densities = [0.55, 0.7, 0.82, 1.0].map { glass.density(for: style, opacity: $0) }
+        #expect(densities == densities.sorted() && Set(densities).count == densities.count)
+        #expect(densities.allSatisfy { $0 >= 0 && $0 < 1 }, "\(style) never has an opaque tint")
+        #expect(glass.density(for: style, opacity: 0) == densities.first)
+        #expect(glass.density(for: style, opacity: 2) == densities.last)
+      }
+    }
+
+    @Test(arguments: FleckThemeAppearance.allCases)
+    func frostedKeepsTheApprovedFineSandDensity(_ appearance: FleckThemeAppearance) {
+      let glass = FleckGlassSurface.monochrome(appearance)
+      #expect(abs(glass.density(for: .frosted, opacity: 0.82) - (appearance == .dark ? 0.36 : 0.45)) < 1e-12)
+      #expect(glass.density(for: .frosted, opacity: 1) == (appearance == .dark ? 0.445 : 0.54))
+    }
+
+    @Test(arguments: FleckThemeAppearance.allCases)
+    func smokeIsNeutralAndDarkerThanMilkyPearl(_ appearance: FleckThemeAppearance) throws {
+      let glass = try #require(FleckGlassSurface.resolve(
+        theme: snapshot(.monochrome, appearance), appearance: .glass, material: .liquidGlass
+      ))
+      func tint(_ style: FleckMonochromeGlassStyle) throws -> NSColor {
+        try #require(glass.panelTint(for: style).usingColorSpace(.sRGB))
+      }
+      for style in [FleckMonochromeGlassStyle.smoke, .pearl, .frosted] {
+        let color = try tint(style)
+        let channels = [color.redComponent, color.greenComponent, color.blueComponent]
+        #expect(channels.max()! - channels.min()! < 0.03, "\(style) carries no strong hue")
+      }
+      #expect(try tint(.smoke).brightnessComponent < tint(.neutral).brightnessComponent)
+      #expect(try tint(.smoke).brightnessComponent < tint(.frosted).brightnessComponent)
+      #expect(try tint(.pearl).brightnessComponent > tint(.frosted).brightnessComponent)
+    }
+
+    @Test(arguments: FleckThemeAppearance.allCases, FleckMonochromeGlassStyle.allCases)
+    func glassNotesInkOverridesOnlyPrimaryInkForLightSmokeAndDarkPearl(
+      _ appearance: FleckThemeAppearance, _ style: FleckMonochromeGlassStyle
+    ) {
+      let theme = snapshot(.monochrome, appearance)
+      let adjusted = FleckGlassSurface.monochrome(appearance).notesTheme(theme, style: style)
+      let overrides: [FleckThemeColor: String] = switch (appearance, style) {
+      case (.light, .smoke): [.textPrimary: "#0A0A0A"]
+      case (.dark, .pearl): [.textPrimary: "#F8F8F8"]
+      default: [:]
+      }
+      #expect(adjusted.palette == theme.palette.replacing(overrides))
+      let paletteTheme = snapshot(.capy, appearance)
+      #expect(FleckGlassSurface.palette(paletteTheme.palette).notesTheme(paletteTheme, style: style) == paletteTheme)
+    }
+
+    @Test(arguments: FleckThemeAppearance.allCases, FleckMonochromeGlassStyle.allCases)
+    func glassSmallInkAndFieldWashAreScopedToDefaultLightSmoke(
+      _ appearance: FleckThemeAppearance, _ style: FleckMonochromeGlassStyle
+    ) throws {
+      let glass = FleckGlassSurface.monochrome(appearance)
+      let theme = snapshot(.monochrome, appearance)
+      let applies = appearance == .light && style == .smoke
+      let backdrop = NSColor(hex: "#9D9D9F")!
+      for role in [FleckThemeColor.caption, .textSecondary] {
+        let ink = glass.lightSmokeInk(role, theme: theme, style: style)
+        if applies {
+          let adjusted = NSColor(try #require(ink))
+          #expect(FleckColorContrast.contrastRatio(theme.nsColor(role), against: backdrop) < 4.5)
+          #expect(FleckColorContrast.contrastRatio(adjusted, against: backdrop) >= 4.5)
+        } else {
+          #expect(ink == nil)
+        }
+      }
+      #expect(glass.toolbarFieldOpacity(theme: theme, style: style) == (applies ? 0.42 : 1))
+
+      for (role, hex) in [(FleckThemeColor.caption, "#47494B"), (.raised, "#DDDDDD"),
+                          (.textPrimary, "#333333"), (.editorOpaque, "#EEEEEE")] {
+        var customColors = FleckCustomColors()
+        customColors.set(hex, for: role, in: appearance)
+        let custom = FleckCustomPalette.applying(customColors, to: glass.notesTheme(theme, style: style))
+        #expect(custom.palette[role] == hex)
+        #expect(glass.toolbarFieldOpacity(theme: custom, style: style)
+          == (applies && role == .caption ? 0.42 : 1))
+        if role != .raised {
+          #expect(glass.lightSmokeInk(.caption, theme: custom, style: style) == nil)
+        }
+      }
+    }
+
     @Test(arguments: FleckChromeAppearance.allCases)
     func notesBackgroundImagePreservesDetailAtFullOpacityAndClipsToPane(
       chrome: FleckChromeAppearance
@@ -341,7 +430,7 @@
               .frame(width: 380, height: 300)
               .environment(\.colorScheme, appearance == .light ? .light : .dark))
               let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-              let ink = theme.nsColor(.textPrimary)
+              let ink = (chrome == .glass ? glass.notesTheme(theme, style: style) : theme).nsColor(.textPrimary)
               for y in [60, 150, 240] {
                 let backdrop = try #require(image.colorAt(x: 190, y: y))
                 let ratio = FleckColorContrast.contrastRatio(ink, against: backdrop)

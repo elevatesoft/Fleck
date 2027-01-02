@@ -130,7 +130,8 @@ struct FolderNavigatorPresentationTests {
 
   @Test func coveredRowsGateNativeDropsReorderKeyboardAndAccessibility() throws {
     let source = try folderNavigatorSource()
-    #expect(source.contains("accepts: { !isCovered(.folder(folder.id)) }"))
+    #expect(source.contains("guard !isCreatingFolder, editingFolderID == nil, !isCovered(.folder(folder.id)) else"))
+    #expect(source.contains("guard !isCovered(.folder(folder.id)) else { return }"))
     #expect(source.contains("if hovered && !isCovered(target)"))
     #expect(
       source.components(separatedBy: "guard !isCovered(target) else { return false }").count
@@ -150,7 +151,7 @@ struct FolderNavigatorPresentationTests {
     #expect(source.contains("case .folder(let id): !isCovered(.folder(id))"))
     #expect(source.contains("func controlTextDidBeginEditing"))
     #expect(source.contains("func controlTextDidEndEditing"))
-    #expect(source.contains("return reduceMotion ? nil : .smooth(duration: 0.22, extraBounce: 0)"))
+    #expect(source.contains("private var folderMorphAnimation: Animation? {\n      reduceMotion ? nil : .smooth(duration: 0.22, extraBounce: 0)"))
     #expect(source.contains("if reduceMotion { return .opacity.animation(motion.state) }"))
     #expect(source.contains("case .keyboard:\n        return nil"))
     #expect(source.contains(".transition(composerTransition)"))
@@ -162,7 +163,8 @@ struct FolderNavigatorPresentationTests {
     #expect(source.contains("isFocused: isFocused && (solidChrome.isActive || !isSelected)"))
     #expect(source.contains("cornerRadius: 6"))
     #expect(!source.contains(".strokeBorder(theme.color(.focusRing), lineWidth: 1)"))
-    #expect(source.contains("? theme.color(.hoverFill)"))
+    #expect(source.contains("let dropFill = theme.color(.hoverFill)"))
+    #expect(source.contains("isDropTarget\n          ? dropFill"))
     #expect(source.contains("isSelected ? theme.color(.selectionFill) : .clear"))
     #expect(source.contains(".accessibilityHint(isEmpty ? \"Empty folder\" : \"\")"))
   }
@@ -590,11 +592,19 @@ struct FolderNavigatorPresentationTests {
     )
     defer { diagnostics.finish() }
 
+    let scroll = try fixture.folderScrollView()
+    let document = try #require(scroll.documentView)
+    for width in stride(from: 416, through: 320, by: -4) {
+      if document.bounds.width > scroll.contentView.bounds.width + 0.5 { break }
+      await fixture.resize(to: CGFloat(width))
+    }
+    try #require(document.bounds.width > scroll.contentView.bounds.width + 0.5)
     #expect(fixture.isVisible(label: "Reveal earlier folders"))
     try fixture.performAccessibilityPress(label: "Collapse Unfiled")
     #expect(fixture.window.makeFirstResponder(fixture.host))
     try await fixture.settleAnimation()
     #expect(fixture.state.preferences.isUnfiledCompact)
+    #expect(document.bounds.width <= scroll.contentView.bounds.width + 0.5)
     #expect(!fixture.isVisible(label: "Reveal earlier folders"))
 
     let first = try #require(fixture.state.workspace.folders.first)
@@ -808,6 +818,20 @@ struct FolderNavigatorPresentationTests {
     try fixture.click(fixture.element(label: "Cancel new folder"))
     try await fixture.settleAnimation()
     #expect(abs(try fixture.frame(identifier: "folder-new").minX - newFolderFrame.minX) < 1)
+  }
+
+  @Test func reorderableFoldersRemainCenteredWithFixedTabsAtRest() async throws {
+    let fixture = try await FolderNavigatorFixture(width: 680)
+    defer { fixture.close() }
+    let folder = try #require(fixture.state.workspace.folders.first)
+    for chrome in [FleckChromeAppearance.solid, .glass] {
+      fixture.state.updatePreferences { $0.chromeAppearance = chrome }
+      await fixture.settle()
+      let chip = try fixture.frame(identifier: "folder-\(folder.id.uuidString)")
+      let unfiled = try fixture.frame(identifier: "folder-unfiled")
+      let tolerance = 1 / max(1, fixture.window.backingScaleFactor)
+      #expect(abs(chip.midY - unfiled.midY) <= tolerance)
+    }
   }
 
   @Test func composerFocusValidationCancellationAndCreationStayNative() async throws {

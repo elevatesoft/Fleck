@@ -113,10 +113,12 @@ func settingsPrimaryButtonLabelsStayLegible(
     appSource.components(separatedBy: "var capsuleController: DictationCapsuleController {").dropFirst().first?
       .components(separatedBy: "let historyController:").first
   )
-  #expect(
-    capsuleFactory.filter { !$0.isWhitespace }
-      .contains("DictationCapsuleController(theme:appState?.themeSnapshot??.initial")
-  )
+  let capsuleInitializer = try #require(
+    capsuleFactory.components(separatedBy: "let controller = DictationCapsuleController(")
+      .dropFirst().first
+  ).filter { !$0.isWhitespace }
+  #expect(capsuleInitializer.contains("theme:appState?.themeSnapshot??.initial"))
+  #expect(capsuleInitializer.contains("app:self?.appState?.preferences.reduceMotionInFleck??false"))
   let capsuleThemeSubscription = try #require(
     appSource.components(separatedBy: "themeSnapshotSubscription = appState.$themeSnapshot.sink").dropFirst().first?
       .components(separatedBy: "coordinator.setEventObserver").first
@@ -790,10 +792,9 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
     contentsOf: root.appendingPathComponent("Sources/FleckApp/NotesSearchPanel.swift"),
     encoding: .utf8
   )
-  let dictionaryEmptyState = try component(
-    vocabularySource,
-    from: "private func emptyState(",
-    until: "private func isActive("
+  let settingsEmptyState = try String(
+    contentsOf: root.appendingPathComponent("Sources/FleckApp/SettingsEmptyState.swift"),
+    encoding: .utf8
   )
   let notesHelpRow = try component(
     notesSource,
@@ -819,11 +820,12 @@ func staleLightWindowAppearanceCannotReplaceSystemDarkSnapshot() async throws {
   #expect(settingsHeader.contains("theme.color(.textSecondary)"))
   #expect(settingsRow.contains("theme.color(.caption)"))
   #expect(settingsToggle.contains("theme.color(.textSecondary)"))
-  #expect(dictionaryEmptyState.contains(".foregroundStyle(ink.secondary)"))
+  #expect(vocabularySource.contains("SettingsEmptyState("))
+  #expect(settingsEmptyState.contains(".foregroundStyle(theme.color(.textSecondary))"))
   #expect(panelSource.contains("let secondaryToken = theme.nsColor(.textSecondary)"))
   #expect(panelSource.contains("Tone.ink(secondaryToken,"))
   #expect(panelSource.contains("secondary: color(secondary),"))
-  #expect(!dictionaryEmptyState.contains("foregroundStyle(.secondary)"))
+  #expect(!settingsEmptyState.contains("foregroundStyle(.secondary)"))
   #expect(notesHelpRow.contains("theme.color(.caption)"))
   #expect(notesHelpRow.contains("theme.color(.textSecondary)"))
   #expect(saveFeedback.contains("theme.color(.caption)"))

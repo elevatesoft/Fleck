@@ -45,6 +45,7 @@
     private var theme: FleckThemeSnapshot?
     private var appearance: FleckChromeAppearance?
     private var isEnabled = true
+    private var reduceMotion = false
     private var entries: [Int: Entry] = [:]
     private var hiddenCharacters = IndexSet()
     private var directDisplaySource: String?
@@ -91,6 +92,38 @@
 
     var hiddenMarkerRanges: [NSRange] {
       entries.values.compactMap(\.hiddenMarker)
+    }
+
+    var hiddenChartBoundaries: [(marker: NSRange, separator: NSRange, allowsDirectAttachment: Bool)] {
+      var liveText: NSString?
+      return entries.values.compactMap { entry in
+        guard let marker = entry.hiddenMarker, let sourceMarker = entry.block.chartRange else { return nil }
+        let start: Int
+        if marker == entry.marker {
+          let length = sourceMarker.location - NSMaxRange(entry.block.sourceRange)
+          start = marker.location - length
+        } else {
+          if liveText == nil, let text = document?.textView.string { liveText = text as NSString }
+          guard let liveText, marker.location > 0, marker.location <= liveText.length else { return nil }
+          start = Self.liveTableEnd(before: marker.location, in: liveText)
+        }
+        guard start >= 0, start < marker.location else { return nil }
+        return (marker, NSRange(location: start, length: marker.location - start), entry.block.chart != nil)
+      }
+    }
+
+    private static func liveTableEnd(before marker: Int, in text: NSString) -> Int {
+      var lineStart = 0
+      var contentEnd = 0
+      text.getLineStart(&lineStart, end: nil, contentsEnd: &contentEnd,
+        for: NSRange(location: marker - 1, length: 0))
+      let content = NSRange(location: lineStart, length: contentEnd - lineStart)
+      let nonWhitespace = text.rangeOfCharacter(from: .whitespaces.inverted, options: [], range: content)
+      if lineStart > 0, nonWhitespace.location == NSNotFound {
+        text.getLineStart(nil, end: nil, contentsEnd: &contentEnd,
+          for: NSRange(location: lineStart - 1, length: 0))
+      }
+      return contentEnd
     }
 
     func hidesCharacter(at location: Int) -> Bool {
@@ -161,16 +194,18 @@
 
     func update(
       source: String, theme: FleckThemeSnapshot, appearance: FleckChromeAppearance,
-      isVisible: Bool, isEnabled: Bool, remap: Bool,
+      isVisible: Bool, isEnabled: Bool, reduceMotion: Bool, remap: Bool,
       commands: EditorCommands, currentNote: @escaping () -> Note?
     ) -> Bool {
       self.commands = commands
       self.currentNote = currentNote
       let presentationChanged =
         self.theme != theme || self.appearance != appearance || self.isEnabled != isEnabled
+        || self.reduceMotion != reduceMotion
       self.theme = theme
       self.appearance = appearance
       self.isEnabled = isEnabled
+      self.reduceMotion = reduceMotion
       if presentationChanged {
         for entry in entries.values { entry.width = 0 }
       }
@@ -318,7 +353,8 @@
         let table = entry.block.table
         let root = InlineNoteChartCard(
           table: table, prepared: entry.prepared, spec: entry.block.chart, width: width,
-          theme: theme, chrome: chrome, isEnabled: isEnabled, viewport: entry.viewport,
+          theme: theme, chrome: chrome, isEnabled: isEnabled, reduceMotion: reduceMotion,
+          viewport: entry.viewport,
           currentTable: { [weak entry] in entry?.block.table ?? table },
           onEdit: { [weak self, weak entry] action in
             guard let self, let entry, self.entries[entry.anchor] === entry,
@@ -531,6 +567,7 @@
     let theme: FleckThemeSnapshot
     let chrome: NotesSolidChrome
     let isEnabled: Bool
+    let reduceMotion: Bool
     let viewport: InlineNoteChartViewport
     let currentTable: () -> NoteMarkdownTable
     let onEdit: (EditorNoteDataTarget.Action) -> Edit?
@@ -557,6 +594,7 @@
       .environment(\.fleckThemeSnapshot, theme)
       .environment(\.colorScheme, theme.colorScheme)
       .environment(\.inlineNoteChartViewport, viewport)
+      .environment(\.fleckMotionPreference, reduceMotion)
       .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
       .notesAnchoredPanel(
         isPresented: Binding(get: { edit != nil }, set: { if !$0 { edit = nil } }),

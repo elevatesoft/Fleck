@@ -252,10 +252,11 @@
 
       var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10)
+        let popupTheme = chrome.readablePopoverTheme(theme)
         content
           .fixedSize()
           .background {
-            if let glassSurface {
+            if let glassSurface, !chrome.needsCustomPopoverInk {
               glassSurface.fontPopover
             } else {
               shape.fill(chrome.popoverSurface)
@@ -263,12 +264,13 @@
           }
           .clipShape(shape)
           .overlay { shape.strokeBorder(outlineColor ?? chrome.popoverOutline).allowsHitTesting(false) }
-          .environment(\.fleckThemeSnapshot, theme)
+          .environment(\.fleckThemeSnapshot, popupTheme)
+          .environment(\.notesIconSurface, .popover)
           .environment(\.colorScheme, theme.colorScheme)
           .environment(\.fleckUIFont, uiFont)
           .environment(\.font, font)
           .environment(\.layoutDirection, layoutDirection)
-          .foregroundStyle(theme.color(.textPrimary))
+          .foregroundStyle(chrome.needsCustomPopoverInk ? chrome.popoverInk : theme.color(.textPrimary))
           .tint(theme.color(.accent))
           .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
       }

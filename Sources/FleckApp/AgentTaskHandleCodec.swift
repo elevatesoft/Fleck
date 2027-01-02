@@ -37,7 +37,7 @@ protocol AgentSigningKeyProviding: Sendable {
   func signingKey() throws -> Data
 }
 
-final class AgentKeychainSigningKeyProvider:
+final class AgentFileSigningKeyProvider:
   AgentSigningKeyProviding, @unchecked Sendable
 {
   private static let lock = NSLock()
@@ -45,7 +45,7 @@ final class AgentKeychainSigningKeyProvider:
   private let randomBytes: any AgentRandomBytesProviding
 
   init(
-    secretStore: any AgentSecretStoring = AgentKeychainSecretStore(),
+    secretStore: any AgentSecretStoring = AgentFileSecretStore(),
     randomBytes: any AgentRandomBytesProviding = AgentSystemRandomBytesProvider()
   ) {
     self.secretStore = secretStore
@@ -54,14 +54,8 @@ final class AgentKeychainSigningKeyProvider:
 
   func signingKey() throws -> Data {
     try Self.lock.withLock {
-      let migratingStore = MigratingKeychainDataStore(
-        store: secretStore,
-        canonicalService: AgentCredentialSecurity.taskHandleSigningService,
-        legacyServices: [
-          AgentCredentialSecurity.legacyTaskHandleSigningService
-        ]
-      )
-      if let stored = try migratingStore.readOrMigrate(
+      if let stored = try secretStore.read(
+        service: AgentCredentialSecurity.taskHandleSigningService,
         account: AgentCredentialSecurity.taskHandleSigningAccount
       ) {
         guard stored.count == AgentCredentialSecurity.secretByteCount else {
@@ -76,8 +70,9 @@ final class AgentKeychainSigningKeyProvider:
       guard generated.count == AgentCredentialSecurity.secretByteCount else {
         throw AgentCredentialSecurity.internalFailure
       }
-      try migratingStore.write(
+      try secretStore.write(
         generated,
+        service: AgentCredentialSecurity.taskHandleSigningService,
         account: AgentCredentialSecurity.taskHandleSigningAccount
       )
       return generated
@@ -99,7 +94,7 @@ struct AgentTaskHandleCodec: Sendable {
 
   init(
     signingKeyProvider: any AgentSigningKeyProviding =
-      AgentKeychainSigningKeyProvider()
+      AgentFileSigningKeyProvider()
   ) {
     self.signingKeyProvider = signingKeyProvider
   }

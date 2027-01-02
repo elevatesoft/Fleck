@@ -386,11 +386,14 @@ enum BridgeOutput {
         "\($0.noteID.uuidString)\t\($0.revision)\t\($0.title)"
       }.joined(separator: "\n")
     case .note(let page):
-      return """
+      let body = """
         \(page.title) (\(page.noteID.uuidString), revision \(page.revision))
         Lines \(page.startLine)-\(page.endLine) of \(page.totalLineCount)
         \(page.body)
         """
+      guard let links = page.webLinks, !links.isEmpty else { return body }
+      let addresses = links.map { "\($0.title): \($0.destination)" }.joined(separator: "\n")
+      return body + "\n\nWeb links:\n" + addresses
     case .tasks(let tasks):
       return tasks.map {
         "\($0.completed ? "done" : "open")\t\($0.line)\t\($0.taskHandle)\t\($0.text)"

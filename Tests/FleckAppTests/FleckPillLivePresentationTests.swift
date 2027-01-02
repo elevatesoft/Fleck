@@ -229,6 +229,45 @@ import Testing
   #expect(failureContext.presentationContext(with: nil).status == failureContext.status)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func FleckSuccessfulPersistenceStartsAStandbyTransitionWithoutShowingAMessage(reduceMotion: Bool) throws {
+  var now = 0.0
+  let controller = DictationCapsuleController(
+    monotonicNow: { now },
+    automaticallyAdvancesLivePill: false,
+    markLoader: { nil }
+  )
+  controller.setReduceMotionOverrideForTesting(reduceMotion)
+  defer { controller.dismiss() }
+  controller.presentIdle(dock: .bottom, onOpenFleck: {}, onDockChanged: { _ in })
+  try #require(controller.panel.isVisible)
+  let sessionID = UUID()
+  controller.render(
+    .init(status: .listening, sessionID: sessionID, mode: .smartCapture, pipelineStage: .capture),
+    coordinatorEvent: .init(
+      phase: .listening(mode: .smartCapture, engine: .standard),
+      terminal: nil,
+      context: .init(
+        sessionID: sessionID, mode: .smartCapture, pipelineStage: .capture,
+        cleanupOutcome: nil, failureStage: nil
+      )
+    )
+  )
+  now = 1
+  controller.fleckPillModel.tick(at: now, displayedEnergy: 0)
+  #expect(controller.fleckPillModel.frame.expansion == 1)
+  controller.render(.saved(destination: "Inbox"))
+
+  #expect(controller.currentContext.status == .idle)
+  #expect(controller.errorPresentationModel.presentation == nil)
+  #expect(controller.fleckPillModel.state == (reduceMotion ? .standby : .closing))
+  #expect(controller.fleckPillModel.schedule.isFading == reduceMotion)
+  #expect(controller.fleckPillModel.needsAnimation)
+  controller.fleckPillModel.tick(at: 2, displayedEnergy: 0)
+  #expect(controller.fleckPillModel.state == .standby)
+  #expect(!controller.fleckPillModel.needsAnimation)
+}
+
 @Test @MainActor func FleckPillArmingStartsShellExpansionWithoutSyntheticVoiceActivity() {
   let model = FleckPillLivePresentationModel()
   model.presentStandby(at: 10, renderedFrame: nil, animated: false, reduceMotion: false)
@@ -298,12 +337,21 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   #expect(model.state == .arming)
   #expect(model.frame.expansion == 1)
   #expect(model.frame.signalOpacity == 0.32)
-  #expect(!model.needsAnimation)
+  #expect(model.schedule.isFading)
+  #expect(model.frames.fade?.artwork?.expansion == 0)
+  model.tick(at: 11.025, displayedEnergy: 0)
+  #expect(model.frames.fade?.artwork?.expansion == 0)
+  #expect((model.frames.fade?.opacity ?? 0) > 0)
+  #expect((model.frames.fade?.opacity ?? 1) < 1)
+  model.tick(at: 11.075, displayedEnergy: 0)
+  #expect(model.frames.fade?.artwork == nil)
+  #expect((model.frames.fade?.opacity ?? 1) < 1)
   let armingFrame = model.frame
   let armingGeneration = model.renderGeneration
   model.tick(at: 11.5, displayedEnergy: 0)
   #expect(model.frame == armingFrame)
   #expect(model.renderGeneration == armingGeneration)
+  #expect(model.frames.fade == nil)
   #expect(!model.needsAnimation)
 
   model.presentListening(
@@ -368,13 +416,61 @@ func FleckPillReducedMotionKeepsGeometryStaticAcrossTransitionsAndStopsDecorativ
   #expect(model.frame.phase == 0)
   #expect(model.frame.glint == 0)
   #expect(model.frame.glintOpacity == 0)
-  #expect(!model.needsAnimation)
+  #expect(model.schedule.isFading)
+  #expect(model.frames.fade?.artwork == processingFrame)
+  model.tick(at: 52.425, displayedEnergy: 0)
+  #expect(model.frames.fade?.artwork?.expansion == 1)
+  #expect((model.frames.fade?.opacity ?? 1) < 1)
+  model.tick(at: 52.475, displayedEnergy: 0)
+  #expect(model.frames.fade?.artwork == nil)
+  #expect((model.frames.fade?.opacity ?? 1) < 1)
   let standbyGeneration = model.renderGeneration
   model.tick(at: 62.4, displayedEnergy: 1)
   #expect(model.state == .standby)
   #expect(model.frame.expansion == 0)
   #expect(model.renderGeneration == standbyGeneration)
   #expect(!model.needsAnimation)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func FleckPillNewListeningRetargetsAnInFlightStandbyReturn(reduceMotion: Bool) {
+  let model = FleckPillLivePresentationModel()
+  let first = UUID()
+  let second = UUID()
+  model.presentStandby(at: 0, renderedFrame: nil, animated: false, reduceMotion: reduceMotion)
+  model.presentListening(sessionID: first, at: 1, displayedEnergy: 0.4, reduceMotion: reduceMotion)
+  model.tick(at: 2, displayedEnergy: 0.4)
+  model.presentStandby(at: 3, renderedFrame: nil, animated: true, reduceMotion: reduceMotion)
+  let interruptedAt = 3 + (reduceMotion ? 0.025 : 0.1)
+  model.tick(at: interruptedAt, displayedEnergy: 0)
+  let expansion = model.frames.fade?.artwork?.expansion ?? model.frame.expansion
+  let opacity = model.frames.fade?.opacity ?? 1
+  model.presentArming(sessionID: second, at: interruptedAt, reduceMotion: reduceMotion)
+  model.presentListening(sessionID: second, at: interruptedAt, displayedEnergy: 0.2, reduceMotion: reduceMotion)
+
+  #expect(model.sessionID == second)
+  #expect(model.state == .listening)
+  #expect((model.frames.fade?.artwork?.expansion ?? model.frame.expansion) == expansion)
+  #expect((model.frames.fade?.opacity ?? 1) == opacity)
+  model.tick(at: 4, displayedEnergy: 0.2)
+  #expect(model.state == .listening)
+  #expect(model.frame.expansion == 1)
+  #expect(model.frames.fade == nil)
+}
+
+@Test @MainActor
+func FleckPillRepeatedStandbyDoesNotRestartTheCollapse() {
+  let model = FleckPillLivePresentationModel()
+  model.presentListening(sessionID: UUID(), at: 0, displayedEnergy: 0.5, reduceMotion: false)
+  model.tick(at: 1, displayedEnergy: 0.5)
+  model.presentStandby(at: 2, renderedFrame: nil, animated: true, reduceMotion: false)
+  #expect(model.state == .closing)
+  model.presentStandby(at: 2.2, renderedFrame: nil, animated: true, reduceMotion: false)
+  #expect(model.frame.expansion > 0)
+  #expect(model.frame.expansion < 1)
+  model.tick(at: 2.34, displayedEnergy: 0)
+  #expect(model.state == .standby)
+  #expect(model.frame.expansion == 0)
 }
 
 @Test @MainActor func FleckPillSilentCallbacksDoNotPublishUnchangedFrames() {

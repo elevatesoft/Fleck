@@ -518,7 +518,7 @@ private func makeAgentCommandServiceAction(
       activityStore: activityStore,
       capabilityAuthority: capabilityAuthority,
       taskHandleCodec: AgentTaskHandleCodec(
-        signingKeyProvider: AgentKeychainSigningKeyProvider(
+        signingKeyProvider: AgentFileSigningKeyProvider(
           secretStore: DiagnosticAgentSecretStore(),
           randomBytes: DiagnosticRandomBytesProvider()
         )

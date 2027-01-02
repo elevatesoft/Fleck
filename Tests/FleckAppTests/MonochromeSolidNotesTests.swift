@@ -548,7 +548,7 @@
         alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
       )
       let tableMarkdown = try #require(insertedTable.markdown(lineEnding: "\n"))
-      let expectedBody = "\(opening)\n\n\(tableMarkdown)\n\n\(closing)"
+      let expectedBody = "\(opening)\n\(tableMarkdown)\n\n\(closing)"
       let expectedBytes = Data(expectedBody.utf8)
       var preferences = Self.graphitePreferences
       preferences.theme = appearance
@@ -620,7 +620,7 @@
       #expect(parsed.table.alignments == Array(repeating: NoteMarkdownTable.Alignment.none, count: 4))
       #expect(parsed.chart == nil)
       #expect(
-        parsed.sourceRange == NSRange(location: NSMaxRange(prose) + 2, length: tableMarkdown.utf16.count),
+        parsed.sourceRange == NSRange(location: NSMaxRange(prose) + 1, length: tableMarkdown.utf16.count),
         "The table must sit directly after the caret paragraph"
       )
       #expect(
@@ -752,8 +752,7 @@
       }
       func expectGridModeLayout(_ grid: NSView) throws {
         let header = try usedLineHeight(at: tableLineStarts[0])
-        let reserved = grid.frame.height - InlineNoteTableLayoutMetrics.barStrip
-        #expect(header >= reserved, "The grid line must occupy the mounted table's height")
+        #expect(header >= grid.frame.height, "The grid line must occupy the mounted table's height")
         for line in tableLineStarts.dropFirst() {
           let height = try usedLineHeight(at: line)
           #expect(height <= 1.5, "Hidden Markdown rows must collapse to one point")
@@ -860,7 +859,7 @@
         alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
       )
       let committedMarkdown = try #require(committedTable.markdown(lineEnding: "\n"))
-      let body42 = "\(opening)\n\n\(committedMarkdown)\n\n\(closing)"
+      let body42 = "\(opening)\n\(committedMarkdown)\n\n\(closing)"
       let proseRange = (editor.string as NSString).range(of: closing)
       editor.setSelectedRange(proseRange)
       #expect(editor.selectedRange() == proseRange)
@@ -873,6 +872,10 @@
       )
       try clickCell(row: 0, column: 0)
       let firstField = try await fieldEditor(show: "", in: window)
+      try expectGridBoundedBeforeLaterProse(gridHost, in: editor, of: document)
+      try Self.captureIfRequested(
+        try #require(window.contentView), name: "inline-table-focused-footer-\(appearance.rawValue)"
+      )
       append("42", to: firstField)
       #expect(firstField.string == "42")
       try #require(window.makeFirstResponder(editor))
@@ -1056,7 +1059,7 @@
         alignments: Array(repeating: NoteMarkdownTable.Alignment.none, count: 4)
       )
       let editedMarkdown = try #require(editedTable.markdown(lineEnding: "\n"))
-      let editedBody = "\(opening)\n\n\(editedMarkdown)\n\n\(closing)"
+      let editedBody = "\(opening)\n\(editedMarkdown)\n\n\(closing)"
 
       try clickCell(row: 0, column: 0)
       let resumedField = try await fieldEditor(show: "42", in: window)
@@ -1106,7 +1109,7 @@
       let expanded = try #require(InlineNoteTableEdit.insertingColumn(
         in: editedTable, at: 4, title: "Column 5"))
       let expandedMarkdown = try #require(expanded.markdown(lineEnding: "\n"))
-      try await waitForBody("\(opening)\n\n\(expandedMarkdown)\n\n\(closing)", in: state)
+      try await waitForBody("\(opening)\n\(expandedMarkdown)\n\n\(closing)", in: state)
       let gridAfterAdd = try await waitForGrid(in: document, host: host)
       try await waitForCell("", in: gridAfterAdd, row: 0, column: 4)
       #expect(headerField(in: gridAfterAdd, column: 5) != nil)
@@ -3476,7 +3479,8 @@
             scroll.contentView.scroll(to: NSPoint(x: 0, y: origin))
             scroll.reflectScrolledClipView(scroll.contentView)
             #expect(abs(scroll.documentVisibleRect.minY - origin) <= 1)
-            #expect(scroll.contentView.frame.maxX + 2 <= bar.frame.minX)
+            #expect(abs(scroll.contentView.frame.maxX - scroll.bounds.maxX) <= 1)
+            #expect(scroll.contentView.frame.maxX > bar.frame.maxX)
             #expect(abs(table.frame.width - scroll.contentView.bounds.width) <= 1)
             let knob = bar.rect(for: .knob)
             #expect(knob.width >= 8)
@@ -4264,7 +4268,7 @@
       try #require(await history.save(fallback))
       _ = try await trackNativeNotesOptions(in: host, owner: window, choosing: "Dictation History")
       let content = try #require(window.contentView)
-      defer { try? press("Done", in: content) }
+      defer { try? press("Close", in: content) }
       func escape() async throws {
         let event = try #require(NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -4276,29 +4280,37 @@
       }
       try await settle(content)
       try #require(window.attachedSheet == nil)
-      try #require(!accessibilityElements(in: content, label: "Done").isEmpty)
+      let close = try #require(accessibilityElements(in: content, label: "Close").first)
+      let closeFrame = try #require((close.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+      let labelWidth = ("Close" as NSString).size(withAttributes: [
+        .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
+      ]).width
+      #expect(closeFrame.width >= labelWidth + 14)
+      try #require(close.responds(to: NSSelectorFromString("isAccessibilityFocused")))
+      #expect((close.value(forKey: "accessibilityFocused") as? Bool) == false)
       try await captureCompositedWindow(window, name: "history-saved-and-raw")
-      #expect(!accessibilityElements(in: content, label: "Raw fallback").isEmpty)
-      #expect(!accessibilityElements(in: content, label: "Cleaned").isEmpty)
-      try press("Clear History", in: content)
+      #expect(!accessibilityElements(in: content, label: "Not saved to a note").isEmpty)
+      #expect(!accessibilityElements(in: content, label: note.title).isEmpty)
+      #expect(accessibilityElements(in: content, label: "You said").isEmpty)
+      try press("Clear History…", in: content)
       try await captureCompositedWindow(window, name: "history-clear-confirmation")
       #expect(window.attachedSheet == nil)
       #expect(!accessibilityElements(in: content, label: "Clear all dictation history?").isEmpty)
       try press("Cancel", in: content)
       #expect(history.records.count == 2)
       try await settle(content)
-      try press("Clear History", in: content)
+      try press("Clear History…", in: content)
       try await settle(content)
       try await escape()
       #expect(window.isVisible)
       #expect(accessibilityElements(in: content, label: "Clear all dictation history?").isEmpty)
-      try #require(!accessibilityElements(in: content, label: "Done").isEmpty)
+      try #require(!accessibilityElements(in: content, label: "Close").isEmpty)
       try await escape()
       #expect(window.isVisible)
-      #expect(accessibilityElements(in: content, label: "Done").isEmpty)
+      #expect(accessibilityElements(in: content, label: "Close").isEmpty)
       _ = try await trackNativeNotesOptions(in: host, owner: window, choosing: "Dictation History")
       try await settle(content)
-      try press("Clear History", in: content)
+      try press("Clear History…", in: content)
       try await Task.sleep(for: .milliseconds(120))
       try press("Clear History", in: content)
       let deadline = ContinuousClock.now + .seconds(2)
@@ -4307,11 +4319,12 @@
       }
       #expect(history.records.isEmpty)
       try await captureCompositedWindow(window, name: "history-empty")
-      #expect(!accessibilityElements(in: content, label: "No dictation history").isEmpty)
-      try press("Done", in: content)
+      #expect(!accessibilityElements(in: content, label: "No dictations yet").isEmpty)
+      #expect(accessibilityElements(in: content, label: "Clear History…").isEmpty)
+      try press("Close", in: content)
       try await settle(content)
       #expect(window.isVisible)
-      #expect(accessibilityElements(in: content, label: "No dictation history").isEmpty)
+      #expect(accessibilityElements(in: content, label: "No dictations yet").isEmpty)
     }
 
     @Test(.serialized)

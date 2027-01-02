@@ -4061,7 +4061,10 @@ func toolbarFontSizeNativePromptAndEditLifecycle(width: Double) async throws {
     .split(whereSeparator: \.isWhitespace)
     .joined(separator: " ")
 
-  #expect(navigator.contains("@Environment(\\.accessibilityReduceMotion) private var reduceMotion"))
+  #expect(navigator.contains("@FleckReduceMotion private var reduceMotion"))
+  let motion = try fleckProductSource("Sources/FleckApp/AppMotion.swift")
+  #expect(motion.contains("@Environment(\\.accessibilityReduceMotion)"))
+  #expect(motion.contains("AppMotion.isReduced(system: system, app: app)"))
   #expect(
     normalizedNavigator.contains(
       "private var folderMorphAnimation: Animation? { reduceMotion ? nil : .smooth(duration: 0.22, extraBounce: 0) }"

@@ -3309,6 +3309,17 @@ if len(updater_step) != 1 or hashlib.sha256(updater_step[0].encode()).hexdigest(
 ):
     raise SystemExit("stable updater fixture step changed")
 build_job = build_job.replace(updater_step[0], "", 1)
+standalone_step = (
+    "      - name: Test standalone FleckNext package\n"
+    "        run: swift test --package-path Packages/FleckNext\n"
+)
+if (
+    normalized_workflow.count(standalone_step) != 1
+    or step_block(build_job, "Test standalone FleckNext package")[2] != standalone_step
+    or "          Scripts/run-nonempty-swift-tests.sh '^.+$'\n" + standalone_step not in build_job
+):
+    raise SystemExit("CI ordinary graph must run the exact standalone FleckNext tests once")
+build_job = build_job.replace(standalone_step, "", 1)
 normalized_workflow = normalized_workflow[:start] + build_job + normalized_workflow[end:]
 if hashlib.sha256(normalized_workflow.encode()).hexdigest() != (
     "233bed77d0ba5836d08b9d0b1eb24e8e2ad6cbae258040d06bf24045fc9028a1"

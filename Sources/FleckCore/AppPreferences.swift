@@ -47,6 +47,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
   public var theme: AppTheme
   public var colorTheme: FleckColorTheme
   package var notesSolidTheme: FleckNotesSolidTheme?
+  package var customColors: FleckCustomColors?
   public var chromeAppearance: FleckChromeAppearance
   package var monochromeGlassStyle: FleckMonochromeGlassStyle = .neutral
   package var notesGlassImageOpacity = Self.defaultNotesGlassImageOpacity {
@@ -193,7 +194,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
       dictationCapturePreference, dictationCapsuleDock, dictationHistoryEnabled, dictationCapsuleEnabled,
       showDictationShortcutGuide, dictationMicrophoneUID,
       pendingDictationModelID, pendingCleanupModelID, pinnedLocalModelKeys,
-      onboardingProgress, notesSolidTheme, monochromeGlassStyle, notesGlassImageOpacity,
+      onboardingProgress, notesSolidTheme, customColors, monochromeGlassStyle, notesGlassImageOpacity,
       notesBackgroundBlur, notesBackgroundDim, notesBackgroundFade, notesBackgroundGrain,
       improvesDictationWording
   }
@@ -356,6 +357,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         forKey: .onboardingProgress
       ))
     notesSolidTheme = try? c.decodeIfPresent(FleckNotesSolidTheme.self, forKey: .notesSolidTheme)
+    customColors = try? c.decodeIfPresent(FleckCustomColors.self, forKey: .customColors)
     monochromeGlassStyle = (try? c.decodeIfPresent(FleckMonochromeGlassStyle.self,
       forKey: .monochromeGlassStyle)) ?? .neutral
     notesGlassImageOpacity = Self.clampedNotesGlassImageOpacity(

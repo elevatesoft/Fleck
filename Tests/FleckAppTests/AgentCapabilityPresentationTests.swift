@@ -144,11 +144,6 @@ struct AgentCapabilityPresentationTests {
   }
 
   @Test func FutureFolderCopyAndUnassignedShareLabelAreExact() throws {
-    let folder = try Folder(name: "Projects")
-    #expect(
-      AgentCapabilityPresentation.futureFolderSummary(folderName: folder.name)
-        == "Includes future notes in “Projects”"
-    )
     #expect(
       AgentCapabilityPresentation.futureFolderConfirmationMessage
         == "This profile will automatically gain access to notes moved into this folder."

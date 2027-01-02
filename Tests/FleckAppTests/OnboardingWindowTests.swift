@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 
 @testable import FleckApp
@@ -238,6 +239,70 @@ import Testing
   NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: second)
 
   #expect(persisted.isEmpty)
+}
+
+@Test @MainActor func completedWindowIsReportedWheneverItIsShown() {
+  _ = NSApplication.shared
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+    styleMask: [.titled, .closable], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.alphaValue = 0
+  defer { window.close() }
+  var shown = 0
+  let coordinator = OnboardingWindowPresenter.Coordinator(
+    visibleFrameProvider: { _ in NSRect(x: 0, y: 0, width: 900, height: 700) })
+  coordinator.apply(
+    gateState: .complete, completedSize: NSSize(width: 640, height: 430),
+    onCompletedResize: { _ in }, to: window, onCompletedWindow: { _ in shown += 1 })
+  #expect(shown == 0)
+
+  window.orderFrontRegardless()
+  #expect(shown == 1)
+  window.close()
+  #expect(shown == 1)
+  window.orderFrontRegardless()
+  #expect(shown == 2)
+}
+
+@Test @MainActor func presenterViewReportsAttachmentToAWindow() {
+  _ = NSApplication.shared
+  let view = WindowAttachmentView(frame: .zero)
+  var attached = 0
+  view.onAttach = { attached += 1 }
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView?.addSubview(view)
+  #expect(attached == 1)
+  view.removeFromSuperview()
+  #expect(attached == 1)
+}
+
+@Test @MainActor func pinnedWindowFloatsWhenItsViewAttachesLate() async throws {
+  _ = NSApplication.shared
+  let host = NSHostingView(rootView: FloatingWindowConfigurator(isFloating: true))
+  host.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
+  host.layoutSubtreeIfNeeded()
+  await drainMainQueue()
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView?.addSubview(host)
+  await drainMainQueue()
+  #expect(window.level == .floating)
+  #expect(!window.isKeyWindow)
+
+  host.rootView = FloatingWindowConfigurator(isFloating: false)
+  host.layoutSubtreeIfNeeded()
+  await drainMainQueue()
+  #expect(window.level == .normal)
+}
+
+@MainActor private func drainMainQueue() async {
+  await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
 }
 
 @Test func OnboardingWindowSourceHasOneExistingScene() throws {

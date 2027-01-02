@@ -940,7 +940,7 @@
 
   struct NoteChartPanel: View {
     @Environment(\.fleckThemeSnapshot) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FleckReduceMotion private var reduceMotion
     let table: NoteMarkdownTable
     let spec: NoteTableChartSpec?
     let width: CGFloat

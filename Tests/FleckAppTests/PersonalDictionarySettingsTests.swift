@@ -1398,9 +1398,9 @@ func personalDictionaryRuntimeAndSettingsUseOneStoreAndNativeFormSurface() throw
   #expect(pageSource.contains("rowButton(\"Add\""))
   #expect(pageSource.contains("Button(\"Edit and Add\""))
   #expect(pageSource.contains("rowButton(\"Dismiss\""))
-  #expect(pageSource.contains("title: \"Export Vocabulary Backup…\""))
-  #expect(pageSource.contains("title: \"Export Visible Entries as CSV…\""))
-  #expect(pageSource.contains("title: \"Import Vocabulary…\""))
+  #expect(pageSource.contains("\"Export Vocabulary Backup…\", help: \"Includes saved entries and pending suggestions\""))
+  #expect(pageSource.contains("\"Export Visible Entries as CSV…\", help: \"A CSV can’t restore your full vocabulary\""))
+  #expect(pageSource.contains("\"Import Vocabulary…\", help: \"Preview entries before importing\""))
   #expect(pageSource.contains(".fileImporter("))
   #expect(pageSource.contains(".fileExporter("))
   #expect(pageSource.contains("filenameExtension: \"fleckdict\""))
@@ -1877,6 +1877,7 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
 
     let plainRow = try row(plain)
     let copyID = "settings-vocabulary-entry-copy-\(plain.id.uuidString)"
+    let starID = "settings-vocabulary-entry-star-\(plain.id.uuidString)"
     let outsideRows = NSPoint(
       x: host.visibleRect.minX + 8,
       y: host.isFlipped ? host.visibleRect.minY + 8 : host.visibleRect.maxY - 8
@@ -1906,11 +1907,13 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
     let edit = try personalDictionaryProbeFrame(
       "settings-vocabulary-edit-frame-\(plain.id.uuidString)", in: host
     )
+    let outlinedStar = try personalDictionaryProbeFrame(starID, in: host)
     for action in [copy, edit] {
       #expect(plainRow.insetBy(dx: -0.5, dy: -0.5).contains(action), "An action leaves the row")
     }
     #expect(copy.maxX <= edit.minX - 1, "Copy overlaps Edit")
     #expect(abs(copy.midY - edit.midY) <= 1)
+    #expect(outlinedStar.maxX < copy.minX, "Star is not to the left of Copy")
 
     let longRow = try row(long)
     try await hover(NSPoint(x: longRow.midX, y: longRow.midY))
@@ -1925,13 +1928,60 @@ func personalDictionaryEntryRowKeepsItsTextWideAndShowsHoverActionsBesideEdit() 
       "settings-vocabulary-entry-star-\(starred.id.uuidString)", in: host
     )
     #expect(try row(starred).insetBy(dx: -0.5, dy: -0.5).contains(star), "Star leaves the row")
+    #expect(abs(star.midX - outlinedStar.midX) <= 0.5, "The star shifts between active and resting rows")
     #expect(
       personalDictionarySettingsView(
         withAccessibilityIdentifier: "settings-vocabulary-entry-star-\(plain.id.uuidString)", in: host
       ) == nil
     )
     _ = try capturePersonalDictionaryHost(host, name: "vocabulary-row-actions-\(appearance)")
+
+    try await hover(NSPoint(x: plainRow.midX, y: plainRow.midY))
+    try sendPersonalDictionaryMouseClick(
+      at: NSPoint(x: outlinedStar.midX, y: outlinedStar.midY), in: host, window: window
+    )
+    let deadline = ContinuousClock.now + .seconds(2)
+    while !viewModel.entries.contains(where: { $0.id == plain.id && $0.isPriority }),
+      ContinuousClock.now < deadline
+    {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(viewModel.entries.contains { $0.id == plain.id && $0.isPriority })
+    #expect(viewModel.entryEdit == nil)
   }
+}
+
+@Test @MainActor
+func personalDictionaryTransferOpensTheNativeMenuWithThreeCommands() async throws {
+  let root = temporarySettingsDictionaryRoot()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let viewModel = PersonalDictionarySettingsViewModel(store: PersonalDictionaryStore(rootURL: root))
+  let (window, host) = await hostedPersonalDictionarySettingsSection(
+    viewModel: viewModel, size: NSSize(width: 540, height: 500), centersWindow: true
+  )
+  defer {
+    window.contentView = nil
+    window.orderOut(nil)
+  }
+  NSApp.activate(ignoringOtherApps: true)
+  window.makeKeyAndOrderFront(nil)
+  await settlePersonalDictionarySettingsHost(host)
+  try #require(window.isKeyWindow)
+
+  let menu = try await MonochromeSolidNotesTests.trackNativeNotesMenu(
+    "Import or export", matchingItem: "Import Vocabulary…", in: host, owner: window,
+    openWithAccessibility: true
+  )
+  #expect(menu.items.map(\.title) == [
+    "Import Vocabulary…", "Export Vocabulary Backup…", "Export Visible Entries as CSV…",
+  ])
+  #expect(menu.items.compactMap(\.toolTip) == [
+    "Preview entries before importing",
+    "Includes saved entries and pending suggestions",
+    "A CSV can’t restore your full vocabulary",
+  ])
+  #expect(window.isKeyWindow)
+  #expect(window.childWindows?.isEmpty != false)
 }
 
 @Test @MainActor
@@ -2392,14 +2442,15 @@ func personalDictionaryUsesSharedHeaderAndResponsiveToolbarAndRetainsSuggestionR
   #expect(!pageSource.contains("reloadControl"))
   #expect(!pageSource.contains("vocabularyFilter"))
   #expect(!pageSource.contains(".popover("))
-  #expect(pageSource.contains("transferMenuAnchor.present(") || pageSource.contains("anchor.present(items, edge: .trailing)"))
+  #expect(pageSource.contains("NotesOverflowMenuAnchor(menu: transferMenu)"))
+  #expect(pageSource.contains("transferMenu.present(items, title: \"Import or export\", rightAligned: true)"))
   #expect(pageSource.contains("private var wordList: some View"))
   #expect(pageSource.contains("private var suggestionList: some View"))
   #expect(pageSource.contains("Button(\"Delete\", role: .destructive)"))
   #expect(pageSource.contains("viewModel.claimEntryDeletionConfirmation()"))
   #expect(pageSource.contains("viewModel.confirmEntryDeletion(request)"))
   #expect(pageSource.contains("Button(entry.isPriority ? \"Unstar\" : \"Star\", action: star)"))
-  #expect(pageSource.contains("if isStarred {"))
+  #expect(pageSource.contains("entry.isPriority || hoveredOrFocused"))
   #expect(pageSource.contains(".onHover"))
   #expect(pageSource.contains(".opacity(showsActions ? 1 : 0)"))
   #expect(pageSource.contains(".allowsHitTesting(showsActions)"))

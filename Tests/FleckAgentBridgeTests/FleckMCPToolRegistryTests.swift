@@ -120,7 +120,7 @@ struct FleckMCPToolRegistryTests {
       .joined()
 
     #expect(
-      digest == "6e19c091d1cea5ae9ba65188186fc282cdeffd9a789d8e55c0ff004398b09956"
+      digest == "d09365b7ea9a53b27457922bf4c991b1704c0c6fbff46557f243da84053936cd"
     )
   }
 

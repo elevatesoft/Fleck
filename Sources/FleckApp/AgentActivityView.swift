@@ -498,13 +498,15 @@
 
   struct AgentActivityInboxView: View {
     @EnvironmentObject private var appState: AppState
-    @Environment(\.fleckThemeSnapshot) private var theme
+    @Environment(\.fleckThemeSnapshot) private var inheritedTheme
     let chrome: NotesSolidChrome
     let onOpenHistory: () -> Void
     let onOpenNote: (UUID) -> Void
     var onDismiss: (() -> Void)? = nil
     @State private var selectedChangeID: UUID?
     @State private var readIDs: Set<UUID> = []
+
+    private var theme: FleckThemeSnapshot { chrome.readablePopoverTheme(inheritedTheme) }
 
     private var inboxRecords: [AgentActivityRecord] {
       let noteIDs = Set(appState.workspace.notes.map(\.id))
@@ -600,15 +602,16 @@
       }
       .padding(6)
       .frame(width: 340)
-      .background(chrome.paint?.inboxSurface ?? chrome.dialogSurface)
+      .background(chrome.needsCustomPopoverInk ? chrome.popoverSurface : chrome.paint?.inboxSurface ?? chrome.dialogSurface)
       .overlay {
-        if let paint = chrome.paint {
+        if let outline = chrome.custom(.border) ?? chrome.paint?.inboxOutline {
           RoundedRectangle(cornerRadius: 10)
-            .strokeBorder(paint.inboxOutline)
+            .strokeBorder(outline)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
       }
+      .environment(\.fleckThemeSnapshot, theme)
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("notes-activity-inbox")
       .task {

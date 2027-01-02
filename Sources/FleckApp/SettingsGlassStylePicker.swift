@@ -6,10 +6,10 @@
   extension FleckMonochromeGlassStyle {
     var settingsDescription: String {
       switch self {
-      case .neutral: "Subtle blue-gray tint."
-      case .smoke: "Cool slate tint."
-      case .pearl: "Warm ivory tint."
-      case .frosted: "More blur and less transparency."
+      case .neutral: "Clear glass with a light tint."
+      case .smoke: "Gray glass that dims what’s behind it."
+      case .pearl: "Milky white with a faint sheen."
+      case .frosted: "Heavy blur with a fine matte grain."
       }
     }
   }
