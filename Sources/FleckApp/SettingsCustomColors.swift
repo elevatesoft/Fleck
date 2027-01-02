@@ -7,6 +7,8 @@
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutDirection) private var layoutDirection
+    @FleckReduceMotion private var reduceMotion
     @State private var appearanceChoice: FleckThemeAppearance?
     @State private var expanded = false
     @State private var editing: FleckThemeColor?
@@ -42,22 +44,31 @@
           )
         }
         rows(FleckCustomPalette.primary, resolved: resolved, explicit: explicit, contrast: contrast)
-        Button {
-          if expanded, let editing, FleckCustomPalette.advanced.contains(editing) { self.editing = nil }
-          expanded.toggle()
-        } label: {
-          HStack(spacing: 6) {
-            Text("Advanced colors")
-            Image(systemName: expanded ? "chevron.down" : "chevron.forward")
-              .font(.system(size: 8, weight: .semibold))
+        let expansion: Animation = .easeInOut(duration: AppMotion.revealDuration)
+        VStack(alignment: .leading, spacing: 0) {
+          Button {
+            if expanded, let editing, FleckCustomPalette.advanced.contains(editing) { self.editing = nil }
+            expanded.toggle()
+          } label: {
+            HStack(spacing: 6) {
+              Text("Advanced colors")
+              Image(systemName: "chevron.forward")
+                .font(.system(size: 8, weight: .semibold))
+                .frame(width: 10, height: 10)
+                .rotationEffect(.degrees(expanded ? (layoutDirection == .leftToRight ? 90 : -90) : 0))
+                .animation(reduceMotion ? nil : expansion, value: expanded)
+                .accessibilityHidden(true)
+            }
+            .font(uiFont.font(.caption))
+            .foregroundStyle(SettingsPaperStyle.secondary(theme))
           }
-          .font(uiFont.font(.caption))
-          .foregroundStyle(SettingsPaperStyle.secondary(theme))
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        if expanded {
-          rows(FleckCustomPalette.advanced, resolved: resolved, explicit: explicit, contrast: contrast)
+          .buttonStyle(.plain)
+          .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+          SettingsAdvancedColorsReveal(progress: expanded ? 1 : 0, expanded: expanded, reduceMotion: reduceMotion) {
+            rows(FleckCustomPalette.advanced, resolved: resolved, explicit: explicit, contrast: contrast)
+              .padding(.top, 10)
+          }
+          .animation(reduceMotion ? .easeOut(duration: AppMotion.stateDuration) : expansion, value: expanded)
         }
       }
       .foregroundStyle(SettingsPaperStyle.title(theme))
@@ -195,6 +206,51 @@
       case .link: "Link"
       default: role.rawValue
       }
+    }
+  }
+
+  struct SettingsAdvancedColorsReveal<Content: View>: View, Animatable {
+    var progress: CGFloat
+    let expanded: Bool
+    let reduceMotion: Bool
+    @ViewBuilder let content: Content
+
+    nonisolated var animatableData: CGFloat {
+      get { progress }
+      set { progress = newValue }
+    }
+
+    var body: some View {
+      let fraction = min(max(progress, 0), 1)
+      let interactive = expanded && fraction == 1
+      SettingsAdvancedColorsRevealLayout(fraction: reduceMotion ? 1 : fraction) {
+        if fraction > 0 {
+          content
+            .opacity(reduceMotion ? Double(fraction) : 1)
+            .allowsHitTesting(interactive)
+            .accessibilityHidden(!interactive)
+            .transition(.identity)
+        }
+      }
+      .clipped()
+      .transaction { $0.animation = nil }
+    }
+  }
+
+  private struct SettingsAdvancedColorsRevealLayout: Layout {
+    let fraction: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      guard let content = subviews.first else { return .zero }
+      let full = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+      return CGSize(width: full.width, height: full.height * fraction)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+      subviews.first?.place(
+        at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top,
+        proposal: ProposedViewSize(width: bounds.width, height: nil)
+      )
     }
   }
 
