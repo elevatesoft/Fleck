@@ -2109,6 +2109,8 @@
         isTrashOpen: isShowingTrash,
         isUnfiledCompact: appState.preferences.isUnfiledCompact,
         chromeAppearance: appState.preferences.chromeAppearance,
+        glassCountInk: glassSurface?.lightSmokeInk(.caption, theme: theme,
+          style: appState.preferences.monochromeGlassStyle),
         noteDrag: noteDrag,
         menuWindowDrop: isPinned || isEmbedded ? nil : menuWindowDrop,
         usesDirectNoteDrop: isPinned || isEmbedded || sizing == .storedPreferences,
@@ -3457,6 +3459,7 @@
     private let isTrashOpen: Bool
     private let isUnfiledCompact: Bool
     private let chromeAppearance: FleckChromeAppearance
+    private let glassCountInk: Color?
     @FleckReduceMotion private var reduceMotion
     @Environment(\.fleckThemeSnapshot) private var theme
     @Environment(\.fleckUIFont) private var uiFont
@@ -3544,6 +3547,7 @@
       isTrashOpen: Bool,
       isUnfiledCompact: Bool,
       chromeAppearance: FleckChromeAppearance,
+      glassCountInk: Color?,
       noteDrag: NoteDragState,
       menuWindowDrop: MenuWindowNoteDropCoordinator?,
       usesDirectNoteDrop: Bool,
@@ -3560,6 +3564,7 @@
       self.isTrashOpen = isTrashOpen
       self.isUnfiledCompact = isUnfiledCompact
       self.chromeAppearance = chromeAppearance
+      self.glassCountInk = glassCountInk
       self.noteDrag = noteDrag
       self.menuWindowDrop = menuWindowDrop
       self.usesDirectNoteDrop = usesDirectNoteDrop
@@ -3580,6 +3585,7 @@
         && lhs.isTrashOpen == rhs.isTrashOpen
         && lhs.isUnfiledCompact == rhs.isUnfiledCompact
         && lhs.chromeAppearance == rhs.chromeAppearance
+        && lhs.glassCountInk == rhs.glassCountInk
         && lhs.usesDirectNoteDrop == rhs.usesDirectNoteDrop
         && lhs.activeFolderID == rhs.activeFolderID
     }
@@ -4277,6 +4283,7 @@
           stateOwner: ObjectIdentifier(appState), dropCoordinator: menuWindowDrop.map(ObjectIdentifier.init),
           id: folder.id, name: folder.name,
           count: count, selected: isSelected,
+          glassCountInk: glassCountInk,
           focused: focusedRow == .folder(folder.id) && pointerFocusedRow != .folder(folder.id),
           dropTarget: isDropTarget, covered: isCovered(.folder(folder.id)),
           directDrop: usesDirectNoteDrop, theme: theme, font: uiFont, chrome: chromeAppearance,
@@ -4364,7 +4371,7 @@
       } else if isSelected && !isDropTarget && solidChrome.hasCustomColors([.selectionFill, .selectionText]) {
         theme.color(.selectionText)
       } else {
-        theme.color(.caption)
+        glassCountInk ?? theme.color(.caption)
       }
       HStack(spacing: 7) {
         NotesPaperIcon(glyph: paperGlyph)
@@ -5203,6 +5210,11 @@
     }
 
     private var fontSizeFieldWidth: CGFloat { solidChrome.isActive ? 38 : 48 }
+    private var toolbarFieldFill: Color {
+      solidChrome.toolbarField.opacity(
+        glassSurface?.toolbarFieldOpacity(theme: theme, style: appState.preferences.monochromeGlassStyle) ?? 1
+      )
+    }
 
     var body: some View {
       MeasuredTrailingToolbarOverflow(
@@ -5690,7 +5702,7 @@
         .padding(.horizontal, solidChrome.isActive ? 8 : 0)
         .frame(width: solidChrome.isActive ? 110 : 112, height: solidChrome.isActive ? 28 : nil)
         .background(
-          solidChrome.toolbarField,
+          toolbarFieldFill,
           in: RoundedRectangle(cornerRadius: 5)
         )
         .contentShape(Rectangle())
@@ -6777,7 +6789,7 @@
           : inheritedFont)
         .frame(width: fontSizeFieldWidth, height: solidChrome.isActive ? 28 : nil)
         .background(
-          solidChrome.toolbarField,
+          field == .direct ? toolbarFieldFill : solidChrome.toolbarField,
           in: RoundedRectangle(cornerRadius: 5)
         )
         .focused($focusedFontSizeField, equals: field)
@@ -8225,6 +8237,7 @@
     let name: String
     let count: Int
     let selected: Bool
+    var glassCountInk: Color? = nil
     let focused: Bool
     let dropTarget: Bool
     let covered: Bool

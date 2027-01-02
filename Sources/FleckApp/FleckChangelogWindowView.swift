@@ -55,6 +55,10 @@ struct FleckChangelogWindowView: View {
 
   private var palette: FleckChangelogPalette { .resolve(theme) }
 
+  private func railInk(_ role: FleckThemeColor, fallback: Color) -> Color {
+    glassSurface?.lightSmokeInk(role, theme: theme, style: glassStyle) ?? fallback
+  }
+
   private var glassSurface: FleckGlassSurface? {
     FleckGlassSurface.resolve(
       theme: theme,
@@ -174,7 +178,7 @@ struct FleckChangelogWindowView: View {
     Text(title)
       .font(uiFont.font(size: scaled(10), weight: .semibold))
       .tracking(0.8)
-      .foregroundStyle(palette.label)
+      .foregroundStyle(railInk(.caption, fallback: palette.label))
       .padding(.horizontal, 14)
       .padding(.top, 16)
       .padding(.bottom, 8)
@@ -199,7 +203,7 @@ struct FleckChangelogWindowView: View {
             Text("INSTALLED")
               .font(uiFont.font(size: scaled(8), weight: .semibold))
               .tracking(0.5)
-              .foregroundStyle(palette.label)
+              .foregroundStyle(railInk(.caption, fallback: palette.label))
               .padding(.horizontal, 5)
               .padding(.vertical, 2)
               .overlay {
@@ -212,7 +216,7 @@ struct FleckChangelogWindowView: View {
         if let date = FleckChangelogDate.short(release.date) {
           Text(date)
             .font(uiFont.font(size: scaled(11)))
-            .foregroundStyle(palette.secondary)
+            .foregroundStyle(railInk(.textSecondary, fallback: palette.secondary))
             .lineLimit(1)
         }
       }
@@ -244,7 +248,7 @@ struct FleckChangelogWindowView: View {
         Text(expanded.wrappedValue ? "Show fewer" : "Show \(count) earlier")
           .font(uiFont.font(size: scaled(11)))
       }
-      .foregroundStyle(palette.secondary)
+      .foregroundStyle(railInk(.textSecondary, fallback: palette.secondary))
       .padding(.horizontal, 8)
       .padding(.vertical, 5)
       .frame(maxWidth: .infinity, alignment: .leading)

@@ -162,6 +162,40 @@
       #expect(FleckGlassSurface.palette(paletteTheme.palette).notesTheme(paletteTheme, style: style) == paletteTheme)
     }
 
+    @Test(arguments: FleckThemeAppearance.allCases, FleckMonochromeGlassStyle.allCases)
+    func glassSmallInkAndFieldWashAreScopedToDefaultLightSmoke(
+      _ appearance: FleckThemeAppearance, _ style: FleckMonochromeGlassStyle
+    ) throws {
+      let glass = FleckGlassSurface.monochrome(appearance)
+      let theme = snapshot(.monochrome, appearance)
+      let applies = appearance == .light && style == .smoke
+      let backdrop = NSColor(hex: "#9D9D9F")!
+      for role in [FleckThemeColor.caption, .textSecondary] {
+        let ink = glass.lightSmokeInk(role, theme: theme, style: style)
+        if applies {
+          let adjusted = NSColor(try #require(ink))
+          #expect(FleckColorContrast.contrastRatio(theme.nsColor(role), against: backdrop) < 4.5)
+          #expect(FleckColorContrast.contrastRatio(adjusted, against: backdrop) >= 4.5)
+        } else {
+          #expect(ink == nil)
+        }
+      }
+      #expect(glass.toolbarFieldOpacity(theme: theme, style: style) == (applies ? 0.42 : 1))
+
+      for (role, hex) in [(FleckThemeColor.caption, "#47494B"), (.raised, "#DDDDDD"),
+                          (.textPrimary, "#333333"), (.editorOpaque, "#EEEEEE")] {
+        var customColors = FleckCustomColors()
+        customColors.set(hex, for: role, in: appearance)
+        let custom = FleckCustomPalette.applying(customColors, to: glass.notesTheme(theme, style: style))
+        #expect(custom.palette[role] == hex)
+        #expect(glass.toolbarFieldOpacity(theme: custom, style: style)
+          == (applies && role == .caption ? 0.42 : 1))
+        if role != .raised {
+          #expect(glass.lightSmokeInk(.caption, theme: custom, style: style) == nil)
+        }
+      }
+    }
+
     @Test(arguments: FleckChromeAppearance.allCases)
     func notesBackgroundImagePreservesDetailAtFullOpacityAndClipsToPane(
       chrome: FleckChromeAppearance

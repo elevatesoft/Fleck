@@ -380,6 +380,7 @@
     @State private var hoveredSection: SettingsSection?
     private let focusSearch: () -> Void
     private let compactRows: Bool
+    private let groupLabelInk: Color?
     private var destinationSpacing: CGFloat { compactRows ? 2 : 5 }
     private var groupSpacing: CGFloat { compactRows ? 4 : 9 }
     static func rowHeight(font: FleckUIFont, size: DynamicTypeSize, compact: Bool) -> CGFloat {
@@ -395,11 +396,13 @@
       selection: Binding<SettingsSection>,
       collapsedGroups: Binding<Set<SettingsSidebarGroup>> = .constant([]),
       compactRows: Bool = false,
+      groupLabelInk: Color? = nil,
       focusSearch: @escaping () -> Void = {}
     ) {
       _selection = selection
       _collapsedGroups = collapsedGroups
       self.compactRows = compactRows
+      self.groupLabelInk = groupLabelInk
       self.focusSearch = focusSearch
     }
 
@@ -564,7 +567,7 @@
           Text(title)
             .font(uiFont.font(size: SettingsPaperStyle.scaled(11, for: typeSize), weight: .semibold))
         }
-        .foregroundStyle(shellColor(SettingsPaperStyle.groupLabel(theme), .caption))
+        .foregroundStyle(groupLabelInk ?? shellColor(SettingsPaperStyle.groupLabel(theme), .caption))
         .padding(.leading, 7)
         .frame(maxWidth: .infinity, minHeight: headingHeight, alignment: .leading)
         .contentShape(Rectangle())
@@ -2496,7 +2499,9 @@
         onHighlight: { if searchResultsAreCurrent { highlightedSearchTarget = $0 } },
         onActivate: { if searchResultsAreCurrent { activateSearchResult($0) } },
         onCancel: cancelSettingsSearch,
-        fromIconRail: isRailCollapsed
+        fromIconRail: isRailCollapsed,
+        glassDetailInk: isRailCollapsed ? nil : glassSurface?.lightSmokeInk(
+          .textSecondary, theme: theme, style: appState.preferences.monochromeGlassStyle)
       )
     }
 
@@ -2532,7 +2537,10 @@
     }
 
     private var expandedSettingsSidebar: some View {
-      SettingsSidebarSurface(hasGlassBackdrop: glassSurface != nil) {
+      let groupLabelInk = glassSurface?.lightSmokeInk(
+        .caption, theme: theme, style: appState.preferences.monochromeGlassStyle
+      )
+      return SettingsSidebarSurface(hasGlassBackdrop: glassSurface != nil) {
         VStack(alignment: .leading, spacing: 0) {
           sidebarSearchField
           ZStack(alignment: .topLeading) {
@@ -2540,6 +2548,7 @@
               selection: sectionSelection,
               collapsedGroups: $collapsedSidebarGroups,
               compactRows: !sidebarFits(compact: false),
+              groupLabelInk: groupLabelInk,
               focusSearch: { searchFocusRequest = UUID() }
             )
             .opacity(isSearching ? 0 : 1)

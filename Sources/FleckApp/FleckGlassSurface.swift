@@ -91,6 +91,21 @@
       )
     }
 
+    func lightSmokeInk(_ role: FleckThemeColor, theme: FleckThemeSnapshot, style: FleckMonochromeGlassStyle) -> Color? {
+      guard self == .monochrome(.light), style == .smoke,
+        role == .caption || role == .textSecondary,
+        theme.customColorRoles.isDisjoint(with: [.window, role])
+      else { return nil }
+      return Color(nsColor: NSColor(hex: "#27292B")!)
+    }
+
+    func toolbarFieldOpacity(theme: FleckThemeSnapshot, style: FleckMonochromeGlassStyle) -> Double {
+      guard self == .monochrome(.light), style == .smoke,
+        theme.customColorRoles.isDisjoint(with: [.window, .raised, .textPrimary])
+      else { return 1 }
+      return 0.42
+    }
+
     func panel(style: FleckMonochromeGlassStyle, opacity: Double, cornerRadius: CGFloat, customTint: NSColor? = nil) -> some View {
       let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
       return backdrop(style: style, in: shape)
