@@ -372,6 +372,7 @@
     var isRoutingFailure = false
     var origin: FleckErrorShellOrigin? = nil
     var fadeOnly = false
+    var outgoingArtwork: FleckPillFadeFrame? = nil
 
     var canvasSize: CGSize {
       guard let origin else { return layout.canvasSize }
@@ -395,10 +396,12 @@
       )
     }
 
-    func frozenShell(settlesOnError: Bool, liveExpansion: Double? = nil) -> FleckErrorShellOrigin {
+    func frozenShell(
+      settlesOnError: Bool, keepsContent: Bool = false, liveExpansion: Double? = nil
+    ) -> FleckErrorShellOrigin {
       FleckErrorGeometry.freeze(
         shell(liveExpansion: liveExpansion), layout: layout, canvasSize: canvasSize, settlesOnError: settlesOnError,
-        initialContentOpacity: settlesOnError ? 0 : contentOpacity
+        initialContentOpacity: settlesOnError && !keepsContent ? 0 : contentOpacity
       )
     }
 
@@ -501,16 +504,31 @@
       }
       let opacity = 1 - FleckPillGeometry.smooth(dismissal / 0.48)
       guard let origin else { return opacity }
-      if origin.settlesOnError { return opacity * origin.progress }
+      if origin.settlesOnError {
+        return FleckPillGeometry.mix(origin.initialContentOpacity, opacity, origin.progress)
+      }
       return min(opacity, origin.initialContentOpacity * (1 - origin.progress))
     }
 
     var reducedSample: (showsDestination: Bool, opacity: Double) {
-      FleckPillMotion.fadeThrough(dismissal)
+      let sample = FleckPillMotion.fadeThrough(dismissal)
+      guard let outgoingArtwork else { return sample }
+      return (true, sample.opacity * (sample.showsDestination ? 1 : outgoingArtwork.opacity))
+    }
+
+    var reducedOutgoingFrame: FleckPillArtworkFrame? {
+      fadeOnly && dismissal < 0.5 ? outgoingArtwork?.artwork : nil
     }
 
     var signalOpacity: Double {
-      fadeOnly ? 0 : dismissal * dismissal
+      fadeOnly ? 0 : dismissal * dismissal * (outgoingArtwork == nil ? 1 : origin?.progress ?? 1)
+    }
+
+    var retainedSignalFrame: FleckPillArtworkFrame? {
+      guard !fadeOnly, let outgoingArtwork, var frame = outgoingArtwork.artwork,
+        let origin, origin.progress < 1 else { return nil }
+      frame.signalOpacity *= outgoingArtwork.opacity * (1 - origin.progress)
+      return frame
     }
   }
 
@@ -612,8 +630,13 @@
             : (interrupted?.sourceFrame ?? entryFrame),
           messageOverride: nil,
           actionToken: nil,
-          origin: interrupted?.frozenShell(settlesOnError: true, liveExpansion: entryFrame?.expansion),
-          fadeOnly: reduceMotion
+          origin: interrupted?.frozenShell(
+            settlesOnError: true, keepsContent: interrupted?.kind == kind
+              && interrupted?.message == kind.message && interrupted?.actionTitle == kind.actionTitle,
+            liveExpansion: entryFrame?.expansion
+          ),
+          fadeOnly: reduceMotion,
+          outgoingArtwork: interrupted?.retainedSignalFrame.map { .init(artwork: $0, opacity: 1) }
         )
         if shouldAnimate || interrupted != nil {
           animateDismissal(
@@ -776,6 +799,21 @@
       transitionTask = nil
       transitionGeneration &+= 1
       actionGeneration &+= 1
+      let outgoingArtwork: FleckPillFadeFrame?
+      if animated, reduceMotion, presentation.fadeOnly,
+        presentation.reducedSample.showsDestination,
+        let frame = presentation.reducedOutgoingFrame ?? presentation.sourceFrame
+      {
+        outgoingArtwork = .init(artwork: frame, opacity: presentation.reducedSample.opacity)
+      } else if animated, !reduceMotion, let frame = presentation.retainedSignalFrame {
+        outgoingArtwork = .init(artwork: frame, opacity: 1)
+      } else if animated, !reduceMotion, let frame = presentation.sourceFrame,
+        frame.signalOpacity > 0, presentation.signalOpacity > 0
+      {
+        outgoingArtwork = .init(artwork: frame, opacity: presentation.signalOpacity)
+      } else {
+        outgoingArtwork = nil
+      }
       if !animated || reduceMotion {
         presentation.origin = nil
       } else if presentation.origin != nil
@@ -790,6 +828,8 @@
       presentation.fadeOnly = reduceMotion
       presentation.sessionID = sessionID
       presentation.sourceFrame = nil
+      presentation.outgoingArtwork = outgoingArtwork
+      if reduceMotion, outgoingArtwork != nil { presentation.dismissal = 0 }
       presentation.actionToken = nil
       if !animated {
         presentation.dismissal = 1
@@ -845,7 +885,10 @@
           current.origin?.progress = progress
           let isComplete = now - tween.start >= tween.duration
           let replacementSettled = isComplete && target == 0 && current.origin != nil
-          if replacementSettled { current.origin = nil }
+          if replacementSettled {
+            current.origin = nil
+            current.outgoingArtwork = nil
+          }
           self.presentation = current
           if isComplete {
             self.transitionTask = nil
@@ -3891,7 +3934,8 @@
 
     var body: some View {
       let layout = presentation.layout
-      let liveFade = presentation.fadeOnly && presentation.sourceFrame == nil ? pillFrames.fade : nil
+      let liveFade = presentation.fadeOnly && presentation.sourceFrame == nil
+        && presentation.outgoingArtwork == nil ? pillFrames.fade : nil
       let frame = pillFrames.frame
       let geometry = presentation.shell(
         liveExpansion: presentation.target == .activating ? frame.expansion : nil

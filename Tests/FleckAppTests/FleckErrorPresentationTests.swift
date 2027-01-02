@@ -1445,6 +1445,96 @@
     #expect(error.presentation(forActionToken: retryToken) == nil)
   }
 
+  @Test(arguments: [false, true]) @MainActor
+  func FleckErrorInterruptedEntryKeepsVisibleArtwork(reduceMotion: Bool) async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    let live = FleckPillArtworkFrame(
+      expansion: 1, energy: 0.3, phase: 0.4, activationMix: 0,
+      processingMix: 0, signalOpacity: 1, glint: 0, glintOpacity: 0
+    )
+    model.reconcile(
+      context: .init(status: .noSpeech), action: nil, entryFrame: live,
+      animated: true, reduceMotion: reduceMotion
+    )
+    clock.now += reduceMotion ? 0.025 : 0.065
+    for _ in 0..<32 where model.presentation?.dismissal == 1 {
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    let entering = try #require(model.presentation)
+    try #require(entering.dismissal < 1)
+
+    model.returnToIdle(animated: true, liveExpansion: live.expansion)
+    let closing = try #require(model.presentation)
+    #expect(model.activePresentation == nil)
+    if reduceMotion {
+      #expect(entering.reducedSample.showsDestination)
+      #expect(closing.reducedOutgoingFrame == live)
+      #expect(closing.reducedSample.opacity == entering.reducedSample.opacity)
+      clock.now += 0.075
+      for _ in 0..<32 where model.presentation?.reducedOutgoingFrame != nil {
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      #expect(model.presentation?.reducedOutgoingFrame == nil)
+      #expect(model.presentation?.reducedSample.showsDestination == true)
+    } else {
+      let retainedSignal = try #require(closing.retainedSignalFrame)
+      #expect(retainedSignal.phase == live.phase)
+      #expect(retainedSignal.signalOpacity == live.signalOpacity * entering.signalOpacity)
+      #expect(abs(closing.shell.width - entering.shell.width) < 1e-6)
+      #expect(abs(closing.shell.height - entering.shell.height) < 1e-6)
+      #expect(closing.signalOpacity == 0)
+      clock.now += FleckErrorGeometry.dismissalDuration / 2
+      for _ in 0..<32 where model.presentation?.retainedSignalFrame?.signalOpacity == retainedSignal.signalOpacity {
+        try await Task.sleep(for: .milliseconds(16))
+      }
+      let fading = try #require(model.presentation?.retainedSignalFrame)
+      #expect(fading.signalOpacity > 0 && fading.signalOpacity < retainedSignal.signalOpacity)
+    }
+  }
+
+  @Test @MainActor
+  func FleckSameErrorKeepsItsTextOpacityWhenRetryFailsDuringEntry() async throws {
+    let clock = FleckErrorTestClock()
+    let model = FleckErrorPresentationModel(monotonicNow: { clock.now })
+    defer { model.clear() }
+    let live = FleckPillArtworkFrame(
+      expansion: 1, energy: 0.3, phase: 0.4, activationMix: 0,
+      processingMix: 0, signalOpacity: 1, glint: 0, glintOpacity: 0
+    )
+    model.reconcile(
+      context: .init(status: .noSpeech, sessionID: UUID()), action: nil, entryFrame: live,
+      animated: true, reduceMotion: false
+    )
+    clock.now += 0.185
+    for _ in 0..<32 where (model.presentation?.contentOpacity ?? 0) <= 0.5 {
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    let entering = try #require(model.presentation)
+    let oldToken = try #require(model.beginAction())
+    let retry = UUID()
+    model.reconcile(
+      context: .init(status: .arming, sessionID: retry), action: nil, entryFrame: nil,
+      animated: true, reduceMotion: false
+    )
+    clock.now += 0.02
+    for _ in 0..<32 where model.presentation?.dismissal == entering.dismissal {
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    let beforeFailure = try #require(model.presentation)
+    try #require(beforeFailure.contentOpacity > 0.5)
+    model.reconcile(
+      context: .init(status: .noSpeech, sessionID: retry), action: nil, entryFrame: nil,
+      animated: true, reduceMotion: false
+    )
+    let failed = try #require(model.presentation)
+    #expect(failed.message == beforeFailure.message)
+    #expect(failed.contentOpacity == beforeFailure.contentOpacity)
+    #expect(model.canBeginAction)
+    #expect(model.presentation(forActionToken: oldToken) == nil)
+  }
+
   @Test(arguments: FleckErrorKind.paperCases) @MainActor
   func FleckErrorContentFadesInsideTheSameMorphingShell(kind: FleckErrorKind) {
     let frame = FleckPillArtworkFrame(

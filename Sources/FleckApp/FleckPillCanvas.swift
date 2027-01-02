@@ -290,7 +290,7 @@ struct FleckErrorCanvas: View {
         context.opacity = reducedSample.opacity * liveOpacity
         context.translateBy(x: normalOffset.x, y: normalOffset.y)
         FleckPillPainter.draw(
-          normalFrame,
+          presentation.reducedOutgoingFrame ?? normalFrame,
           layers: FleckPillCanvasLayers(rim: true, signal: true, halo: halo),
           colors: colors,
           in: context
@@ -314,12 +314,20 @@ struct FleckErrorCanvas: View {
         normalMix: normalMix,
         in: context
       )
-      if !presentation.fadeOnly, normalFrame.signalOpacity > 0, presentation.signalOpacity > 0 {
+      let retainedSignal = presentation.retainedSignalFrame
+      let drawsLiveSignal = !presentation.fadeOnly && normalFrame.signalOpacity > 0
+        && presentation.signalOpacity > 0
+      if retainedSignal != nil || drawsLiveSignal {
         context.clip(to: Self.contentClip(geometry))
         context.translateBy(x: normalOffset.x, y: normalOffset.y - baselineOffset * normalMix)
-        var signal = normalFrame
-        signal.signalOpacity *= presentation.signalOpacity
-        FleckPillPainter.drawLiveSignal(signal, haloVisible: halo, colors: colors, in: context)
+        if let retainedSignal {
+          FleckPillPainter.drawLiveSignal(retainedSignal, haloVisible: halo, colors: colors, in: context)
+        }
+        if drawsLiveSignal {
+          var signal = normalFrame
+          signal.signalOpacity *= presentation.signalOpacity
+          FleckPillPainter.drawLiveSignal(signal, haloVisible: halo, colors: colors, in: context)
+        }
       }
     }
     .frame(width: presentation.canvasSize.width, height: presentation.canvasSize.height)
